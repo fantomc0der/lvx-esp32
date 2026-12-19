@@ -219,6 +219,33 @@ jobs:
             update_if_behind "$pr" "$sha"
           }
 
+          # The pull request dependabot-fix.yml opens stalls the same way once
+          # it is armed and main moves. It is not Dependabot's, so nothing is
+          # decided about it here: claude-review.yml reviews it and arms it on
+          # a PASS, and only a pull request that is already armed is updated.
+          # The update is a push by the PAT, so the review runs again on it.
+          sweep_maintenance_pr() {
+            local pr=$1 info sha ours
+
+            info=$(gh api "repos/$REPO/pulls/$pr")
+            sha=$(jq -r '.head.sha' <<<"$info")
+
+            ours=$(jq -r --arg repo "$REPO" --arg me "$me" '
+              .state == "open" and .draft == false and .base.ref == "main"
+              and .user.login == $me and .head.repo.full_name == $repo
+              and (.head.ref | startswith("dependency-maintenance/scheduled-"))' <<<"$info")
+            if [ "$ours" != "true" ]; then
+              echo "#$pr: skipped, not an open maintenance pull request that dependabot-fix.yml opened."
+              return 0
+            fi
+            if [ "$(jq -r '.auto_merge != null' <<<"$info")" != "true" ]; then
+              echo "#$pr: maintenance pull request left alone, auto-merge is not enabled, so its review has not passed."
+              return 0
+            fi
+
+            update_if_behind "$pr" "$sha"
+          }
+
           failed=0
           sweep() {
             # A pull request that cannot be read or changed must not stop the
@@ -245,6 +272,24 @@ jobs:
           fi
           for pr in $prs; do
             sweep sweep_dependabot_pr "$pr"
+          done
+
+          # dependabot-fix.yml opens its pull request with the PAT, so the
+          # author to expect is whoever this token belongs to. Read on every
+          # run, so that a dry run shows whether the token can answer.
+          me=$(gh api user --jq '.login') || me=""
+          prs=$(gh pr list --repo "$REPO" --state open --base main --limit 100 \
+            --json number,headRefName \
+            --jq '.[] | select(.headRefName | startswith("dependency-maintenance/scheduled-")) | .number')
+          if [ -z "$prs" ]; then
+            echo "No open maintenance pull requests (they would be ${me:-an unknown account}'s)."
+          elif [ -z "$me" ]; then
+            echo "::error::Could not read which account PR_AUTOMATION_PAT belongs to, so the maintenance pull request(s) were not swept."
+            failed=1
+            prs=""
+          fi
+          for pr in $prs; do
+            sweep sweep_maintenance_pr "$pr"
           done
 
           exit "$failed"
