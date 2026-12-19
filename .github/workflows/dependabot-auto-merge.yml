@@ -6,90 +6,245 @@ name: Dependabot Auto-Merge
 # Dependabot triggers is handed a read-only GITHUB_TOKEN and none of the
 # repository's Actions secrets, so the review would fail at the API key on
 # every one of them and hold every one of them shut. The review job therefore
-# skips itself for Dependabot, and this workflow decides what happens instead.
+# skips itself for a pull request that is still only Dependabot's work, and
+# this workflow decides what happens instead.
 #
-# What it does is small on purpose, and the same as `arm-auto-merge` in the
-# review workflow: it flips GitHub's own auto-merge switch for the updates
-# that are safe to land on a green build, and nothing else. GitHub still
-# merges only once the ruleset on main is satisfied, which for a Dependabot
-# PR means `scripts`, `firmware` and `host-test` green on the head SHA and the
-# branch up to date with main. Nothing here reads a check run.
+# It cannot decide from the pull request's own event, for the same reason and
+# one more: a `pull_request` run started by Dependabot gets no secrets, and
+# GitHub blocks `pull_request_target` on public repositories by default. A
+# blocked workflow fails at startup and notifies no one. So this sweeps every
+# open Dependabot pull request instead, on events that only ever run the
+# default branch's copy of this file: a finished `build` run that Dependabot
+# started, a push to main, a daily schedule, and a manual dispatch. Do not
+# move it back to a pull request trigger.
 #
-# pull_request_target rather than pull_request, because that is the event
-# that runs with the base branch's secrets even when Dependabot is the actor,
-# and this job needs the PAT to arm the merge (a merge performed as
-# github-actions[bot] would not run ci.yml on main). It is also the event
-# that makes checking out the PR head dangerous, so this job checks nothing
-# out and runs nothing from the PR. Keep it that way.
-
+# The event payload decides only whether the sweep runs. Every pull request is
+# read back from the API, and nothing from a pull request is checked out or
+# executed. Keep it that way.
+#
+# What it does to a pull request is small on purpose. It flips GitHub's own
+# auto-merge switch for the updates that are safe to land on a green build,
+# the same as `arm-auto-merge` in the review workflow, and it merges main into
+# an armed pull request that has fallen behind, because the ruleset on main
+# requires an up-to-date branch and auto-merge does not update one. GitHub
+# still merges only once the ruleset is satisfied, which for a Dependabot PR
+# means `scripts`, `firmware` and `host-test` green on the head SHA. Nothing
+# here reads a check run.
+#
+# `workflow_run`, `push` and `schedule` cannot fire for a copy of this file
+# that is not on main yet, so a change to it is tested from its branch with
+#   gh workflow run dependabot-auto-merge.yml --ref <branch> -f dry_run=true
+# which reads everything and reports what it would have done.
 on:
-  pull_request_target:
-    types: [opened, reopened, ready_for_review, synchronize]
+  workflow_run:
+    # The `name:` of ci.yml, not its file name. A name that matches no workflow
+    # never fires and reports nothing.
+    workflows: [build]
+    types: [completed]
+  push:
+    branches:
+      - main
+  schedule:
+    - cron: "47 15 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Report what the sweep would do without doing it
+        type: boolean
+        default: false
+
+# Sweeps are idempotent, so a queued one can stand in for any that arrive
+# while another is running.
+concurrency:
+  group: dependabot-auto-merge
+  cancel-in-progress: false
+
+# Every call below uses PR_AUTOMATION_PAT. A merge or branch update made with
+# the workflow token would not start ci.yml on the commit it creates.
+permissions: {}
 
 jobs:
-  auto-merge:
-    name: dependabot auto-merge
-    # The actor, not the PR author. A person who pushes a fix to a Dependabot
-    # branch is the actor for that push, so this skips and claude-review.yml
-    # runs instead, with the secrets a human-triggered run is given. The two
-    # conditions are the same expression negated, so exactly one of the two
-    # workflows takes any given push.
-    if: github.actor == 'dependabot[bot]'
+  sweep:
+    # `build` finishes on every pull request, but only a run Dependabot started
+    # can change what the sweep finds.
+    if: |
+      github.event_name != 'workflow_run' ||
+      github.event.workflow_run.actor.login == 'dependabot[bot]'
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      pull-requests: write
+    timeout-minutes: 10
     steps:
-      - name: Read Dependabot metadata
-        id: metadata
-        uses: dependabot/fetch-metadata@v3
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-
-      # Majors stay open for a person. So does anthropics/claude-code-action
-      # at any size of bump: the review workflow depends on that action's
-      # exact behaviour (the sticky comment header its verdict step scrapes),
-      # the review does not run on a Dependabot PR, and so nothing exercises
-      # the new version before it lands. dependabot.yml keeps it out of the
-      # weekly group so the refusal here holds nothing else back. A person
-      # reads the release notes and clicks merge; the ruleset is satisfied by
-      # CI alone on a Dependabot PR, so no bypass is needed.
-      - name: Decide whether this update may land on its own
-        id: decide
+      - name: Enable auto-merge and update stale pull requests
         env:
-          TYPE: ${{ steps.metadata.outputs.update-type }}
-          DEPS: ${{ steps.metadata.outputs.dependency-names }}
-        run: |
-          set -euo pipefail
-          arm=false
-          case "$TYPE" in
-            version-update:semver-patch|version-update:semver-minor) arm=true ;;
-          esac
-          case "$DEPS" in
-            *anthropics/claude-code-action*) arm=false ;;
-          esac
-          echo "arm=$arm" >> "$GITHUB_OUTPUT"
-          if [ "$arm" = true ]; then
-            echo "$TYPE of $DEPS: arming auto-merge."
-          else
-            echo "$TYPE of $DEPS: not armed, a person reads the release notes and merges."
-          fi
-
-      - name: Arm auto-merge
-        if: steps.decide.outputs.arm == 'true'
-        env:
-          # The PAT for the same reason as in claude-review.yml: GitHub performs
-          # the merge later as whoever armed it, and a push to main authored by
-          # github-actions[bot] does not trigger workflows.
           GH_TOKEN: ${{ secrets.PR_AUTOMATION_PAT }}
-          PR: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
+          DRY_RUN: ${{ inputs.dry_run || 'false' }}
         run: |
           set -euo pipefail
-          armed=$(gh pr view "$PR" --repo "$REPO" --json autoMergeRequest --jq '.autoMergeRequest // empty')
-          if [ -n "$armed" ]; then
-            echo "Auto-merge is already enabled on this PR; nothing to do."
-            exit 0
+
+          act() {
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "dry run: $*"
+            else
+              "$@"
+            fi
+          }
+
+          note=""
+          if [ "$DRY_RUN" = "true" ]; then
+            note="Dry run, nothing changed: "
           fi
-          gh pr merge "$PR" --repo "$REPO" --squash --auto
-          echo "Auto-merge armed. GitHub will squash once the ruleset on main is satisfied."
+
+          # main requires branches to be up to date, so each merge leaves the
+          # other open pull requests unable to merge, and auto-merge does not
+          # update a branch. Dependabot only rebases on its weekly run or on a
+          # conflict, and does not reliably answer `@dependabot rebase`, so the
+          # branch is updated here. The update is a merge of main made by
+          # GitHub, pinned to the head that was checked, and ci.yml runs on it
+          # like on any other push.
+          update_if_behind() {
+            local pr=$1 sha=$2 behind
+
+            behind=$(gh api "repos/$REPO/compare/main...$sha" --jq '.behind_by')
+            if [ "$behind" -eq 0 ]; then
+              echo "#$pr: up to date with main."
+              return 0
+            fi
+            if act gh api -X PUT "repos/$REPO/pulls/$pr/update-branch" \
+              -f expected_head_sha="$sha" --silent; then
+              echo "::notice::${note}Updated #$pr, which was $behind commit(s) behind main."
+            else
+              echo "::error::Could not update #$pr with main. It may conflict; Dependabot rebases a conflicting pull request it still owns, and \`@dependabot recreate\` rebuilds one it does not."
+              return 1
+            fi
+          }
+
+          sweep_dependabot_pr() {
+            local pr=$1 info sha ours commits current foreign messages names types
+
+            info=$(gh api "repos/$REPO/pulls/$pr")
+            sha=$(jq -r '.head.sha' <<<"$info")
+
+            ours=$(jq -r --arg repo "$REPO" '
+              .state == "open" and .draft == false and .base.ref == "main"
+              and .user.login == "dependabot[bot]" and .user.type == "Bot"
+              and .head.repo.full_name == $repo' <<<"$info")
+            if [ "$ours" != "true" ]; then
+              echo "#$pr: skipped, not an open Dependabot pull request from this repository."
+              return 0
+            fi
+
+            # Two kinds of commit are expected: Dependabot's own, which GitHub
+            # signs, and the merges of main that GitHub creates when this sweep
+            # or the Update branch button brings the branch up to date. Anything
+            # pushed from a clone means the pull request is no longer only what
+            # Dependabot proposed, so it is left for a person, and the `scope`
+            # job in claude-review.yml sends it to the review by the same rule.
+            # Keep the two in step: a pull request must be taken by exactly one
+            # of this sweep and the review.
+            commits=$(gh api --paginate "repos/$REPO/pulls/$pr/commits" --jq '.[] | {
+              sha,
+              parents: [.parents[].sha],
+              verified: .commit.verification.verified,
+              dependabot: (.author.login == "dependabot[bot]"),
+              update: ((.parents | length) == 2 and .committer.login == "web-flow"),
+              message: .commit.message
+            }' | jq -s .)
+            # The head read above must still be the tip: listed, and not the
+            # parent of anything pushed since.
+            current=$(jq --arg sha "$sha" '
+              any(.[]; .sha == $sha) and (any(.[]; .parents | index($sha)) | not)' <<<"$commits")
+            if [ "$current" != "true" ]; then
+              echo "#$pr: skipped, its head moved while it was being read."
+              return 0
+            fi
+            foreign=$(jq '[.[] | select(.verified != true or (.dependabot or .update | not))] | length' <<<"$commits")
+            if [ "$foreign" -ne 0 ]; then
+              echo "#$pr: left for a person, it carries commits that are neither Dependabot's nor a GitHub merge of main."
+              return 0
+            fi
+
+            # Dependabot records what it updated at the end of its commit
+            # message, one entry per dependency:
+            #
+            #   updated-dependencies:
+            #   - dependency-name: actions/checkout
+            #     dependency-version: 7.0.1
+            #     dependency-type: direct:production
+            #     update-type: version-update:semver-patch
+            #
+            # This takes the place of dependabot/fetch-metadata, which only
+            # works inside a pull request event.
+            messages=$(jq -r '.[] | select(.dependabot) | .message' <<<"$commits" | tr -d '\r')
+            names=$(sed -n 's/^[-[:space:]]*dependency-name:[[:space:]]*//p' <<<"$messages" \
+              | tr -d "\"'" | sed 's/[[:space:]]*$//')
+            types=$(sed -n 's/^[-[:space:]]*update-type:[[:space:]]*//p' <<<"$messages" \
+              | sed 's/[[:space:]]*$//')
+
+            # anthropics/claude-code-action stays open for a person at any size
+            # of bump: the review workflow depends on that action's exact
+            # behaviour (the sticky comment header its verdict step scrapes),
+            # the review does not run on a Dependabot PR, and so nothing
+            # exercises the new version before it lands. dependabot.yml keeps
+            # it out of the weekly group so the refusal here holds nothing else
+            # back. A person reads the release notes and merges, so the branch
+            # is not updated for them either.
+            if grep -qiE '^anthropics/claude-code-action(/|$)' <<<"$names"; then
+              echo "#$pr: left for a person, it updates anthropics/claude-code-action."
+              return 0
+            fi
+
+            # Every dependency must be a patch or minor update. Majors stay
+            # open for a person, and an update with no recorded name or type
+            # is not assumed to be safe.
+            if [ -z "$names" ] || [ -z "$types" ] \
+              || [ "$(grep -c . <<<"$names")" -ne "$(grep -c . <<<"$types")" ] \
+              || grep -qvxE 'version-update:semver-(patch|minor)' <<<"$types"; then
+              echo "#$pr: left for a person, it is not only patch and minor updates."
+              return 0
+            fi
+
+            # The ruleset on main decides when the merge happens: auto-merge
+            # waits for the required checks and an up-to-date branch. The PAT
+            # arms it for the same reason as in claude-review.yml: GitHub
+            # performs the merge later as whoever armed it.
+            if [ "$(jq -r '.auto_merge != null' <<<"$info")" != "true" ]; then
+              if act gh pr merge "$pr" --repo "$REPO" --squash --auto --match-head-commit "$sha"; then
+                echo "::notice::${note}Enabled squash auto-merge for #$pr."
+              else
+                echo "::error::Could not enable auto-merge for #$pr."
+                return 1
+              fi
+            fi
+
+            update_if_behind "$pr" "$sha"
+          }
+
+          failed=0
+          sweep() {
+            # A pull request that cannot be read or changed must not stop the
+            # sweep of the others. Bash ignores errexit inside `if` and `||`,
+            # so the subshell runs as a plain command with errexit back on.
+            local status
+            set +e
+            (
+              set -e
+              "$@"
+            )
+            status=$?
+            set -e
+            if [ "$status" -ne 0 ]; then
+              echo "::error::The sweep of #$2 failed, the other pull requests were still swept."
+              failed=1
+            fi
+          }
+
+          prs=$(gh pr list --repo "$REPO" --app dependabot --state open --base main \
+            --limit 100 --json number --jq '.[].number')
+          if [ -z "$prs" ]; then
+            echo "No open Dependabot pull requests."
+          fi
+          for pr in $prs; do
+            sweep sweep_dependabot_pr "$pr"
+          done
+
+          exit "$failed"
