@@ -101,10 +101,13 @@ jobs:
           # branch is updated here. The update is a merge of main made by
           # GitHub, pinned to the head that was checked, and ci.yml runs on it
           # like on any other push.
-          update_if_behind() {
-            local pr=$1 sha=$2 behind
+          behind_main() {
+            gh api "repos/$REPO/compare/main...$1" --jq '.behind_by'
+          }
 
-            behind=$(gh api "repos/$REPO/compare/main...$sha" --jq '.behind_by')
+          update_if_behind() {
+            local pr=$1 sha=$2 behind=$3
+
             if [ "$behind" -eq 0 ]; then
               echo "#$pr: up to date with main."
               return 0
@@ -119,7 +122,7 @@ jobs:
           }
 
           sweep_dependabot_pr() {
-            local pr=$1 info sha ours commits current foreign messages names types
+            local pr=$1 info sha ours commits current foreign messages names types behind
 
             info=$(gh api "repos/$REPO/pulls/$pr")
             sha=$(jq -r '.head.sha' <<<"$info")
@@ -207,16 +210,27 @@ jobs:
             # waits for the required checks and an up-to-date branch. The PAT
             # arms it for the same reason as in claude-review.yml: GitHub
             # performs the merge later as whoever armed it.
+            #
+            # When nothing is left to wait for (the branch is up to date and
+            # the required checks have passed, which is the usual state when
+            # Dependabot's `build` run has just finished), `gh pr merge --auto`
+            # merges at once instead of arming. GitHub applies the ruleset to
+            # that merge all the same. main has then moved because of this
+            # pull request, so how far behind it was is read first.
+            behind=$(behind_main "$sha")
             if [ "$(jq -r '.auto_merge != null' <<<"$info")" != "true" ]; then
-              if act gh pr merge "$pr" --repo "$REPO" --squash --auto --match-head-commit "$sha"; then
-                echo "::notice::${note}Enabled squash auto-merge for #$pr."
-              else
+              if ! act gh pr merge "$pr" --repo "$REPO" --squash --auto --match-head-commit "$sha"; then
                 echo "::error::Could not enable auto-merge for #$pr."
                 return 1
               fi
+              if [ "$(gh api "repos/$REPO/pulls/$pr" --jq '.merged')" = "true" ]; then
+                echo "::notice::Merged #$pr, which was up to date with every required check passed."
+                return 0
+              fi
+              echo "::notice::${note}Enabled squash auto-merge for #$pr."
             fi
 
-            update_if_behind "$pr" "$sha"
+            update_if_behind "$pr" "$sha" "$behind"
           }
 
           # The pull request dependabot-fix.yml opens stalls the same way once
@@ -225,7 +239,7 @@ jobs:
           # a PASS, and only a pull request that is already armed is updated.
           # The update is a push by the PAT, so the review runs again on it.
           sweep_maintenance_pr() {
-            local pr=$1 info sha ours
+            local pr=$1 info sha ours behind
 
             info=$(gh api "repos/$REPO/pulls/$pr")
             sha=$(jq -r '.head.sha' <<<"$info")
@@ -243,7 +257,8 @@ jobs:
               return 0
             fi
 
-            update_if_behind "$pr" "$sha"
+            behind=$(behind_main "$sha")
+            update_if_behind "$pr" "$sha" "$behind"
           }
 
           failed=0
