@@ -116,8 +116,7 @@ jobs:
     #
     # `!cancelled()` stands in for the implicit success(), so that a `scope`
     # that failed cannot skip this job and be read as a pass. The job runs
-    # instead, and its CI step refuses: `review scope` is then one of the checks
-    # on the commit that is not green.
+    # instead, and its second step refuses.
     if: ${{ !cancelled() && github.actor != 'dependabot[bot]' && needs.scope.outputs.dependabot_only != 'true' }}
     runs-on: ubuntu-latest
     permissions:
@@ -147,6 +146,16 @@ jobs:
           echo "::error::Draft PR, so nothing has reviewed this. Mark it ready for review."
           exit 1
 
+      # Reached only through the `!cancelled()` on this job. Nothing has
+      # established what this pull request holds, so neither skipping nor
+      # reviewing is right, and `arm-auto-merge` would not run after a failed
+      # `scope` whatever the verdict.
+      - name: Refuse to pass when the scope job failed
+        if: needs.scope.result != 'success'
+        run: |
+          echo "::error::The review scope job did not succeed, so nothing has established whether this is the work of Dependabot alone. Re-run the workflow."
+          exit 1
+
       # Don't buy a review of code that does not compile. A red CI means the diff
       # is going to change, so any review of it is discarded work, and reviewing it
       # is also actively misleading: the model reasons about a tree the runner has
@@ -165,12 +174,12 @@ jobs:
       # the default `pull_request` types), but its check runs from the draft pushes
       # are already on this SHA and already complete, so this returns at once.
       #
-      # Two of this workflow's own jobs are excluded by name. `arm auto-merge` is
+      # This workflow's own three jobs are excluded by name. `arm auto-merge` is
       # queued behind this job for the whole time it runs, so waiting on it would
-      # deadlock until the timeout. `review scope` is not excluded: it has finished
-      # before this job starts, and if it failed, nothing has established what
-      # this pull request holds. Everything else on the commit is waited for
-      # without naming it, so a new CI job is covered the day it is added.
+      # deadlock until the timeout. `review scope` has finished in this run, but
+      # the commit can also carry one that was cancelled when this run superseded
+      # an earlier run for the same SHA. Everything else on the commit is waited
+      # for without naming it, so a new CI job is covered the day it is added.
       #
       # That includes `fix` from claude-fix.yml, deliberately. A fix run in flight
       # is about to push a commit, and waiting for it means the push supersedes this
@@ -188,7 +197,7 @@ jobs:
           SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          own='select(.name != "review" and .name != "arm auto-merge")'
+          own='select(.name != "review" and .name != "arm auto-merge" and .name != "review scope")'
           deadline=$(( $(date +%s) + 2700 ))
           while :; do
             checks=$(gh api --paginate "repos/$REPO/commits/$SHA/check-runs" \
