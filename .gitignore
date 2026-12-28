@@ -3,6 +3,7 @@
 
 # Claude Code
 .omc/
+.claude/worktrees/
 
 # arduino-cli output when a build is pointed somewhere with --build-path, which
 # is how the per-board build directories get made. Roughly
