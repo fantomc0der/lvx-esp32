@@ -5,10 +5,12 @@ name: Dependency Maintenance
 # Dependabot security updates are on, so an alert it can fix becomes a
 # Dependabot PR within a day and lands through dependabot-auto-merge.yml.
 # What this run picks up is the remainder: an alert still open with no
-# Dependabot PR against it, which is Dependabot saying it could not produce
-# a fix on its own. Claude reads those alerts and opens one PR that resolves
-# them, authored by the PAT so that claude-review.yml reviews it like any
-# other PR and arms the merge on a PASS.
+# Dependabot PR about to land. Either Dependabot could not produce a fix on
+# its own, or it did and the PR is waiting for a person. Claude reads those
+# alerts and opens one PR that resolves the ones nothing open already fixes,
+# authored by the PAT so that claude-review.yml reviews it like any other PR
+# and arms the merge on a PASS. dependabot-auto-merge.yml then keeps the
+# armed PR up to date with main until it merges.
 #
 # The scope is alerts and only alerts. The things in this repo that go out
 # of date without Dependabot noticing (the Arduino core and libraries, the
@@ -17,7 +19,10 @@ name: Dependency Maintenance
 # and a scheduled job has no board (dependabot.yml says the same).
 #
 # Most weeks the status step finds nothing and the run ends in seconds
-# without reaching the model.
+# without reaching the model. Two outcomes end red on purpose, because each
+# means something has been waiting for a person for a week: a maintenance PR
+# from an earlier run that is still open, and alerts that are all covered by
+# Dependabot PRs nobody has merged.
 
 on:
   schedule:
@@ -51,20 +56,51 @@ jobs:
           set -euo pipefail
           alerts=$(gh api --paginate "repos/$REPO/dependabot/alerts?state=open" --jq 'length' \
             | awk '{ s += $1 } END { print s + 0 }')
-          # An open Dependabot PR means Dependabot is still working through the
-          # alerts itself; let that land first rather than racing it with a
-          # second PR touching the same pins.
-          dependabot_prs=$(gh pr list --repo "$REPO" --state open --author 'app/dependabot' \
-            --json number --jq 'length')
-          existing=$(gh pr list --repo "$REPO" --state open \
-            --search 'in:title [DEPENDENCY-MAINTENANCE]' --json number --jq 'length')
+          # This run is weekly, so a PR opened before the cutoff was already
+          # open when the previous run looked. Six days rather than seven: the
+          # PR a run opens is a few minutes younger than the run, and the next
+          # run would find it just short of a week old.
+          cutoff=$(date -u -d '6 days ago' +%Y-%m-%dT%H:%M:%SZ)
+
+          # A Dependabot PR holds this run back only while it is about to land
+          # on its own: dependabot-auto-merge.yml has armed it, and it was not
+          # already open a week ago. Let that land first rather than racing it
+          # with a second PR touching the same pins. A PR that waits for a
+          # person (a major, anthropics/claude-code-action) can stay open for
+          # months and must not stop the alerts being handled for as long as
+          # it does; the prompt below has Claude read the open PRs so that it
+          # does not repeat a fix one of them already makes.
+          dependabot=$(gh pr list --repo "$REPO" --state open --author 'app/dependabot' \
+            --limit 100 --json number,createdAt,autoMergeRequest)
+          landing=$(jq --arg cutoff "$cutoff" \
+            '[.[] | select(.autoMergeRequest != null and .createdAt > $cutoff)] | length' <<<"$dependabot")
+          waiting=$(jq --arg cutoff "$cutoff" \
+            '[.[] | select(.autoMergeRequest == null or .createdAt <= $cutoff)] | length' <<<"$dependabot")
+
+          # A maintenance PR is reviewed and armed within the hour, and
+          # dependabot-auto-merge.yml keeps an armed one up to date with main.
+          # One left over from an earlier weekly run is therefore stuck on
+          # something only a person can clear (a failed review, a red check,
+          # an unresolved conversation). Skipping quietly would leave it and
+          # the alerts behind it sitting for as long as nobody looks.
+          maintenance=$(gh pr list --repo "$REPO" --state open \
+            --search 'in:title [DEPENDENCY-MAINTENANCE]' --json number,createdAt)
+          existing=$(jq 'length' <<<"$maintenance")
+          stuck=$(jq -r --arg cutoff "$cutoff" \
+            '[.[] | select(.createdAt <= $cutoff) | "#\(.number)"] | join(", ")' <<<"$maintenance")
+
           echo "alert_count=$alerts" >> "$GITHUB_OUTPUT"
-          if [ "$alerts" -gt 0 ] && [ "$dependabot_prs" -eq 0 ] && [ "$existing" -eq 0 ]; then
+          echo "Open alerts: $alerts; Dependabot PRs about to land: $landing; other open Dependabot PRs: $waiting; open maintenance PRs: $existing."
+          if [ -n "$stuck" ]; then
+            echo "::error::Maintenance pull request $stuck has been open since an earlier weekly run, so it is stuck. Read its review, its checks and its unresolved conversations, then merge or close it. No maintenance run starts while it is open."
+            exit 1
+          fi
+          if [ "$alerts" -gt 0 ] && [ "$landing" -eq 0 ] && [ "$existing" -eq 0 ]; then
             echo "should_run=true" >> "$GITHUB_OUTPUT"
-            echo "$alerts open alert(s) with no Dependabot PR in flight. Starting a maintenance run."
+            echo "Starting a maintenance run."
           else
             echo "should_run=false" >> "$GITHUB_OUTPUT"
-            echo "Open alerts: $alerts; open Dependabot PRs: $dependabot_prs; open maintenance PRs: $existing. Nothing to start."
+            echo "Nothing to start."
           fi
 
       - name: Create maintenance branch
@@ -99,28 +135,39 @@ jobs:
 
             Perform this repository's scheduled dependency maintenance. Read CLAUDE.md and docs/pr-automation.md first.
 
-            1. Fetch the open security alerts with `gh api --paginate "repos/${{ github.repository }}/dependabot/alerts?state=open"`. Dependabot has already had its turn at these and opened no PR, so each one needs a hand-made fix.
-            2. For each alert, make the smallest change that resolves it. This repository has no package manager: its only Dependabot ecosystem is GitHub Actions, so a fix is normally a version bump of a `uses:` pin in `.github/workflows/`. Keep each pin in the form it already has (a major tag stays a major tag, an exact `vX.Y.Z` stays exact). Read the release notes between the old and new versions before bumping, and say in the PR body what they contained that matters to this repo.
-            3. Do not bump anything that is not the subject of an open alert. In particular leave the Arduino core and library versions, the vendored QuickJS-ng, and the LVGL GIT_TAG in firmware/host-test/CMakeLists.txt exactly as they are; those change what runs on the panel and need a board.
-            4. If an alert can only be resolved by bumping `anthropics/claude-code-action`, bump it in every workflow that pins it and keep the pins identical. Then state in the PR body that a PR touching `claude-review.yml` cannot be reviewed by the action (the action refuses to run on a modified copy of its own workflow), so the review check will go red and a person has to merge it as described in docs/pr-automation.md under "Changing the review workflow itself".
-            5. Do not remove checks, weaken permissions, or add suppressions to make an alert go away. An alert that cannot be fixed safely is explained in the PR body, not hidden.
-            6. Commit the complete change, push `${{ env.BRANCH }}`, and open a pull request against `main` titled `chore: resolve Dependabot alerts [DEPENDENCY-MAINTENANCE]`. Open it ready for review, not as a draft, so the review runs. Prose in the PR body is never hard-wrapped.
-            7. In the PR body, list every alert addressed with its number, package, severity and the change that resolves it, and every alert left open with the reason.
+            1. Fetch the open security alerts with `gh api --paginate "repos/${{ github.repository }}/dependabot/alerts?state=open"`. Dependabot has already had its turn at these, so each one either needs a hand-made fix or is fixed by a Dependabot pull request that is still open.
+            2. List the open pull requests with `gh pr list --repo ${{ github.repository }} --state open --json number,title,author,headRefName,createdAt` and read the ones Dependabot opened. This repository leaves some of them open for a person on purpose: every major update, and every update of `anthropics/claude-code-action`. Where one already makes the change that resolves an alert, do not make that change a second time, and do not merge, close, update or comment on that pull request. That alert is waiting for a person and is listed as such under step 8. If that accounts for every open alert, there is nothing for you to change: make no commit, open no pull request, and stop. The run then ends red on purpose, so that a person sees the alerts are waiting for them.
+            3. For each remaining alert, make the smallest change that resolves it. This repository has no package manager: its only Dependabot ecosystem is GitHub Actions, so a fix is normally a version bump of a `uses:` pin in `.github/workflows/`. Keep each pin in the form it already has (a major tag stays a major tag, an exact `vX.Y.Z` stays exact). Read the release notes between the old and new versions before bumping, and say in the PR body what they contained that matters to this repo.
+            4. Do not bump anything that is not the subject of an open alert. In particular leave the Arduino core and library versions, the vendored QuickJS-ng, and the LVGL GIT_TAG in firmware/host-test/CMakeLists.txt exactly as they are; those change what runs on the panel and need a board.
+            5. If an alert can only be resolved by bumping `anthropics/claude-code-action` and no open pull request does so, bump it in every workflow that pins it and keep the pins identical. Then state in the PR body that a PR touching `claude-review.yml` cannot be reviewed by the action (the action refuses to run on a modified copy of its own workflow), so the review check will go red and a person has to merge it as described in docs/pr-automation.md under "Changing the review workflow itself".
+            6. Do not remove checks, weaken permissions, or add suppressions to make an alert go away. An alert that cannot be fixed safely is explained in the PR body, not hidden.
+            7. Commit the complete change, push `${{ env.BRANCH }}`, and open a pull request against `main` titled `chore: resolve Dependabot alerts [DEPENDENCY-MAINTENANCE]`. Open it ready for review, not as a draft, so the review runs. Prose in the PR body is never hard-wrapped.
+            8. In the PR body, list every alert addressed with its number, package, severity and the change that resolves it, and every alert left open with the reason, including the number of the open pull request it is waiting on where there is one.
 
       - name: Require the maintenance pull request
         if: steps.status.outputs.should_run == 'true'
         env:
           GH_TOKEN: ${{ secrets.PR_AUTOMATION_PAT }}
           REPO: ${{ github.repository }}
+          ALERTS: ${{ steps.status.outputs.alert_count }}
         run: |
           set -euo pipefail
           pr=$(gh pr list --repo "$REPO" --state open --base main --head "$BRANCH" \
             --json number --jq '.[0].number // empty')
           if [ -z "$pr" ]; then
-            echo "::error::Claude completed without opening the maintenance PR from $BRANCH. The alerts are still open; read the run log."
+            # Claude is told to open nothing when open Dependabot PRs already
+            # fix every alert. That and a run that broke off look the same
+            # from here, and both need a person, so both end red. The list
+            # says which it probably was.
+            echo "Open Dependabot pull requests:"
+            gh pr list --repo "$REPO" --state open --author 'app/dependabot' --limit 100 \
+              --json number,title,createdAt \
+              --jq '.[] | "  #\(.number) (open since \(.createdAt[:10])): \(.title)"'
+            echo "::error::No maintenance PR was opened from $BRANCH and $ALERTS alert(s) are still open. If the Dependabot pull requests listed in this step's log already fix them, the alerts are waiting for a person to merge those. Otherwise the run did not finish; read the run log."
             exit 1
           fi
           # Not armed here. The PR is authored by the PAT, so claude-review.yml
           # reviews it and its arm-auto-merge job arms the merge on a PASS, the
-          # same as for any other PR.
+          # same as for any other PR. Once it is armed, dependabot-auto-merge.yml
+          # updates it whenever main moves ahead of it.
           echo "Maintenance PR #$pr is open and will be reviewed like any other."

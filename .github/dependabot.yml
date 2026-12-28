@@ -8,7 +8,9 @@
 # purpose: a bump to any of them changes what runs on the panel, and CI
 # cannot see the panel (docs/pr-automation.md).
 #
-# What happens to the PRs this opens is in dependabot-auto-merge.yml.
+# What happens to the PRs this opens is in dependabot-auto-merge.yml, which
+# sweeps them from main: it arms the minor and patch ones to merge on a green
+# build and keeps those up to date with main. The rest wait for a person.
 version: 2
 
 updates:
