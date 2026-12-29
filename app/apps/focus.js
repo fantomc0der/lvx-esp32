@@ -395,8 +395,11 @@ function reduce(s, type, arg, now) {
     case "set": {
       const cfg = mergeSettings(s.cfg, arg);
       if (cfg === s.cfg) return s;
-      // A length changed mid-block applies to the next block, not this one.
-      return s.phase === "idle" ? toIdle({ ...s, cfg }) : { ...s, cfg };
+      // A length changed mid-block applies to the next block, not this one. A
+      // break still waiting for its tap has not begun, so it takes the new length.
+      if (s.phase === "idle") return toIdle({ ...s, cfg });
+      if (s.waiting) return { ...s, cfg, left: cfg.breakMs, total: cfg.breakMs };
+      return { ...s, cfg };
     }
   }
   return s;
@@ -652,7 +655,7 @@ onChange: e => dispatch("set", { focusMs: FOCUS_MIN[e.value] * 60000 })}),
 
 h("label", {align: "top-left", x: RIGHT, y: 12, font: 14, color: DIM,
 text: caption("Break", BREAK_MIN, cfg.breakMs)}),
-h("dropdown", {ref: mark.dropdown, w: 96, h: 34, align: "top-right", x: -8, y: 4,
+h("dropdown", {ref: mark.dropdown, w: 84, align: "top-right", x: -8, y: 4,
 options: BREAK_OPTIONS, value: nearest(BREAK_MIN, cfg.breakMs / 60000),
 onChange: e => dispatch("set", { breakMs: BREAK_MIN[e.value] * 60000 })}),
 
