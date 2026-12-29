@@ -243,19 +243,23 @@ export function deriveModel(cSource) {
   // &lv_<class>_class)) return JS_ThrowTypeError(...)`. Attributing a guard to
   // the nearest function header above it avoids having to match C braces, and
   // the other lv_obj_check_type calls in this file — the ones that pick a
-  // behaviour rather than refuse one — do not match this shape at all.
+  // behaviour rather than refuse one — do not match this shape at all. A guard on
+  // a widget that came in as an argument (`ta = jsvm_arg_widget(ctx, argv[0])`)
+  // does, and says nothing about which widgets have the method.
   const starts = [];
   for (const m of cSource.matchAll(/JSValue\s+(\w+)\s*\(\s*JSContext/g)) {
     starts.push([m.index, m[1]]);
   }
-  const guard = /if\s*\(!lv_obj_check_type\(\s*\w+,\s*&lv_(\w+)_class\)\)\s*return\s+JS_ThrowTypeError/g;
+  const guard = /if\s*\(!lv_obj_check_type\(\s*(\w+),\s*&lv_(\w+)_class\)\)\s*return\s+JS_ThrowTypeError/g;
   const classesOfFn = new Map();
   for (const m of cSource.matchAll(guard)) {
     let owner = null;
+    let body = "";
     for (const [at, name] of starts) {
-      if (at < m.index) owner = name; else break;
+      if (at < m.index) { owner = name; body = cSource.slice(at, m.index); } else break;
     }
-    if (owner) (classesOfFn.get(owner) ?? classesOfFn.set(owner, new Set()).get(owner)).add(m[1]);
+    if (new RegExp(`\\b${m[1]}\\s*=\\s*jsvm_arg_widget\\(ctx,\\s*argv\\b`).test(body)) continue;
+    if (owner) (classesOfFn.get(owner) ?? classesOfFn.set(owner, new Set()).get(owner)).add(m[2]);
   }
 
   const classesOfMethod = new Map();

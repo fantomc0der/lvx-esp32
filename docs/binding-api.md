@@ -26,7 +26,7 @@ The full modern language is available (closures, template literals, BigInt, JSON
 | `lv.chart(parent, props?)` | single-series line chart in shift mode, point dots hidden; feed it with `.push(n)` |
 | `lv.tabview(parent, props?)` | swipeable/tappable tabs; `bar` prop sets tab-bar height, `.addTab(name)` returns the tab's content container |
 | `lv.textarea(parent, props?)` | text field; `placeholder`, `password` (masks input), `oneLine`, `maxLength`. `.value()` reads and writes its text |
-| `lv.keyboard(parent, props?)` | on-screen keyboard; `.target(textarea)` routes typing into a field, and it emits `ready`/`cancel` for its tick and cross keys |
+| `lv.keyboard(parent, props?)` | on-screen keyboard; [`.target(textarea)`](#widget-methods) routes typing into a field, and it emits `ready`/`cancel` for its tick and cross keys |
 | `lv.bar(parent, props?)` | progress bar: a slider with no knob and no touch. `range`, `value` |
 | `lv.checkbox(parent, props?)` | `text` is its label, `value` is the boolean |
 | `lv.roller(parent, props?)` | scrolling picker; `options`, `visibleRows`, `infinite`. `.value()` is the selected **index** |
@@ -193,7 +193,8 @@ Two things that stay in pixels no matter what:
 - `.add(text)` — lists only; returns the row's button handle, whose text `.set({ text })` changes
 - `.addTab(name)` — tabviews only; returns the tab's content container
 - `.push(n)` — charts only; appends to the series, shifting left when full
-- `.clean()` — deletes all children (their callbacks are released via the DELETE hooks)
+- `.target(textarea)` — keyboards only; types into that field from now on. `null` detaches the keyboard, so its keys type nowhere. Anything else throws a `TypeError`, `undefined` and a missing argument included. Deleting the field detaches the keyboard by itself, and `"ready"` and `"cancel"` handlers may do that directly. A field's own `"change"` handler may not delete the field or the keyboard, because LVGL is still partway through the key: defer it a tick
+- `.clean()` — deletes all children (their callbacks are released via the DELETE hooks). Throws on a textarea, whose text is drawn by a child it cannot do without
 - `.delete()` — deletes this one widget and its subtree, leaving its siblings alone. Same hazard as `.clean()`: deleting the widget LVGL is currently dispatching an event to is not safe, so defer it a tick. Throws on the screen itself
 - `.index()` / `.index(n)` — read or set this widget's position among its parent's children. Moving an existing widget is how a reordered list keeps the widgets it already had
 - `.bounds()` — `{ x, y, w, h }` of the content area in screen coordinates; combine with the `x, y` from a pointer event to place children under a finger

@@ -617,25 +617,55 @@ static JSValue js_widget_push(JSContext *ctx, JSValueConst this_val, int argc, J
   return JS_DupValue(ctx, this_val);
 }
 
-// keyboard.target(textarea) — routes typing into that field. LVGL wires the
-// key handling, so a script never sees individual keystrokes.
+// The keyboard keeps a bare pointer to its textarea that LVGL never clears, and
+// types through it on every key. These two hooks keep it from dangling: one on
+// the textarea, there only while it is the target, and one on every keyboard,
+// which takes the first off when the keyboard goes before the textarea.
+static void target_deleted_cb(lv_event_t *e) {
+  lv_keyboard_set_textarea(static_cast<lv_obj_t *>(lv_event_get_user_data(e)), nullptr);
+}
+
+static void unhook_target(lv_obj_t *kb) {
+  lv_obj_t *ta = lv_keyboard_get_textarea(kb);
+  if (ta) lv_obj_remove_event_cb_with_user_data(ta, target_deleted_cb, kb);
+}
+
+static void keyboard_deleted_cb(lv_event_t *e) {
+  unhook_target(static_cast<lv_obj_t *>(lv_event_get_current_target(e)));
+}
+
+// keyboard.target(textarea) — routes typing into that field, or nowhere for
+// null. LVGL wires the key handling, so a script never sees individual
+// keystrokes.
 static JSValue js_widget_target(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
   lv_obj_t *obj = jsvm_arg_widget(ctx, this_val);
   if (!obj) return JS_EXCEPTION;
   if (!lv_obj_check_type(obj, &lv_keyboard_class))
     return JS_ThrowTypeError(ctx, "target() only works on lv.keyboard widgets");
-  if (argc < 1) return JS_ThrowTypeError(ctx, "target(textarea) needs a widget");
-  lv_obj_t *ta = jsvm_arg_widget(ctx, argv[0]);
-  if (!ta) return JS_EXCEPTION;
+  static const char *const kNeeds = "target() needs an lv.textarea, or null to detach";
+  if (argc < 1) return JS_ThrowTypeError(ctx, "%s", kNeeds);
+  lv_obj_t *ta = nullptr;
+  if (!JS_IsNull(argv[0])) {
+    ta = jsvm_arg_widget(ctx, argv[0]);
+    if (!ta) return JS_EXCEPTION;
+    if (!lv_obj_check_type(ta, &lv_textarea_class)) return JS_ThrowTypeError(ctx, "%s", kNeeds);
+  }
+  unhook_target(obj);
   lv_keyboard_set_textarea(obj, ta);
+  if (ta) lv_obj_add_event_cb(ta, target_deleted_cb, LV_EVENT_DELETE, obj);
   return JS_DupValue(ctx, this_val);
 }
 
 // widget.clean() — delete all children (their event bindings are released by
-// the LV_EVENT_DELETE hooks)
+// the LV_EVENT_DELETE hooks).
+//
+// Refuses a textarea: the label that draws its text is a child like any other,
+// and the textarea would go on using it through a pointer of its own.
 static JSValue js_widget_clean(JSContext *ctx, JSValueConst this_val, int, JSValueConst *) {
   lv_obj_t *obj = jsvm_arg_widget(ctx, this_val);
   if (!obj) return JS_EXCEPTION;
+  if (lv_obj_check_type(obj, &lv_textarea_class))
+    return JS_ThrowTypeError(ctx, "clean() would delete the textarea's own text");
   lv_obj_clean(obj);
   return JS_DupValue(ctx, this_val);
 }
@@ -720,6 +750,7 @@ static JSValue js_lv_make(JSContext *ctx, JSValueConst, int argc, JSValueConst *
     case W_LED:      obj = lv_led_create(parent); break;
   }
   if (!obj) return JS_ThrowInternalError(ctx, "widget create failed");
+  if (magic == W_KEYBOARD) lv_obj_add_event_cb(obj, keyboard_deleted_cb, LV_EVENT_DELETE, nullptr);
   if (argc >= 2) apply_props(ctx, obj, argv[1]);
 
   if (magic == W_CHART) {

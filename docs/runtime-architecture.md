@@ -167,6 +167,15 @@ Left unchecked this had the worst failure mode available: writing through a stal
 
 The check is affordable because of what `lv_obj_is_valid()` does: it walks the screen tree comparing pointers and never dereferences the candidate, which is both why it is safe on an already-freed pointer and why it costs only a few hundred comparisons on a UI this size. Measured frame rate is unchanged.
 
+### Pointers LVGL keeps from one widget to another
+
+Validating handles protects what a script passes in, not what LVGL has already stored. LVGL 9.5 has two such pointers this layer can reach and LVGL itself never clears:
+
+- **A keyboard's textarea.** `lv_keyboard_set_textarea()` stores it, and every key press and the next `lv_keyboard_set_textarea()` go through it. `.target()` therefore puts an `LV_EVENT_DELETE` hook on the textarea that detaches the keyboard, with the keyboard as its `user_data`, so two keyboards on one field each have their own. The hook comes off when the keyboard is given another target, and by a hook on the keyboard itself when the keyboard is deleted first. LVGL frees both hooks with the widgets they sit on and neither holds a `JSValue`, so teardown needs no step for them.
+- **A textarea's label.** The label that draws the text is an ordinary child, so `lv_obj_clean()` on the textarea would delete it and leave the textarea using it. `.clean()` refuses a textarea instead.
+
+A dropdown and its list also point at each other, but LVGL clears that pair itself: the list's destructor nulls the dropdown's pointer and the dropdown's deletes the list. A binding that hands one widget to another has to answer the same question: who clears the pointer when the widget it names is deleted first.
+
 ## Teardown, and why the order is what it is
 
 `jsvm_stop()` runs four steps, and each is where it is for a reason:

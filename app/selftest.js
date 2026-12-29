@@ -272,7 +272,34 @@ check("textarea round-trips its text", () => {
 check("keyboard targets a textarea", () => {
   const ta = lv.textarea(scr, { w: 80, h: 30, hidden: true });
   const kb = lv.keyboard(scr, { w: 100, h: 60, hidden: true });
-  return kb.target(ta) === kb;
+  return kb.target(ta) === kb && kb.target(null) === kb;
+});
+
+check("target() rejects anything but a textarea", () => {
+  const kb = lv.keyboard(scr, { w: 100, h: 60, hidden: true });
+  return threw(() => kb.target(panel)) && threw(() => kb.target(kb)) && threw(() => kb.target());
+});
+
+// The keyboard's pointer to a deleted field is what a dangling write would go
+// through; a second target() is the use of it that needs no key press.
+check("a keyboard outlives its textarea", () => {
+  const kb = lv.keyboard(scr, { w: 100, h: 60, hidden: true });
+  const box = lv.obj(scr, { w: 100, h: 60, hidden: true });
+  kb.target(lv.textarea(box, { w: 80, h: 30 }));
+  box.clean();
+  const next = lv.textarea(box, { w: 80, h: 30 });
+  kb.target(next);
+  kb.delete();
+  next.delete();
+  box.delete();
+  return threw(() => kb.target(null));
+});
+
+check("clean() refuses a textarea", () => {
+  const ta = lv.textarea(scr, { w: 80, h: 30, hidden: true });
+  const refused = threw(() => ta.clean());
+  ta.value("kept");
+  return refused && ta.value() === "kept";
 });
 
 check("target() rejects a non-keyboard", () => threw(() => panel.target(panel)));  // check-js-api: wrong kind on purpose

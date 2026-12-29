@@ -48,6 +48,33 @@ function runVitals(options) {
   return { ...env, one: match => find(env.screen, match)[0] };
 }
 
+// ---------------------------------------------------------------- misuse
+
+it("target() takes a textarea or null, and only on a keyboard", () => {
+  const { lv } = makeLv();
+  const s = lv.screen();
+  const kb = lv.keyboard(s), ta = lv.textarea(s), gone = lv.textarea(s);
+  gone.delete();
+  const needs = "target() needs an lv.textarea, or null to detach";
+  eq(kb.target(ta) === kb, true, "a textarea");
+  eq(kb.target(null) === kb, true, "null");
+  throws(() => kb.target(lv.label(s)), TypeError, needs);
+  throws(() => kb.target(), TypeError, needs);
+  throws(() => kb.target(undefined), TypeError, "LvWidget object expected");
+  throws(() => kb.target({ tag: "textarea" }), TypeError, "LvWidget object expected");
+  throws(() => kb.target(gone), TypeError, "widget has been deleted");
+  throws(() => ta.target(ta), TypeError, "target() only works on lv.keyboard widgets");
+  kb.delete();
+  throws(() => kb.target(ta), TypeError, "widget has been deleted");
+});
+
+it("clean() refuses a textarea and empties anything else", () => {
+  const { lv } = makeLv();
+  const box = lv.obj(lv.screen()), ta = lv.textarea(box);
+  throws(() => ta.clean(), TypeError, "clean() would delete the textarea's own text");
+  eq(box.clean().kids.length, 0, "children left");
+});
+
 // ---------------------------------------------------------------- the panel
 
 it("the panel is 320x172 unless a test picks another", () => {

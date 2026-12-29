@@ -401,6 +401,248 @@ void stopping_a_timer_twice_is_a_no_op() {
   host_settle();
 }
 
+// ---- a widget LVGL keeps a pointer to --------------------------------------
+
+// lv_keyboard_t holds a bare pointer to its textarea and LVGL clears it nowhere,
+// so after keyboard.target(ta) the binding layer has to: every key pressed, and
+// the next target(), goes through that pointer.
+
+lv_obj_t *on_screen(const lv_obj_class_t *cls, int32_t i = 0) {
+  return lv_obj_get_child_by_type(lv_screen_active(), i, cls);
+}
+
+// Presses a key the way lv_buttonmatrix delivers one: the button is selected,
+// then the keyboard is sent LV_EVENT_VALUE_CHANGED, which its own handler takes.
+bool press_key(lv_obj_t *kb, const char *key) {
+  for (uint32_t i = 0;; i++) {
+    const char *txt = lv_keyboard_get_button_text(kb, i);
+    if (!txt) return false;
+    if (strcmp(txt, key) != 0) continue;
+    lv_buttonmatrix_set_selected_button(kb, i);
+    lv_obj_send_event(kb, LV_EVENT_VALUE_CHANGED, nullptr);
+    host_settle();
+    return true;
+  }
+}
+
+// Reads an expression back out of the running script.
+void check_js(const char *name, const char *expr, const char *want) {
+  const size_t mark = host_serial_mark();
+  jsvm_repl_line((std::string("console.log('got=' + (") + expr + "))").c_str());
+  check_printed(name, mark, "got", want);
+}
+
+void a_key_goes_to_the_targeted_textarea() {
+  check("target: script evaluates", run_script(R"JS(
+    globalThis.a = lv.textarea(lv.screen(), {});
+    globalThis.b = lv.textarea(lv.screen(), {});
+    globalThis.kb = lv.keyboard(lv.screen(), {});
+    globalThis.chained = kb.target(a) === kb;
+  )JS"));
+  lv_obj_t *kb = on_screen(&lv_keyboard_class);
+  check_js("target: returns the keyboard", "chained", "true");
+  check("target: the q key exists", press_key(kb, "q"));
+  check_js("target: a key is typed into the field", "a.value() + '|' + b.value()", "q|");
+
+  jsvm_repl_line("kb.target(b)");
+  press_key(kb, "w");
+  check_js("target: a new target takes the keys", "a.value() + '|' + b.value()", "q|w");
+
+  jsvm_repl_line("kb.target(null)");
+  check("target: null detaches", lv_keyboard_get_textarea(kb) == nullptr);
+  press_key(kb, "e");
+  check_js("target: a detached keyboard types nowhere", "a.value() + '|' + b.value()", "q|w");
+
+  jsvm_stop();
+  host_settle();
+}
+
+// Anything but a textarea must be refused before LVGL is given it: the key
+// handler casts whatever it holds to lv_textarea_t.
+void target_refuses_anything_but_a_textarea() {
+  check("target: wrong-kind script evaluates", run_script(R"JS(
+    const scr = lv.screen();
+    globalThis.ta = lv.textarea(scr, {});
+    globalThis.kb = lv.keyboard(scr, {});
+    kb.target(ta);
+    const dead = lv.textarea(scr, {});
+    dead.delete();
+    const why = (...args) => {
+      try { kb.target(...args); return "accepted"; }
+      catch (e) { return e instanceof TypeError ? e.message : "not a TypeError"; }
+    };
+    globalThis.label = why(lv.label(scr, {}));
+    globalThis.obj = why(lv.obj(scr, {}));
+    globalThis.self = why(kb);
+    globalThis.gone = why(dead);
+    globalThis.none = why();
+    globalThis.undef = why(undefined);
+    globalThis.plain = why({});
+  )JS"));
+  const char *kKind = "target() needs an lv.textarea, or null to detach";
+  check_js("target: a label is refused", "label", kKind);
+  check_js("target: an obj is refused", "obj", kKind);
+  check_js("target: the keyboard itself is refused", "self", kKind);
+  check_js("target: a deleted textarea is refused", "gone", "widget has been deleted");
+  check_js("target: no argument is refused", "none", kKind);
+  check_js("target: undefined is refused", "undef !== 'accepted'", "true");
+  check_js("target: a plain object is refused", "plain !== 'accepted'", "true");
+
+  press_key(on_screen(&lv_keyboard_class), "q");
+  check_js("target: a refused call leaves the target alone", "ta.value()", "q");
+
+  jsvm_stop();
+  host_settle();
+}
+
+// Every way a script can delete the field, each followed by a key press and by a
+// new target, which are the two things that go through the pointer.
+void deleting_the_targeted_textarea_detaches_it() {
+  static const struct { const char *how; const char *line; } kRoutes[] = {
+      {"delete()", "ta.delete()"},
+      {"clean() on its container", "box.clean()"},
+      {"delete() on its container", "box.delete()"},
+  };
+  for (auto &r : kRoutes) {
+    const std::string name = std::string("target: field gone by ") + r.how;
+    check((name + ", script evaluates").c_str(), run_script(R"JS(
+      globalThis.box = lv.obj(lv.screen(), {});
+      globalThis.ta = lv.textarea(box, {});
+      globalThis.other = lv.textarea(lv.screen(), {});
+      globalThis.kb = lv.keyboard(lv.screen(), {});
+      kb.target(ta);
+    )JS"));
+    lv_obj_t *kb = on_screen(&lv_keyboard_class);
+    jsvm_repl_line(r.line);
+    check((name + ", the keyboard lets go").c_str(), lv_keyboard_get_textarea(kb) == nullptr);
+    press_key(kb, "q");
+    jsvm_repl_line("kb.target(other)");
+    press_key(kb, "w");
+    check_js((name + ", the next field works").c_str(), "other.value()", "w");
+    jsvm_stop();
+    host_settle();
+  }
+}
+
+// The tick key sends "ready" to the keyboard and then to its textarea, so a
+// handler that dismisses the field deletes it between the two.
+void a_ready_handler_may_delete_the_field() {
+  check("target: ready-handler script evaluates", run_script(R"JS(
+    globalThis.ready = 0;
+    const ta = lv.textarea(lv.screen(), {});
+    const kb = lv.keyboard(lv.screen(), {});
+    kb.target(ta);
+    kb.on("ready", () => { globalThis.ready++; ta.delete(); });
+  )JS"));
+  press_key(on_screen(&lv_keyboard_class), LV_SYMBOL_OK);
+  check_js("target: a ready handler that deletes the field runs once", "ready", "1");
+  check("target: and the field is gone", on_screen(&lv_textarea_class) == nullptr);
+  jsvm_stop();
+  host_settle();
+}
+
+// The delete hook sits on the textarea and points at the keyboard, so it has to
+// come off when the keyboard goes first, by either route.
+void deleting_the_keyboard_first_is_safe() {
+  for (const char *line : {"kb.delete()", "box.clean()"}) {
+    const std::string name = std::string("target: keyboard gone by ") + line;
+    check((name + ", script evaluates").c_str(), run_script(R"JS(
+      globalThis.ta = lv.textarea(lv.screen(), {});
+      globalThis.box = lv.obj(lv.screen(), {});
+      globalThis.kb = lv.keyboard(box, {});
+      globalThis.kb2 = lv.keyboard(lv.screen(), {});
+      kb.target(ta);
+      kb2.target(ta);
+    )JS"));
+    jsvm_repl_line(line);
+    lv_obj_t *kb2 = on_screen(&lv_keyboard_class);
+    press_key(kb2, "q");
+    check_js((name + ", the other keyboard still types").c_str(), "ta.value()", "q");
+    jsvm_repl_line("ta.delete()");
+    check((name + ", then the field: the other lets go").c_str(),
+          lv_keyboard_get_textarea(kb2) == nullptr);
+    press_key(kb2, "w");
+    jsvm_stop();
+    host_settle();
+  }
+}
+
+void two_keyboards_on_one_textarea_both_let_go() {
+  check("target: two-keyboard script evaluates", run_script(R"JS(
+    globalThis.ta = lv.textarea(lv.screen(), {});
+    lv.keyboard(lv.screen(), {}).target(ta);
+    lv.keyboard(lv.screen(), {}).target(ta);
+  )JS"));
+  jsvm_repl_line("ta.delete()");
+  for (int32_t i = 0; i < 2; i++) {
+    lv_obj_t *kb = on_screen(&lv_keyboard_class, i);
+    check("target: each keyboard lets go", lv_keyboard_get_textarea(kb) == nullptr);
+    press_key(kb, "q");
+  }
+  jsvm_stop();
+  host_settle();
+}
+
+// A field the keyboard has moved on from must not take the current target with
+// it, and pointing at the same field again must not pile hooks up on it.
+void a_former_target_has_no_hold_on_the_keyboard() {
+  check("target: retarget script evaluates", run_script(R"JS(
+    globalThis.a = lv.textarea(lv.screen(), {});
+    globalThis.b = lv.textarea(lv.screen(), {});
+    globalThis.kb = lv.keyboard(lv.screen(), {});
+  )JS"));
+  lv_obj_t *a = on_screen(&lv_textarea_class, 0);
+  lv_obj_t *b = on_screen(&lv_textarea_class, 1);
+  lv_obj_t *kb = on_screen(&lv_keyboard_class);
+  const uint32_t bare = lv_obj_get_event_count(a);
+
+  jsvm_repl_line("kb.target(a).target(a).target(a)");
+  check_eq("target: one hook however often it is targeted", lv_obj_get_event_count(a), bare + 1);
+  jsvm_repl_line("kb.target(b)");
+  check_eq("target: none once the keyboard moves on", lv_obj_get_event_count(a), bare);
+  jsvm_repl_line("a.delete()");
+  check("target: deleting the former field changes nothing", lv_keyboard_get_textarea(kb) == b);
+  press_key(kb, "q");
+  check_js("target: the current field still gets the keys", "b.value()", "q");
+  jsvm_repl_line("kb.target(null)");
+  check_eq("target: null takes the hook off", lv_obj_get_event_count(b), bare);
+  jsvm_stop();
+  host_settle();
+}
+
+// Teardown deletes the screen's children oldest first, so each order of creation
+// is a different order of deletion. The second script runs in what is left.
+void a_targeted_keyboard_survives_reload() {
+  for (const char *src : {
+           "const t = lv.textarea(lv.screen(), {}); lv.keyboard(lv.screen(), {}).target(t);",
+           "const k = lv.keyboard(lv.screen(), {}); k.target(lv.textarea(lv.screen(), {}));"}) {
+    const size_t base = host_heap_live_bytes();
+    check("target: reload script evaluates", run_script(src));
+    press_key(on_screen(&lv_keyboard_class), "q");
+    check("target: the next script starts over it", run_script(src));
+    press_key(on_screen(&lv_keyboard_class), "q");
+    jsvm_stop();
+    host_settle();
+    check_eq("target: teardown gives everything back", host_heap_live_bytes(), base);
+  }
+}
+
+// The other pointer of this kind: lv_textarea_t keeps one to the label that draws
+// its text, which is an ordinary child, so clean() would delete it.
+void cleaning_a_textarea_is_refused() {
+  check("clean: textarea script evaluates", run_script(R"JS(
+    globalThis.ta = lv.textarea(lv.screen(), {});
+    lv.label(ta, {});
+    try { ta.clean(); globalThis.why = "accepted"; }
+    catch (e) { globalThis.why = e instanceof TypeError ? "TypeError" : "other"; }
+    ta.value("still here");
+  )JS"));
+  check_js("clean: refused on a textarea", "why", "TypeError");
+  check_js("clean: and its text still works", "ta.value()", "still here");
+  jsvm_stop();
+  host_settle();
+}
+
 }  // namespace
 
 int main() {
@@ -417,6 +659,15 @@ int main() {
   deleting_a_widget_releases_all_its_handlers();
   timers_left_running_at_teardown_are_released();
   stopping_a_timer_twice_is_a_no_op();
+  a_key_goes_to_the_targeted_textarea();
+  target_refuses_anything_but_a_textarea();
+  deleting_the_targeted_textarea_detaches_it();
+  a_ready_handler_may_delete_the_field();
+  deleting_the_keyboard_first_is_safe();
+  two_keyboards_on_one_textarea_both_let_go();
+  a_former_target_has_no_hold_on_the_keyboard();
+  a_targeted_keyboard_survives_reload();
+  cleaning_a_textarea_is_refused();
 
   const int rc = report("test_ownership");
   host_lvgl_end();
