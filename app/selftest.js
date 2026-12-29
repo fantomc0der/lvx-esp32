@@ -65,6 +65,14 @@ check("chart.push is chainable", () => chart.push(42) === chart);
 const list = lv.list(panel, { w: 80, h: 40 });
 check("list.add returns a row handle", () => typeof list.add("row") === "object");
 
+// Text cannot be read back, but a second line of it makes a row taller.
+check("a row's text can be changed", () => {
+  const row = list.add("one");
+  const h = row.bounds().h;
+  row.set({ text: "one\ntwo" });
+  return h > 0 && row.bounds().h > h;
+});
+
 const tabs = lv.tabview(scr, { bar: 20, w: 100, h: 40, align: "bottom-mid" });
 check("tabview.addTab returns a container", () => typeof tabs.addTab("t1") === "object");
 
