@@ -1056,6 +1056,176 @@ it("a .set() that throws on the way to text is sent again", () => {
   eq(dump(), 'button "hi"\n');
 });
 
+// ---------------------------------------------------------------- what is text
+
+// What a prop holding text shows for every kind of value. null is no text.
+const TEXTS = {
+  "undefined": [undefined, null], "null": [null, null], "false": [false, null], "true": [true, null],
+  "0": [0, "0"], "NaN": [NaN, "NaN"], "a number": [-1.5, "-1.5"],
+  "an empty string": ["", ""], "a string": ["hi", "hi"], "another string": ["ho", "ho"],
+  "an array": [["a", null, 1], "a,,1"], "an empty array": [[], ""],
+  "an object": [{ toString: () => "obj" }, "obj"],
+};
+
+// The text a widget shows. A button or a row shows it in the label the C layer made.
+const captionOf = w => w.tag === "button" || w.tag === "row"
+  ? (w.kids.find(k => k.synthetic)?.props.text ?? "") : (w.props.text ?? "");
+
+for (const tag of TEXT_TAGS) {
+  it(`<${tag}> shows the same for a text prop at mount, after an update and before one`, () => {
+    for (const from in TEXTS) {
+      for (const to in TEXTS) {
+        const { ui, screen, stats } = fresh();
+        const { h, render } = ui;
+        const at = name => tag === "row" ? h("list", null, h(tag, { text: TEXTS[name][0] }))
+                                         : h(tag, { text: TEXTS[name][0] });
+        const tree = render(at(from));
+        const w = tag === "row" ? screen.kids[0].kids[0] : screen.kids[0];
+        for (const name of [from, to, from]) {
+          const sets = stats.sets;
+          tree.update(at(name));
+          eq(captionOf(w), TEXTS[name][1] ?? "", `${from} and ${to}, now ${name}`);
+          tree.update(at(name));
+          ok(stats.sets - sets <= 1, `${name}, the same again, is not written again`);
+        }
+      }
+    }
+  });
+}
+
+it("a text prop that is no text leaves the children in charge, and any other wins", () => {
+  for (const tag of ["label", "button", "checkbox"]) {
+    for (const name in TEXTS) {
+      const [value, text] = TEXTS[name];
+      const { ui, screen, dump } = fresh();
+      const { h, render } = ui;
+      const said = () => h(tag, { text: value }, "said");
+      const tree = render(said());
+      eq(captionOf(screen.kids[0]), text ?? "said", `${tag}, ${name} over text, mounted`);
+      tree.update(h(tag, { text: "x" }, h("arc", null)));
+      eq(dump(screen.kids[0]), "", `${tag}, a string over an element`);
+      tree.update(h(tag, { text: value }, h("arc", null)));
+      eq(dump(screen.kids[0]), text === null ? "arc\n" : "", `${tag}, ${name} over an element`);
+      eq(captionOf(screen.kids[0]), text ?? "", `${tag}, ${name} over an element, its text`);
+      tree.update(said());
+      eq(captionOf(screen.kids[0]), text ?? "said", `${tag}, ${name} over text, updated`);
+    }
+  }
+});
+
+it("a button that is given no text makes no label for it", () => {
+  for (const name in TEXTS) {
+    const { ui, screen } = fresh();
+    ui.render(ui.h("button", { text: TEXTS[name][0] }));
+    eq(screen.kids[0].kids.length, TEXTS[name][1] === null ? 0 : 1, name);
+  }
+});
+
+it("a placeholder follows the same table, and goes away with its prop", () => {
+  for (const from in TEXTS) {
+    for (const to in TEXTS) {
+      const { ui, screen, patches } = fresh();
+      const { h, render } = ui;
+      const at = name => h("textarea", { placeholder: TEXTS[name][0] });
+      const tree = render(at(from));
+      const w = screen.kids[0];
+      const shown = () => w.props.placeholder ?? "";
+      eq(shown(), TEXTS[from][1] ?? "", `mounted with ${from}`);
+      tree.update(at(to));
+      eq(shown(), TEXTS[to][1] ?? "", `${from}, then ${to}`);
+      eq(patches.length, TEXTS[from][1] === TEXTS[to][1] ? 0 : 1, `${from}, then ${to}: writes`);
+      tree.update(h("textarea", null));
+      eq(shown(), "", `${to}, then no prop`);
+    }
+  }
+});
+
+it("an option that is no text is an empty row, and the ones after it keep their numbers", () => {
+  const { ui, screen } = fresh();
+  const { h, render } = ui;
+  const names = Object.keys(TEXTS);
+  const all = names.map(n => TEXTS[n][0]);
+  const rows = names.map(n => TEXTS[n][1] ?? "");
+  const pickers = options => [h("roller", { options }), h("dropdown", { options })];
+  const check = (expected, when) => {
+    for (const w of screen.kids) eq(w.rows, expected, `${w.tag}, ${when}`);
+  };
+  const tree = render(pickers(all));
+  check(rows, "mounted");
+  tree.update(pickers(["a", , "c"]));
+  check(["a", "", "c"], "a hole");
+  tree.update(pickers(all));
+  check(rows, "updated");
+  tree.update(pickers("one\ntwo"));
+  check(["one", "two"], "one string");
+  tree.update(pickers(null));
+  check(["one", "two"], "no options leaves the ones there are");
+});
+
+it("a tab's name follows the same table, and only another text rebuilds the tabs", () => {
+  for (const from in TEXTS) {
+    for (const to in TEXTS) {
+      const { ui, screen } = fresh();
+      const { h, render } = ui;
+      const at = name => h("tabview", null, h("tab", { name: TEXTS[name][0] }));
+      const tree = render(at(from));
+      const before = screen.kids[0];
+      eq(before.kids[0].props.name, TEXTS[from][1] ?? "", `mounted with ${from}`);
+      tree.update(at(to));
+      eq(screen.kids[0].kids[0].props.name, TEXTS[to][1] ?? "", `${from}, then ${to}`);
+      eq(screen.kids[0] === before, (TEXTS[from][1] ?? "") === (TEXTS[to][1] ?? ""), `${from}, then ${to}: kept`);
+    }
+  }
+});
+
+it("a tab that a component renders is made again only for another text", () => {
+  const { ui, screen } = fresh();
+  const { h, render } = ui;
+  const Page = ({ name }) => h("tab", { name });
+  const at = name => h("tabview", null, h(Page, { name }));
+  const tree = render(at(null));
+  const page = () => screen.kids[0].kids[0];
+  const first = page();
+  tree.update(at(false));
+  ok(page() === first, "null, then false");
+  tree.update(at(0));
+  ok(page() !== first, "then 0");
+  eq(page().props.name, "0");
+});
+
+it("a prop that is not text reaches the widget as it was given", () => {
+  const { ui, screen, patches } = fresh();
+  const { h, render } = ui;
+  const tree = render(h("slider", { range: [0, 50], hidden: false }));
+  const w = screen.kids[0];
+  eq([w.props.range, w.props.hidden], [[0, 50], false], "mounted");
+  tree.update(h("slider", { range: [0, 80], hidden: true }));
+  eq([w.props.range, w.props.hidden], [[0, 80], true], "updated");
+  render(h("list", null, h("row", { text: "a" })));
+  eq(patches.length, 1, "and a row given only text needs no .set() at mount");
+});
+
+it("a textarea shows nothing for a value of null, and is nobody's but the person's", async () => {
+  for (const none of [null, undefined]) {
+    const { ui, screen, change } = fresh();
+    const { h, render } = ui;
+    const at = value => h("textarea", { value, text: none });
+    const tree = render(at(none));
+    const w = screen.kids[0];
+    eq(w.value(), "", "mounted");
+    change(w, "typed");
+    await settle();
+    eq(w.value(), "typed", "not put back");
+    tree.update(at("a"));
+    eq(w.value(), "a", "a value applies");
+    tree.update(at(none));
+    eq(w.value(), "a", "and stays when it goes");
+    change(w, "ab");
+    await settle();
+    eq(w.value(), "ab", "but no longer holds");
+  }
+});
+
 // ---------------------------------------------------------------- throwing
 
 // A render that throws has to leave a tree the next one can work from. Each
