@@ -849,9 +849,9 @@ if (vnode.props.text !== undefined) return String(vnode.props.text); if (!vnode.
 function diffProps(inst, oldVnode, newVnode) { const oldProps = oldVnode.props, newProps = newVnode.props; const patchProps = {}; let any = false; for (const k in newProps) {
 if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k] || k === "text") continue; if (!eq(newProps[k], oldProps[k])) { patchProps[k] = newProps[k]; any = true; } }
 for (const k in oldProps) { if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k] || k === "text") continue; if (k in newProps || !(k in RESET)) continue; patchProps[k] = RESET[k];
-any = true; } const oldText = textOf(oldVnode), newText = textOf(newVnode); if (newText !== null && newText !== oldText) { patchProps.text = newText; any = true; }
-else if (newText === null && oldText !== null) { patchProps.text = RESET.text; any = true; } if (any) inst.w.set(patchProps); } function eq(a, b) {
-if (Object.is(a, b)) return true; if (Array.isArray(a) && Array.isArray(b)) { if (a.length !== b.length) return false;
+any = true; } if (patchProps.options != null && newProps.value !== undefined) patchProps.value = newProps.value; const oldText = textOf(oldVnode), newText = textOf(newVnode);
+if (newText !== null && newText !== oldText) { patchProps.text = newText; any = true; } else if (newText === null && oldText !== null) { patchProps.text = RESET.text; any = true; }
+if (any) inst.w.set(patchProps); } function eq(a, b) { if (Object.is(a, b)) return true; if (Array.isArray(a) && Array.isArray(b)) { if (a.length !== b.length) return false;
 for (let i = 0; i < a.length; i++) if (!Object.is(a[i], b[i])) return false; return true; } return false; } function compatible(inst, vnode) {
 if (isText(vnode)) return inst.kind === "host" && inst.autoLabel; if (vnode.key !== inst.key) return false;
 if (typeof vnode.type === "function") return inst.kind === "comp" && inst.fn === vnode.type; if (inst.kind !== "host" || inst.tag !== vnode.type || inst.autoLabel) return false;
