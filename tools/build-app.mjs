@@ -19,8 +19,9 @@
 //   costs. It also keeps the app's own line numbers close to the .jsx, so a
 //   stack trace off the board still points somewhere useful.
 //
-//   Lines stay well under the host's 4 KB cap (jsvm_app.cpp), past which a
-//   pushed line is silently truncated into a file that still parses.
+//   Lines stay under the host's 4 KB cap (kJsvmMaxSerialLine in js_bindings.h),
+//   past which the board refuses the upload. The runtime is reflowed to fit; an
+//   app's own lines pass through as written, so a longer one fails the build.
 
 import { readFileSync, writeFileSync, readdirSync, existsSync, mkdirSync } from "node:fs";
 import { join, basename, sep } from "node:path";
@@ -42,9 +43,15 @@ const RUNTIME = "app/lib/ui.js";
 const readText = path => readFileSync(path, "utf8").split("\r\n").join("\n");
 
 // Long enough that the runtime is a couple of dozen lines, short enough that
-// one line is well under both the host's 4 KB line cap and what the USB CDC
-// FIFO holds between two loop() iterations.
+// one line is well under both the host's 4 KB line cap and the 256 bytes the USB
+// CDC driver buffers between two loop() iterations unless a sketch enlarges it.
 const LINE_WIDTH = 180;
+
+// The host's cap, in UTF-8 bytes, read from the firmware source.
+const HEADER = "firmware/lvgl-js-bindings/src/js_bindings.h";
+const cap = readText(HEADER).match(/kJsvmMaxSerialLine = (\d+);/);
+if (!cap) throw new Error(`kJsvmMaxSerialLine not found in ${HEADER}`);
+const MAX_LINE_BYTES = Number(cap[1]);
 
 // What the runtime hands back; the bundle destructures exactly these.
 const EXPORTS = ["h", "Fragment", "render", "useState", "useEffect", "useRef",
@@ -130,7 +137,7 @@ function reflow(src) {
 
 // The app goes first, wrapped in a function, and the runtime after it. That
 // ordering is the whole reason for the wrapper: the runtime is a couple of
-// hundred lines even reflowed (it cannot be one, the host truncates a line past
+// hundred lines even reflowed (it cannot be one, the host refuses a line past
 // 4 KB), so putting it first would push every line of the app down by that much
 // and a stack trace off the board would point nowhere near the .jsx. This way
 // the offset is three lines, whatever the runtime grows to.
@@ -206,6 +213,19 @@ function checkCharacters(path, text) {
   }
 }
 
+// The board aborts an upload at a line past its cap, so such a file could be
+// built but never pushed.
+function checkLineLengths(path, text) {
+  text.split("\n").forEach((line, i) => {
+    const bytes = Buffer.byteLength(line);
+    if (bytes > MAX_LINE_BYTES) {
+      throw new Error(
+        `${path}:${i + 1}: line is ${bytes} bytes, over the ${MAX_LINE_BYTES} the board accepts over serial.\n` +
+        `  Break the line up in the .jsx.`);
+    }
+  });
+}
+
 function checkSyntax(path, text) {
   const tmp = join(process.env.TEMP || "/tmp", "build-app-check.js");
   writeFileSync(tmp, text);
@@ -241,6 +261,7 @@ let stale = 0;
 for (const target of targets) {
   const { outPath, text } = buildOne(target);
   checkCharacters(outPath, text);
+  checkLineLengths(outPath, text);
   checkSyntax(outPath, text);
   const existing = existsSync(outPath) ? readText(outPath) : null;
   if (check) {

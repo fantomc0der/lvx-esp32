@@ -102,9 +102,13 @@ float jsvm_host_battery() {
 // ---------------------------------------------------------------- setup / loop
 
 void setup() {
+  // Has to precede begin(): the driver's 256-byte default drops the end of any
+  // longer line.
+  const bool serial_rx_ok = Serial.setRxBufferSize(kJsvmSerialRxBytes) != 0;
   Serial.begin(115200);
   delay(200);
   Serial.println("\n[boot] waveshare-s3-touch-147 starting");
+  if (!serial_rx_ok) Serial.println("[boot] serial RX buffer alloc FAILED: long lines will be lost");
 
   pinMode(LCD_PIN_BL, OUTPUT);
   analogWrite(LCD_PIN_BL, 0);  // no garbage RAM on the panel during init

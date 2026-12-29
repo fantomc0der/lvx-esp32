@@ -206,7 +206,7 @@ export function transformJsx(src, file = "<input>") {
   // child that followed them — rather than all at the end. That keeps the
   // output's line numbers matching the .jsx line for line, and it keeps
   // generated lines short, which matters on the way to the board: the host
-  // truncates a serial line past 4 KB and push.ps1 paces per line.
+  // refuses a serial line past 4 KB and push.ps1 paces per line.
   const readElement = () => {
     const start = i;
     i++;   // <
