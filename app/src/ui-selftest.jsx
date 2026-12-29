@@ -174,6 +174,28 @@ function Ranged() {
   );
 }
 
+// A label is as wide as its text, and so is a button around the label it is given.
+const TEXTS = { none: null, no: false, yes: true, zero: 0, word: "null" };
+const worded = {};
+let setWords;
+
+function Words() {
+  const [words, setW] = useState("word");
+  setWords = setW;
+  const hold = name => w => { if (w) worded[name] = w; };
+  return (
+    <obj w={1} h={1} hidden border={0} pad={0} scroll={false}>
+      {Object.keys(TEXTS).map(k => <label key={k} ref={hold(k)} text={TEXTS[k]} />)}
+      {Object.keys(TEXTS).map(k => <button key={k} ref={hold(k + " button")} text={TEXTS[k]} />)}
+      <label ref={hold("changing")} text={TEXTS[words]} />
+      <button ref={hold("changing button")} text={TEXTS[words]} />
+    </obj>
+  );
+}
+
+const wide = name => worded[name].bounds().w > 0 && worded[name + " button"].bounds().w > 0;
+const blank = name => worded[name].bounds().w === 0 && worded[name + " button"].bounds().w === 0;
+
 function Inputs() {
   return (
     <obj w={1} h={1} hidden border={0} pad={0} scroll={false}>
@@ -200,6 +222,7 @@ function Probe() {
       <EveryWidget />
       <Pickers />
       <Inputs />
+      <Words />
     </obj>
   );
 }
@@ -258,6 +281,16 @@ async function run() {
   await frame();
   check("a value that a range cut is back when the range is", () =>
     cut === "50,50,50" && ranged.slider.value() === 80 && ranged.arc.value() === 80 && ranged.bar.value() === 80);
+
+  check("a text of null or a boolean shows nothing, and 0 shows", () =>
+    blank("none") && blank("no") && blank("yes") && wide("zero") && wide("word"));
+  const seen = [wide("changing")];
+  for (const to of ["none", "zero", "no", "word", "yes"]) {
+    setWords(to);
+    await frame();
+    seen.push(to === "zero" || to === "word" ? wide("changing") : blank("changing"));
+  }
+  check("and so it does when it changes", () => seen.every(Boolean) || seen.join());
 
   // A state write must not render immediately: that is the whole reason a
   // click handler is allowed to replace the screen.

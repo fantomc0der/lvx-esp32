@@ -65,7 +65,7 @@ const CREATE_ONLY = { seriesColor: true, name: true };
 // undefined, so a removed prop is indistinguishable from an absent one. Only
 // props with a knowable neutral value are listed, which is why the docs say to
 // pass a value rather than to omit the prop.
-const RESET = { hidden: false, text: "", scroll: true, clickable: true, knob: true };
+const RESET = { hidden: false, scroll: true, clickable: true, knob: true };
 
 // The tags a person changes the value of. With a `value` prop one is controlled: it
 // goes back to the prop after every change. `defaultValue` is what it starts at
@@ -74,6 +74,10 @@ const INPUT = { slider: true, switch: true, arc: true, checkbox: true, roller: t
                 dropdown: true, textarea: true };
 
 const NOT_A_PROP = { key: true, ref: true, children: true, defaultValue: true };
+
+// Props that are one piece of text. They are sent as what asText() makes of them,
+// and cleared when that is nothing.
+const AS_TEXT = { text: true, placeholder: true };
 
 function h(type, props, ...kids) {
   const p = {};
@@ -104,6 +108,20 @@ function flatten(kids, out) {
 }
 
 const isText = v => typeof v === "string" || typeof v === "number";
+
+// The text a prop comes to, or null for no text, which is what flatten() drops:
+// null, undefined and booleans. So text={error && error.message} is safe to write.
+function asText(v) {
+  return v === undefined || v === null || typeof v === "boolean" ? null : String(v);
+}
+
+const textOrBlank = v => asText(v) || "";
+
+// What a prop is sent as. An option that is no text becomes an empty row, because a
+// picker's value is a row number and dropping one would renumber the rest.
+function sent(k, v) {
+  return k === "options" && Array.isArray(v) ? Array.from(v, textOrBlank) : v;
+}
 
 // ---------------------------------------------------------------- hooks
 
@@ -400,13 +418,15 @@ function mountHost(vnode, box, owner) {
 
   const create = {};
   for (const k in props) {
-    if (NOT_A_PROP[k] || EVENTS[k]) continue;
-    create[k] = props[k];
+    if (NOT_A_PROP[k] || EVENTS[k] || AS_TEXT[k]) continue;
+    create[k] = sent(k, props[k]);
   }
   if (INPUT[tag] && create.value == null) create.value = props.defaultValue;
   const text = textOf(vnode);
   if (text !== null) create.text = text;
-  else if (PLACEHOLDER[tag]) create.text = RESET.text;
+  else if (PLACEHOLDER[tag]) create.text = "";
+  const hint = asText(props.placeholder);
+  if (hint !== null) create.placeholder = hint;
 
   const parentMade = !!PARENT_MADE[tag];
   if (parentMade) {
@@ -418,7 +438,7 @@ function mountHost(vnode, box, owner) {
       inst.w = owner.w.add(create.text || "");
       delete create.text;
     } else {
-      inst.w = owner.w.addTab(String(props.name || ""));
+      inst.w = owner.w.addTab(textOrBlank(props.name));
       delete create.name;
     }
   } else {
@@ -604,12 +624,13 @@ function updateEvents(inst, props) {
 // ---------------------------------------------------------------- diffing
 
 // A host widget has either text or child widgets, never both. This is the text,
-// or null when its children are to be mounted: the tag takes no text, or there
-// is no `text` prop and the children are not all text. The prop wins over any
-// children, and one element among them makes the strings label widgets too.
+// or null when its children are to be mounted: the tag takes no text, or the
+// `text` prop is none and the children are not all text. A prop that is text wins
+// over any children, and one element among them makes the strings label widgets too.
 function textOf(vnode) {
   if (!TEXT_PROP[vnode.type]) return null;
-  if (vnode.props.text !== undefined) return String(vnode.props.text);
+  const text = asText(vnode.props.text);
+  if (text !== null) return text;
   if (!vnode.kids.length) return null;
   if (!vnode.kids.every(isText)) return null;
   return vnode.kids.join("");
@@ -624,17 +645,17 @@ function diffProps(inst, oldVnode, newVnode) {
   let any = false;
 
   for (const k in newProps) {
-    if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k] || k === "text") continue;
+    if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k] || AS_TEXT[k]) continue;
     if (eq(newProps[k], oldProps[k])) continue;
     if (k === "value" && INPUT[inst.tag]) {
       inst.touched = false;
       if (shows(inst.w, newProps.value)) continue;   // the usual case: a person put it there
     }
-    patchProps[k] = newProps[k];
+    patchProps[k] = sent(k, newProps[k]);
     any = true;
   }
   for (const k in oldProps) {
-    if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k] || k === "text") continue;
+    if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k]) continue;
     if (k in newProps || !(k in RESET)) continue;
     patchProps[k] = RESET[k];
     any = true;
@@ -646,9 +667,13 @@ function diffProps(inst, oldVnode, newVnode) {
   if ((patchProps.options != null || patchProps.range != null) && newProps.value !== undefined)
     patchProps.value = newProps.value;
 
-  const oldText = textOf(oldVnode), newText = textOf(newVnode);
-  if (newText !== null && newText !== oldText) { patchProps.text = newText; any = true; }
-  else if (newText === null && oldText !== null) { patchProps.text = RESET.text; any = true; }
+  const write = (k, was, is) => {
+    if (is === was) return;
+    patchProps[k] = is || "";
+    any = true;
+  };
+  write("text", textOf(oldVnode), textOf(newVnode));
+  write("placeholder", asText(oldProps.placeholder), asText(newProps.placeholder));
 
   if (any) inst.w.set(patchProps);
 }
@@ -674,7 +699,7 @@ function compatible(inst, vnode) {
   // A tabview's tabs are created by LVGL and cannot afterwards be added,
   // removed or renamed, so a different set of them is a different widget.
   if (FIXED_ORDER[vnode.type]) return sameTabs(inst.vnode.kids, vnode.kids);
-  if (inst.tag === "tab") return String(inst.vnode.props.name || "") === String(vnode.props.name || "");
+  if (inst.tag === "tab") return textOrBlank(inst.vnode.props.name) === textOrBlank(vnode.props.name);
   return true;
 }
 
@@ -683,7 +708,7 @@ function sameTabs(a, b) {
   for (let i = 0; i < a.length; i++) {
     const x = a[i], y = b[i];
     if (isText(x) || isText(y) || x.type !== y.type) return false;
-    if (x.type === "tab" && String(x.props.name || "") !== String(y.props.name || "")) return false;
+    if (x.type === "tab" && textOrBlank(x.props.name) !== textOrBlank(y.props.name)) return false;
   }
   return true;
 }

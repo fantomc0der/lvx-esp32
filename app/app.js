@@ -127,13 +127,15 @@ const HOST_TAGS = ["obj", "button", "label", "slider", "switch", "arc", "list", 
 "roller", "dropdown", "spinner", "led"]; const PARENT_MADE = { row: "list", tab: "tabview" }; const FIXED_ORDER = { tabview: true };
 const TEXT_PROP = { label: true, button: true, row: true, checkbox: true }; const PLACEHOLDER = { label: true, checkbox: true }; const EVENTS = {
 onClick: "click", onChange: "change", onPress: "press", onPressing: "pressing", onLongPress: "longpress", onReady: "ready", onCancel: "cancel", };
-const CREATE_ONLY = { seriesColor: true, name: true }; const RESET = { hidden: false, text: "", scroll: true, clickable: true, knob: true };
+const CREATE_ONLY = { seriesColor: true, name: true }; const RESET = { hidden: false, scroll: true, clickable: true, knob: true };
 const INPUT = { slider: true, switch: true, arc: true, checkbox: true, roller: true, dropdown: true, textarea: true };
-const NOT_A_PROP = { key: true, ref: true, children: true, defaultValue: true }; function h(type, props, ...kids) { const p = {}; for (const k in props) p[k] = props[k];
-if (kids.length) p.children = kids.length === 1 ? kids[0] : kids; return { type, key: p.key === undefined || p.key === null ? null : String(p.key), props: p,
-kids: flatten(p.children), }; } function Fragment(props) { return props.children; } function flatten(kids, out) { out = out || [];
-if (kids === undefined || kids === null || kids === false || kids === true) return out; if (Array.isArray(kids)) { for (const k of kids) flatten(k, out); return out; }
-out.push(kids); return out; } const isText = v => typeof v === "string" || typeof v === "number"; let current = null; let hookAt = 0; function slot(init) {
+const NOT_A_PROP = { key: true, ref: true, children: true, defaultValue: true }; const AS_TEXT = { text: true, placeholder: true }; function h(type, props, ...kids) { const p = {};
+for (const k in props) p[k] = props[k]; if (kids.length) p.children = kids.length === 1 ? kids[0] : kids; return { type,
+key: p.key === undefined || p.key === null ? null : String(p.key), props: p, kids: flatten(p.children), }; } function Fragment(props) { return props.children; }
+function flatten(kids, out) { out = out || []; if (kids === undefined || kids === null || kids === false || kids === true) return out; if (Array.isArray(kids)) {
+for (const k of kids) flatten(k, out); return out; } out.push(kids); return out; } const isText = v => typeof v === "string" || typeof v === "number"; function asText(v) {
+return v === undefined || v === null || typeof v === "boolean" ? null : String(v); } const textOrBlank = v => asText(v) || ""; function sent(k, v) {
+return k === "options" && Array.isArray(v) ? Array.from(v, textOrBlank) : v; } let current = null; let hookAt = 0; function slot(init) {
 if (!current) throw new Error("hooks can only be called while a component renders"); const hooks = current.hooks; if (hooks.length <= hookAt) hooks.push(init());
 return hooks[hookAt++]; } function useState(initial) { const inst = current; const cell = slot(() => { const c = { v: typeof initial === "function" ? initial() : initial };
 c.set = next => { const v = typeof next === "function" ? next(c.v) : next; if (Object.is(v, c.v)) return; c.v = v; invalidate(inst); }; return c; }); return [cell.v, cell.set]; }
@@ -163,46 +165,46 @@ const inst = mountHost(h("label", { text: String(vnode) }), box, owner); inst.au
 const inst = { kind: "comp", vnode, fn: vnode.type, key: vnode.key, hooks: [], pending: [], kids: [], box, owner, dirty: false, mounted: false, gone: false, round: -1 }; try {
 renderComponent(inst); } catch (e) { unmount(inst); throw e; } return inst; } return mountHost(vnode, box, owner); } function mountHost(vnode, box, owner) { const tag = vnode.type;
 const props = vnode.props; const inst = { kind: "host", vnode, key: vnode.key, tag, box, owner, kids: [], handlers: {}, bound: {}, ref: null, autoLabel: false,
-gone: false, touched: false }; const create = {}; for (const k in props) { if (NOT_A_PROP[k] || EVENTS[k]) continue; create[k] = props[k]; }
+gone: false, touched: false }; const create = {}; for (const k in props) { if (NOT_A_PROP[k] || EVENTS[k] || AS_TEXT[k]) continue; create[k] = sent(k, props[k]); }
 if (INPUT[tag] && create.value == null) create.value = props.defaultValue; const text = textOf(vnode); if (text !== null) create.text = text;
-else if (PLACEHOLDER[tag]) create.text = RESET.text; const parentMade = !!PARENT_MADE[tag]; if (parentMade) { if (!owner || owner.tag !== PARENT_MADE[tag])
-throw new Error("<" + tag + "> must be a direct child of <" + PARENT_MADE[tag] + ">"); if (tag === "row") { inst.w = owner.w.add(create.text || ""); delete create.text; } else {
-inst.w = owner.w.addTab(String(props.name || "")); delete create.name; } } else { if (HOST_TAGS.indexOf(tag) < 0) throw new Error("unknown element <" + tag + ">");
-inst.w = lv[tag](box, create); } try { if (parentMade && Object.keys(create).length) inst.w.set(create); bindEvents(inst, props); moveRef(inst, props.ref);
-if (text === null) mountKids(inst, vnode.kids, inst.w, inst); } catch (e) { unmount(inst); throw e; } return inst; } function mountKids(into, kids, box, owner) {
-for (const k of kids) into.kids.push(mount(k, box, owner)); } function renderComponent(inst) { const asked = inst.pending.length; const outer = acting; joinRound(inst);
-inst.depth = Math.max(inst.depth, depthHere()); acting = inst; try { const prevInst = current, prevHook = hookAt; current = inst; hookAt = 0; let out; try {
-out = inst.fn(inst.vnode.props); } finally { current = prevInst; hookAt = prevHook; } const kids = flatten(out); if (inst.mounted) { diffKids(inst, kids); } else {
-inst.mounted = true; mountKids(inst, kids, inst.box, inst.owner); } } catch (e) { forgetEffects(inst, asked); throw e; } acting = outer;
-if (inst.pending.length) effectQueue.push(inst); } function unmount(inst) { if (inst.gone) return; inst.gone = true; if (inst.kind === "comp") { for (const s of inst.hooks) {
-if (s && s.cleanup) { safely(s.cleanup, "effect cleanup"); s.cleanup = null; } } inst.pending.length = 0; } for (const k of inst.kids) unmount(k); if (inst.kind === "host") {
-moveRef(inst, null); safely(() => inst.w.delete(), "widget delete"); } } function moveRef(inst, ref) { if (inst.ref === ref) return; clearRef(inst.ref, inst.w); inst.ref = ref;
-setRef(ref, inst.w); } function setRef(ref, value) { if (!ref) return; if (typeof ref === "function") safely(() => ref(value), "ref"); else ref.current = value; }
-function clearRef(ref, w) { if (!ref) return; if (typeof ref === "function") safely(() => ref(null), "ref"); else if (ref.current === w) ref.current = null; }
-function bindEvents(inst, props) { for (const prop in EVENTS) { const name = EVENTS[prop]; if (typeof props[prop] === "function") inst.handlers[prop] = props[prop];
-else if (name !== "change" || !controlled(inst)) continue; if (inst.bound[prop]) continue; inst.w.on(name, name === "change" ? (w, x, y) => changed(inst, w, x, y) : (w, x, y) => {
-const fn = inst.handlers[prop]; if (fn) fn({ target: w, type: name, x, y }); }); inst.bound[prop] = true; } } function changed(inst, w, x, y) { inst.touched = true;
-touched.push(inst); try { const fn = inst.handlers.onChange; if (fn) fn({ target: w, type: "change", x, y, value: w.value() }); } finally { if (!scheduled) putBack(); } }
-const touched = []; function controlled(inst) { return INPUT[inst.tag] && inst.vnode.props.value != null; } function putBack() { while (touched.length) {
-const inst = touched.pop(); if (!inst.touched || inst.gone || !controlled(inst)) continue; const v = inst.vnode.props.value; try { if (!shows(inst.w, v)) inst.w.value(v);
-} catch (e) { console.error("[ui] <" + inst.tag + "> could not be put back:", e); } } } function shows(w, v) { const at = w.value();
+else if (PLACEHOLDER[tag]) create.text = ""; const hint = asText(props.placeholder); if (hint !== null) create.placeholder = hint; const parentMade = !!PARENT_MADE[tag];
+if (parentMade) { if (!owner || owner.tag !== PARENT_MADE[tag]) throw new Error("<" + tag + "> must be a direct child of <" + PARENT_MADE[tag] + ">"); if (tag === "row") {
+inst.w = owner.w.add(create.text || ""); delete create.text; } else { inst.w = owner.w.addTab(textOrBlank(props.name)); delete create.name; } } else {
+if (HOST_TAGS.indexOf(tag) < 0) throw new Error("unknown element <" + tag + ">"); inst.w = lv[tag](box, create); } try {
+if (parentMade && Object.keys(create).length) inst.w.set(create); bindEvents(inst, props); moveRef(inst, props.ref); if (text === null) mountKids(inst, vnode.kids, inst.w, inst);
+} catch (e) { unmount(inst); throw e; } return inst; } function mountKids(into, kids, box, owner) { for (const k of kids) into.kids.push(mount(k, box, owner)); }
+function renderComponent(inst) { const asked = inst.pending.length; const outer = acting; joinRound(inst); inst.depth = Math.max(inst.depth, depthHere()); acting = inst; try {
+const prevInst = current, prevHook = hookAt; current = inst; hookAt = 0; let out; try { out = inst.fn(inst.vnode.props); } finally { current = prevInst; hookAt = prevHook; }
+const kids = flatten(out); if (inst.mounted) { diffKids(inst, kids); } else { inst.mounted = true; mountKids(inst, kids, inst.box, inst.owner); } } catch (e) {
+forgetEffects(inst, asked); throw e; } acting = outer; if (inst.pending.length) effectQueue.push(inst); } function unmount(inst) { if (inst.gone) return; inst.gone = true;
+if (inst.kind === "comp") { for (const s of inst.hooks) { if (s && s.cleanup) { safely(s.cleanup, "effect cleanup"); s.cleanup = null; } } inst.pending.length = 0; }
+for (const k of inst.kids) unmount(k); if (inst.kind === "host") { moveRef(inst, null); safely(() => inst.w.delete(), "widget delete"); } } function moveRef(inst, ref) {
+if (inst.ref === ref) return; clearRef(inst.ref, inst.w); inst.ref = ref; setRef(ref, inst.w); } function setRef(ref, value) { if (!ref) return;
+if (typeof ref === "function") safely(() => ref(value), "ref"); else ref.current = value; } function clearRef(ref, w) { if (!ref) return;
+if (typeof ref === "function") safely(() => ref(null), "ref"); else if (ref.current === w) ref.current = null; } function bindEvents(inst, props) { for (const prop in EVENTS) {
+const name = EVENTS[prop]; if (typeof props[prop] === "function") inst.handlers[prop] = props[prop]; else if (name !== "change" || !controlled(inst)) continue;
+if (inst.bound[prop]) continue; inst.w.on(name, name === "change" ? (w, x, y) => changed(inst, w, x, y) : (w, x, y) => { const fn = inst.handlers[prop];
+if (fn) fn({ target: w, type: name, x, y }); }); inst.bound[prop] = true; } } function changed(inst, w, x, y) { inst.touched = true; touched.push(inst); try {
+const fn = inst.handlers.onChange; if (fn) fn({ target: w, type: "change", x, y, value: w.value() }); } finally { if (!scheduled) putBack(); } } const touched = [];
+function controlled(inst) { return INPUT[inst.tag] && inst.vnode.props.value != null; } function putBack() { while (touched.length) { const inst = touched.pop();
+if (!inst.touched || inst.gone || !controlled(inst)) continue; const v = inst.vnode.props.value; try { if (!shows(inst.w, v)) inst.w.value(v); } catch (e) {
+console.error("[ui] <" + inst.tag + "> could not be put back:", e); } } } function shows(w, v) { const at = w.value();
 return at === (typeof at === "number" ? v | 0 : typeof at === "boolean" ? !!v : String(v)); } function updateEvents(inst, props) { for (const prop in EVENTS) {
 const fn = props[prop]; inst.handlers[prop] = typeof fn === "function" ? fn : null; } bindEvents(inst, props); } function textOf(vnode) { if (!TEXT_PROP[vnode.type]) return null;
-if (vnode.props.text !== undefined) return String(vnode.props.text); if (!vnode.kids.length) return null; if (!vnode.kids.every(isText)) return null; return vnode.kids.join(""); }
-function diffProps(inst, oldVnode, newVnode) { const oldProps = oldVnode.props, newProps = newVnode.props; const patchProps = {}; let any = false; for (const k in newProps) {
-if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k] || k === "text") continue; if (eq(newProps[k], oldProps[k])) continue; if (k === "value" && INPUT[inst.tag]) {
-inst.touched = false; if (shows(inst.w, newProps.value)) continue; } patchProps[k] = newProps[k]; any = true; } for (const k in oldProps) {
-if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k] || k === "text") continue; if (k in newProps || !(k in RESET)) continue; patchProps[k] = RESET[k]; any = true; }
-if ((patchProps.options != null || patchProps.range != null) && newProps.value !== undefined) patchProps.value = newProps.value;
-const oldText = textOf(oldVnode), newText = textOf(newVnode); if (newText !== null && newText !== oldText) { patchProps.text = newText; any = true; }
-else if (newText === null && oldText !== null) { patchProps.text = RESET.text; any = true; } if (any) inst.w.set(patchProps); } function eq(a, b) {
-if (Object.is(a, b)) return true; if (Array.isArray(a) && Array.isArray(b)) { if (a.length !== b.length) return false;
-for (let i = 0; i < a.length; i++) if (!Object.is(a[i], b[i])) return false; return true; } return false; } function compatible(inst, vnode) {
-if (isText(vnode)) return inst.kind === "host" && inst.autoLabel; if (vnode.key !== inst.key) return false;
+const text = asText(vnode.props.text); if (text !== null) return text; if (!vnode.kids.length) return null; if (!vnode.kids.every(isText)) return null; return vnode.kids.join("");
+} function diffProps(inst, oldVnode, newVnode) { const oldProps = oldVnode.props, newProps = newVnode.props; const patchProps = {}; let any = false; for (const k in newProps) {
+if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k] || AS_TEXT[k]) continue; if (eq(newProps[k], oldProps[k])) continue; if (k === "value" && INPUT[inst.tag]) { inst.touched = false;
+if (shows(inst.w, newProps.value)) continue; } patchProps[k] = sent(k, newProps[k]); any = true; } for (const k in oldProps) {
+if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k]) continue; if (k in newProps || !(k in RESET)) continue; patchProps[k] = RESET[k]; any = true; }
+if ((patchProps.options != null || patchProps.range != null) && newProps.value !== undefined) patchProps.value = newProps.value; const write = (k, was, is) => {
+if (is === was) return; patchProps[k] = is || ""; any = true; }; write("text", textOf(oldVnode), textOf(newVnode));
+write("placeholder", asText(oldProps.placeholder), asText(newProps.placeholder)); if (any) inst.w.set(patchProps); } function eq(a, b) { if (Object.is(a, b)) return true;
+if (Array.isArray(a) && Array.isArray(b)) { if (a.length !== b.length) return false; for (let i = 0; i < a.length; i++) if (!Object.is(a[i], b[i])) return false; return true; }
+return false; } function compatible(inst, vnode) { if (isText(vnode)) return inst.kind === "host" && inst.autoLabel; if (vnode.key !== inst.key) return false;
 if (typeof vnode.type === "function") return inst.kind === "comp" && inst.fn === vnode.type; if (inst.kind !== "host" || inst.tag !== vnode.type || inst.autoLabel) return false;
-if (FIXED_ORDER[vnode.type]) return sameTabs(inst.vnode.kids, vnode.kids); if (inst.tag === "tab") return String(inst.vnode.props.name || "") === String(vnode.props.name || "");
+if (FIXED_ORDER[vnode.type]) return sameTabs(inst.vnode.kids, vnode.kids); if (inst.tag === "tab") return textOrBlank(inst.vnode.props.name) === textOrBlank(vnode.props.name);
 return true; } function sameTabs(a, b) { if (a.length !== b.length) return false; for (let i = 0; i < a.length; i++) { const x = a[i], y = b[i];
-if (isText(x) || isText(y) || x.type !== y.type) return false; if (x.type === "tab" && String(x.props.name || "") !== String(y.props.name || "")) return false; } return true; }
+if (isText(x) || isText(y) || x.type !== y.type) return false; if (x.type === "tab" && textOrBlank(x.props.name) !== textOrBlank(y.props.name)) return false; } return true; }
 function patch(inst, vnode) { if (isText(vnode)) vnode = h("label", { text: String(vnode) }); if (inst.kind === "comp") { inst.vnode = vnode; inst.dirty = false;
 renderComponent(inst); return inst; } const text = textOf(vnode); if (text !== null) diffKids(inst, []); diffProps(inst, inst.vnode, vnode); inst.vnode = vnode;
 updateEvents(inst, vnode.props); moveRef(inst, vnode.props.ref); if (text === null) diffKids(inst, vnode.kids); return inst; } function diffKids(ownerInst, newKids) {
