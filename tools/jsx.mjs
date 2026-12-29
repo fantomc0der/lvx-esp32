@@ -23,8 +23,12 @@
 // the scanner — write it outside the JSX if you ever need one.
 
 // tools/widget-props.mjs reads props through the same parser: `onElement`, when
-// given, is called with { name, attrs: [{ name, line }] } for each element. A
-// spread is not in `attrs`, since the names it carries are not in the source.
+// given, is called with { name, attrs: [{ name, line }], line, parent } for each
+// element. A spread is not in `attrs`, since the names it carries are not in the
+// source. `parent` is the name of the element whose children this one is written
+// among, inside braces or not and through any fragment, or null. `onText` is called
+// with { line, parent, code } for text among an element's children, where `code` is
+// null, and for each `{…}` there, where it is the expression.
 
 const ID_START = /[A-Za-z_$]/;
 const ID_CHAR = /[A-Za-z0-9_$]/;
@@ -40,15 +44,17 @@ const EXPR_KEYWORDS = new Set([
   "do", "else", "yield", "await", "throw",
 ]);
 
-export function transformJsx(src, file = "<input>", onElement = null) {
+export function transformJsx(src, file = "<input>", onElement = null, onText = null) {
   let i = 0;
   const n = src.length;
   let lastTok = "";    // last significant character
   let lastWord = "";   // last identifier, for the keyword cases
+  let holder = null;   // the element whose children are being read
+
+  const lineAt = at => src.slice(0, at).split("\n").length;
 
   const fail = msg => {
-    const line = src.slice(0, i).split("\n").length;
-    throw new Error(`${file}:${line}: ${msg}`);
+    throw new Error(`${file}:${lineAt(i)}: ${msg}`);
   };
 
   const exprPos = () => EXPR_AFTER.has(lastTok) || EXPR_KEYWORDS.has(lastWord);
@@ -213,6 +219,8 @@ export function transformJsx(src, file = "<input>", onElement = null) {
   // refuses a serial line past 4 KB and push.ps1 paces per line.
   const readElement = () => {
     const start = i;
+    const parent = holder;
+    holder = null;   // an element in an attribute is nobody's child
     i++;   // <
     const name = src[i] === ">" ? "" : readName();
     if (!name && src[i] !== ">") fail("expected an element name after <");
@@ -263,7 +271,7 @@ export function transformJsx(src, file = "<input>", onElement = null) {
           continue;
         }
 
-        const line = onElement && src.slice(0, i).split("\n").length;
+        const line = onElement && lineAt(i);
         const attr = readName();
         if (!attr) fail(`unexpected "${src[i]}" in <${name}>`);
         named.push({ name: attr, line });
@@ -293,13 +301,15 @@ export function transformJsx(src, file = "<input>", onElement = null) {
     } else {
       i++;   // the > of <>
     }
-    onElement?.({ name, attrs: named });
+    onElement?.({ name, attrs: named, line: lineAt(start), parent });
     // `seen` deliberately stays where the last attribute left it. A newline
     // between the final attribute and the closing `>` still has to come back,
     // and it does — as the first child's leading newlines, or in the remainder
     // below for a self-closing tag.
 
+    holder = name || parent;
     const kids = selfClosing ? [] : readChildren(name, peek, mark);
+    holder = parent;
 
     const type = !name ? "Fragment"
                : /^[a-z]/.test(name) && !name.includes(".") ? JSON.stringify(name)
@@ -361,6 +371,7 @@ export function transformJsx(src, file = "<input>", onElement = null) {
 
     const flushText = () => {
       const t = squashJsxText(text);
+      if (t) onText?.({ line: lineAt(i - text.trimStart().length), parent: holder, code: null });
       text = "";
       // Whitespace-only text is not a child, but its newlines still belong to
       // whatever comes next, which `since()` picks up.
@@ -399,6 +410,7 @@ export function transformJsx(src, file = "<input>", onElement = null) {
         // one: neither the newlines it spans nor the ones in front of it, which
         // are still owed and land on the next child or in the remainder.
         if (expr.trim() && !/^\s*\/\*[\s\S]*\*\/\s*$/.test(expr)) {
+          onText?.({ line: lineAt(at), parent: holder, code: expr });
           kids.push({ code: tidy(expr), nl: peek(at) });
           mark();
         }
