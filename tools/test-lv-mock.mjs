@@ -61,6 +61,14 @@ it("an app lays itself out for the size it is given", () => {
   eq(points({ size: { w: 480, h: 320 } }), 60, "chart points on a wider one");
 });
 
+it("lv.symbol holds one character for each name", () => {
+  const { symbol } = makeLv().lv;
+  eq(symbol.ok, "\uF00C");
+  eq(symbol.play, "\uF04B");
+  eq(symbol.sd_card, "\uF7C2");
+  eq(Object.values(symbol).filter(s => typeof s !== "string" || s.length !== 1), [], "the others");
+});
+
 it("a label or checkbox given no text shows LVGL's placeholder", () => {
   const { lv, dump } = makeLv();
   lv.label(lv.screen());

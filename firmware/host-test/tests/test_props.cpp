@@ -9,6 +9,7 @@
 // has, so a test says what a user of the binding would observe.
 
 #include "host_test.h"
+#include "lvgl.h"
 
 using namespace host_test;
 
@@ -477,6 +478,45 @@ void wrong_kind_method_throws() {
                 "rightkind=true");
 }
 
+// ---- lv.symbol --------------------------------------------------------------
+
+// Every name in lv.symbol has to be a glyph in every font a script can select,
+// or the label shows a box. The script prints each symbol's code point and the
+// fonts are asked directly, since a script can only measure a width.
+void every_symbol_is_in_every_font() {
+  const size_t mark = host_serial_mark();
+  check("props: the lv.symbol script runs", run_script(R"JS(
+    for (const [name, s] of Object.entries(lv.symbol))
+      console.log('symbol ' + name + ' ' + [...s].length + ' ' + s.codePointAt(0));
+  )JS"));
+  const std::string out = host_serial_since(mark);
+  jsvm_stop();
+  host_settle();
+
+  const lv_font_t *fonts[] = {&lv_font_montserrat_14, &lv_font_montserrat_16, &lv_font_montserrat_20,
+                              &lv_font_montserrat_28, &lv_font_montserrat_40};
+  int count = 0;
+  bool all_drawn = true;
+  for (size_t at = out.find("symbol "); at != std::string::npos; at = out.find("symbol ", at + 1)) {
+    char name[32];
+    unsigned length = 0, code = 0;
+    if (sscanf(out.c_str() + at, "symbol %31s %u %u", name, &length, &code) != 3) continue;
+    count++;
+    for (const lv_font_t *font : fonts) {
+      lv_font_glyph_dsc_t glyph;
+      if (length == 1 && lv_font_get_glyph_dsc(font, &glyph, code, 0) && !glyph.is_placeholder) continue;
+      all_drawn = false;
+      printf("lv.symbol.%s (U+%04X) is not in the font %d px high\n", name, code, (int)font->line_height);
+    }
+  }
+  check_eq("props: lv.symbol has LVGL's 61 symbols", count, 61);
+  check("props: every symbol is a glyph in every selectable font", all_drawn);
+
+  lv_font_glyph_dsc_t missing;
+  check("props: and a tick from outside the fonts is not",
+        !lv_font_get_glyph_dsc(&lv_font_montserrat_14, &missing, 0x2713, 0));
+}
+
 }  // namespace
 
 int main() {
@@ -490,6 +530,7 @@ int main() {
   unknown_props_are_ignored();
   alignment_names_are_accepted();
   wrong_kind_method_throws();
+  every_symbol_is_in_every_font();
 
   const int rc = report("test_props");
   host_lvgl_end();

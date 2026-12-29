@@ -49,7 +49,7 @@ check("Atomics.notify is callable (retyped count not observable single-threaded)
 // Regex engine (libregexp changed heavily).
 check("regex named groups", () => "2026-09-19".match(/(?<y>\d{4})-(?<m>\d\d)-(?<d>\d\d)/).groups.m === "09");
 check("regex lookbehind", () => "price $42".match(/(?<=\$)\d+/)[0] === "42");
-check("regex unicode property", () => /^\p{Lu}+$/u.test("ÄÖÜ") && !/^\p{Lu}+$/u.test("äb"));
+check("regex unicode property", () => /^\p{Lu}+$/u.test("ÄÖÜ") && !/^\p{Lu}+$/u.test("äb"));  // check-js-api: undrawable character on purpose
 check("regex sticky + replaceAll", () => { const r = /a/y; r.lastIndex = 1; return r.test("ba") && "a-a-a".replaceAll("-", "+") === "a+a+a"; });
 check("regex matchAll + split", () => [..."a1b22c333".matchAll(/\d+/g)].map(m => m[0]).join(",") === "1,22,333" && "a, b,c".split(/\s*,\s*/).length === 3);
 check("regex v flag set ops", () => {
@@ -59,12 +59,12 @@ check("regex v flag set ops", () => {
 });
 
 // Unicode tables.
-check("case mapping", () => "ß".toUpperCase() === "SS" && "İ".toLowerCase().length === 2 && "ǅ".toLowerCase() === "ǆ");
-check("normalize NFC/NFD", () => "é".normalize("NFD").length === 2 && "é".normalize("NFC") === "é");
+check("case mapping", () => "ß".toUpperCase() === "SS" && "İ".toLowerCase().length === 2 && "ǅ".toLowerCase() === "ǆ");  // check-js-api: undrawable character on purpose
+check("normalize NFC/NFD", () => "é".normalize("NFD").length === 2 && "é".normalize("NFC") === "é");  // check-js-api: undrawable character on purpose
 // Trap 5 in docs/engine-notes.md. Fails in O(1) if the iterator stops advancing,
 // where the spread below would have to exhaust the heap to show the same bug.
 check("string iterator advances (Trap 5)", () => { const it = "ab"[Symbol.iterator](); it.next(); return it.next().value === "b"; });
-check("string iteration by code point", () => [..."a😀b"].length === 3 && "😀".codePointAt(0) === 0x1F600);
+check("string iteration by code point", () => [..."a😀b"].length === 3 && "😀".codePointAt(0) === 0x1F600);  // check-js-api: undrawable character on purpose
 check("degree sign survives", () => "72°F".length === 4);
 
 // Number formatting (dtoa).

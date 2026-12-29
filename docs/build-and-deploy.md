@@ -58,12 +58,12 @@ Note that the stored copy always ends with exactly one more newline than the fil
 [`app/selftest.js`](../app/selftest.js) is a script you deploy exactly like `app.js`. It exercises the binding surface and prints a `PASS`/`FAIL` line per check, ending with a count:
 
 ```
-SELFTEST 66 passed, 0 failed
+SELFTEST 87 passed, 0 failed
 ```
 
 Anything other than `0 failed` means the bindings regressed. It covers widget construction, props, values, chaining, misuse rejection, `sys.*`, `fs.*`, timers, promise resolution, and the `.delete()`/`.index()` pair the component runtime is built on, plus regression checks for two use-after-free bugs that were found on hardware (a timer callback stopping its own timer, and a widget handle used after its container was cleaned). Touch-driven behaviour is not covered, since a tap cannot be synthesized, and neither is anything needing a network. Run it after any change to the binding library, then re-deploy `app.js`.
 
-It is also the only functional test of the binding layer, and it cannot run in CI: it executes on the board and reports over serial. CI syntax-checks every script and verifies they only call bindings the C layer registers, on a widget of a kind that has them, with props that widget uses ([`tools/check-js-api.mjs`](../tools/check-js-api.mjs)), which catches a typo, a removed binding, or a method or prop on the wrong widget, but not a behavioural regression. Now that the supervisor lives in the library rather than in each sketch, a bug there reaches every board, which makes running this by hand after binding-layer changes the actual gate.
+It is also the only functional test of the binding layer, and it cannot run in CI: it executes on the board and reports over serial. CI syntax-checks every script and verifies they only call bindings the C layer registers, on a widget of a kind that has them, with props that widget uses and text its fonts can draw ([`tools/check-js-api.mjs`](../tools/check-js-api.mjs)), which catches a typo, a removed binding, a method or prop on the wrong widget, or a character that would show as a box, but not a behavioural regression. Now that the supervisor lives in the library rather than in each sketch, a bug there reaches every board, which makes running this by hand after binding-layer changes the actual gate.
 
 ## Checking the component runtime
 
@@ -75,7 +75,7 @@ node tools/build-app.mjs ui-selftest
 ```
 
 ```
-UISELFTEST 17 passed, 0 failed
+UISELFTEST 19 passed, 0 failed
 ```
 
 Unlike the binding selftest, most of this ground *is* covered without hardware — [`tools/test-ui.mjs`](../tools/test-ui.mjs) runs the reconciler against a fake `lv` in CI, and covers more cases than this does, since a mock can count widget creations and inspect the props of each `.set()`. What only the board can show is that the bookkeeping matches LVGL: that `lv_obj_move_to_index` really reorders, that a deleted widget really invalidates its handle, and that a render deferred into a promise microtask really lands within a frame. Run it after changing [`app/lib/ui.js`](../app/lib/ui.js), then put the launcher back with `.\push.ps1 app\app.js`.
@@ -120,7 +120,7 @@ $port.Encoding = [System.Text.Encoding]::UTF8
 Get-Content script.js -Encoding UTF8 | ForEach-Object { $port.WriteLine($_) }
 ```
 
-Copying the file onto the SD card sidesteps this entirely, and so does [`push.ps1`](../push.ps1), which sets the encoding and then verifies the transfer. The compiled fonts do cover Latin-1, so `°` renders fine once it actually arrives intact.
+Copying the file onto the SD card sidesteps this entirely, and so does [`push.ps1`](../push.ps1), which sets the encoding and then verifies the transfer. Arriving intact is only half of it: the compiled fonts have `°` but almost nothing else outside ASCII, so `é` or `✓` is drawn as an empty box however it was sent ([which characters a label can show](binding-api.md#symbols)).
 
 Worth knowing that this section existing was not enough: the trap was documented here and still cost an afternoon, because the natural way to script the upload (.NET `SerialPort`) defaults to ASCII and reports nothing. That is the argument for using the script rather than rolling the loop again.
 

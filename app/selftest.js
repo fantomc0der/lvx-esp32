@@ -121,6 +121,26 @@ check("flexAlign accepts a pair", () => {
   return true;
 });
 
+// ---------------------------------------------------------------- symbols
+check("lv.symbol has the icons by name", () =>
+  lv.symbol.ok === "\uF00C" && lv.symbol.sd_card === "\uF7C2");
+check("every lv.symbol entry is a non-empty string", () => {
+  const all = Object.values(lv.symbol);
+  return all.length > 0 && all.every(s => typeof s === "string" && s.length > 0);
+});
+// A missing glyph is laid out as a box half the line height wide plus 2, and the
+// tick is wider than that at this size, so the widths tell the two apart.
+check("a symbol is not laid out as a missing glyph", () => {
+  const width = text => {
+    const l = lv.label(scr, { font: 40, text });
+    const w = l.bounds().w;
+    l.delete();
+    return w;
+  };
+  const box = width("\u2713");  // check-js-api: undrawable character on purpose
+  return width("\u00B7") === box && width(lv.symbol.ok) > box;  // check-js-api: undrawable character on purpose
+});
+
 // ---------------------------------------------------------------- forms and status
 const forms = lv.obj(scr, { w: 120, h: 60, hidden: true, scroll: false });
 

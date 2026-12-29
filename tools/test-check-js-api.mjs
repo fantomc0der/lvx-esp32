@@ -1,4 +1,4 @@
-// test-check-js-api.mjs — the widget-kind and prop checks' tests.
+// test-check-js-api.mjs — the widget-kind, prop and character checks' tests.
 //
 //   node tools/test-check-js-api.mjs
 //
@@ -17,6 +17,9 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { deriveModel, findWrongKindCalls } from "./widget-methods.mjs";
 import { derivePropModel, deriveJsxModel, findBadProps, findBadJsxProps,
          describeBadProp } from "./widget-props.mjs";
+import { SYMBOLS, deriveSymbols, findUnknownSymbols, findUndrawable, describeUndrawable }
+  from "./font-glyphs.mjs";
+import { transformJsx } from "./jsx.mjs";
 
 let passed = 0;
 const failures = [];
@@ -314,6 +317,109 @@ for (const name of ["NOT_A_PROP", "EVENTS", "PARENT_MADE", "addTab"]) {
   ok(threw, `${name} missing from the runtime stops the tool`);
 }
 
+// ---------------------------------------------------------------- symbols
+
+const symbols = deriveSymbols(cSource);
+eq(symbols.map(([name]) => name), Object.keys(SYMBOLS), "kSymbols[] and the tools' table list the same names");
+eq(symbols.filter(([name, macro]) => name !== macro.toLowerCase()), [], "each name is its macro in lower case");
+{
+  const section = readFileSync("docs/binding-api.md", "utf8").split("### Symbols")[1].split("\n### ")[0];
+  const listed = [...section.matchAll(/^\| `(\w+)` \| `U\+(\w+)` \|$/gm)].map(m => [m[1], parseInt(m[2], 16)]);
+  eq(listed, Object.entries(SYMBOLS), "docs/binding-api.md lists every symbol and its code point");
+}
+{
+  let threw = false;
+  try { deriveSymbols(cSource.replace("kSymbols[]", "kIcons[]")); } catch { threw = true; }
+  ok(threw, "the symbol table renamed stops the tool");
+}
+
+const names = new Set(Object.keys(SYMBOLS));
+eq(findUnknownSymbols(`f(lv.symbol.ok);\ng(lv.symbol.tick, lv.symbol?.cross);`, names),
+   [{ line: 2, name: "tick" }, { line: 2, name: "cross" }], "a symbol there is no such name for");
+eq(findUnknownSymbols(`a.lv.symbol.tick; lv.symbols.tick; [lv, symbol.tick]; lv.symbol; lv.symbol[k]; "lv.symbol.tick"`, names),
+   [], "only a name read off the real table");
+
+// ---------------------------------------------------------------- characters
+
+// Each finding as its line, its characters' code points and `!` if it fails.
+const chars = (src, written) => findUndrawable(src, model, written)
+  .map(f => `${f.line}:${f.code.toString(16)}${f.drawn ? "!" : ""}`);
+const finds = (src, expected, what) => eq(chars(src), expected, what);
+
+// ---- certainly a widget's text
+
+finds(`lv.label(p, { text: "é" })`, ["1:e9!"], "a maker's text");
+finds(`lv.label(p, { "text": "é" })`, ["1:e9!"], "under a quoted key");
+finds(`lv.textarea(p, { placeholder: "é" })`, ["1:e9!"], "a placeholder");
+finds(`lv.roller(p, { options: ["a", "é"] })`, ["1:e9!"], "an option");
+finds(`const l = lv.label(p);\nl.set({ w: 1, text: "é" });`, ["2:e9!"], ".set() on a widget");
+finds(`lv.list(p).add("é"); lv.tabview(p).addTab("è");`, ["1:e9!", "1:e8!"], "a row and a tab");
+finds(`h("label", { text: "é" })`, ["1:e9!"], "an element's text");
+finds(`h("tab", { name: "é" })`, ["1:e9!"], "a tab element's name");
+finds(`h("label", null, "a", x && "é")`, ["1:e9!"], "an element's children");
+finds(`lv.label(p, { text: (done ? "✓ " : "· ") + t })`, ["1:2713!", "1:b7!"], "through ?: and +");
+finds('lv.label(p, { text: `${a}×${b ? "é" : ""}` })', ["1:e9!", "1:d7!"], "a template and what is in it");
+finds(`f("é"); lv.label(p, { text: "é" })`, ["1:e9!"], "certain wins over possible on one line");
+finds(`lv.label(p, { text: "é" }); f("é")`, ["1:e9!"], "in either order");
+
+// ---- possibly
+
+finds(`const TICK = "✓";`, ["1:2713"], "a constant");
+finds(`h(Card, { text: "é" })`, ["1:e9"], "a component's prop");
+finds(`h("label", { name: "é" })`, ["1:e9"], "a prop that is not text");
+finds(`x.h("label", { text: "é" })`, ["1:e9"], "some other h()");
+finds(`store.set({ text: "é" }); names.add("é");`, ["1:e9"], ".set() and .add() on something else");
+finds(`lv.chart(p).push("é")`, ["1:e9"], "another method");
+finds(`lv.label(p, { text: t.replace("…", "") })`, ["1:2026"], "an argument");
+finds(`lv.label(p, { text: names["é"] })`, ["1:e9"], "an index");
+finds(`lv.label(p, { text: f(a)("é") + b[0]["è"] })`, ["1:e9", "1:e8"], "a call and an index on a result");
+finds(`lv.label(p, { text: { a: "é" }.a })`, ["1:e9"], "inside an object");
+finds(`lv.label(p, { text: x === "é" ? 1 : "è" === x })`, ["1:e9", "1:e8"], "either side of a comparison");
+finds('lv.label(p, { text: x === `é${y}` })', ["1:e9"], "a template compared");
+finds(`lv.label(p, { text: "é".length + "è"?.length + "ê"[0] })`, ["1:e9", "1:e8", "1:ea"],
+      "a literal something is read off");
+finds(`lv.label(p, { text(a = "é") {} })`, ["1:e9"], "a method called text");
+finds(`lv.label(p).on({ text: "é" }); lv.list(p).on("é");`, ["1:e9"], "a method that sets no text");
+finds(`"é"; h; h("label"); lv.label(); h`, ["1:e9"], "an h that is not called, and calls with no props");
+finds(`throw new Error("a — b")`, ["1:2014"], "an error's message");
+finds(`lv.label(p, { text: f(] }); "é"`, ["1:e9"], "a file that does not parse does not hang it");
+finds(`"è"; lv.label(p, { text: f(] })`, ["1:e8"], "or make text of what came before");
+finds(`console.log("a"; "é"`, ["1:e9"], "nor does a call that never ends");
+
+// ---- escapes and lines
+
+finds(String.raw`f("\u2713", "\u{1F600}", "\uD83D\uDE01", "\xe9")`,
+      ["1:2713", "1:1f600", "1:1f601", "1:e9"], "characters written as escapes");
+finds(String.raw`f("\\u2713")`, [], "an escaped backslash is not an escape");
+finds(String.raw`f("\é")`, ["1:e9"], "a needless backslash");
+finds('f(`×${\n"é"}`)', ["1:d7", "2:e9"], "in line order");
+finds('f(`a\n×\n${b}\né`)', ["2:d7", "4:e9"], "on the character's own line in a template");
+finds(`f("a\\\né");`, ["2:e9"], "and in a continued string");
+eq(chars(`f("é", "é");\nf("é");`), ["1:e9", "2:e9"], "once for each line");
+
+// ---- never
+
+finds(`lv.label(p, { text: "72° • ~ \\uF00C\\n\\t" + lv.symbol.ok })`, [], "what the fonts have");
+finds(String.raw`f("\u200b\ufeff")`, [], "a character with no width");
+finds(String.raw`f("\x7f\u00a0")`, ["1:7f", "1:a0"], "DEL and a no-break space are boxes");
+finds(`console.log("é — " + f("é"), \`é\`); console.error("é");`, [], "what goes to the console");
+finds(`my.console.log("é")`, ["1:e9"], "unless it is another console");
+finds(`[console, f("é")]; [console.log, ("è")]; console.log`, ["1:e9", "1:e8"], "or the console is not called");
+finds(`// é\n/* é */ x = /é/;`, [], "comments and regular expressions");
+finds(`f("é");  // check-js-api: undrawable character on purpose\nf("è");`, ["2:e8"], "a marked line, and only that");
+finds(`f("é");  /* check-js-api: undrawable character on purpose */`, [], "marked in a block comment");
+finds('f(`é\né`);  // check-js-api: undrawable character on purpose', [], "a template marked after its end");
+finds('f(`é // check-js-api: undrawable character on purpose\nè`);', ["2:e8"], "or on the line itself");
+finds(`f("é");  // check-js-api: ignored prop on purpose`, ["1:e9"], "another check's marker does not cover it");
+{
+  const written = `<label\n  text="é"  // check-js-api: undrawable character on purpose\n/>`;
+  eq(chars(transformJsx(written, "x.jsx"), written), [], "a marked attribute, whose comment the transform drops");
+}
+
+eq(describeUndrawable({ code: 0xB7, drawn: true }),
+   `"·" (U+00B7) is not in the compiled fonts, so the panel draws a box for it`, "the failure's wording");
+ok(/^warning: "✓" \(U\+2713\)/.test(describeUndrawable({ code: 0x2713, drawn: false })), "a warning says so");
+
 // ---------------------------------------------------------------- end to end
 
 // The acceptance criterion as written: a bad script fails the actual tool.
@@ -337,6 +443,9 @@ try {
   for (const [name, text, expected] of [
     ["bad.js", `const l = lv.label(lv.screen(), {});\nl.set({ gap: 1 });\n`, /bad\.js:2  "gap" on l /],
     ["bad.jsx", `const a = 1;\nrender(<label gap={1} />);\n`, /bad\.jsx:2  "gap" on <label>/],
+    ["bad.js", `const s = 1;\nlv.symbol.tick;\n`, /bad\.js:2  lv\.symbol\.tick is not a symbol/],
+    ["bad.js", `lv.label(lv.screen(), {\n  text: "é" });\n`, /bad\.js:2  "é" \(U\+00E9\) is not/],
+    ["bad.jsx", `const a = 1;\nrender(<label>é</label>);\n`, /bad\.jsx:2  "é" \(U\+00E9\) is not/],
     ["broken.jsx", `render(<label>);\n`, /broken\.jsx:\d+: unterminated/],
   ]) {
     const only = mkdtempSync(join(dir, "props-"));
@@ -345,6 +454,24 @@ try {
     eq(r.status, 1, `the tool exits 1 on ${name}`);
     ok(expected.test(r.stderr), `and says where in ${name}`);
   }
+
+  // A warning is said and counted, and does not fail.
+  const runOn = (name, text) => {
+    const only = mkdtempSync(join(dir, "chars-"));
+    writeFileSync(join(only, name), text);
+    return spawnSync(process.execPath, ["tools/check-js-api.mjs", only], { encoding: "utf8" });
+  };
+  const warned = runOn("warn.js", `const s = "é";\n`);
+  eq(warned.status, 0, "a string that may never be drawn does not fail");
+  ok(/warn\.js:1  warning: "é"/.test(warned.stderr) && /with 1 warning/.test(warned.stdout), "but is reported");
+
+  eq(runOn("marked.jsx", `render(<label\n  text="é"  // check-js-api: undrawable character on purpose\n/>);\n`).status,
+     0, "a marked attribute passes");
+
+  // A built file is left to its source, if that is there to be read.
+  const built = from => `// GENERATED by tools/build-app.mjs from ${from} — do not edit.\nlv.label(p, { text: "é" });\n`;
+  eq(runOn("built.js", built("app/src/tasks.jsx")).status, 0, "a built file whose source is checked");
+  eq(runOn("built.js", built("app/src/gone.jsx")).status, 1, "a built file on its own");
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

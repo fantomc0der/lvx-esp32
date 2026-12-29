@@ -2000,6 +2000,8 @@ it("an effect whose report throws does not leave the runtime stuck", () => repor
 // disk: the JSX transform's output, the bundled runtime, and the app, in the
 // file the card holds. If any of the three drift, this is what notices.
 
+const { ok: OK, bullet: BULLET } = makeLv().lv.symbol;
+
 function runBuiltApp(path, files) {
   const env = makeLv();
   const fs = makeFs(files);
@@ -2014,11 +2016,11 @@ it("the built tasks app renders, reorders and persists", async () => {
   const list = screen.kids.find(w => w.tag === "list");
   ok(list, "the app rendered a list");
   eq(list.kids.map(r => r.props.text), [
-    "·  Write one in JSX",
-    "·  Reorder without a rebuild",
-    "·  Read docs/ui-runtime.md",
-    "✓  Flash the firmware",
-    "✓  Push an app",
+    BULLET + "  Write one in JSX",
+    BULLET + "  Reorder without a rebuild",
+    BULLET + "  Read docs/ui-runtime.md",
+    OK + "  Flash the firmware",
+    OK + "  Push an app",
   ], "undone tasks first");
 
   // Tapping the first row marks it done, which sinks it past the other two
@@ -2031,11 +2033,11 @@ it("the built tasks app renders, reorders and persists", async () => {
   // The sort is stable, so a task that has just been ticked joins the end of
   // the done group rather than the front of it.
   eq(list.kids.map(r => r.props.text), [
-    "·  Reorder without a rebuild",
-    "·  Read docs/ui-runtime.md",
-    "✓  Flash the firmware",
-    "✓  Push an app",
-    "✓  Write one in JSX",
+    BULLET + "  Reorder without a rebuild",
+    BULLET + "  Read docs/ui-runtime.md",
+    OK + "  Flash the firmware",
+    OK + "  Push an app",
+    OK + "  Write one in JSX",
   ], "the toggled task sank");
   eq(stats.created - created, 0, "widgets created by the reorder");
   eq(stats.deleted - deleted, 0, "widgets deleted by the reorder");
@@ -2069,9 +2071,9 @@ it("the built tasks app replaces the screen from inside a click handler", async 
   await settle();
   const list = screen.kids.find(w => w.tag === "list");
   eq(list.kids.map(r => r.props.text), [
-    "·  Write one in JSX",
-    "·  Reorder without a rebuild",
-    "·  Read docs/ui-runtime.md",
+    BULLET + "  Write one in JSX",
+    BULLET + "  Reorder without a rebuild",
+    BULLET + "  Read docs/ui-runtime.md",
   ], "the done tasks were cleared");
   ok(!screen.kids.some(w => w.tag === "button"), "and the Clear button went with them");
 });
@@ -2080,7 +2082,7 @@ it("the built tasks app starts from whatever is on the card", () => {
   const stored = JSON.stringify([{ id: 9, text: "From storage", done: false }]);
   const { screen } = runBuiltApp("app/apps/tasks.js", { "/tasks.json": stored });
   const list = screen.kids.find(w => w.tag === "list");
-  eq(list.kids.map(r => r.props.text), ["·  From storage"], "rows from the stored file");
+  eq(list.kids.map(r => r.props.text), [BULLET + "  From storage"], "rows from the stored file");
 });
 
 // ---------------------------------------------------------------- run
