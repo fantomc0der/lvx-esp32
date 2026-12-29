@@ -25,6 +25,7 @@
 #include <src/widgets/buttonmatrix/lv_buttonmatrix_private.h>
 
 #include "host_test.h"
+#include "jsvm_internal.h"
 
 using namespace host_test;
 
@@ -2084,6 +2085,110 @@ void a_drag_ends_when_the_knob_goes() {
   host_settle();
 }
 
+// ---- an input of the component runtime ----------------------------------------------
+
+// A controlled input goes back to its prop after a change its handler does not store,
+// and a declined one before LVGL draws a frame of it.
+
+// Mounts <tag>, whose handler sees the event as `e` and stores with `set`, above a
+// keyboard that types into a textarea. Returns the widget.
+lv_obj_t *mount_input(const std::string &name, const char *tag, const char *props, const char *first, const char *handler) {
+  // A component's render needs more stack under ASan than a script gets on the board.
+  run_script("");
+  JS_SetMaxStackSize(JS_GetRuntime(jsvm_ctx), 256 * 1024);
+  jsvm_repl_line((read_file(UI_RUNTIME_PATH) + R"JS(
+    globalThis.heard = [];
+    globalThis.box = lv.obj(lv.screen(), { w: "100%", h: "100%", pad: 0, border: 0 });
+    const typed = s => { try { return JSON.parse(s); } catch { return s; } };
+    UI.render(UI.h(function Input() {
+      const [v, set] = UI.useState(typed(")JS" + first + R"JS("));
+      const onChange = e => { heard.push(e.value); )JS" + handler + R"JS( };
+      return UI.h(")JS" + tag + R"JS(", Object.assign({ value: v, onChange, ref: w => { if (w) globalThis.w = w; } }, )JS" + props + R"JS());
+    }), box);
+    if (")JS" + tag + R"JS(" === "textarea") lv.keyboard(lv.screen(), { w: "100%", h: 110, align: "bottom-mid" }).target(w);
+  )JS").c_str());
+  host_settle();
+  draw_a_frame();
+  check_js((name + ", mounted").c_str(), "w.value()", first);
+  return nth_child({0, 0});
+}
+
+void a_controlled_input_shows_its_prop() {
+  static const struct { const char *tag, *by, *props, *first; } kCases[] = {
+      {"slider", "tap", "{ w: 200, h: 30 }", "30"},
+      {"slider", "drag right", "{ w: 200, h: 30 }", "30"},
+      {"switch", "tap", "{ w: 100, h: 50 }", "false"},
+      {"checkbox", "tap", "{ text: 'pick me' }", "false"},
+      {"arc", "drag right", "{ w: 110, h: 110 }", "30"},
+      {"roller", "fling up", "{ options: ['a', 'b', 'c', 'd'] }", "1"},
+      {"roller", "fling up", "{ options: ['a', 'b', 'c', 'd'], infinite: true }", "1"},
+      {"dropdown", "open, pick another row", "{ w: 120, options: ['a', 'b', 'c', 'd'] }", "1"},
+  };
+  static const struct { const char *name, *handler; bool kept; } kHandlers[] = {
+      {"declined", "", false}, {"thrown at", "throw new Error('no');", false}, {"stored", "set(e.value);", true},
+  };
+  for (auto &c : kCases) {
+    for (auto &h : kHandlers) {
+      const std::string name = std::string("input: ") + c.tag + " by " + c.by + ", " + h.name + ", " + c.props;
+      lv_obj_t *w = mount_input(name, c.tag, c.props, c.first, h.handler);
+      Finger finger;
+      gesture(c.by)->make(finger, w);
+      draw_a_frame();
+      check_js((name + ", heard").c_str(), (std::string("heard.length > 0 && heard.at(-1) !== ") + c.first).c_str(), "true");
+      check_js(name.c_str(), h.kept ? "w.value() === heard.at(-1)" : (std::string("w.value() === ") + c.first).c_str(), "true");
+      jsvm_stop();
+      host_settle();
+    }
+  }
+}
+
+// The cursor goes to the end when text is written, so one that is still in the middle
+// says that nothing was.
+void typing_in_the_middle_of_a_controlled_field() {
+  static const struct { const char *name, *handler, *text; uint32_t cursor; } kCases[] = {
+      {"stored", "set(e.value);", "aqwb", 3},
+      {"declined", "", "ab", 2},
+      {"made upper case", "set(e.value.toUpperCase());", "AQBW", 4},
+  };
+  for (auto &c : kCases) {
+    const std::string name = std::string("input: typing, ") + c.name;
+    lv_obj_t *ta = mount_input(name, "textarea", "{ w: 200, h: 40 }", "ab", c.handler);
+    Finger finger;
+    lv_textarea_set_cursor_pos(ta, 1);
+    for (const char *key : {"q", "w"}) finger.tap_key(on_screen(&lv_keyboard_class), key, 50);
+    check_js(name.c_str(), "w.value()", c.text);
+    check_eq((name + ", the cursor").c_str(), lv_textarea_get_cursor_pos(ta), c.cursor);
+    jsvm_stop();
+    host_settle();
+  }
+}
+
+// A finger that stays down asks again at every reading, and is told no each time.
+void a_declined_drag_is_never_drawn() {
+  lv_obj_t *slider = mount_input("input: a declined drag", "slider", "{ w: 200, h: 30, x: 20, y: 20 }", "30", "");
+  static int frames, moved;
+  frames = moved = 0;
+  lv_obj_add_event_cb(slider, [](lv_event_t *e) {
+    frames++;
+    if (lv_slider_get_value(static_cast<lv_obj_t *>(lv_event_get_current_target(e))) != 30) moved++;
+  }, LV_EVENT_DRAW_MAIN, nullptr);
+  Finger finger;
+  Finger::at = {80, 35};
+  Finger::down = true;
+  host_tick(50);
+  for (int i = 0; i < 10; i++) {
+    Finger::at.x += 10;
+    host_tick(35);
+  }
+  host_tick(300);
+  lift();
+  check_js("input: a declined drag is heard, also while the finger rests", "heard.filter(v => v === heard.at(-1)).length > 3", "true");
+  check("input: and the slider drawn meanwhile", frames > 5);
+  check_eq("input: but never anywhere else", moved, 0);
+  jsvm_stop();
+  host_settle();
+}
+
 }  // namespace
 
 int main() {
@@ -2134,6 +2239,9 @@ int main() {
   typing_raises_one_change_a_key();
   only_an_arc_with_a_knob_can_be_dragged();
   a_drag_ends_when_the_knob_goes();
+  a_controlled_input_shows_its_prop();
+  typing_in_the_middle_of_a_controlled_field();
+  a_declined_drag_is_never_drawn();
 
   const int rc = report("test_ownership");
   host_lvgl_end();

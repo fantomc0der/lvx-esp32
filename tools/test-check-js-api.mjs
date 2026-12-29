@@ -411,6 +411,14 @@ badAttrs(`<obj {...rest} gap={1}><label wrap>{x ? <led opacity={1} /> : null}</l
 badAttrs(`<tabview><tab label="a" /></tabview>`, ["label"], "an unknown attribute on a parent-made tag");
 eq(inJsx(`<obj {...rest}\n  w={1}\n  gap={2}\n/>`).map(p => p.line), [3], "at the attribute's own line");
 
+eq(saidJsx(`<bar defaultValue={1} />`), `"defaultValue" does nothing on <bar>: only <slider>, <switch>, <arc>, ` +
+   `<checkbox>, <roller>, <dropdown>, <textarea> can use it`, "the runtime's defaultValue on something nobody can change");
+eq(saidJsx(`<slider defualtValue={1} />`), `"defualtValue" on <slider> is not a prop, did you mean "defaultValue"?`,
+   "a mistyped defaultValue");
+badAttrs(["slider", "switch", "arc", "checkbox", "roller", "dropdown", "textarea"].map(t => `<${t} defaultValue={1} />`).join(";"),
+         [], "defaultValue on every input");
+badKeys(`lv.slider(p, { defaultValue: 1 })`, ["defaultValue"], "defaultValue without the runtime");
+
 badAttrs(`<button key={1} ref={r} children="x" onClick={f} onLongPress={g} w={4} text="a" />`, [],
          "event props, key, ref and valid props");
 badAttrs(`<chart seriesColor="#fff" />`, [], "a creation-only prop");
@@ -456,7 +464,7 @@ nested(`<obj><roller /><label /></obj>`, [], "an element after a roller");
 nested(`<><roller></roller><label /></>`, [], "or after one that is closed");
 nested(`<roller>\n  <label // check-js-api: wrong kind on purpose\n  />\n</roller>`, [], "an element marked on purpose");
 
-for (const name of ["NOT_A_PROP", "EVENTS", "PARENT_MADE", "addTab"]) {
+for (const name of ["NOT_A_PROP", "EVENTS", "PARENT_MADE", "INPUT", "addTab"]) {
   let threw = false;
   try { deriveJsxModel(uiSource.replaceAll(name, "moved"), props, model); } catch { threw = true; }
   ok(threw, `${name} missing from the runtime stops the tool`);

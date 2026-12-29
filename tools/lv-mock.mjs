@@ -29,6 +29,8 @@
 //   * New options for a roller or a dropdown keep the option that is selected, by its
 //     text, or else the row, and a value is held to the rows there are. `infinite`
 //     stays as it was last given, in w.props. An open list is not modelled.
+//   * .value() returns what the board does, whatever was written: a whole number, held
+//     to the range there is, a boolean or a string.
 //   * An LED's value and brightness are separate, and brightness does not change
 //     what .value() returns. What the two come to on the panel is lamp().
 //   * An arc's knob comes and goes with `knob`, and change() refuses an arc that has
@@ -213,6 +215,18 @@ function rowsOf(options) {
 // them, and so does a maker as a parent.
 export const MADE_OF_PARTS = ["roller", "tabview", "textarea"];
 
+// The widgets whose value is a number within a `range`.
+const RANGED = ["slider", "bar", "arc"];
+
+// What a value comes to on a widget, as widget_set_value() converts it.
+function valueOf(tag, v, range) {
+  if (tag === "switch" || tag === "checkbox" || tag === "led") return !!v;
+  if (tag === "textarea") return String(v);
+  if (!RANGED.includes(tag)) return undefined;
+  const [a, b] = range ?? [0, 100];
+  return Math.max(Math.min(a, b), Math.min(v | 0, Math.max(a, b)));
+}
+
 // The widgets a person can change by touch, or by typing.
 const TOUCHABLE = ["slider", "switch", "arc", "checkbox", "roller", "dropdown", "textarea"];
 
@@ -271,6 +285,7 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
         if (k === "text" && (tag === "button" || tag === "row")) ensureLabel(w, v);
       }
       if (w.rows) pickRow(w, row, given);
+      else if ("value" in w.props) w.props.value = valueOf(tag, w.props.value, w.props.range);
     };
 
     w.set = p => {
@@ -289,10 +304,14 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
       return w;
     };
 
-    w.value = v => {
+    w.value = (...args) => {
       live();
-      if (v === undefined) return tag === "led" ? !!(w.props.value ?? true) : w.props.value;
-      w.props.value = w.rows ? heldTo(w.rows, v) : v;
+      if (!args.length) {
+        const at = w.props.value ?? { led: true, textarea: "" }[tag];
+        return w.rows ? at : valueOf(tag, at, w.props.range);
+      }
+      const [v] = args;   // undefined is a value too, once it is passed
+      w.props.value = w.rows ? heldTo(w.rows, v) : valueOf(tag, v, w.props.range);
       return w;
     };
 

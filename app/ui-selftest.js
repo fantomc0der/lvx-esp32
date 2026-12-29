@@ -117,6 +117,76 @@ h("dropdown", {ref: hold("dropdown"), options: choices}))
   );
 }
 
+// No script can raise a "change", so a finger is played here: the widget is given the
+// value, and then the listener the runtime put on it is called, as LVGL would.
+const START = { slider: 10, arc: 10, switch: false, checkbox: false, roller: 0, dropdown: 0, textarea: "a" };
+const MOVED = { slider: 40, arc: 40, switch: true, checkbox: true, roller: 2, dropdown: 2, textarea: "ab" };
+const INPUTS = Object.keys(START);
+const listeners = new Map();   // widget -> its "change" listener
+const inputs = {};             // "<kind> <tag>" -> widget
+let writes = 0;
+
+for (const tag of INPUTS) {
+  const make = lv[tag];
+  lv[tag] = (parent, props) => {
+    const w = make(parent, props);
+    const on = w.on;
+    w.on = (event, fn) => {
+      if (event === "change") listeners.set(w, fn);
+      return on.call(w, event, fn);
+    };
+    return w;
+  };
+}
+
+function move(kind, tag, v) {
+  const w = inputs[kind + " " + tag];
+  w.value(v);
+  listeners.get(w)?.(w);
+}
+
+// How many times the runtime writes to the widget from here on.
+function countWrites(w) {
+  const { value, set } = w;
+  w.value = (...v) => { writes += v.length; return value.apply(w, v); };
+  w.set = props => { writes++; return set.call(w, props); };
+}
+
+const everyInput = (kind, at) => INPUTS.every(tag => inputs[kind + " " + tag].value() === at[tag]);
+
+function Input({ tag, kind }) {
+  const [v, set] = useState(START[tag]);
+  const props = kind === "free" ? { defaultValue: MOVED[tag] }
+    : { value: v, onChange: e => { if (kind === "storing") set(e.value); } };
+  return h(tag, { ref: w => { if (w) inputs[kind + " " + tag] = w; }, options: ["a", "b", "c"], ...props });
+}
+
+const ranged = {};
+let setTop;
+
+function Ranged() {
+  const [top, setT] = useState(100);
+  setTop = setT;
+  const hold = name => w => { if (w) ranged[name] = w; };
+  return (
+    h(Fragment, {},
+h("slider", {ref: hold("slider"), range: [0, top], value: 80}),
+h("arc", {ref: hold("arc"), range: [0, top], value: 80}),
+h("bar", {ref: hold("bar"), range: [0, top], value: 80}))
+
+  );
+}
+
+function Inputs() {
+  return (
+    h("obj", {w: 1, h: 1, hidden: true, border: 0, pad: 0, scroll: false},
+["declining", "storing", "free"].map(kind =>
+        INPUTS.map(tag => h(Input, {key: kind + " " + tag, kind: kind, tag: tag}))),
+h(Ranged, {}))
+
+  );
+}
+
 function Probe() {
   const [rows, setR] = useState(["a", "b", "c"]);
   const [label, setL] = useState("first");
@@ -131,7 +201,8 @@ h("label", {ref: w => { if (w) kept.head = w; }, text: label, font: 16, color: "
 rows.map(id => h(Row, {key: id, id: id, text: "row " + id})),
 ticking && h(Ticker, {}),
 h(EveryWidget, {}),
-h(Pickers, {}))
+h(Pickers, {}),
+h(Inputs, {}))
 
   );
 }
@@ -165,6 +236,31 @@ async function run() {
     pickers.rollerProp.value() === 1 && pickers.dropdownProp.value() === 1);
   check("and one without a value prop on the option it had", () =>
     pickers.roller.value() === 3 && pickers.dropdown.value() === 3);
+
+  for (const tag of INPUTS) move("declining", tag, MOVED[tag]);
+  check("a change that is declined is undone at once", () => everyInput("declining", START));
+
+  for (const tag of INPUTS) {
+    move("storing", tag, MOVED[tag]);
+    countWrites(inputs["storing " + tag]);
+  }
+  await frame();
+  check("one that is stored stays, and is not written again", () =>
+    everyInput("storing", MOVED) && (writes === 0 || `${writes} writes`));
+
+  check("defaultValue is where an input starts, and not where it is held", () => {
+    if (!everyInput("free", MOVED)) return "another start";
+    for (const tag of INPUTS) move("free", tag, START[tag]);
+    return everyInput("free", START);
+  });
+
+  setTop(50);
+  await frame();
+  const cut = [ranged.slider.value(), ranged.arc.value(), ranged.bar.value()].join();
+  setTop(100);
+  await frame();
+  check("a value that a range cut is back when the range is", () =>
+    cut === "50,50,50" && ranged.slider.value() === 80 && ranged.arc.value() === 80 && ranged.bar.value() === 80);
 
   // A state write must not render immediately: that is the whole reason a
   // click handler is allowed to replace the screen.
@@ -239,7 +335,8 @@ const HOST_TAGS = ["obj", "button", "label", "slider", "switch", "arc", "list", 
 const TEXT_PROP = { label: true, button: true, row: true, checkbox: true }; const PLACEHOLDER = { label: true, checkbox: true }; const EVENTS = {
 onClick: "click", onChange: "change", onPress: "press", onPressing: "pressing", onLongPress: "longpress", onReady: "ready", onCancel: "cancel", };
 const CREATE_ONLY = { seriesColor: true, name: true }; const RESET = { hidden: false, text: "", scroll: true, clickable: true, knob: true };
-const NOT_A_PROP = { key: true, ref: true, children: true }; function h(type, props, ...kids) { const p = {}; for (const k in props) p[k] = props[k];
+const INPUT = { slider: true, switch: true, arc: true, checkbox: true, roller: true, dropdown: true, textarea: true };
+const NOT_A_PROP = { key: true, ref: true, children: true, defaultValue: true }; function h(type, props, ...kids) { const p = {}; for (const k in props) p[k] = props[k];
 if (kids.length) p.children = kids.length === 1 ? kids[0] : kids; return { type, key: p.key === undefined || p.key === null ? null : String(p.key), props: p,
 kids: flatten(p.children), }; } function Fragment(props) { return props.children; } function flatten(kids, out) { out = out || [];
 if (kids === undefined || kids === null || kids === false || kids === true) return out; if (Array.isArray(kids)) { for (const k of kids) flatten(k, out); return out; }
@@ -261,7 +358,7 @@ if (scheduled) return; scheduled = true; Promise.resolve().then(flush); } functi
 if (!inst.dirty || inst.gone) continue; inst.dirty = false; joinRound(inst); if (inst.stopped) continue; if (inst.outside) { inst.fed++; inst.own = 0; } else inst.own++;
 if (inst.depth + (inst.outside ? inst.fed / 2 : inst.own) > LIMIT) { inst.stopped = true; console.error("[ui] runaway render: " + nameOf(inst.fn) + " stopped after " +
 (inst.outside ? 2 * LIMIT : LIMIT) + " renders in a row" + (inst.by ? ", its state set by " + inst.by : "")); continue; } try { renderComponent(inst); } catch (e) { acting = null;
-console.error("[ui] " + nameOf(inst.fn) + " failed to render:", e); } } leave(null); } function enter(root) { const outer = acting; joinRound(root);
+console.error("[ui] " + nameOf(inst.fn) + " failed to render:", e); } } leave(null); if (!scheduled) putBack(); } function enter(root) { const outer = acting; joinRound(root);
 if (outer && root.depth + ++root.own > LIMIT) throw new Error("runaway render: " + nameOf(outer.fn) + " called render() or .update() after " + LIMIT + " in a row"); acting = root;
 return outer; } function leave(outer) { acting = outer; if (outer) return; try { runEffects(); } finally { acting = null; if (!scheduled) round++; } } function runEffects() {
 while (effectQueue.length) { const inst = effectQueue.shift(); const pending = inst.pending; inst.pending = []; acting = inst; for (let i = 0; i < pending.length; i += 3) {
@@ -272,8 +369,9 @@ console.error("[ui] " + what + " threw:", e); return null; } } function mount(vn
 const inst = mountHost(h("label", { text: String(vnode) }), box, owner); inst.autoLabel = true; return inst; } if (typeof vnode.type === "function") {
 const inst = { kind: "comp", vnode, fn: vnode.type, key: vnode.key, hooks: [], pending: [], kids: [], box, owner, dirty: false, mounted: false, gone: false, round: -1 }; try {
 renderComponent(inst); } catch (e) { unmount(inst); throw e; } return inst; } return mountHost(vnode, box, owner); } function mountHost(vnode, box, owner) { const tag = vnode.type;
-const props = vnode.props; const inst = { kind: "host", vnode, key: vnode.key, tag, box, owner, kids: [], handlers: {}, bound: {}, ref: null, autoLabel: false, gone: false };
-const create = {}; for (const k in props) { if (NOT_A_PROP[k] || EVENTS[k]) continue; create[k] = props[k]; } const text = textOf(vnode); if (text !== null) create.text = text;
+const props = vnode.props; const inst = { kind: "host", vnode, key: vnode.key, tag, box, owner, kids: [], handlers: {}, bound: {}, ref: null, autoLabel: false,
+gone: false, touched: false }; const create = {}; for (const k in props) { if (NOT_A_PROP[k] || EVENTS[k]) continue; create[k] = props[k]; }
+if (INPUT[tag] && create.value == null) create.value = props.defaultValue; const text = textOf(vnode); if (text !== null) create.text = text;
 else if (PLACEHOLDER[tag]) create.text = RESET.text; const parentMade = !!PARENT_MADE[tag]; if (parentMade) { if (!owner || owner.tag !== PARENT_MADE[tag])
 throw new Error("<" + tag + "> must be a direct child of <" + PARENT_MADE[tag] + ">"); if (tag === "row") { inst.w = owner.w.add(create.text || ""); delete create.text; } else {
 inst.w = owner.w.addTab(String(props.name || "")); delete create.name; } } else { if (HOST_TAGS.indexOf(tag) < 0) throw new Error("unknown element <" + tag + ">");
@@ -288,17 +386,24 @@ if (s && s.cleanup) { safely(s.cleanup, "effect cleanup"); s.cleanup = null; } }
 moveRef(inst, null); safely(() => inst.w.delete(), "widget delete"); } } function moveRef(inst, ref) { if (inst.ref === ref) return; clearRef(inst.ref, inst.w); inst.ref = ref;
 setRef(ref, inst.w); } function setRef(ref, value) { if (!ref) return; if (typeof ref === "function") safely(() => ref(value), "ref"); else ref.current = value; }
 function clearRef(ref, w) { if (!ref) return; if (typeof ref === "function") safely(() => ref(null), "ref"); else if (ref.current === w) ref.current = null; }
-function bindEvents(inst, props) { for (const prop in EVENTS) { if (typeof props[prop] !== "function") continue; inst.handlers[prop] = props[prop]; if (inst.bound[prop]) continue;
-const name = EVENTS[prop]; inst.w.on(name, (w, x, y) => { const fn = inst.handlers[prop]; if (!fn) return; const e = { target: w, type: name, x, y };
-if (name === "change") e.value = w.value(); fn(e); }); inst.bound[prop] = true; } } function updateEvents(inst, props) { for (const prop in EVENTS) { const fn = props[prop];
-inst.handlers[prop] = typeof fn === "function" ? fn : null; } bindEvents(inst, props); } function textOf(vnode) { if (!TEXT_PROP[vnode.type]) return null;
+function bindEvents(inst, props) { for (const prop in EVENTS) { const name = EVENTS[prop]; if (typeof props[prop] === "function") inst.handlers[prop] = props[prop];
+else if (name !== "change" || !controlled(inst)) continue; if (inst.bound[prop]) continue; inst.w.on(name, name === "change" ? (w, x, y) => changed(inst, w, x, y) : (w, x, y) => {
+const fn = inst.handlers[prop]; if (fn) fn({ target: w, type: name, x, y }); }); inst.bound[prop] = true; } } function changed(inst, w, x, y) { inst.touched = true;
+touched.push(inst); try { const fn = inst.handlers.onChange; if (fn) fn({ target: w, type: "change", x, y, value: w.value() }); } finally { if (!scheduled) putBack(); } }
+const touched = []; function controlled(inst) { return INPUT[inst.tag] && inst.vnode.props.value != null; } function putBack() { while (touched.length) {
+const inst = touched.pop(); if (!inst.touched || inst.gone || !controlled(inst)) continue; const v = inst.vnode.props.value; try { if (!shows(inst.w, v)) inst.w.value(v);
+} catch (e) { console.error("[ui] <" + inst.tag + "> could not be put back:", e); } } } function shows(w, v) { const at = w.value();
+return at === (typeof at === "number" ? v | 0 : typeof at === "boolean" ? !!v : String(v)); } function updateEvents(inst, props) { for (const prop in EVENTS) {
+const fn = props[prop]; inst.handlers[prop] = typeof fn === "function" ? fn : null; } bindEvents(inst, props); } function textOf(vnode) { if (!TEXT_PROP[vnode.type]) return null;
 if (vnode.props.text !== undefined) return String(vnode.props.text); if (!vnode.kids.length) return null; if (!vnode.kids.every(isText)) return null; return vnode.kids.join(""); }
 function diffProps(inst, oldVnode, newVnode) { const oldProps = oldVnode.props, newProps = newVnode.props; const patchProps = {}; let any = false; for (const k in newProps) {
-if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k] || k === "text") continue; if (!eq(newProps[k], oldProps[k])) { patchProps[k] = newProps[k]; any = true; } }
-for (const k in oldProps) { if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k] || k === "text") continue; if (k in newProps || !(k in RESET)) continue; patchProps[k] = RESET[k];
-any = true; } if (patchProps.options != null && newProps.value !== undefined) patchProps.value = newProps.value; const oldText = textOf(oldVnode), newText = textOf(newVnode);
-if (newText !== null && newText !== oldText) { patchProps.text = newText; any = true; } else if (newText === null && oldText !== null) { patchProps.text = RESET.text; any = true; }
-if (any) inst.w.set(patchProps); } function eq(a, b) { if (Object.is(a, b)) return true; if (Array.isArray(a) && Array.isArray(b)) { if (a.length !== b.length) return false;
+if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k] || k === "text") continue; if (eq(newProps[k], oldProps[k])) continue; if (k === "value" && INPUT[inst.tag]) {
+inst.touched = false; if (shows(inst.w, newProps.value)) continue; } patchProps[k] = newProps[k]; any = true; } for (const k in oldProps) {
+if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k] || k === "text") continue; if (k in newProps || !(k in RESET)) continue; patchProps[k] = RESET[k]; any = true; }
+if ((patchProps.options != null || patchProps.range != null) && newProps.value !== undefined) patchProps.value = newProps.value;
+const oldText = textOf(oldVnode), newText = textOf(newVnode); if (newText !== null && newText !== oldText) { patchProps.text = newText; any = true; }
+else if (newText === null && oldText !== null) { patchProps.text = RESET.text; any = true; } if (any) inst.w.set(patchProps); } function eq(a, b) {
+if (Object.is(a, b)) return true; if (Array.isArray(a) && Array.isArray(b)) { if (a.length !== b.length) return false;
 for (let i = 0; i < a.length; i++) if (!Object.is(a[i], b[i])) return false; return true; } return false; } function compatible(inst, vnode) {
 if (isText(vnode)) return inst.kind === "host" && inst.autoLabel; if (vnode.key !== inst.key) return false;
 if (typeof vnode.type === "function") return inst.kind === "comp" && inst.fn === vnode.type; if (inst.kind !== "host" || inst.tag !== vnode.type || inst.autoLabel) return false;
