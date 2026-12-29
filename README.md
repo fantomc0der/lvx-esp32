@@ -44,6 +44,7 @@ What you can delete, and which CI check reads each file:
 | `app/lib/ui.js` | The JSX runtime, bundled into each built app | While any `src/*.jsx` remains, which includes the launcher and Wi-Fi app. | `build-app.mjs --check`, `test-ui.mjs` |
 | `app/apps/{vitals,weather}.js` and their `src/*.jsx` | Demos | No. | `test-parity.mjs` (`vitals`, `weather`, `weather/offline`, `weather/failed`) |
 | `app/apps/tasks.js` and `src/tasks.jsx` | Demo | No. | `test-ui.mjs` (its end-to-end cases) |
+| `app/apps/focus.js` and `src/focus.jsx` | Demo: an offline work/break timer, and the one app written in JSX from scratch rather than ported | No. | `build-app.mjs --check`, if only one of the pair goes |
 | `app/ui-selftest.js` and `src/ui-selftest.jsx` | On-board test of the JSX runtime | Only if you change the runtime. | `build-app.mjs --check`, if only one of the pair goes |
 | `app/selftest.js`, `app/engine-probe.js` | On-board tests of the bindings and the engine | Only if you change the firmware. | Nothing beyond the syntax and binding checks every script gets |
 

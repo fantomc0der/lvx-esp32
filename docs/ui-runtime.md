@@ -158,7 +158,7 @@ A screen built once and never updated gains nothing from a reconciler, and pays 
 
 Parts of an app can opt out too, and two do. The touch dot in the dashboard follows a finger, which through the reconciler would mean a render per pointer move to move one widget; it uses a `ref` and two `.set()` calls instead. The chart is fed with `chart.push(n)`, because appending a sample is not a change to the tree. Both sit inside components that are otherwise declarative, which is the intended way to use the escape hatch rather than an admission against it.
 
-The imperative API is not deprecated, is not going anywhere, and remains what [`binding-api.md`](binding-api.md) documents. Every app shipped in `app/apps/` is now a port, but each one's pre-port original is frozen in [`tools/fixtures/`](../tools/fixtures/) — worth reading beside the `.jsx` if you want to judge the trade for yourself, since the parity test guarantees they are the same screen.
+The imperative API is not deprecated, is not going anywhere, and remains what [`binding-api.md`](binding-api.md) documents. Every app shipped in `app/apps/` except [`focus`](../app/src/focus.jsx) is a port (that one was written in JSX from the start, and is the example to read for several screens sharing one piece of state), and each port's pre-port original is frozen in [`tools/fixtures/`](../tools/fixtures/) — worth reading beside the `.jsx` if you want to judge the trade for yourself, since the parity test guarantees they are the same screen.
 
 ### What a port actually changed
 
