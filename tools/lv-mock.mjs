@@ -16,20 +16,76 @@
 //     prop was never there" are indistinguishable — the reason the runtime
 //     carries a RESET table.
 //   * A button's `text` prop creates a label child, so widget counts match.
+//   * Setting a value from code raises `change` on a textarea and on nothing
+//     else. A value a person changed is change() on the object makeLv() returns.
+//   * Timers run by advance() come due, and take their turns, the way LVGL's do.
+//
+// There is no layout engine here, so .bounds() is only ever what a test says it
+// is, and an exception in a callback reaches the test instead of being reported
+// and swallowed the way the board does it.
+
+// What the board returns from each call when storage refuses it.
+const REFUSED = { read: null, list: null, write: false, append: false,
+                  exists: false, remove: false, mkdir: false, isDir: false };
+
+const MAX_READ = 256 * 1024;   // kMaxRead in bindings_fs.cpp
 
 // A memory-backed `fs`, enough for an app that keeps a little state. Same
 // contract as bindings_fs.cpp: read() gives the text or null, write() gives a
-// boolean, and available() is how a script finds out whether to bother.
+// boolean, and available() is how a script finds out whether to bother. Writing
+// does not create a missing directory, so it returns false there. `dirs` maps a
+// directory to the names in it, and the directories `files` needs are added.
+//
+// Two methods are the test's, not the board's:
+//
+//   fail(method, { path, error })   makes that call fail, for one path or, with
+//     none given, for all of them. It returns what the board returns for a
+//     refusal (REFUSED above) and does nothing, or throws `error` if there is
+//     one. The latest matching fail() wins. Returns a function that undoes it.
+//   unmount()   no card and no flash: available() is false and the rest throw.
 export function makeFs(files = {}, dirs = {}) {
-  return {
-    files,
-    dirs,
-    available: () => true,
-    read: p => (p in files ? files[p] : null),
-    write: (p, text) => { files[p] = String(text); return true; },
-    append: (p, text) => { files[p] = (files[p] || "") + String(text); return true; },
+  let mounted = true;
+  const failures = [];
+
+  // The directory a path is in: "" for the card's root, "flash:" for the other.
+  const parentOf = p => p.slice(0, p.lastIndexOf("/"));
+  const isRoot = d => d === "" || d === "flash:";
+  const nameOf = p => p.slice(p.lastIndexOf("/") + 1);
+
+  // Lists a path in its directory, creating that and the ones above it.
+  function enter(p) {
+    const d = parentOf(p);
+    if (isRoot(d)) return;
+    if (!(d in dirs)) { dirs[d] = []; enter(d); }
+    if (!dirs[d].includes(nameOf(p))) dirs[d].push(nameOf(p));
+  }
+  for (const p in files) enter(p);
+
+  function put(p, text) {
+    const d = parentOf(p);
+    if (!(p in files) && !isRoot(d) && !(d in dirs)) return false;
+    files[p] = text;
+    enter(p);
+    return true;
+  }
+
+  const calls = {
+    read: p => {
+      if (!(p in files)) return null;
+      if (Buffer.byteLength(files[p]) > MAX_READ)
+        throw new RangeError(`file larger than the ${MAX_READ} byte read limit`);
+      return files[p];
+    },
+    write: (p, text) => put(p, String(text)),
+    append: (p, text) => put(p, (files[p] || "") + String(text)),
     exists: p => p in files,
-    remove: p => { delete files[p]; return true; },
+    remove: p => {
+      if (!(p in files)) return false;
+      delete files[p];
+      const d = parentOf(p);
+      if (d in dirs) dirs[d] = dirs[d].filter(n => n !== nameOf(p));
+      return true;
+    },
     mkdir: p => { dirs[p] = dirs[p] || []; return true; },
     isDir: p => p in dirs,
     // Bare names, and null for anything that is not a directory — the same
@@ -37,17 +93,47 @@ export function makeFs(files = {}, dirs = {}) {
     // relying on it.
     list: p => (p in dirs ? dirs[p].slice() : null),
   };
+
+  const fs = {
+    files,
+    dirs,
+    available: () => mounted,
+    unmount: () => { mounted = false; },
+    fail: (method, { path, error } = {}) => {
+      if (!(method in REFUSED)) throw new Error(`fs.fail: no fs call named "${method}"`);
+      const f = { method, path, error };
+      failures.push(f);
+      return () => {
+        const at = failures.indexOf(f);
+        if (at >= 0) failures.splice(at, 1);
+      };
+    },
+  };
+  for (const method in calls) {
+    fs[method] = (p, ...rest) => {
+      if (!mounted) throw new TypeError("no filesystem mounted for that path");
+      const f = failures.findLast(f => f.method === method && (f.path === undefined || f.path === p));
+      if (!f) return calls[method](p, ...rest);
+      if (f.error) throw f.error;
+      return REFUSED[method];
+    };
+  }
+  return fs;
 }
+
+// Where the clock stands when an app starts, in both makeSys() and makeLv().
+const BOOT_UPTIME = 125000;
 
 // `sys` and `wifi`, fixed so two runs are comparable. The readings are frozen
 // rather than live: a parity test between two versions of an app needs both to
 // see the same numbers, or every label differs for reasons that have nothing to
-// do with the port.
+// do with the port. An app that keeps time needs the clock its timers run on:
+// makeSys({ uptime: env.uptime }), where env is what makeLv() returned.
 export function makeSys(over = {}) {
   return {
     heap: () => ({ internal: 210 * 1024, psram: 7900 * 1024 }),
     fps: () => 27,
-    uptime: () => 125000,
+    uptime: () => BOOT_UPTIME,
     battery: () => 4.02,
     backlight: pct => pct,
     info: () => ({ model: "ESP32-S3", rev: 0, cores: 2, mhz: 240, flashMB: 16,
@@ -88,7 +174,15 @@ function dumpTree(node, indent) {
   return out;
 }
 
-export function makeLv() {
+// The widgets a person can change by touch, or by typing.
+const TOUCHABLE = ["slider", "switch", "arc", "checkbox", "roller", "dropdown", "textarea"];
+
+// `size` is the panel. `bounds` is asked for a widget's content area each time
+// the app measures it, which is how a test answers a measurement made while the
+// app is still mounting; any of x, y, w, h it leaves out is the whole panel's,
+// and so is everything if it returns nothing. setBounds() overrides it for a
+// widget the test already holds.
+export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) {
   const stats = { created: 0, deleted: 0, sets: 0, moves: 0, handlers: 0 };
   // Every .set() after the widget was created, as {tag, keys}. Counting calls
   // is not enough to show the diff works: sending every prop every time is
@@ -107,6 +201,8 @@ export function makeLv() {
       props: {},
       handlers: {},   // event -> [fn]
       dead: false,
+      rect: null,     // setBounds()
+      pushed: [],     // every value a chart was given, including any scrolled off
     };
 
     const live = () => { if (w.dead) die(); return w; };
@@ -119,6 +215,7 @@ export function makeLv() {
         // The C layer's `has()` check: undefined and null mean "not given".
         if (p[k] === undefined || p[k] === null) continue;
         w.props[k] = p[k];
+        if (k === "value") valueSet(w);
         if (k === "text" && (tag === "button" || tag === "row")) ensureLabel(w, p[k]);
       }
       return w;
@@ -135,6 +232,7 @@ export function makeLv() {
       live();
       if (v === undefined) return w.props.value;
       w.props.value = v;
+      valueSet(w);
       return w;
     };
 
@@ -150,9 +248,14 @@ export function makeLv() {
       return makeWidget("tab", w, { name });
     };
 
-    w.push = () => { live(); return w; };
+    w.push = n => {
+      live();
+      if (tag !== "chart") throw new TypeError("push() only works on lv.chart widgets");
+      w.pushed.push(n | 0);   // the C layer takes an int32
+      return w;
+    };
     w.target = () => { live(); return w; };
-    w.bounds = () => { live(); return { x: 0, y: 0, w: 172, h: 320 }; };
+    w.bounds = () => { live(); return { x: 0, y: 0, ...size, ...(w.rect ?? bounds(w)) }; };
 
     w.clean = () => {
       live();
@@ -201,6 +304,26 @@ export function makeLv() {
     label.props.text = text;
   }
 
+  // The touch being dispatched, if one is. Handlers get its coordinates, and so
+  // does a handler for an event raised from inside one of them.
+  let touch = null;
+
+  function raise(w, event) {
+    const at = touch ? [touch.x, touch.y] : [];
+    for (const fn of w.handlers[event] || []) fn(w, ...at);
+  }
+
+  function fire(w, event, x = 0, y = 0) {
+    const outer = touch;
+    touch = { x, y };
+    try { raise(w, event); } finally { touch = outer; }
+  }
+
+  // lv_textarea_set_text() sends LV_EVENT_VALUE_CHANGED. No other setter does.
+  function valueSet(w) {
+    if (w.tag === "textarea") raise(w, "change");
+  }
+
   function destroy(w) {
     w.dead = true;
     stats.deleted++;
@@ -211,15 +334,73 @@ export function makeLv() {
   const screen = makeWidget("screen", null, null);
   stats.created = 0;   // the screen is the fixture, not something a test made
 
+  let now = BOOT_UPTIME;
   const timers = new Set();
+  let timersChanged = false;
+  let advancing = false;
+
+  // The period runs from when the callback started, so a timer that is late is
+  // late once: it does not fire again to make up the runs it missed.
+  function runTimer(t) {
+    t.last = now;
+    t.fn();
+  }
+
+  // lv_timer_create() adds at the head of the list, so the newest goes first.
+  const newestFirst = () => [...timers].reverse();
+
+  // One lv_timer_handler() call. Like LVGL's, it starts again from the head
+  // after a callback that created or stopped a timer.
+  function runDue() {
+    do {
+      timersChanged = false;
+      for (const t of newestFirst()) {
+        if (now - t.last < t.ms) continue;
+        runTimer(t);
+        if (timersChanged) break;
+      }
+    } while (timersChanged);
+  }
+
+  const checkMs = ms => {
+    if (!Number.isFinite(ms) || ms < 0) throw new RangeError(`not a number of milliseconds: ${ms}`);
+  };
+
+  // The host drains the job queue after every lv_timer_handler(), which is when
+  // a component re-renders and starts or stops its timers.
+  const drainJobs = () => new Promise(r => setImmediate(r));
+
+  async function advance(ms) {
+    checkMs(ms);
+    if (advancing) throw new Error("advance() is already running: await it");
+    advancing = true;
+    try {
+      const end = now + ms;
+      await drainJobs();
+      for (;;) {
+        const next = Math.min(...[...timers].map(t => t.last + t.ms));
+        if (next > end) break;
+        now = Math.max(now, next);
+        runDue();
+        await drainJobs();
+      }
+      now = Math.max(now, end);
+    } finally {
+      advancing = false;
+    }
+  }
 
   const lv = {
     screen: () => screen,
-    size: () => ({ w: 172, h: 320 }),
+    size: () => ({ w: size.w, h: size.h }),
     timer: (ms, fn) => {
-      const t = { ms, fn, stopped: false };
-      t.stop = () => { t.stopped = true; timers.delete(t); };
+      const t = { ms: Math.max(10, ms | 0), fn, stopped: false, last: now };
+      t.stop = () => {
+        t.stopped = true;
+        if (timers.delete(t)) timersChanged = true;
+      };
       timers.add(t);
+      timersChanged = true;
       return t;
     },
   };
@@ -235,13 +416,32 @@ export function makeLv() {
     stats,
     patches,
     timers,
-    // Fire every timer once, the way lv_timer_handler() would.
-    tick: () => { for (const t of [...timers]) if (!t.stopped) t.fn(); },
+    // Milliseconds since boot, on the clock advance() and wait() move.
+    uptime: () => now,
+    // Let `ms` pass, firing each timer when it comes due, one due exactly at the
+    // end included. Async, because the app's own promises run in between.
+    advance,
+    // Let `ms` pass with nothing running: a stall, or a callback that is slow.
+    // Whatever came due meanwhile fires at the start of the next advance().
+    wait: ms => { checkMs(ms); now += ms; },
+    // Fire every timer once, due or not, without moving the clock. For a test
+    // that wants the next readout and does not care when it was due.
+    tick: () => { for (const t of newestFirst()) if (!t.stopped) runTimer(t); },
     // Dispatch an event the way event_trampoline() does: the widget first, then
     // the touch point.
-    fire: (w, event, x = 0, y = 0) => {
-      for (const fn of w.handlers[event] || []) fn(w, x, y);
+    fire,
+    // A person drags, taps or types a widget to a new value: the value is set,
+    // then `change` is raised.
+    change: (w, value, x = 0, y = 0) => {
+      if (w.dead) die();
+      if (!TOUCHABLE.includes(w.tag) || w.props.knob === false)
+        throw new Error(`nobody can change this ${w.tag} by touching it`);
+      w.props.value = value;
+      fire(w, "change", x, y);
     },
+    // What .bounds() returns for this widget from now on, or null to go back to
+    // the default. A partial rect is filled in from the whole panel.
+    setBounds: (w, rect) => { w.rect = rect; },
     // The widget tree as nested plain text, for readable assertions. The label
     // a button grows for its own text is left out: it is the C layer's, not
     // something the tree under test asked for.

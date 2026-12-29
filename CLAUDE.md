@@ -44,6 +44,7 @@ node tools/check-js-api.mjs              # fail if a script calls a binding the 
 node tools/test-check-js-api.mjs         # that check's own tests
 node tools/test-jsx.mjs                  # the JSX transform
 node tools/test-ui.mjs                   # the component runtime, against a fake lv
+node tools/test-lv-mock.mjs              # that fake lv, its clock and its storage
 node tools/build-app.mjs --check         # fail if a committed app/apps/*.js is stale
 node tools/test-build-app.mjs            # the build's limit on output line length
 ```
