@@ -472,20 +472,25 @@ it("the idle ring is a dial, and geom() follows the ring through a start and a s
   eq(b.hook.dump().time, "22:00", "dragging it sets whole minutes");
   eq(parts().length, 6, "ring and digits measured while idle");
 
-  // The dial and the progress ring are two widgets swapped by key, and they
-  // share one ref, as do their digits. So each swap mounts a widget onto a ref
-  // that the widget it replaces is letting go of, and the runtime has to leave
-  // the ref on the one that stays.
+  // The dial and the progress ring are one arc: starting a block takes its
+  // knob away and gives it the block's range, and stopping gives both back.
+  // Nothing is remounted, so the ring and its digits keep their refs.
   for (let round = 1; round <= 3; round++) {
     b.hook.do("start");
     await settle();
     const ring = b.find("arc")[0];
-    ok(ring.id !== dial.id && ring.props.knob === false, "a block shows a ring with no knob");
+    ok(ring.id === dial.id && ring.props.knob === false, "a block shows the same arc with no knob");
+    eq(ring.props.range, [0, 1000], "counting the block down");
+    let refused = false;
+    try { b.env.change(ring, 500); } catch { refused = true; }
+    ok(refused, "which a finger cannot move");
     eq(parts().length, 6, "ring and digits measured while running, round " + round);
 
     b.hook.do("abandon");
     await settle();
-    ok(b.find("arc")[0].props.knob !== false, "the dial is back");
+    const back = b.find("arc")[0];
+    ok(back.id === dial.id && back.props.knob === true, "the knob is back");
+    eq([back.props.value, back.props.range], [22, [1, 60]], "on the length that was dialled");
     eq(parts().length, 6, "ring and digits measured once the dial is back, round " + round);
   }
 });

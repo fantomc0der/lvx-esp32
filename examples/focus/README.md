@@ -20,9 +20,9 @@ It keeps its files in `/focus` on the board: `settings.json`, `log.jsonl` (one J
 
 - **State shared by several screens.** A module-level store with one pure reducer, `reduce()`, sits outside the components. The buttons, the timer and the serial hook all go through `dispatch()`, and `App` subscribes to the store with one effect.
 - **Timekeeping.** A running block stores the `sys.uptime()` value it ends at, and every repaint works out what is left. Nothing counts ticks, so a late timer costs a late repaint and never a wrong time.
-- **Input widgets.** `roller`, `dropdown`, `checkbox`, `switch`, `slider`, and an `arc` used as a dial, beside the display-only `bar` and `led`.
+- **Input widgets.** `roller`, `dropdown`, `checkbox`, `switch`, `slider`, and an `arc` that is a dial while idle and, with its `knob` taken away, the progress ring while a block runs, beside the display-only `bar` and `led`.
 - **Storage that can fail.** Settings are validated field by field, and a missing card, a refused write or a damaged log costs only what was damaged.
-- **Keyed children.** The log's rows, the parts of the log screen that come and go, and the dial/ring pair, whose two arcs share one `ref`.
+- **Keyed children.** The log's rows, and the parts of the log screen that come and go.
 
 ## Debug hook
 

@@ -594,24 +594,17 @@ function TimerScreen({ s, left }) {
 
   return (
     <Box ref={mark.body} w={BODY_W} h={S.h} align="top-left" x={NAV_W}>
-      {idle ? (
-        // While nothing is running the ring is a dial: one turn is an hour, and
-        // dragging the knob sets the focus length in whole minutes. `knob={false}`
-        // cannot be undone on a live widget, so the dial and the progress ring
-        // are two arcs, told apart by key, and starting a block swaps them.
-        <arc key="dial" ref={mark.ring} w={RING} h={RING} align="left-mid" x={6}
-             range={[DIAL_MIN, DIAL_MAX]} rotation={270} angles={[0, 360]}
-             value={Math.min(DIAL_MAX, Math.max(DIAL_MIN, Math.round(s.cfg.focusMs / 60000)))}
-             onChange={e => dispatch("set", { focusMs: e.value * 60000 }, true)}>
-          <Clock text={drawn.time} />
-        </arc>
-      ) : (
-        <arc key="ring" ref={mark.ring} w={RING} h={RING} align="left-mid" x={6}
-             range={[0, 1000]} rotation={270} angles={[0, 360]} knob={false}
-             value={Math.round((left * 1000) / s.total)}>
-          <Clock text={drawn.time} />
-        </arc>
-      )}
+      {/* While nothing is running the ring is a dial: one turn is an hour, and
+          dragging the knob sets the focus length in whole minutes. Starting a
+          block takes the knob away, which also stops the arc answering touch,
+          and the same arc shows the time left. */}
+      <arc ref={mark.ring} w={RING} h={RING} align="left-mid" x={6} knob={idle}
+           range={idle ? [DIAL_MIN, DIAL_MAX] : [0, 1000]} rotation={270} angles={[0, 360]}
+           value={idle ? Math.min(DIAL_MAX, Math.max(DIAL_MIN, Math.round(s.cfg.focusMs / 60000)))
+                       : Math.round((left * 1000) / s.total)}
+           onChange={e => dispatch("set", { focusMs: e.value * 60000 }, true)}>
+        <Clock text={drawn.time} />
+      </arc>
 
       <Box w={COL_W} h={S.h - CORNER} align="top-right" x={-6}>
         <led w={14} h={14} align="top-left" x={2} y={11}

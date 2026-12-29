@@ -597,24 +597,17 @@ function TimerScreen({ s, left }) {
 
   return (
     h(Box, {ref: mark.body, w: BODY_W, h: S.h, align: "top-left", x: NAV_W},
-idle ? (
-        // While nothing is running the ring is a dial: one turn is an hour, and
-        // dragging the knob sets the focus length in whole minutes. `knob={false}`
-        // cannot be undone on a live widget, so the dial and the progress ring
-        // are two arcs, told apart by key, and starting a block swaps them.
-        h("arc", {key: "dial", ref: mark.ring, w: RING, h: RING, align: "left-mid", x: 6,
-range: [DIAL_MIN, DIAL_MAX], rotation: 270, angles: [0, 360],
-value: Math.min(DIAL_MAX, Math.max(DIAL_MIN, Math.round(s.cfg.focusMs / 60000))),
+
+
+
+
+h("arc", {ref: mark.ring, w: RING, h: RING, align: "left-mid", x: 6, knob: idle,
+range: idle ? [DIAL_MIN, DIAL_MAX] : [0, 1000], rotation: 270, angles: [0, 360],
+value: idle ? Math.min(DIAL_MAX, Math.max(DIAL_MIN, Math.round(s.cfg.focusMs / 60000)))
+                       : Math.round((left * 1000) / s.total),
 onChange: e => dispatch("set", { focusMs: e.value * 60000 }, true)},
 h(Clock, {text: drawn.time}))
-
-      ) : (
-        h("arc", {key: "ring", ref: mark.ring, w: RING, h: RING, align: "left-mid", x: 6,
-range: [0, 1000], rotation: 270, angles: [0, 360], knob: false,
-value: Math.round((left * 1000) / s.total)},
-h(Clock, {text: drawn.time}))
-
-      ),
+,
 
 h(Box, {w: COL_W, h: S.h - CORNER, align: "top-right", x: -6},
 h("led", {w: 14, h: 14, align: "top-left", x: 2, y: 11,
@@ -791,7 +784,7 @@ const HOST_TAGS = ["obj", "button", "label", "slider", "switch", "arc", "list", 
 "roller", "dropdown", "spinner", "led"]; const PARENT_MADE = { row: "list", tab: "tabview" }; const FIXED_ORDER = { tabview: true };
 const TEXT_PROP = { label: true, button: true, row: true, checkbox: true }; const PLACEHOLDER = { label: true, checkbox: true }; const EVENTS = {
 onClick: "click", onChange: "change", onPress: "press", onPressing: "pressing", onLongPress: "longpress", onReady: "ready", onCancel: "cancel", };
-const CREATE_ONLY = { seriesColor: true, name: true }; const RESET = { hidden: false, text: "", scroll: true, clickable: true };
+const CREATE_ONLY = { seriesColor: true, name: true }; const RESET = { hidden: false, text: "", scroll: true, clickable: true, knob: true };
 const NOT_A_PROP = { key: true, ref: true, children: true }; function h(type, props, ...kids) { const p = {}; for (const k in props) p[k] = props[k];
 if (kids.length) p.children = kids.length === 1 ? kids[0] : kids; return { type, key: p.key === undefined || p.key === null ? null : String(p.key), props: p,
 kids: flatten(p.children), }; } function Fragment(props) { return props.children; } function flatten(kids, out) { out = out || [];
