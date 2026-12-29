@@ -1,6 +1,6 @@
 # The component runtime
 
-An optional way to write apps: describe the screen as a function of state, and let a reconciler work out which widgets to touch. It is JSX and a small set of React's hooks, implemented in [`app/lib/ui.js`](../app/lib/ui.js) — about 560 lines of plain JavaScript, not counting comments, over the same `lv` bindings a hand-written script uses.
+An optional way to write apps: describe the screen as a function of state, and let a reconciler work out which widgets to touch. It is JSX and a small set of React's hooks, implemented in [`app/lib/ui.js`](../app/lib/ui.js) — about 580 lines of plain JavaScript, not counting comments, over the same `lv` bindings a hand-written script uses.
 
 Nothing in the firmware knows it exists. It is not a second API; it is a library that calls the first one. An app can use it, ignore it, or mix the two.
 
@@ -76,12 +76,32 @@ One of those four tags has either text or child widgets, never both. Its childre
 | strings and numbers only, such as `Page {n}` | all of them, joined | none |
 | at least one element, such as `<label>` or `<Icon />` | empty | every child in order, with each string or number as a `<label>` of its own |
 
-- **A `text` prop wins.** Whatever the children are, they are not mounted while it is there.
+- **A `text` prop wins, unless it is [no text](#what-counts-as-text).** Whatever the children are, they are not mounted while it is there. `text=""` is text and wins too.
 - **A component counts as an element**, whatever it returns. A `<Caption />` that returns a string puts a `<label>` inside the button instead of setting the button's text, and that label is not centred the way the button's own text is. A fragment is a component too.
 - **Child widgets that give way to text are removed like any others**: cleanups run, refs are cleared, and going back mounts them afresh with new state.
 - **A button that has had text keeps the label LVGL gave it for that**, empty, after its other children. In a flex button it still takes up one gap.
 
 On every other tag each string and each number is a `<label>` of its own, so `<obj>Page {n}</obj>` is two labels. Join them yourself (`{"Page " + n}`) to get one.
+
+### What counts as text
+
+**`null`, `undefined`, `true` and `false` are no text, in a prop as among children. Any other prop value shows as `String()` writes it.** So `text={error ? error.message : null}` and `text={error && error.message}` both show nothing until there is an error.
+
+| Value | As a `text`, `placeholder` or `<tab name>` prop, or one entry of `options` | As a child |
+|---|---|---|
+| `undefined`, `null`, `false`, `true` | nothing | nothing |
+| `""` | nothing, but as a `text` prop it wins over children | an empty piece of text |
+| `0`, `-1.5`, `NaN` | `0`, `-1.5`, `NaN` | the same |
+| a string | itself | itself |
+| an array | its entries with commas between, as `String()` joins them: `["a", 1]` is `a,1`, and `[]` is `""` | each entry is a child of its own |
+| an object | its `toString()`, which is `[object Object]` unless it has one | an error, unless it is an element |
+
+- **A `text` or `placeholder` that becomes no text is cleared**, just as if the prop had been removed, and one that becomes text again is set. With `text`, the children count again in between.
+- **An option that is no text is an empty row.** It is not left out, because `value` is a row number and the rows after it would move. `options={null}` is no `options` at all, and leaves the ones there are.
+- **A `<tab>` whose name is no text has an empty one.** Going between two values that both come to that does not [rebuild the tabview](#limits).
+- **A textarea's `value` is not one of these props.** `null` and `undefined` there mean [no `value`](#controlled-inputs), so a new field is empty and the person's. Any other value is held as `String()` writes it, so `value={false}` holds the text `false`.
+
+This is the runtime's rule and not the firmware's. A script that calls `lv` itself gets a `null` or `undefined` prop ignored, which leaves the text as it was (`Text` on a new label), and has `false`, or a `null` inside `options`, written out as the word.
 
 **Three tags take no children.** `<roller>` and `<textarea>` take none at all, and `<tabview>` only `<tab>`s, because the firmware [refuses those widgets as a parent](binding-api.md#lv--widgets). Text counts, since it would become a `<label>`: a field's text is `<textarea value="…" />`. `tools/check-js-api.mjs` fails on an element written inside one of them, anywhere in a `{…}` included, and on text: either bare, or a `{…}` that is nothing but a string, a number or a template with no `${…}`. It does not report a variable, a call or any other expression that may turn out to be text, nor what a component renders there. On the board that render throws like [any other](#when-a-render-throws), with `[ui] <App> failed to render: TypeError: an lv.roller cannot have other widgets inside it`. A line that means it opts out with a `// check-js-api: wrong kind on purpose` comment.
 
@@ -206,7 +226,7 @@ Three loops are out of reach. One that goes through a promise of the app's own (
 
 Three limits are real and worth reading before you hit them:
 
-**A prop that disappears usually keeps its last value.** `.set()` ignores `undefined`, so "removed" and "never there" are indistinguishable at the binding layer. The runtime carries a small table of props whose neutral value is knowable (`hidden`, `text`, `scroll`, `clickable`, and an arc's `knob`) and resets those; everything else stays, `value` included ([what that means for an input](#controlled-inputs)). Pass a value rather than omitting the prop: `bg={active ? BLUE : GREY}`, not `{...(active && { bg: BLUE })}`.
+**A prop that disappears usually keeps its last value.** `.set()` ignores `undefined`, so "removed" and "never there" are indistinguishable at the binding layer. The runtime carries a small table of props whose neutral value is knowable (`hidden`, `text`, `placeholder`, `scroll`, `clickable`, and an arc's `knob`) and resets those; everything else stays, `value` included ([what that means for an input](#controlled-inputs)). Pass a value rather than omitting the prop: `bg={active ? BLUE : GREY}`, not `{...(active && { bg: BLUE })}`.
 
 **Tabviews are rebuilt when their tabs change.** LVGL has no remove-tab or rename-tab, so a different set of `<tab>` names replaces the whole `<tabview>`. Tab *contents* update in place as normal. Keep the tab set static and this never comes up.
 
