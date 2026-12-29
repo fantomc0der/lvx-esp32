@@ -453,10 +453,17 @@ function dispatch(type, arg, quiet) {
 // Function refs for the widgets worth measuring from the REPL. They are created
 // once, because a ref whose identity changes is detached and attached again on
 // every render.
+//
+// The dial and the progress ring each get refs of their own, "dial:" and
+// "run:", for the arc and its five digits. A ref shared by two keyed siblings
+// is set by the one that arrives and then cleared by the one that leaves, so
+// sharing "ring" between them left it empty after the first start.
 const seen = {};
 const mark = {};
-for (const name of ["body", "ring", "d0", "d1", "d2", "d3", "d4", "bar", "button", "roller", "dropdown",
-                    "checkbox", "switch", "slider", "list", "clear", ...SCREENS.map(n => "nav_" + n)]) {
+const RING_PARTS = ["ring", "d0", "d1", "d2", "d3", "d4"];
+for (const name of ["body", "bar", "button", "roller", "dropdown", "checkbox", "switch", "slider", "list",
+                    "clear", ...SCREENS.map(n => "nav_" + n),
+                    ...RING_PARTS.map(n => "dial:" + n), ...RING_PARTS.map(n => "run:" + n)]) {
   mark[name] = w => { seen[name] = w; };
 }
 
@@ -495,9 +502,12 @@ globalThis.__focus = {
   },
   // bounds() is each widget's content area in screen coordinates, so a button
   // reports the box inside its padding rather than its outline.
+  // Reported without the "dial:" / "run:" prefix, since only one is mounted.
   geom() {
     const out = { size: S, corner: { x: S.w - CORNER, y: S.h - CORNER } };
-    for (const name in seen) if (seen[name]) out[name] = seen[name].bounds();
+    for (const name in seen) {
+      if (seen[name]) out[name.slice(name.indexOf(":") + 1)] = seen[name].bounds();
+    }
     return out;
   },
 };
@@ -545,9 +555,9 @@ const COLON_W = 9;
 const CLOCK_X = [-(COLON_W / 2 + DIGIT_W * 1.5), -(COLON_W / 2 + DIGIT_W / 2), 0,
                  COLON_W / 2 + DIGIT_W / 2, COLON_W / 2 + DIGIT_W * 1.5].map(Math.round);
 
-function Clock({ text }) {
+function Clock({ text, slot }) {
   return CLOCK_X.map((x, i) => (
-    h("label", {key: i, ref: mark["d" + i], align: "center", x: x, font: 40, color: INK, text: text[i]})
+    h("label", {key: i, ref: mark[slot + ":d" + i], align: "center", x: x, font: 40, color: INK, text: text[i]})
   ));
 }
 
@@ -604,17 +614,17 @@ idle ? (
         // dragging the knob sets the focus length in whole minutes. `knob={false}`
         // cannot be undone on a live widget, so the dial and the progress ring
         // are two arcs, told apart by key, and starting a block swaps them.
-        h("arc", {key: "dial", ref: mark.ring, w: RING, h: RING, align: "left-mid", x: 6,
+        h("arc", {key: "dial", ref: mark["dial:ring"], w: RING, h: RING, align: "left-mid", x: 6,
 range: [DIAL_MIN, DIAL_MAX], rotation: 270, angles: [0, 360],
 value: Math.min(DIAL_MAX, Math.max(DIAL_MIN, Math.round(s.cfg.focusMs / 60000))),
 onChange: e => dispatch("set", { focusMs: e.value * 60000 }, true)},
-h(Clock, {text: drawn.time}))
+h(Clock, {text: drawn.time, slot: "dial"}))
 
       ) : (
-        h("arc", {key: "ring", ref: mark.ring, w: RING, h: RING, align: "left-mid", x: 6,
+        h("arc", {key: "ring", ref: mark["run:ring"], w: RING, h: RING, align: "left-mid", x: 6,
 range: [0, 1000], rotation: 270, angles: [0, 360], knob: false,
 value: Math.round((left * 1000) / s.total)},
-h(Clock, {text: drawn.time}))
+h(Clock, {text: drawn.time, slot: "run"}))
 
       ),
 
