@@ -133,9 +133,10 @@ const NOT_A_PROP = { key: true, ref: true, children: true, defaultValue: true };
 for (const k in props) p[k] = props[k]; if (kids.length) p.children = kids.length === 1 ? kids[0] : kids; return { type,
 key: p.key === undefined || p.key === null ? null : String(p.key), props: p, kids: flatten(p.children), }; } function Fragment(props) { return props.children; }
 function flatten(kids, out) { out = out || []; if (kids === undefined || kids === null || kids === false || kids === true) return out; if (Array.isArray(kids)) {
-for (const k of kids) flatten(k, out); return out; } out.push(kids); return out; } const isText = v => typeof v === "string" || typeof v === "number"; function asText(v) {
-return v === undefined || v === null || typeof v === "boolean" ? null : String(v); } const textOrBlank = v => asText(v) || ""; function sent(k, v) {
-return k === "options" && Array.isArray(v) ? Array.from(v, textOrBlank) : v; } let current = null; let hookAt = 0; function slot(init) {
+for (const k of kids) flatten(k, out); return out; } out.push(kids); return out; } const isText = v => typeof v === "string" || typeof v === "number";
+function noText(v) { return v === undefined || v === null || typeof v === "boolean"; } const tabName = props => noText(props.name) ? "" : String(props.name);
+const hintOf = props => noText(props.placeholder) ? null : String(props.placeholder); function rowsOf(options) { if (!Array.isArray(options)) return options; const rows = [];
+for (let i = 0; i < options.length; i++) rows.push(noText(options[i]) ? "" : options[i]); return rows; } let current = null; let hookAt = 0; function slot(init) {
 if (!current) throw new Error("hooks can only be called while a component renders"); const hooks = current.hooks; if (hooks.length <= hookAt) hooks.push(init());
 return hooks[hookAt++]; } function useState(initial) { const inst = current; const cell = slot(() => { const c = { v: typeof initial === "function" ? initial() : initial };
 c.set = next => { const v = typeof next === "function" ? next(c.v) : next; if (Object.is(v, c.v)) return; c.v = v; invalidate(inst); }; return c; }); return [cell.v, cell.set]; }
@@ -163,13 +164,14 @@ for (let i = from; i < pending.length; i += 3) pending[i].deps = pending[i + 2];
 console.error("[ui] " + what + " threw:", e); return null; } } function mount(vnode, box, owner) { if (isText(vnode)) {
 const inst = mountHost(h("label", { text: String(vnode) }), box, owner); inst.autoLabel = true; return inst; } if (typeof vnode.type === "function") {
 const inst = { kind: "comp", vnode, fn: vnode.type, key: vnode.key, hooks: [], pending: [], kids: [], box, owner, dirty: false, mounted: false, gone: false, round: -1 }; try {
-renderComponent(inst); } catch (e) { unmount(inst); throw e; } return inst; } return mountHost(vnode, box, owner); } function mountHost(vnode, box, owner) { const tag = vnode.type;
-const props = vnode.props; const inst = { kind: "host", vnode, key: vnode.key, tag, box, owner, kids: [], handlers: {}, bound: {}, ref: null, autoLabel: false,
-gone: false, touched: false }; const create = {}; for (const k in props) { if (NOT_A_PROP[k] || EVENTS[k] || AS_TEXT[k]) continue; create[k] = sent(k, props[k]); }
-if (INPUT[tag] && create.value == null) create.value = props.defaultValue; const text = textOf(vnode); if (text !== null) create.text = text;
-else if (PLACEHOLDER[tag]) create.text = ""; const hint = asText(props.placeholder); if (hint !== null) create.placeholder = hint; const parentMade = !!PARENT_MADE[tag];
-if (parentMade) { if (!owner || owner.tag !== PARENT_MADE[tag]) throw new Error("<" + tag + "> must be a direct child of <" + PARENT_MADE[tag] + ">"); if (tag === "row") {
-inst.w = owner.w.add(create.text || ""); delete create.text; } else { inst.w = owner.w.addTab(textOrBlank(props.name)); delete create.name; } } else {
+renderComponent(inst); } catch (e) { unmount(inst); throw e; } return inst; } return mountHost(vnode, box, owner); } function createProps(tag, props, text) { const create = {};
+for (const k in props) { if (NOT_A_PROP[k] || EVENTS[k] || AS_TEXT[k]) continue; create[k] = props[k]; } if (INPUT[tag] && create.value == null) create.value = props.defaultValue;
+if (text !== null) create.text = text; else if (PLACEHOLDER[tag]) create.text = ""; if (!noText(props.placeholder)) create.placeholder = String(props.placeholder); return create; }
+function mountHost(vnode, box, owner) { const tag = vnode.type; const props = vnode.props; const inst = { kind: "host", vnode, key: vnode.key, tag, box, owner,
+kids: [], handlers: {}, bound: {}, ref: null, autoLabel: false, gone: false, touched: false }; const text = textOf(vnode); const create = createProps(tag, props, text);
+if (create.options) create.options = rowsOf(create.options); const parentMade = !!PARENT_MADE[tag]; if (parentMade) { if (!owner || owner.tag !== PARENT_MADE[tag])
+throw new Error("<" + tag + "> must be a direct child of <" + PARENT_MADE[tag] + ">"); if (tag === "row") { inst.w = owner.w.add(create.text || ""); delete create.text; } else {
+inst.w = owner.w.addTab(noText(props.name) ? "" : String(props.name)); delete create.name; } } else {
 if (HOST_TAGS.indexOf(tag) < 0) throw new Error("unknown element <" + tag + ">"); inst.w = lv[tag](box, create); } try {
 if (parentMade && Object.keys(create).length) inst.w.set(create); bindEvents(inst, props); moveRef(inst, props.ref); if (text === null) mountKids(inst, vnode.kids, inst.w, inst);
 } catch (e) { unmount(inst); throw e; } return inst; } function mountKids(into, kids, box, owner) { for (const k of kids) into.kids.push(mount(k, box, owner)); }
@@ -191,20 +193,21 @@ if (!inst.touched || inst.gone || !controlled(inst)) continue; const v = inst.vn
 console.error("[ui] <" + inst.tag + "> could not be put back:", e); } } } function shows(w, v) { const at = w.value();
 return at === (typeof at === "number" ? v | 0 : typeof at === "boolean" ? !!v : String(v)); } function updateEvents(inst, props) { for (const prop in EVENTS) {
 const fn = props[prop]; inst.handlers[prop] = typeof fn === "function" ? fn : null; } bindEvents(inst, props); } function textOf(vnode) { if (!TEXT_PROP[vnode.type]) return null;
-const text = asText(vnode.props.text); if (text !== null) return text; if (!vnode.kids.length) return null; if (!vnode.kids.every(isText)) return null; return vnode.kids.join("");
-} function diffProps(inst, oldVnode, newVnode) { const oldProps = oldVnode.props, newProps = newVnode.props; const patchProps = {}; let any = false; for (const k in newProps) {
+if (!noText(vnode.props.text)) return String(vnode.props.text); if (!vnode.kids.length) return null; if (!vnode.kids.every(isText)) return null; return vnode.kids.join(""); }
+function diffProps(inst, oldVnode, newVnode) { const oldProps = oldVnode.props, newProps = newVnode.props; const patchProps = {}; let any = false; for (const k in newProps) {
 if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k] || AS_TEXT[k]) continue; if (eq(newProps[k], oldProps[k])) continue; if (k === "value" && INPUT[inst.tag]) { inst.touched = false;
-if (shows(inst.w, newProps.value)) continue; } patchProps[k] = sent(k, newProps[k]); any = true; } for (const k in oldProps) {
-if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k]) continue; if (k in newProps || !(k in RESET)) continue; patchProps[k] = RESET[k]; any = true; }
-if ((patchProps.options != null || patchProps.range != null) && newProps.value !== undefined) patchProps.value = newProps.value; const write = (k, was, is) => {
-if (is === was) return; patchProps[k] = is || ""; any = true; }; write("text", textOf(oldVnode), textOf(newVnode));
-write("placeholder", asText(oldProps.placeholder), asText(newProps.placeholder)); if (any) inst.w.set(patchProps); } function eq(a, b) { if (Object.is(a, b)) return true;
-if (Array.isArray(a) && Array.isArray(b)) { if (a.length !== b.length) return false; for (let i = 0; i < a.length; i++) if (!Object.is(a[i], b[i])) return false; return true; }
-return false; } function compatible(inst, vnode) { if (isText(vnode)) return inst.kind === "host" && inst.autoLabel; if (vnode.key !== inst.key) return false;
+if (shows(inst.w, newProps.value)) continue; } patchProps[k] = newProps[k]; any = true; } for (const k in oldProps) { if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k]) continue;
+if (k in newProps || !(k in RESET)) continue; patchProps[k] = RESET[k]; any = true; } if (patchProps.options) patchProps.options = rowsOf(patchProps.options);
+if ((patchProps.options != null || patchProps.range != null) && newProps.value !== undefined) patchProps.value = newProps.value;
+const oldText = textOf(oldVnode), newText = textOf(newVnode); if (newText !== oldText) { patchProps.text = newText || ""; any = true; }
+if (hintOf(newProps) !== hintOf(oldProps)) { patchProps.placeholder = hintOf(newProps) || ""; any = true; } if (any) inst.w.set(patchProps); } function eq(a, b) {
+if (Object.is(a, b)) return true; if (Array.isArray(a) && Array.isArray(b)) { if (a.length !== b.length) return false;
+for (let i = 0; i < a.length; i++) if (!Object.is(a[i], b[i])) return false; return true; } return false; } function compatible(inst, vnode) {
+if (isText(vnode)) return inst.kind === "host" && inst.autoLabel; if (vnode.key !== inst.key) return false;
 if (typeof vnode.type === "function") return inst.kind === "comp" && inst.fn === vnode.type; if (inst.kind !== "host" || inst.tag !== vnode.type || inst.autoLabel) return false;
-if (FIXED_ORDER[vnode.type]) return sameTabs(inst.vnode.kids, vnode.kids); if (inst.tag === "tab") return textOrBlank(inst.vnode.props.name) === textOrBlank(vnode.props.name);
-return true; } function sameTabs(a, b) { if (a.length !== b.length) return false; for (let i = 0; i < a.length; i++) { const x = a[i], y = b[i];
-if (isText(x) || isText(y) || x.type !== y.type) return false; if (x.type === "tab" && textOrBlank(x.props.name) !== textOrBlank(y.props.name)) return false; } return true; }
+if (FIXED_ORDER[vnode.type]) return sameTabs(inst.vnode.kids, vnode.kids); if (inst.tag === "tab") return tabName(inst.vnode.props) === tabName(vnode.props); return true; }
+function sameTabs(a, b) { if (a.length !== b.length) return false; for (let i = 0; i < a.length; i++) { const x = a[i], y = b[i];
+if (isText(x) || isText(y) || x.type !== y.type) return false; if (x.type === "tab" && tabName(x.props) !== tabName(y.props)) return false; } return true; }
 function patch(inst, vnode) { if (isText(vnode)) vnode = h("label", { text: String(vnode) }); if (inst.kind === "comp") { inst.vnode = vnode; inst.dirty = false;
 renderComponent(inst); return inst; } const text = textOf(vnode); if (text !== null) diffKids(inst, []); diffProps(inst, inst.vnode, vnode); inst.vnode = vnode;
 updateEvents(inst, vnode.props); moveRef(inst, vnode.props.ref); if (text === null) diffKids(inst, vnode.kids); return inst; } function diffKids(ownerInst, newKids) {
