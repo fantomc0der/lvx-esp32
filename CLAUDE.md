@@ -27,7 +27,7 @@ Build/flash (`flash.ps1` encodes the FQBN and finds the port):
 ```powershell
 .\flash.ps1                         # the firmware: -BuildOnly, -Port COMx, -Monitor, -Board <name>
 .\push.ps1 app\apps\weather.js      # send one script over serial (never paste by hand)
-node tools/build-app.mjs            # app/src/*.jsx -> app/apps/*.js, before pushing a JSX app
+node tools/build-app.mjs            # app/src/*.jsx -> app/apps/*.js, examples/<name>/<name>.jsx -> .js beside it
 ```
 
 Manual `arduino-cli compile` must link the two vendored libraries explicitly, since they sit in `firmware/` rather than in the Arduino libraries folder:
@@ -39,13 +39,13 @@ arduino-cli compile --library firmware/quickjs-ng --library firmware/lvgl-js-bin
 What CI (`.github/workflows/ci.yml`) actually checks, without hardware:
 
 ```powershell
-node --check app/**/*.js                 # syntax-check every script
+node --check <file>                      # every .js under app/ and examples/
 node tools/check-js-api.mjs              # fail if a script calls a binding the C layer doesn't register
 node tools/test-check-js-api.mjs         # that check's own tests
 node tools/test-jsx.mjs                  # the JSX transform
 node tools/test-ui.mjs                   # the component runtime, against a fake lv
-node tools/build-app.mjs --check         # fail if a committed app/apps/*.js is stale
-node tools/test-focus.mjs                # the Focus app end to end, against a fake lv, clock and fs
+node tools/build-app.mjs --check         # fail if a committed built app or example is stale
+node --test "examples/*/*.test.mjs"      # every example's own tests
 ```
 
 Plus the host build, which is the one place the C layer is *executed* off-hardware (`docs/host-test.md`). It compiles `jsvm_core.cpp`, `bindings_lv.cpp`, `bindings_sys.cpp` and `bindings_fs.cpp` against Arduino stubs and runs them under AddressSanitizer, with both historical use-after-frees as regression cases:
@@ -80,7 +80,9 @@ One trap the PC-side checks cannot catch on their own: **Node accepts control ch
 
 **`app/`** — `app.js` is the launcher shipped to the board; `apps/*.js` are individual apps (`sys.launch(path)` switches between them); `selftest.js` is the on-hardware binding-layer test, deployed in place of `app.js`.
 
-`lib/ui.js` and `src/*.jsx` are the optional component layer: JSX with React-style hooks and a reconciler, written in JavaScript over the same `lv` bindings, bundled into an app by `tools/build-app.mjs`. **The firmware knows nothing about it** — that is the whole design, and the reason `docs/design-rationale.md` can still say the firmware has no JSX, no React and no virtual DOM while apps can be written with all three. Two firmware methods exist for it (`.delete()`, `.index()`) and are useful imperatively too. Outputs under `app/apps/` and `app/ui-selftest.js` are **generated and committed** (the card layout is what ships), so edit `app/src/*.jsx` and rebuild; CI fails on a stale output. A source can redirect its output with a `// @out <path>` line, which is how `ui-selftest` stays out of the launcher's app list and how `app.jsx` builds to `app/app.js`. **Every shipped app but `focus` is a port** (`focus.jsx` was written in JSX from the start, so it has no fixture and no parity case); each port's pre-port original is frozen in `tools/fixtures/` and `tools/test-parity.mjs` fails if a port stops building the same widget tree. `app/selftest.js` stays imperative on purpose, since it is the test of the bindings themselves. Full model and limits: `docs/ui-runtime.md`.
+`lib/ui.js` and `src/*.jsx` are the optional component layer: JSX with React-style hooks and a reconciler, written in JavaScript over the same `lv` bindings, bundled into an app by `tools/build-app.mjs`. **The firmware knows nothing about it** — that is the whole design, and the reason `docs/design-rationale.md` can still say the firmware has no JSX, no React and no virtual DOM while apps can be written with all three. Two firmware methods exist for it (`.delete()`, `.index()`) and are useful imperatively too. Outputs under `app/apps/` and `app/ui-selftest.js` are **generated and committed** (the card layout is what ships), so edit `app/src/*.jsx` and rebuild; CI fails on a stale output. A source can redirect its output with a `// @out <path>` line, which is how `ui-selftest` stays out of the launcher's app list and how `app.jsx` builds to `app/app.js`. **Every shipped app is now a port**; each one's pre-port original is frozen in `tools/fixtures/` and `tools/test-parity.mjs` fails if a port stops building the same widget tree. `app/selftest.js` stays imperative on purpose, since it is the test of the bindings themselves. Full model and limits: `docs/ui-runtime.md`.
+
+**`examples/`** — apps built with this project that do not ship on the card, one folder each: `examples/<name>/<name>.jsx`, its committed build `<name>.js`, its test `<name>.test.mjs`, and a README. `push.ps1` sends one to `/apps/<name>.js`. The build, the binding check and CI find examples by location, so adding one needs no tool or workflow edit. See `examples/README.md`.
 
 Script boot order: the pinned app if one is set (`sys.pin()` / the `pin` serial command, stored in NVS) → `/app.js` on the SD card → `/app.js` on the flash FATFS partition → a built-in fallback screen. A pin also suppresses the firmware's corner button while the pinned app runs, so BOOT long-press is the only way back to the launcher on a pinned board. Edit loop: edit on PC → reinsert card → long-press BOOT (≥700 ms) to reload, no recompile.
 
