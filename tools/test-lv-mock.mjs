@@ -385,6 +385,28 @@ it("setting a value from code raises change on a textarea and on nothing else", 
   eq(raised, ["textarea", "textarea"], "once for .value(n), once for .set()");
 });
 
+it("an led is as bright as it was set to be while it is on, and dark while it is off", () => {
+  const { lv, lamp } = makeLv();
+  const led = lv.led(lv.screen());
+  const now = () => [led.value(), lamp(led)];
+  eq(now(), [true, 255], "a new one");
+  eq([led.set({ brightness: 120 }), now()][1], [true, 120]);
+  eq([led.value(false), now()][1], [false, 0]);
+  eq([led.value(true), now()][1], [true, 120], "the brightness is kept");
+  eq([led.set({ value: false }).set({ brightness: 200 }), now()][1], [false, 0], "brightness does not turn it on");
+  eq([led.set({ value: "yes" }), now()][1], [true, 200], "a truthy value does");
+  eq([led.set({ brightness: 300 }), now()][1], [true, 255]);
+  eq([led.set({ brightness: -5 }), now()][1], [true, 0], "on, and dark");
+  for (const props of [{ value: false, brightness: 200 }, { brightness: 200, value: false }]) {
+    const off = lv.led(lv.screen(), props);
+    eq([off.value(), lamp(off)], [false, 0], "both at once");
+    eq(lamp(off.value(true)), 200);
+  }
+  throws(() => lamp(lv.bar(lv.screen())), Error, "a bar is not a lamp");
+  led.delete();
+  throws(() => lamp(led), TypeError, "widget has been deleted");
+});
+
 it("a value changed by a person is set first, then raises change with the touch point", () => {
   const { lv, change } = makeLv();
   const slider = lv.slider(lv.screen(), { value: 5 });

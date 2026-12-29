@@ -26,6 +26,8 @@
 //   * A label or checkbox given no text shows LVGL's placeholder.
 //   * Setting a value from code raises `change` on a textarea and on nothing
 //     else. A value a person changed is change() on the object makeLv() returns.
+//   * An LED's value and brightness are separate, and brightness does not change
+//     what .value() returns. What the two come to on the panel is lamp().
 //   * Timers run by advance() come due, and take their turns, the way LVGL's do.
 //
 // There is no layout engine here, so .bounds() is only ever what a test says it
@@ -272,7 +274,7 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
 
     w.value = v => {
       live();
-      if (v === undefined) return w.props.value;
+      if (v === undefined) return tag === "led" ? !!(w.props.value ?? true) : w.props.value;
       w.props.value = v;
       valueSet(w);
       return w;
@@ -498,6 +500,12 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
         throw new Error(`nobody can change this ${w.tag} by touching it`);
       w.props.value = value;
       fire(w, "change", x, y);
+    },
+    // How brightly the board draws an LED, 0 to 255, which no script can read: its
+    // brightness while it is on, and 0 while it is off.
+    lamp: w => {
+      if (w.tag !== "led") throw new Error(`a ${w.tag} is not a lamp`);
+      return w.value() ? Math.min(255, Math.max(0, (w.props.brightness ?? 255) | 0)) : 0;
     },
     // What .bounds() returns for this widget from now on, or null to go back to
     // the default. A partial rect is filled in from the whole panel.
