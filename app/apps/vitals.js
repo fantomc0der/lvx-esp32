@@ -199,7 +199,7 @@ const HOST_TAGS = ["obj", "button", "label", "slider", "switch", "arc", "list", 
 "roller", "dropdown", "spinner", "led"]; const PARENT_MADE = { row: "list", tab: "tabview" }; const FIXED_ORDER = { tabview: true };
 const TEXT_PROP = { label: true, button: true, row: true, checkbox: true }; const PLACEHOLDER = { label: true, checkbox: true }; const EVENTS = {
 onClick: "click", onChange: "change", onPress: "press", onPressing: "pressing", onLongPress: "longpress", onReady: "ready", onCancel: "cancel", };
-const CREATE_ONLY = { seriesColor: true, name: true }; const RESET = { hidden: false, text: "", scroll: true, clickable: true };
+const CREATE_ONLY = { seriesColor: true, name: true }; const RESET = { hidden: false, text: "", scroll: true, clickable: true, knob: true };
 const NOT_A_PROP = { key: true, ref: true, children: true }; function h(type, props, ...kids) { const p = {}; for (const k in props) p[k] = props[k];
 if (kids.length) p.children = kids.length === 1 ? kids[0] : kids; return { type, key: p.key === undefined || p.key === null ? null : String(p.key), props: p,
 kids: flatten(p.children), }; } function Fragment(props) { return props.children; } function flatten(kids, out) { out = out || [];

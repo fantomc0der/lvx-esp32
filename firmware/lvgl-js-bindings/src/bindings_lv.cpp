@@ -471,6 +471,43 @@ static void led_set(lv_obj_t *led, bool on, uint8_t brightness) {
   lv_led_set_brightness(led, on ? brightness : 0);
 }
 
+// What an arc without a knob wears on that part, over the theme's style and whatever
+// else is there, so that taking this one off again brings all of it back. The padding
+// is what the knob's size and the area LVGL redraws around the arc are worked out from.
+static const lv_style_const_prop_t kNoKnobProps[] = {
+    LV_STYLE_CONST_OPA(LV_OPA_TRANSP),
+    LV_STYLE_CONST_PAD_TOP(0),
+    LV_STYLE_CONST_PAD_BOTTOM(0),
+    LV_STYLE_CONST_PAD_LEFT(0),
+    LV_STYLE_CONST_PAD_RIGHT(0),
+    LV_STYLE_CONST_PROPS_END,
+};
+static LV_STYLE_CONST_INIT(kNoKnob, kNoKnobProps);
+
+// An arc can be touched when it has a knob and `clickable` is not false. LVGL has one
+// flag for that, so which of the two a script has turned off is kept in user_data.
+static constexpr uintptr_t kArcKnobOff = 1, kArcClickableOff = 2;
+
+static void arc_set_touch(lv_obj_t *arc, const Prop<bool> &knob, const Prop<bool> &clickable) {
+  uintptr_t off = reinterpret_cast<uintptr_t>(lv_obj_get_user_data(arc));
+  if (knob.given) {
+    off = knob.v ? off & ~kArcKnobOff : off | kArcKnobOff;
+    if (knob.v) lv_obj_remove_style(arc, &kNoKnob, LV_PART_KNOB);
+    else lv_obj_add_style(arc, &kNoKnob, LV_PART_KNOB);  // LVGL adds it once at most
+  }
+  if (clickable.given) off = clickable.v ? off & ~kArcClickableOff : off | kArcClickableOff;
+  lv_obj_set_user_data(arc, reinterpret_cast<void *>(off));
+  if (!off) {
+    lv_obj_add_flag(arc, LV_OBJ_FLAG_CLICKABLE);
+    return;
+  }
+  lv_obj_remove_flag(arc, LV_OBJ_FLAG_CLICKABLE);
+  // The flag only decides what a new touch lands on. A finger that is already dragging
+  // the arc would go on doing so, and is ignored from here until it is lifted.
+  if (!lv_obj_has_state(arc, LV_STATE_PRESSED)) return;
+  for (lv_indev_t *in = lv_indev_get_next(nullptr); in; in = lv_indev_get_next(in)) lv_indev_wait_release(in);
+}
+
 // LVGL takes an index past the end of an infinite roller's options for a row further
 // round it, so it is held to the last option here, which is what LVGL does with one
 // for a dropdown or any other roller.
@@ -667,19 +704,10 @@ static void apply_props(lv_obj_t *obj, const Props &p) {
     else lv_obj_remove_flag(obj, LV_OBJ_FLAG_CLICKABLE);
   }
 
-  // arc-only knobs
   if (lv_obj_check_type(obj, &lv_arc_class)) {
     if (p.rotation.given) lv_arc_set_rotation(obj, p.rotation.v);
     if (p.angles.given) lv_arc_set_bg_angles(obj, p.angles.v.a, p.angles.v.b);
-
-    // knob:false turns the arc into a pure indicator (no knob, not touchable),
-    // like the C demo's load gauge.
-    if (p.knob.given && !p.knob.v) {
-      lv_obj_remove_style(obj, nullptr,
-                          static_cast<lv_style_selector_t>(LV_PART_KNOB) |
-                              static_cast<lv_style_selector_t>(LV_STATE_ANY));
-      lv_obj_remove_flag(obj, LV_OBJ_FLAG_CLICKABLE);
-    }
+    if (p.knob.given || p.clickable.given) arc_set_touch(obj, p.knob, p.clickable);
   }
 
   if (lv_obj_check_type(obj, &lv_chart_class)) {

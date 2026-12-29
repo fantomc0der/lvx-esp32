@@ -60,9 +60,10 @@ Accepted at creation and via `.set(props)`. Unknown keys are ignored (scripts sh
 | `pad`, `radius` | style shorthands, pixels |
 | `border`, `borderColor` | border width (pixels) and color |
 | `scroll` | `false` removes the scrollable flag |
-| `clickable` | boolean, adds/removes the clickable flag (plain `lv.obj` isn't clickable by default) |
+| `clickable` | boolean, adds/removes the clickable flag (plain `lv.obj` isn't clickable by default). An arc also needs [its knob](#an-arcs-knob) to be touched |
 | `hidden` | boolean |
-| `rotation`, `angles`, `knob` | arc only: start rotation, `[bgStart, bgEnd]` angles, and `knob: false` turns the arc into a pure indicator (no knob, not touchable) |
+| `rotation`, `angles` | arc only: start rotation, and `[bgStart, bgEnd]` angles |
+| `knob` | arc only: boolean, `true` until set. `false` makes the arc [a pure indicator](#an-arcs-knob), with no knob and not touchable, and `true` makes it a dial again |
 | `points`, `divs` | chart only: point count, `[hDiv, vDiv]` grid lines |
 | `seriesColor` | chart only, **at creation only**: the line color. Ignored by `.set()`, since the series is created with the widget. |
 | `bar` | tabview only: tab-bar height in pixels |
@@ -221,6 +222,24 @@ A dropdown's options may be set while the user has its list open, by a timer or 
 A lamp that is off is drawn black, with no glow around it, so on a black background it cannot be seen. A `border` does not help, since LVGL darkens that along with the rest of the LED; a lighter `lv.obj` behind it does. For a lamp that should glow faintly instead of going out, leave it on and change its `brightness`. No script can read the brightness back.
 
 On firmware older than this rule the two are one setting: turning an LED on puts its brightness at 255, off is a dim lamp at 80, no `brightness` goes below that, and `.value()` is whether the brightness is above it.
+
+### An arc's knob
+
+An `lv.arc` is a dial: it has a knob, and a drag along it sets its value and raises `"change"`. With `knob: false` it is an indicator, which shows its value and takes no touch. `knob` can be set either way at any time, in the maker or later, as often as you like, so one arc can be a dial while an app is idle and a progress ring while it runs. An arc whose knob was taken off and put back looks and behaves like one that always had it. The value, range, angles, rotation and colors are not affected either way.
+
+An arc can be touched when it has a knob and `clickable` is not `false`:
+
+| `knob` | `clickable` | The arc |
+|---|---|---|
+| `true`, or never set | `true`, or never set | has a knob, and can be dragged |
+| `true`, or never set | `false` | has a knob, and cannot be touched |
+| `false` | either | has no knob, and cannot be touched |
+
+The two are kept apart, so the order they are set in does not matter, in one call or in several: `clickable: false` still holds after the knob has gone and come back, and `clickable: true` does not make an indicator touchable. A touch on an arc that takes none goes to whatever is under it, so to make an indicator that can be tapped, put it on a clickable `lv.obj`.
+
+If the arc stops being touchable while a finger is dragging it, the drag ends there. The value stays where it was, and that finger is ignored, by the arc and by everything else, until it is lifted. Turning the knob back on in the meantime does not resume the drag.
+
+On firmware older than these rules, `knob: true` does nothing once the knob is gone, and `clickable: true` sent after `knob: false` makes the arc draggable without a knob.
 
 ### Widget methods
 

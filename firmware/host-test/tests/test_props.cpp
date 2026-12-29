@@ -13,6 +13,8 @@
 
 #include "host_test.h"
 #include "lvgl.h"
+#include <src/core/lv_obj_draw_private.h>
+#include <src/core/lv_obj_private.h>
 
 using namespace host_test;
 
@@ -671,6 +673,135 @@ void an_led_keeps_value_and_brightness_apart() {
   host_settle();
 }
 
+// ---- an arc's knob ----------------------------------------------------------
+
+// What the panel shows, kept from one flush to the next as the panel does. So a change
+// that LVGL was not told to redraw leaves the old pixels here too.
+constexpr int kPanelW = 320, kPanelH = 172;
+using Panel = std::vector<uint16_t>;
+Panel g_panel(kPanelW * kPanelH);
+
+void flush_to_panel(lv_display_t *disp, const lv_area_t *a, uint8_t *px) {
+  const uint16_t *from = reinterpret_cast<const uint16_t *>(px);
+  const int32_t w = lv_area_get_width(a);
+  for (int32_t y = a->y1; y <= a->y2; y++, from += w)
+    std::copy(from, from + w, g_panel.begin() + y * kPanelW + a->x1);
+  lv_display_flush_ready(disp);
+}
+
+struct ArcLook {
+  Panel panel;
+  int32_t value, min, max, rotation, start, end, ext;
+  uint32_t styles;
+};
+
+ArcLook look_at(lv_obj_t *arc) {
+  lv_refr_now(nullptr);
+  return {g_panel, lv_arc_get_value(arc), lv_arc_get_min_value(arc), lv_arc_get_max_value(arc),
+          lv_arc_get_rotation(arc), static_cast<int32_t>(lv_arc_get_bg_angle_start(arc)),
+          static_cast<int32_t>(lv_arc_get_bg_angle_end(arc)), lv_obj_get_ext_draw_size(arc), arc->style_cnt};
+}
+
+bool same_look(const ArcLook &a, const ArcLook &b) {
+  return a.panel == b.panel && a.value == b.value && a.min == b.min && a.max == b.max && a.rotation == b.rotation &&
+         a.start == b.start && a.end == b.end && a.ext == b.ext;
+}
+
+// The rest of what a script can say about an arc.
+const char *const kArcProps =
+    "{ range: [0, 50], value: 20, rotation: 30, angles: [90, 330], color: '#ff0000', bg: '#203040', pad: 9, "
+    "radius: 3, border: 2, borderColor: '#00ff00' }";
+
+// An arc that was only ever one way, with `props` given or not. The one without a knob
+// is made with LVGL's own calls: it has no style on that part at all.
+ArcLook plain_arc(bool knob, bool props) {
+  run_script((std::string("lv.arc(lv.screen(), { w: 120, h: 120, align: 'center' }).set(") +
+              (props ? kArcProps : "{}") + ")").c_str());
+  lv_obj_t *arc = on_screen(0);
+  if (!knob)
+    lv_obj_remove_style(arc, nullptr, static_cast<lv_style_selector_t>(LV_PART_KNOB) |
+                                          static_cast<lv_style_selector_t>(LV_STATE_ANY));
+  lv_obj_invalidate(lv_screen_active());
+  const ArcLook out = look_at(arc);
+  jsvm_stop();
+  host_settle();
+  return out;
+}
+
+// Every way to set the knob up to three times, after making the arc with one, without
+// one and without saying, with the other props given at each point along the way.
+void an_arc_takes_its_knob_off_and_puts_it_back() {
+  lv_display_t *disp = lv_display_get_default();
+  lv_display_set_flush_cb(disp, flush_to_panel);
+  const ArcLook want[2][2] = {{plain_arc(false, false), plain_arc(false, true)},
+                              {plain_arc(true, false), plain_arc(true, true)}};
+  check("knob: it can be seen", want[0][0].panel != want[1][0].panel && want[0][1].panel != want[1][1].panel);
+
+  int cases = 0, looks = 0, touch = 0, residue = 0;
+  for (const char *first : {"", "knob: true", "knob: false"})
+    for (int length = 0; length <= 3; length++)
+      for (int bits = 0; bits < (1 << length); bits++)
+        for (int at = -1; at <= length; at++) {  // -1 is never
+          bool knob = strcmp(first, "knob: false") != 0;
+          std::string name = std::string("{ ") + first + " }";
+          run_script((std::string("globalThis.a = lv.arc(lv.screen(), { w: 120, h: 120, align: 'center', ") + first +
+                      " }); globalThis.others = " + kArcProps + ";" + (at == 0 ? "a.set(others)" : "")).c_str());
+          lv_obj_t *arc = on_screen(0);
+          lv_refr_now(nullptr);
+          for (int i = 0; i < length; i++) {
+            knob = bits >> i & 1;
+            name += knob ? " true" : " false";
+            jsvm_repl_line(knob ? "a.set({ knob: true })" : "a.set({ knob: false })");
+            if (at == i + 1) jsvm_repl_line("a.set(others)");
+            lv_refr_now(nullptr);
+          }
+          const ArcLook got = look_at(arc), &plain = want[knob][at >= 0];
+          cases++;
+          if (!same_look(got, plain)) { looks++; printf("knob: %s, others at %d: looks wrong\n", name.c_str(), at); }
+          if (knob && got.styles != plain.styles) residue++;
+          if (lv_obj_has_flag(arc, LV_OBJ_FLAG_CLICKABLE) != knob) touch++;
+          jsvm_stop();
+          host_settle();
+        }
+  check_eq("knob: every sequence was tried", cases, 3 * (1 * 2 + 2 * 3 + 4 * 4 + 8 * 5));
+  check_eq("knob: an arc looks as if it had always been the way it was last set", looks, 0);
+  check_eq("knob: and can be touched when it has one", touch, 0);
+  check_eq("knob: and putting it back leaves no style behind", residue, 0);
+}
+
+// An arc can be touched when it has a knob and `clickable` is not false, whichever was
+// said first, in one call or in several.
+void an_arcs_knob_and_clickable_are_separate() {
+  const char *const steps[] = {
+      "{ knob: true }", "{ knob: false }", "{ clickable: true }", "{ clickable: false }",
+      "{ knob: true, clickable: true }", "{ clickable: false, knob: true }",
+      "{ knob: false, clickable: true }", "{ clickable: false, knob: false }",
+      "{ knob: null, clickable: undefined }", "{ value: 3 }",
+  };
+  int wrong = 0;
+  for (const char *a : steps)
+    for (const char *b : steps)
+      for (const char *c : steps) {
+        run_script((std::string("lv.arc(lv.screen(), ") + a + ").set(" + b + ").set(" + c + ")").c_str());
+        bool knob = true, clickable = true;
+        for (const char *step : {a, b, c}) {
+          if (strstr(step, "knob: true")) knob = true;
+          if (strstr(step, "knob: false")) knob = false;
+          if (strstr(step, "clickable: true")) clickable = true;
+          if (strstr(step, "clickable: false")) clickable = false;
+        }
+        lv_obj_t *arc = on_screen(0);
+        if (lv_obj_has_flag(arc, LV_OBJ_FLAG_CLICKABLE) != (knob && clickable) ||
+            (lv_obj_get_style_opa(arc, LV_PART_KNOB) == LV_OPA_COVER) != knob) {
+          wrong++;
+          printf("knob: wrong after %s, %s, %s\n", a, b, c);
+        }
+        jsvm_stop();
+        host_settle();
+      }
+  check_eq("knob: an arc can be touched when it has a knob and is clickable", wrong, 0);
+}
+
 // ---- the widget-kind guard --------------------------------------------------
 
 // A method called on the wrong kind of widget throws a TypeError from the C
@@ -977,6 +1108,8 @@ int main() {
   unknown_props_are_ignored();
   alignment_names_are_accepted();
   an_led_keeps_value_and_brightness_apart();
+  an_arc_takes_its_knob_off_and_puts_it_back();
+  an_arcs_knob_and_clickable_are_separate();
   wrong_kind_method_throws();
   derived_makers_are_the_known_ones();
   a_picker_keeps_what_is_selected();
