@@ -55,7 +55,7 @@ It is not free of the panel, either. Fonts do not scale, the corner button still
 
 ## Elements
 
-Tag names are the `lv` maker names, so there is no second vocabulary and nothing to keep in sync: `<slider>` is `lv.slider()`, and every prop in [binding-api.md's props table](binding-api.md#props) works exactly as it does there.
+Tag names are the `lv` maker names, so there is no second vocabulary and nothing to keep in sync: `<slider>` is `lv.slider()`, and every prop in [binding-api.md's props table](binding-api.md#props) works exactly as it does there. An attribute that is neither one of those, an event prop, `key`, `ref` nor `children` fails `tools/check-js-api.mjs`, and so does a prop that does nothing on that tag (`<label points={8} />`). It reads the `.jsx` itself, skips what a `{...spread}` carries and the props of your own components, and on `<row>` and `<tab>` checks only that the prop exists.
 
 | Tag | |
 |---|---|

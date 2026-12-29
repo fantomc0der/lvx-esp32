@@ -8,20 +8,30 @@
 //
 //   node tools/check-js-api.mjs [directory of scripts, default app/]
 //
-// Two checks, both derived from the C rather than restated here. Namespaced
+// Three checks, all derived from the C rather than restated here. Namespaced
 // calls (lv.x, sys.x, fs.x, wifi.x, fetch) are checked against the names the
 // layer registers. Widget methods are checked against the kind of widget they
 // are called on, so `lv.label(p, {}).push(3)` fails here instead of on the
 // panel — but only where the file leaves no doubt about the receiver's kind;
 // see tools/widget-methods.mjs for what that means and what it skips.
 //
-// Still unchecked: whether a prop makes sense for the element it is on. The C
-// layer ignores an unknown prop by design, so `<label points={8} />` does
-// nothing rather than failing, and nothing here notices.
+// Props are checked against the keys apply_props() reads and the kinds of widget
+// each one has an effect on. The board ignores the rest by design, so that a
+// script degrades on older firmware; here `<label flexAling="center" />` and
+// `<label points={8} />` both fail. Covered: JSX attributes on lowercase tags in
+// .jsx sources, and object literals passed to a maker or to .set() on a widget
+// whose kind is certain. A line that means it says so with
+// `check-js-api: ignored prop on purpose` in a comment. See
+// tools/widget-props.mjs.
+//
+// Still unchecked: prop values, props reached through a spread, a variable or a
+// computed key, and hand-written h("tag", {...}) calls.
 
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { deriveModel, findWrongKindCalls } from "./widget-methods.mjs";
+import { derivePropModel, deriveJsxModel, findBadProps, findBadJsxProps,
+         describeBadProp } from "./widget-props.mjs";
 
 const SRC = "firmware/lvgl-js-bindings/src";
 // The scripts that ship, unless a directory is named — which is how the tests
@@ -79,9 +89,10 @@ for (const [ns, names] of Object.entries(surface)) {
 // table and the guards inside the methods themselves. It throws rather than
 // coming back empty, for the same reason as the check above: a table that
 // quietly emptied would pass every script instead of failing loudly.
-let widgets;
+let widgets, props;
 try {
   widgets = deriveModel(cSource);
+  props = derivePropModel(cSource, widgets);
 } catch (e) {
   console.error(`error: ${e.message}`);
   process.exit(2);
@@ -93,7 +104,7 @@ function* scripts(dir) {
   for (const e of readdirSync(dir, { withFileTypes: true })) {
     const p = join(dir, e.name);
     if (e.isDirectory()) yield* scripts(p);
-    else if (e.name.endsWith(".js")) yield p;
+    else if (/\.jsx?$/.test(e.name)) yield p;
   }
 }
 
@@ -104,8 +115,15 @@ let problems = 0;
 // Without this, dropping a maker from C would break every JSX app using that
 // element with nothing failing until the panel showed it.
 const RUNTIME = "app/lib/ui.js";
+let jsxProps = null;
 try {
   const text = readFileSync(RUNTIME, "utf8");
+  try {
+    jsxProps = deriveJsxModel(text, props, widgets);
+  } catch (e) {
+    console.error(`${RUNTIME}  ${e.message}`);
+    problems++;
+  }
   const block = text.match(/HOST_TAGS\s*=\s*\[([\s\S]*?)\]/);
   if (!block) {
     console.error(`${RUNTIME}  HOST_TAGS is gone — this check can no longer see the element list`);
@@ -124,6 +142,21 @@ try {
 
 for (const file of scripts(SCRIPTS)) {
   const text = readFileSync(file, "utf8");
+
+  // Only props are read from the source: calls are checked in the built .js.
+  if (file.endsWith(".jsx")) {
+    if (!jsxProps) continue;
+    try {
+      for (const p of findBadJsxProps(text, jsxProps, file)) {
+        console.error(`${file}:${p.line}  ${describeBadProp(p)}`);
+        problems++;
+      }
+    } catch (e) {
+      console.error(e.message);   // the transform's own errors carry file:line
+      problems++;
+    }
+    continue;
+  }
 
   for (const m of text.matchAll(/\b(lv|sys|fs|wifi)\.(\w+)\s*\(/g)) {
     const [, ns, name] = m;
@@ -145,6 +178,11 @@ for (const file of scripts(SCRIPTS)) {
       `only works on ${p.allowed.map(k => `lv.${k}`).join(" or ")}`);
     problems++;
   }
+
+  for (const p of findBadProps(text, props, widgets)) {
+    console.error(`${file}:${p.line}  ${describeBadProp(p)}`);
+    problems++;
+  }
 }
 
 const total = Object.values(surface).reduce((n, s) => n + s.size, 0);
@@ -152,4 +190,4 @@ if (problems) {
   console.error(`\n${problems} problem(s) against ${total} known bindings`);
   process.exit(1);
 }
-console.log(`ok — scripts only use the ${total} bindings the C layer registers`);
+console.log(`ok — scripts only use the ${total} bindings and ${props.all.size} props the C layer has`);

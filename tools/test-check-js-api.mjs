@@ -1,10 +1,10 @@
-// test-check-js-api.mjs — the widget-kind check's tests.
+// test-check-js-api.mjs — the widget-kind and prop checks' tests.
 //
 //   node tools/test-check-js-api.mjs
 //
 // Two halves, and the second is the one that earns the feature. One: the
-// constraint table really is read out of the C, so it cannot drift from the
-// firmware. Two: the scan finds a wrong-kind call and, much more importantly,
+// constraint tables really are read out of the C, so they cannot drift from the
+// firmware. Two: the scan finds a real mistake and, much more importantly,
 // stays quiet everywhere its evidence is thin — a `.push(` in a string, in a
 // comment, in a regex, on an array, on a function parameter, on a variable that
 // was reassigned. A checker that cries wolf is worse than no checker, because
@@ -13,8 +13,10 @@
 import { readFileSync, readdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { deriveModel, findWrongKindCalls } from "./widget-methods.mjs";
+import { derivePropModel, deriveJsxModel, findBadProps, findBadJsxProps,
+         describeBadProp } from "./widget-props.mjs";
 
 let passed = 0;
 const failures = [];
@@ -165,6 +167,153 @@ quiet(`const o = lv.obj(s, {});\no.push(1);  // check-js-api: wrong kind on purp
 flags(`const o = lv.obj(s, {});\no.push(1);\no.add("x");  // check-js-api: wrong kind on purpose`,
       ["o.push"], "the marker covers only its own line");
 
+// ---------------------------------------------------------------- the prop table
+
+const props = derivePropModel(cSource, model);
+const kinds = (key, from = props) => {
+  if (!from.all.has(key)) return "absent";
+  const k = from.all.get(key);
+  return k ? [...k].sort().join(" ") : "any";
+};
+
+eq(kinds("w"), "any", "w is read for every widget");
+eq(kinds("x"), "any", "x, read together with align and y, is for every widget");
+eq(kinds("color"), "any", "color has a case for the led and one for the rest");
+eq(kinds("points"), "chart", "points sits in the chart's block");
+eq(kinds("options"), "dropdown roller", "options sits in a block for two kinds");
+eq(kinds("visibleRows"), "roller", "a kind tested through a named bool");
+eq(kinds("infinite"), "roller", "a read nested in another prop's");
+eq(kinds("range"), "arc bar chart slider", "a chain of tests with no final else");
+eq(kinds("text"), "button checkbox label", "the kinds a helper handles");
+eq(kinds("value"), "arc bar checkbox dropdown led roller slider switch textarea",
+   "the kinds a helper handles, over two reads");
+eq(kinds("seriesColor"), "chart", "a key only the maker reads");
+ok(!props.set.has("seriesColor"), "and .set() does not");
+eq(kinds("textAlign"), "absent", "a key nothing reads");
+
+// Changes to apply_props(), with nothing else touched.
+const withProp = code => derivePropModel(cSource.replace('  v = get("pad");', `${code}\n  v = get("pad");`), model);
+const FREE = "JS_FreeValue(ctx, v);";
+eq(kinds("opa", withProp(`v = get("opa"); if (has(v)) lv_obj_set_style_opa(obj, 1, 0); ${FREE}`)),
+   "any", "a new prop is picked up");
+eq(kinds("opa", withProp(`if (lv_obj_check_type(obj, &lv_bar_class)) { v = get("opa"); if (has(v)) f(obj); ${FREE} }`)),
+   "bar", "a new prop inside a type test");
+eq(kinds("opa", withProp(`v = get("opa"); if (has(v) && lv_obj_check_type(obj, &lv_led_class)) f(obj); ${FREE}`)),
+   "led", "a type test inside a larger condition");
+eq(kinds("opa", withProp(`v = JS_GetPropertyStr(ctx, props, "opa"); if (has(v)) f(obj); ${FREE}`)),
+   "any", "a new prop read without the get() shorthand");
+eq(kinds("opa", withProp(`v = get("opa"); if (has(v) || lv_obj_check_type(obj, &lv_led_class)) f(obj); ${FREE}`)),
+   "any", "a type test that does not have to hold");
+eq(kinds("opa", withProp(`v = get("opa"); if (!lv_obj_check_type(obj, &lv_led_class)) f(obj); ${FREE}`)),
+   "any", "a negated type test");
+eq(kinds("opa", withProp(`v = get("opa"); if (lv_obj_check_type(obj, &lv_led_class)) f(obj); else g(obj); ${FREE}`)),
+   "any", "an else that handles the rest");
+eq(kinds("opa", withProp(`v = get("opa"); if (lv_obj_check_type(obj, &lv_led_class)) f(obj); ${FREE} g(obj, n);`)),
+   "any", "a use after the value is freed");
+eq(kinds("opa", withProp(`v = get("opa"); if (has(v)) elsewhere(obj); ${FREE}`)),
+   "any", "a helper this source does not define");
+
+function propsThrow(cSrc, what) {
+  try {
+    derivePropModel(cSrc, model);
+    failures.push([what, "an error", "no error"]);
+  } catch {
+    passed++;
+  }
+}
+propsThrow(cSource.replaceAll("apply_props", "set_props"), "apply_props() renamed");
+propsThrow(cSource.replaceAll("js_lv_make", "js_make"), "the maker renamed");
+propsThrow(cSource.replaceAll("lv_obj_check_type", "lv_obj_is_kind"), "the type tests renamed");
+propsThrow(cSource.replace('  v = get("pad");', '  v = get(name);'), "a key that is not a literal");
+propsThrow(cSource.replace('  v = get("pad");', '  more_props(ctx, obj, props);\n  v = get("pad");'),
+           "props handed to a function that could read more keys");
+
+// ---------------------------------------------------------------- the prop scan
+
+const badProps = src => findBadProps(src, props, model);
+const badKeys = (src, expected, what) => eq(badProps(src).map(p => p.key), expected, what);
+const propsQuiet = (src, what) => badKeys(src, [], what);
+
+// ---- what it must catch
+
+badKeys(`lv.label(p, { textAlign: "center" })`, ["textAlign"], "an unknown key to a maker");
+badKeys(`const l = lv.label(p, {});\nl.set({ opacity: 1 });`, ["opacity"], "an unknown key to .set()");
+badKeys(`lv.label(p, {}).on("click", f).set({ gap: 1 })`, ["gap"], "through a chain");
+badKeys(`lv.label(p, { points: 8 })`, ["points"], "a chart prop on a label");
+badKeys(`lv.label(p, { "gap": 1, wrap, onClick() { go(1, 2); } })`, ["gap", "wrap", "onClick"],
+        "quoted, shorthand and method keys");
+badKeys(`lv.label(f(a, b), { gap: 1 })`, ["gap"], "after a parent with commas in it");
+badKeys(`lv.label(p, { ...base, gap: 1, [k]: 2 })`, ["gap"], "beside a spread and a computed key");
+badKeys(`const c = lv.chart(p, { seriesColor: 1 });\nc.set({ seriesColor: 2 });`, ["seriesColor"],
+        "a creation-only key in .set()");
+eq(badProps(`lv.label(p, {\n  w: 1,\n  gap: 2,\n})`).map(p => p.line), [3], "at the key's own line");
+
+const said = src => badProps(src).map(describeBadProp).join("; ");
+eq(said(`lv.obj(p, { flexAling: "center" })`),
+   `"flexAling" on lv.obj() is not a prop, did you mean "flexAlign"?`, "a typo gets a suggestion");
+eq(said(`lv.obj(p, { gap: 4 })`), `"gap" on lv.obj() is not a prop`, "a name near nothing does not");
+eq(said(`lv.label(p, { pionts: 4 })`), `"pionts" on lv.label() is not a prop`,
+   "nor is a prop of another widget suggested");
+eq(said(`const l = lv.label(p);\nl.set({ points: 8 });`),
+   `"points" does nothing on l (an lv.label): only lv.chart can use it`, "a wrong kind names the right one");
+ok(/only read when the widget is created/.test(said(`lv.chart(p).set({ seriesColor: 2 })`)),
+   "a creation-only key is explained");
+
+// ---- what it must not catch
+
+propsQuiet(`lv.chart(p, { points: 8, seriesColor: "#fff", w: "50%" })`, "valid keys");
+propsQuiet(`lv.label(p, { text: f({ gap: 1 }), x: a ? 1 : 2, y: (1, 2) })`, "names inside a value");
+propsQuiet("lv.label(p, { text: `${a, gap, b}`, w: 1 })", "a comma inside a template substitution");
+propsQuiet(`lv.label(p, opts)`, "props in a variable");
+propsQuiet(`lv.label(...args, { gap: 1 })`, "a spread argument");
+propsQuiet(`lv.label(p, { gap: 1 }.x)`, "a literal that is not the argument");
+propsQuiet(`lv.label(p, { get text() { return 1; } })`, "an accessor");
+propsQuiet(`function f(l) { l.set({ gap: 1 }); }`, "a widget of unknown kind");
+propsQuiet(`cache.set({ gap: 1 })`, "a .set() on something else");
+propsQuiet(`lv.timer(5, { gap: 1 })`, "a call that makes no widget");
+propsQuiet(`lv.label(p, { gap: 1 });  // check-js-api: ignored prop on purpose`, "a line marked on purpose");
+badKeys(`lv.label(p, { gap: 1 });  // check-js-api: wrong kind on purpose`, ["gap"],
+        "the methods' marker does not cover props");
+
+// ---- JSX
+
+const uiSource = readFileSync("app/lib/ui.js", "utf8");
+const jsx = deriveJsxModel(uiSource, props, model);
+const inJsx = src => findBadJsxProps(src, jsx, "test.jsx");
+const badAttrs = (src, expected, what) => eq(inJsx(src).map(p => p.key), expected, what);
+const saidJsx = src => inJsx(src).map(describeBadProp).join("; ");
+
+eq(saidJsx(`<label flexAling="center" />`),
+   `"flexAling" on <label> is not a prop, did you mean "flexAlign"?`, "a mistyped attribute");
+eq(saidJsx(`<label points={8} />`), `"points" does nothing on <label>: only <chart> can use it`,
+   "a chart attribute on a label");
+eq(saidJsx(`<label name="x" />`), `"name" does nothing on <label>: only <tab> can use it`,
+   "the runtime's own prop on another tag");
+eq(saidJsx(`<button onClik={f} />`), `"onClik" on <button> is not a prop, did you mean "onClick"?`,
+   "a mistyped event");
+badAttrs(`<obj {...rest} gap={1}><label wrap>{x ? <led opacity={1} /> : null}</label></obj>`,
+         ["gap", "wrap", "opacity"], "nested elements, bare attributes, and beside a spread");
+badAttrs(`<tabview><tab label="a" /></tabview>`, ["label"], "an unknown attribute on a parent-made tag");
+eq(inJsx(`<obj {...rest}\n  w={1}\n  gap={2}\n/>`).map(p => p.line), [3], "at the attribute's own line");
+
+badAttrs(`<button key={1} ref={r} children="x" onClick={f} onLongPress={g} w={4} text="a" />`, [],
+         "event props, key, ref and valid props");
+badAttrs(`<chart seriesColor="#fff" />`, [], "a creation-only prop");
+badAttrs(`<list><row text="a" onClick={f} /></list>`, [], "a row's text");
+badAttrs(`<tabview><tab name="a" pad={2} /></tabview>`, [], "a tab's name");
+badAttrs(`<obj {...{ gap: 1 }} />`, [], "a spread");
+badAttrs(`<Card gap={1} /> `, [], "a component's props");
+badAttrs(`const s = "<label gap={1} />"; // <label gap={1} />`, [], "a string and a comment");
+badAttrs(`<label\n  gap={1}  // check-js-api: ignored prop on purpose\n  wrap\n/>`, ["wrap"],
+         "a marked attribute, and only that line");
+badAttrs(`<label gap={1} /* check-js-api: ignored prop on purpose */ />`, [], "marked in a block comment");
+
+for (const name of ["NOT_A_PROP", "EVENTS", "PARENT_MADE", "addTab"]) {
+  let threw = false;
+  try { deriveJsxModel(uiSource.replaceAll(name, "moved"), props, model); } catch { threw = true; }
+  ok(threw, `${name} missing from the runtime stops the tool`);
+}
+
 // ---------------------------------------------------------------- end to end
 
 // The acceptance criterion as written: a bad script fails the actual tool.
@@ -183,6 +332,19 @@ try {
   }
   eq(code, 1, "the tool exits 1 on a wrong-kind call");
   ok(/\.push\(\) only works on lv\.chart/.test(output), "and says what would have accepted it");
+
+  // The same for props, in each kind of file the tool reads.
+  for (const [name, text, expected] of [
+    ["bad.js", `const l = lv.label(lv.screen(), {});\nl.set({ gap: 1 });\n`, /bad\.js:2  "gap" on l /],
+    ["bad.jsx", `const a = 1;\nrender(<label gap={1} />);\n`, /bad\.jsx:2  "gap" on <label>/],
+    ["broken.jsx", `render(<label>);\n`, /broken\.jsx:\d+: unterminated/],
+  ]) {
+    const only = mkdtempSync(join(dir, "props-"));
+    writeFileSync(join(only, name), text);
+    const r = spawnSync(process.execPath, ["tools/check-js-api.mjs", only], { encoding: "utf8" });
+    eq(r.status, 1, `the tool exits 1 on ${name}`);
+    ok(expected.test(r.stderr), `and says where in ${name}`);
+  }
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

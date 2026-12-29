@@ -46,16 +46,19 @@ const PUNCT = [
 // it and prove the C guard throws.
 const SKIP = /\/\/.*\bcheck-js-api:\s*wrong kind on purpose\b/;
 
-// Returns { tokens, skipLines }. A token is { v, kind, line, dotted }, where
+// Returns { tokens, skipLines }. A token is { v, kind, line, dotted, sub }, where
 // `kind` is "name", "punc" or "value" (a string, number, template or regex —
-// anything that ends an expression) and `dotted` marks an identifier reached
-// through `.` or `?.`, i.e. a property rather than a variable.
+// anything that ends an expression), `dotted` marks an identifier reached
+// through `.` or `?.`, i.e. a property rather than a variable, and `sub` counts
+// the template substitutions the token is inside. A string token also has `str`,
+// what is between its quotes, escapes left as written.
 export function tokenize(src) {
   const tokens = [];
   const skipLines = new Set();
   const n = src.length;
   let i = 0;
   let line = 1;
+  let sub = 0;
 
   const last = () => tokens[tokens.length - 1];
 
@@ -63,7 +66,7 @@ export function tokenize(src) {
     const prev = last();
     const dotted = kind === "name" && !!prev &&
                    prev.kind === "punc" && (prev.v === "." || prev.v === "?.");
-    tokens.push({ v, kind, line, dotted });
+    tokens.push({ v, kind, line, dotted, sub });
   };
 
   const regexOpens = () => {
@@ -81,6 +84,7 @@ export function tokenize(src) {
 
   const readString = () => {
     const q = src[i++];
+    const from = i;
     while (i < n) {
       const c = src[i];
       if (c === "\\") { advance(i + 2); continue; }
@@ -89,6 +93,7 @@ export function tokenize(src) {
       if (c === q) break;
     }
     push("", "value");
+    last().str = src.slice(from, i - 1);
   };
 
   const readRegex = () => {
@@ -119,7 +124,9 @@ export function tokenize(src) {
       if (c === "`") { i++; break; }
       if (c === "$" && src[i + 1] === "{") {
         i += 2;
+        sub++;
         run(true);
+        sub--;
         if (src[i] === "}") i++;
         continue;
       }
@@ -129,9 +136,9 @@ export function tokenize(src) {
     push("", "value");
   };
 
-  // Reads tokens until EOF, or — when `sub` — until the `}` that closes the
+  // Reads tokens until EOF, or — when `inSub` — until the `}` that closes the
   // template substitution we are inside, which is left for the caller.
-  function run(sub) {
+  function run(inSub) {
     let depth = 0;
     while (i < n) {
       const c = src[i];
@@ -171,7 +178,7 @@ export function tokenize(src) {
         continue;
       }
 
-      if (sub && c === "}" && depth === 0) return;
+      if (inSub && c === "}" && depth === 0) return;
       if (c === "{") depth++;
       else if (c === "}") depth--;
 
@@ -266,12 +273,12 @@ const CHAINS = new Set(["set", "on"]);
 
 const CONTROL = new Set(["if", "while", "for", "switch"]);
 
-const isPunc = (t, v) => !!t && t.kind === "punc" && t.v === v;
-const isName = t => !!t && t.kind === "name";
+export const isPunc = (t, v) => !!t && t.kind === "punc" && t.v === v;
+export const isName = t => !!t && t.kind === "name";
 const isAccess = t => isPunc(t, ".") || isPunc(t, "?.");
 
 // Index of the token closing the group that opens at `open`.
-function matchGroup(tokens, open) {
+export function matchGroup(tokens, open) {
   const pairs = { "(": ")", "[": "]", "{": "}" };
   const close = pairs[tokens[open].v];
   let depth = 0;
@@ -378,13 +385,12 @@ function widgetLocals(tokens, classOfTag) {
   return kinds;
 }
 
-// Reports { line, receiver, method, tag, allowed } for every call this scan is
-// certain about and the firmware would refuse.
-export function findWrongKindCalls(src, model) {
-  const { classOfTag, classesOfMethod, tagOfClass } = model;
-  const { tokens, skipLines } = tokenize(src);
+// Visits every call whose widget kind this scan is certain about: onMaker(tag,
+// open) for `lv.<tag>(...)`, onMethod(tag, receiver, method, open) for a method
+// on such a widget. `method` is the name's token and `open` the index of the
+// call's `(`.
+export function walkWidgetCalls(tokens, classOfTag, { onMaker, onMethod }) {
   const locals = widgetLocals(tokens, classOfTag);
-  const problems = [];
 
   // Walks `.method(...)` links from the token after a call's `)`, as long as
   // each one is known to hand the same widget back.
@@ -393,16 +399,7 @@ export function findWrongKindCalls(src, model) {
     for (;;) {
       if (!isAccess(tokens[k]) || !isName(tokens[k + 1]) || !isPunc(tokens[k + 2], "(")) return;
       const method = tokens[k + 1];
-      const allowed = classesOfMethod.get(method.v);
-      if (allowed && !allowed.has(classOfTag.get(tag)) && !skipLines.has(method.line)) {
-        problems.push({
-          line: method.line,
-          receiver,
-          method: method.v,
-          tag,
-          allowed: [...allowed].map(cls => tagOfClass.get(cls) ?? cls),
-        });
-      }
+      onMethod(tag, receiver, method, k + 2);
       if (!CHAINS.has(method.v)) return;
       const close = matchGroup(tokens, k + 2);
       if (close === -1) return;
@@ -414,6 +411,7 @@ export function findWrongKindCalls(src, model) {
     // lv.chart(p, {}).push(3) — the kind is right there in the expression.
     const tag = makerAt(tokens, k, classOfTag);
     if (tag) {
+      onMaker?.(tag, k + 3);
       const close = matchGroup(tokens, k + 3);
       if (close !== -1) followChain(close + 1, tag, `lv.${tag}()`);
       continue;
@@ -424,6 +422,28 @@ export function findWrongKindCalls(src, model) {
       followChain(k + 1, locals.get(t.v), t.v);
     }
   }
+}
+
+// Reports { line, receiver, method, tag, allowed } for every call this scan is
+// certain about and the firmware would refuse.
+export function findWrongKindCalls(src, model) {
+  const { classOfTag, classesOfMethod, tagOfClass } = model;
+  const { tokens, skipLines } = tokenize(src);
+  const problems = [];
+
+  walkWidgetCalls(tokens, classOfTag, {
+    onMethod(tag, receiver, method) {
+      const allowed = classesOfMethod.get(method.v);
+      if (!allowed || allowed.has(classOfTag.get(tag)) || skipLines.has(method.line)) return;
+      problems.push({
+        line: method.line,
+        receiver,
+        method: method.v,
+        tag,
+        allowed: [...allowed].map(cls => tagOfClass.get(cls) ?? cls),
+      });
+    },
+  });
 
   return problems;
 }

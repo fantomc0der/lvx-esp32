@@ -221,7 +221,7 @@ check("add() rejects a non-list", () => threw(() => panel.add("x")));           
 check("on() rejects a non-function", () => threw(() => panel.on("click", 42)));
 check("on() rejects an unknown event", () => threw(() => panel.on("teleport", () => {})));
 check("timer() rejects a non-function", () => threw(() => lv.timer(50, "nope")));
-check("unknown props are ignored, not fatal", () => panel.set({ notAProp: 1 }) === panel);
+check("unknown props are ignored, not fatal", () => panel.set({ notAProp: 1 }) === panel);  // check-js-api: ignored prop on purpose
 
 // REGRESSION: a handle whose container was cleaned must throw, never write
 // into freed memory (it used to silently succeed).
