@@ -21,8 +21,9 @@
 #
 #   Pacing. The host reads serial one character at a time from loop(), so a
 #   file pushed as fast as the port accepts it loses bursts in the middle.
-#   Lines go out with a gap between them, and the result is read back and
-#   checksummed rather than trusted.
+#   Lines go out with a gap between them, a long line goes out in pieces with
+#   the same gap, and the result is read back and checksummed rather than
+#   trusted.
 
 param(
     [Parameter(Mandatory = $true)][string]$Path,
@@ -73,6 +74,34 @@ $lines = $text -split "`n"
 # itself reports a mismatch on every healthy push.
 $expected = $text + "`n"
 
+# The host aborts an upload containing a line over its cap, so say which line
+# before sending anything. The cap is read from the firmware source.
+$Header = Join-Path $PSScriptRoot 'firmware/lvgl-js-bindings/src/js_bindings.h'
+if ([System.IO.File]::ReadAllText($Header) -notmatch 'kJsvmMaxSerialLine = (\d+);') {
+    throw "kJsvmMaxSerialLine not found in $Header"
+}
+$MaxLineBytes = [int]$Matches[1]
+$utf8 = New-Object System.Text.UTF8Encoding $false
+for ($i = 0; $i -lt $lines.Count; $i++) {
+    $bytes = $utf8.GetByteCount($lines[$i])
+    if ($bytes -gt $MaxLineBytes) {
+        throw "${Path}:$($i + 1): line is $bytes bytes, and the board refuses a serial line over $MaxLineBytes. Break the line up."
+    }
+}
+
+# The most that goes out in one write, newline included. Firmware that leaves
+# the USB CDC receive buffer at its 256-byte default silently drops whatever
+# part of a burst does not fit, and this tool has to work against that too.
+$MaxBurstBytes = 192
+
+function Send-Line([string]$s) {
+    $buf = $utf8.GetBytes($s + "`n")
+    for ($at = 0; $at -lt $buf.Length; $at += $MaxBurstBytes) {
+        if ($at -gt 0) { Start-Sleep -Milliseconds $LineDelayMs }
+        $sp.Write($buf, $at, [Math]::Min($MaxBurstBytes, $buf.Length - $at))
+    }
+}
+
 # Position-sensitive checksum over the same text the board should end up
 # holding. Kept inside 2^31 so both sides can compute it without overflow.
 function Get-ScriptSum([string]$s) {
@@ -94,7 +123,7 @@ $sp = New-Object System.IO.Ports.SerialPort $Port, 115200, 'None', 8, 'One'
 $sp.NewLine = "`n"
 # The whole point (see the header): without this, every non-ASCII character
 # silently becomes "?".
-$sp.Encoding = New-Object System.Text.UTF8Encoding $false
+$sp.Encoding = $utf8
 # DTR on, RTS off: asserting RTS is what drops this board into the bootloader.
 $sp.DtrEnable = $true
 $sp.RtsEnable = $false
@@ -105,18 +134,18 @@ try {
     Start-Sleep -Milliseconds 2500   # the native USB CDC re-enumerates on open
     $sp.DiscardInBuffer()
 
-    $sp.WriteLine("app-begin $Dest")
+    Send-Line "app-begin $Dest"
     Start-Sleep -Milliseconds 400
     $n = 0
     foreach ($l in $lines) {
-        $sp.WriteLine($l)
+        Send-Line $l
         $n++
         if ($n % 20 -eq 0) { Write-Host -NoNewline "`r  sent $n/$($lines.Count) lines" }
         Start-Sleep -Milliseconds $LineDelayMs
     }
     Write-Host "`r  sent $($lines.Count)/$($lines.Count) lines"
     Start-Sleep -Milliseconds 300
-    $sp.WriteLine('app-end')
+    Send-Line 'app-end'
     Start-Sleep -Milliseconds 3000
 
     $out = New-Object System.Text.StringBuilder
@@ -132,7 +161,7 @@ try {
     $js = '(() => { const s = fs.read("' + $Dest + '"); let h = 0; ' +
           'for (let i = 0; i < s.length; i++) h = (h + (i + 1) * s.charCodeAt(i)) % 2147483647; ' +
           'return "SUM " + s.length + " " + h; })()'
-    $sp.WriteLine($js)
+    Send-Line $js
     Start-Sleep -Milliseconds 2000
 
     $reply = New-Object System.Text.StringBuilder
