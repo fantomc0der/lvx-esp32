@@ -106,7 +106,7 @@ While the firmware runs, the serial port accepts one line at a time:
 | `unpin` | back to booting the launcher |
 | `ls [dir]` | list a directory, default `/` |
 | `rm <path>` | delete a file |
-| `app-begin [path]` … `app-end` | receive a script and write it, then run it. With no path it replaces whatever is running, which is the usual edit loop; give a path to add a new app, e.g. `app-begin /apps/clock.js`. The whole transfer is capped at 256 KB, but the transfer buffer is internal RAM, so a large upload fails on allocation long before that. Either one, a line over the 4 KB cap, or input arriving faster than it is read aborts the upload rather than writing a truncated script, and the board then ignores input until `app-end`, or until 2 seconds pass with nothing arriving, so the rest of the file does not run in the REPL |
+| `app-begin [path]` … `app-end` | receive a script and write it, then run it. With no path it replaces whatever is running, which is the usual edit loop; give a path to add a new app, e.g. `app-begin /apps/clock.js`. The whole transfer is capped at 256 KB, but the transfer buffer is internal RAM, so a large upload fails on allocation long before that. Either one, a line over the 4 KB cap, or input arriving faster than it is read aborts the upload rather than writing a truncated script, and the board then ignores input until the sender pauses for 50 ms after `app-end`, or for 2 seconds without one, so the rest of the file does not run in the REPL. Anything sent straight after that `app-end` with no pause is ignored too |
 | anything else | evaluated as JavaScript in the running app; result or exception prints back |
 
 Paths are on the SD card, or on the flash partition with a `flash:` prefix.

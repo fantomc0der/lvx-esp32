@@ -312,21 +312,23 @@ static void pollSerialRepl() {
   // rather than here: what matters is that the line never reaches the REPL or
   // the file, and that whoever sent it is told.
   static bool line_lost = false;
-  // What incoming bytes are being discarded up to, if anything.
+  // Input is either interpreted or discarded, and one invariant decides which:
+  // bytes are interpreted only from a known line boundary with no drop since.
+  // Boot counts as a boundary, and so does each newline read while nothing has
+  // been dropped.
   //
-  // ToPause follows an overflow: the driver dropped bytes at an unknown point,
-  // possibly a newline, so a newline is no proof of a line boundary and only a
-  // pause from the sender is.
-  //
-  // ToAppEnd follows an aborted upload, whose sender does not know and is still
-  // sending. The rest of the file must not run as REPL input. A sender that
-  // goes quiet without an app-end has stopped, or had it dropped, and the
-  // longer pause gives the REPL back; it has to outlast the gaps in a slowly
-  // paced upload.
-  enum class Skip : uint8_t { None, ToPause, ToAppEnd };
-  static Skip skip = Skip::None;
-  static uint32_t last_skipped = 0;
+  // Discarding starts when the driver has dropped bytes, since a newline may be
+  // among them, and when an upload is aborted, since its sender does not know
+  // and the rest of the file must not run as REPL input. It has one exit: the
+  // buffer is empty and nothing has arrived for discard_quiet_ms. Everything
+  // sent before the pause is gone by then, so a drop while discarding needs no
+  // tracking. An app-end seen on the way only shortens the wait, because bytes
+  // behind it in the same burst may already have a gap in them.
+  static uint32_t discard_quiet_ms = 0;  // 0 while interpreting
+  static uint32_t last_discard = 0;
   constexpr uint32_t kPauseMs = 50;
+  // With no app-end yet, the pause has to outlast the gaps in a slowly paced
+  // upload.
   constexpr uint32_t kUploadGoneMs = 2000;
   // Caps so a hostile/broken sender can't grow these Strings until the
   // internal heap dies: REPL lines beyond 4 KB are refused, uploads beyond
@@ -335,20 +337,25 @@ static void pollSerialRepl() {
   // the backstop, the allocation check below is the real limit.
   constexpr size_t kMaxUpload = 256 * 1024;
 
-  const auto abortUpload = [](const char *why) {
-    uploading = false;
-    upload = "";
+  const auto discardUntilQuiet = [](uint32_t quiet_ms) {
     line = "";
     line_lost = false;
-    skip = Skip::ToAppEnd;
-    last_skipped = millis();
-    Serial.printf("[app] upload aborted: %s; ignoring input until app-end\n", why);
+    discard_quiet_ms = quiet_ms;
+    last_discard = millis();
+  };
+  const auto abortUpload = [&](const char *why) {
+    uploading = false;
+    upload = "";
+    discardUntilQuiet(kUploadGoneMs);
+    Serial.printf("[app] upload aborted: %s; ignoring input until app-end and a pause, or 2 s of silence\n",
+                  why);
   };
 
-  if (skip != Skip::None && !Serial.available() &&
-      millis() - last_skipped >= (skip == Skip::ToPause ? kPauseMs : kUploadGoneMs)) {
-    if (skip == Skip::ToAppEnd) Serial.println("[app] no app-end, accepting input again");
-    skip = Skip::None;
+  if (discard_quiet_ms && !Serial.available() && millis() - last_discard >= discard_quiet_ms) {
+    if (discard_quiet_ms == kUploadGoneMs) {
+      Serial.println("[app] no app-end, accepting input again");
+    }
+    discard_quiet_ms = 0;
     line = "";
   }
   while (const int waiting = Serial.available()) {
@@ -356,26 +363,22 @@ static void pollSerialRepl() {
     // The driver drops bytes only when the buffer is full. One short of full
     // counts too, because a drop between available() and the read() below is
     // seen here only after that read has taken a byte out.
-    if (waiting >= static_cast<int>(kJsvmSerialRxBytes) - 1 && skip == Skip::None) {
+    if (!discard_quiet_ms && waiting >= static_cast<int>(kJsvmSerialRxBytes) - 1) {
       if (uploading) {
         abortUpload("serial input arrived faster than it could be read");
       } else {
-        line = "";
-        line_lost = false;
-        skip = Skip::ToPause;
+        discardUntilQuiet(kPauseMs);
         Serial.println("[app] input ignored: too long, or arrived faster than it could be read");
       }
     }
     const char ch = static_cast<char>(Serial.read());
-    if (skip != Skip::None) {
-      last_skipped = millis();
-      if (skip == Skip::ToAppEnd) {
-        if (ch == '\n') {
-          if (line == "app-end") skip = Skip::None;
-          line = "";
-        } else if (ch != '\r' && line.length() <= strlen("app-end")) {
-          line.concat(ch);  // one byte past a match is enough to rule it out
-        }
+    if (discard_quiet_ms) {
+      last_discard = millis();
+      if (ch == '\n') {
+        if (line == "app-end") discard_quiet_ms = kPauseMs;
+        line = "";
+      } else if (ch != '\r' && line.length() <= strlen("app-end")) {
+        line.concat(ch);  // one byte past a match is enough to rule it out
       }
       continue;
     }
