@@ -57,6 +57,10 @@ jobs:
       - name: Test the component runtime
         run: node tools/test-ui.mjs
 
+      # The fake `lv`, clock and storage those tests and the parity check run on.
+      - name: Test the fake board
+        run: node tools/test-lv-mock.mjs
+
       # apps/vitals.js was rewritten from imperative lv calls to JSX. This runs
       # the frozen pre-port original and the built port against the same fake
       # `lv` and fails if they build different widgets — the part of "it behaves

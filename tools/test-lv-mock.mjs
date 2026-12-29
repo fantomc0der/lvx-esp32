@@ -1,0 +1,337 @@
+// test-lv-mock.mjs: the fake board's own tests.
+//
+//   node tools/test-lv-mock.mjs
+//
+// Every PC-side test of an app believes what lv-mock.mjs tells it, so the parts
+// that stand in for the board's behaviour (when timers fire, what raises
+// `change`, how storage fails) are pinned down here.
+
+import { readFileSync } from "node:fs";
+import { makeLv, makeFs, makeSys, makeWifi } from "./lv-mock.mjs";
+
+let passed = 0;
+const failures = [];
+
+function eq(actual, expected, what) {
+  const a = JSON.stringify(actual), b = JSON.stringify(expected);
+  if (a !== b) throw new Error(`${what || "value"}:\n  expected: ${b}\n  actual:   ${a}`);
+}
+
+function throws(fn, type, text) {
+  try { fn(); } catch (e) {
+    if (e instanceof type && e.message.includes(text)) return;
+    throw new Error(`expected ${type.name} "${text}", got ${e}`);
+  }
+  throw new Error(`expected ${type.name} "${text}", nothing was thrown`);
+}
+
+async function rejects(promise, type, text) {
+  let error = null;
+  try { await promise; } catch (e) { error = e; }
+  throws(() => { if (error) throw error; }, type, text);
+}
+
+const tests = [];
+const it = (name, fn) => tests.push([name, fn]);
+
+function find(w, match, out = []) {
+  for (const k of w.kids) { if (match(k)) out.push(k); find(k, match, out); }
+  return out;
+}
+
+// The dashboard as the card holds it. It sizes itself from lv.size(), measures
+// a column in an effect, polls on a timer, and feeds a chart.
+function runVitals(options) {
+  const env = makeLv(options);
+  new Function("lv", "sys", "wifi", "console", readFileSync("app/apps/vitals.js", "utf8"))(
+    env.lv, makeSys({ uptime: env.uptime }), makeWifi(), { log() {}, error: console.error });
+  return { ...env, one: match => find(env.screen, match)[0] };
+}
+
+// ---------------------------------------------------------------- the panel
+
+it("the panel is 320x172 unless a test picks another", () => {
+  eq(makeLv().lv.size(), { w: 320, h: 172 });
+  eq(makeLv({ size: { w: 480, h: 320 } }).lv.size(), { w: 480, h: 320 });
+});
+
+it("an app lays itself out for the size it is given", () => {
+  const points = options => runVitals(options).one(w => w.tag === "chart").props.points;
+  eq(points(), 40, "chart points on the default panel");
+  eq(points({ size: { w: 480, h: 320 } }), 60, "chart points on a wider one");
+});
+
+it("bounds are the panel's until a test says otherwise, per widget", () => {
+  const { lv, setBounds } = makeLv({ bounds: w => (w.tag === "arc" ? { w: 50 } : undefined) });
+  const a = lv.obj(lv.screen()), b = lv.obj(lv.screen()), arc = lv.arc(lv.screen());
+  setBounds(a, { x: 10, y: 20, w: 30, h: 40 });
+  eq(a.bounds(), { x: 10, y: 20, w: 30, h: 40 }, "the widget that was set");
+  eq(b.bounds(), { x: 0, y: 0, w: 320, h: 172 }, "its sibling");
+  eq(arc.bounds(), { x: 0, y: 0, w: 50, h: 172 }, "one answered by the bounds option");
+  setBounds(arc, { w: 60 });
+  eq(arc.bounds().w, 60, "setBounds() over the option");
+  setBounds(arc, null);
+  eq(arc.bounds().w, 50, "and back to it");
+});
+
+it("a component that measures after mounting corrects itself", async () => {
+  const arcWidth = async options => {
+    const app = runVitals(options);
+    await app.advance(0);
+    return app.one(w => w.tag === "arc").props.w;
+  };
+  eq(await arcWidth(), 80, "the estimate, when the column has room for it");
+  eq(await arcWidth({ bounds: w => (w.props.w === "40%" ? { w: 50 } : null) }), 50, "a narrow column");
+});
+
+// ---------------------------------------------------------------- time
+
+it("advance() fires each timer on its own period", async () => {
+  const { lv, advance, uptime } = makeLv();
+  const at = { fast: [], slow: [] };
+  const start = uptime();
+  lv.timer(50, () => at.fast.push(uptime() - start));
+  lv.timer(120, () => at.slow.push(uptime() - start));
+  await advance(49);
+  eq(at, { fast: [], slow: [] }, "before either is due");
+  await advance(1);
+  eq(at, { fast: [50], slow: [] }, "due exactly at the end");
+  await advance(200);
+  eq(at, { fast: [50, 100, 150, 200, 250], slow: [120, 240] });
+  eq(uptime() - start, 250, "the clock");
+});
+
+it("a timer period has a 10 ms floor", async () => {
+  const { lv, advance } = makeLv();
+  let zero = 0, none = 0;
+  lv.timer(0, () => { zero++; });
+  lv.timer(undefined, () => { none++; });
+  await advance(30);
+  eq([zero, none], [3, 3]);
+});
+
+it("timers due together fire newest first, from either call", async () => {
+  const { lv, advance, tick } = makeLv();
+  let order = "";
+  for (const name of ["a", "b", "c"]) lv.timer(100, () => { order += name; });
+  await advance(100);
+  tick();
+  eq(order, "cbacba");
+});
+
+it("a timer created by a callback runs its own period from there", async () => {
+  const { lv, advance, uptime } = makeLv();
+  const start = uptime(), at = [];
+  const outer = lv.timer(100, () => {
+    outer.stop();
+    lv.timer(30, () => at.push(uptime() - start));
+  });
+  await advance(170);
+  eq(at, [130, 160]);
+});
+
+it("a timer stopped by another's callback does not fire, even if it was due", async () => {
+  const { lv, advance, timers } = makeLv();
+  const fired = [];
+  const older = lv.timer(100, () => fired.push("older"));
+  lv.timer(100, () => fired.push("middle"));
+  lv.timer(100, () => { fired.push("newest"); older.stop(); });
+  await advance(100);
+  eq(fired, ["newest", "middle"], "the one between still had its turn, once");
+  eq(timers.size, 2);
+});
+
+it("a callback that creates a timer sends the pass back to the newest", async () => {
+  const { lv, advance, wait } = makeLv();
+  const fired = [];
+  lv.timer(100, () => fired.push("older"));
+  lv.timer(100, () => {
+    fired.push("newer");
+    lv.timer(20, () => fired.push("created"));
+    wait(20);   // slow enough that the timer it made is due before "older" is reached
+  });
+  await advance(100);
+  eq(fired, ["newer", "created", "older"]);
+});
+
+it("a stalled timer fires once and does not catch up", async () => {
+  const { lv, advance, wait, uptime } = makeLv();
+  const start = uptime(), at = [];
+  lv.timer(100, () => at.push(uptime() - start));
+  wait(350);
+  eq(at, [], "nothing runs during the stall");
+  await advance(150);
+  eq(at, [350, 450], "once for the stall, then a period later");
+  eq(uptime() - start, 500);
+});
+
+it("promises run between one timer pass and the next", async () => {
+  const { lv, advance } = makeLv();
+  const log = [];
+  lv.timer(10, () => { log.push("timer"); Promise.resolve().then(() => log.push("job")); });
+  await advance(20);
+  eq(log, ["timer", "job", "timer", "job"]);
+});
+
+it("advance() refuses to overlap itself or to take a nonsense duration", async () => {
+  const { lv, advance, wait, uptime } = makeLv();
+  const start = uptime();
+  const first = advance(50);
+  await rejects(advance(50), Error, "already running");
+  await first;
+  await rejects(advance(), RangeError, "undefined");
+  await rejects(advance(-1), RangeError, "-1");
+  throws(() => wait(NaN), RangeError, "NaN");
+  eq(uptime() - start, 50);
+
+  const t = lv.timer(10, () => { throw new TypeError("boom"); });
+  await rejects(advance(10), TypeError, "boom");
+  t.stop();
+  await advance(10);   // a failed advance does not count as still running
+});
+
+it("tick() fires everything once, due or not, and leaves the clock alone", async () => {
+  const { lv, tick, advance, uptime } = makeLv();
+  const start = uptime();
+  let slow = 0;
+  lv.timer(60000, () => { slow++; });
+  await advance(30000);
+  tick();
+  eq([slow, uptime() - start], [1, 30000]);
+  await advance(59999);
+  eq(slow, 1, "the period starts again from the tick");
+  await advance(1);
+  eq(slow, 2);
+});
+
+it("sys.uptime() can follow the clock, and is frozen without it", async () => {
+  const { advance, uptime } = makeLv();
+  const live = makeSys({ uptime }), frozen = makeSys();
+  eq(live.uptime(), frozen.uptime(), "both start in the same place");
+  await advance(1500);
+  eq(live.uptime() - frozen.uptime(), 1500);
+});
+
+it("an app's clock and its timers advance together", async () => {
+  const app = runVitals();
+  const uptime = () => app.one(w => w.tag === "label" && /^up /.test(w.props.text)).props.text;
+  await app.advance(499);
+  eq(uptime(), "up 0s  ", "before the first readout");
+  await app.advance(1);
+  eq(uptime(), "up 2m 5s  4.02V", "the first");
+  await app.advance(10000);
+  eq(uptime(), "up 2m 15s  4.02V", "ten seconds on");
+  eq(app.one(w => w.tag === "chart").pushed, Array(21).fill(210), "one sample per readout");
+});
+
+// ---------------------------------------------------------------- widgets
+
+it("a chart keeps what it was given, as the integers the C layer takes", () => {
+  const { lv } = makeLv();
+  const chart = lv.chart(lv.screen(), { points: 2 });
+  chart.push(1).push(2.9).push(-3);
+  eq(chart.pushed, [1, 2, -3]);
+  throws(() => lv.label(lv.screen()).push(1), TypeError, "push() only works on lv.chart widgets");
+});
+
+it("setting a value from code raises change on a textarea and on nothing else", () => {
+  const { lv } = makeLv();
+  const raised = [];
+  for (const tag of ["slider", "switch", "arc", "bar", "checkbox", "roller", "dropdown", "led", "textarea"]) {
+    const w = lv[tag](lv.screen(), { value: 0 });
+    w.on("change", () => raised.push(tag));
+    w.value(1);
+    w.set({ value: 2 });
+  }
+  eq(raised, ["textarea", "textarea"], "once for .value(n), once for .set()");
+});
+
+it("a value changed by a person is set first, then raises change with the touch point", () => {
+  const { lv, change } = makeLv();
+  const slider = lv.slider(lv.screen(), { value: 5 });
+  const seen = [];
+  slider.on("change", (w, x, y) => seen.push([w.value(), x, y]));
+  change(slider, 40, 7, 8);
+  eq(seen, [[40, 7, 8]]);
+});
+
+it("only a widget that can be touched can be changed by a person", () => {
+  const { lv, change } = makeLv();
+  throws(() => change(lv.bar(lv.screen()), 1), Error, "nobody can change this bar");
+  throws(() => change(lv.arc(lv.screen(), { knob: false }), 1), Error, "nobody can change this arc");
+  const gone = lv.slider(lv.screen());
+  gone.delete();
+  throws(() => change(gone, 1), TypeError, "widget has been deleted");
+});
+
+it("an event raised inside a touch carries its coordinates, and outside one has none", () => {
+  const { lv, fire } = makeLv();
+  const field = lv.textarea(lv.screen());
+  const button = lv.button(lv.screen());
+  const args = [];
+  field.on("change", (w, ...at) => args.push(at));
+  button.on("click", () => field.value("x"));
+  field.value("y");
+  fire(button, "click", 3, 4);
+  field.value("z");
+  eq(args, [[], [3, 4], []]);
+});
+
+// ---------------------------------------------------------------- storage
+
+it("a refused call returns what the board returns and changes nothing", () => {
+  const fs = makeFs({ "/a": "old" }, { "/d": ["x"] });
+  const undo = ["read", "write", "append", "exists", "remove", "mkdir", "isDir", "list"].map(m => fs.fail(m));
+  eq([fs.read("/a"), fs.write("/a", "new"), fs.append("/a", "+"), fs.exists("/a"), fs.remove("/a"),
+      fs.mkdir("/e"), fs.isDir("/d"), fs.list("/d")],
+     [null, false, false, false, false, false, false, null]);
+  eq([fs.files, fs.dirs], [{ "/a": "old" }, { "/d": ["x"] }], "what is stored");
+  for (const f of undo) f();
+  eq([fs.write("/a", "new"), fs.read("/a"), fs.list("/d")], [true, "new", ["x"]], "once undone");
+});
+
+it("a failure can be one path's, can throw, and the latest wins", () => {
+  const fs = makeFs({ "/a": "1", "/b": "2" });
+  fs.fail("read", { path: "/a", error: new RangeError("too big") });
+  throws(() => fs.read("/a"), RangeError, "too big");
+  eq(fs.read("/b"), "2", "another path");
+  const undo = fs.fail("read");
+  eq(fs.read("/a"), null, "a later failure for every path");
+  undo();
+  throws(() => fs.read("/a"), RangeError, "too big");
+  throws(() => fs.fail("wirte"), Error, 'no fs call named "wirte"');
+});
+
+it("a read over the firmware's cap throws, counted in bytes", () => {
+  const src = readFileSync("firmware/lvgl-js-bindings/src/bindings_fs.cpp", "utf8");
+  const cap = Number(src.match(/kMaxRead = (\d+) \* 1024;/)[1]) * 1024;
+  const fs = makeFs({ "/full": "x".repeat(cap), "/over": "x".repeat(cap + 1), "/wide": "é".repeat(cap / 2 + 1) });
+  eq(fs.read("/full").length, cap, "a file exactly at the cap");
+  throws(() => fs.read("/over"), RangeError, `file larger than the ${cap} byte read limit`);
+  throws(() => fs.read("/wide"), RangeError, "read limit");
+});
+
+it("with nothing mounted, available() says so and every call throws", () => {
+  const fs = makeFs({ "/a": "1" });
+  eq(fs.available(), true);
+  fs.unmount();
+  eq(fs.available(), false);
+  for (const m of ["read", "write", "append", "exists", "remove", "mkdir", "isDir", "list"])
+    throws(() => fs[m]("/a", ""), TypeError, "no filesystem mounted");
+});
+
+// ---------------------------------------------------------------- run
+
+for (const [name, fn] of tests) {
+  try { await fn(); passed++; } catch (e) { failures.push([name, e]); }
+}
+
+if (failures.length) {
+  for (const [name, e] of failures) {
+    console.error(`FAIL  ${name}`);
+    console.error("      " + String(e.message).split("\n").join("\n      "));
+  }
+  console.error(`\n${failures.length} failed, ${passed} passed`);
+  process.exit(1);
+}
+console.log(`ok — ${passed} lv-mock tests passed`);

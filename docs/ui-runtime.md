@@ -141,15 +141,25 @@ Three limits are real and worth reading before you hit them:
 
 ## Testing without a board
 
-The reconciler is pure bookkeeping over `lv` calls, so a fake `lv` proves the bookkeeping. [`tools/lv-mock.mjs`](../tools/lv-mock.mjs) is that fake, and it mirrors the C layer where the behaviour is load-bearing: a handle to a deleted widget throws the way `jsvm_arg_widget()` does, `.set()` ignores `undefined`, and a button given `text` grows a label child.
+The reconciler is pure bookkeeping over `lv` calls, so a fake `lv` proves the bookkeeping. [`tools/lv-mock.mjs`](../tools/lv-mock.mjs) is that fake, and it mirrors the C layer where the behaviour is load-bearing: a handle to a deleted widget throws the way `jsvm_arg_widget()` does, `.set()` ignores `undefined`, and a button given `text` grows a label child, and `.value(n)` from code raises `change` on a textarea and on nothing else.
 
 ```powershell
 node tools/test-jsx.mjs     # the transform
 node tools/test-ui.mjs      # the runtime, and the built tasks app end to end
+node tools/test-lv-mock.mjs # the fake itself
 node tools/test-build-app.mjs  # the build's limit on line length
 ```
 
 The assertions that matter are about what the runtime *did not* do: a re-render that creates no widgets, a reorder that moves rather than rebuilds, a handler swapped without a second `.on()`. Counting calls is not enough — sending every prop every time is still one `.set()` — so the mock records what was in each one.
+
+The same fake runs a whole app: evaluate its built file with `lv`, `sys`, `fs` and `wifi` from the mock in scope, as `runVitals()` in [`tools/test-lv-mock.mjs`](../tools/test-lv-mock.mjs) does. `makeLv()` returns the `lv` to pass in, plus what a test drives it with:
+
+- **Screen size.** The panel is 320x172, and `makeLv({ size: { w: 480, h: 320 } })` runs the app on another.
+- **Time.** `await advance(ms)` moves a virtual clock and fires each timer when its own period is up, with the 10 ms floor, in LVGL's order, and with promises (so renders) run in between. `wait(ms)` moves the clock with nothing firing, as a stall does. `tick()` fires every timer once and leaves the clock alone. Pass `makeSys({ uptime })`, with the `uptime` that `makeLv()` returned, and `sys.uptime()` follows the same clock; without it, the reading is frozen.
+- **Touch.** `fire(widget, event, x, y)` raises an event. `change(widget, value)` is a person dragging or typing: it sets the value, then raises `change`.
+- **Measurements.** There is no layout, so `.bounds()` is the whole panel unless a test says otherwise, with `setBounds(widget, rect)` or, for a component that measures as it mounts, `makeLv({ bounds: widget => rect })`.
+- **Charts.** `chart.pushed` holds every value `.push(n)` was given.
+- **Storage.** `makeFs(files, dirs)` is an in-memory `fs`. `fs.fail("write")` makes a call return what the board returns for a refusal, `fs.fail("read", { path, error })` makes it throw for one path, and `fs.unmount()` is a board with no storage at all. A read over 256 KB throws, as on the board.
 
 This does not replace [`app/selftest.js`](../app/selftest.js), which is still the only thing that tests the binding layer, and still needs the panel.
 
