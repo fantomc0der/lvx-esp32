@@ -312,38 +312,71 @@ static void pollSerialRepl() {
   // rather than here: what matters is that the line never reaches the REPL or
   // the file, and that whoever sent it is told.
   static bool line_lost = false;
-  // Set when the receive buffer filled, meaning the driver dropped bytes at an
-  // unknown point, possibly a newline. A newline is then no proof of a line
-  // boundary, so input is discarded until the sender pauses.
-  static bool overflowed = false;
-  static uint32_t last_discard = 0;
-  constexpr uint32_t kResyncQuietMs = 50;
+  // What incoming bytes are being discarded up to, if anything.
+  //
+  // ToPause follows an overflow: the driver dropped bytes at an unknown point,
+  // possibly a newline, so a newline is no proof of a line boundary and only a
+  // pause from the sender is.
+  //
+  // ToAppEnd follows an aborted upload, whose sender does not know and is still
+  // sending. The rest of the file must not run as REPL input. A sender that
+  // goes quiet without an app-end has stopped, or had it dropped, and the
+  // longer pause gives the REPL back; it has to outlast the gaps in a slowly
+  // paced upload.
+  enum class Skip : uint8_t { None, ToPause, ToAppEnd };
+  static Skip skip = Skip::None;
+  static uint32_t last_skipped = 0;
+  constexpr uint32_t kPauseMs = 50;
+  constexpr uint32_t kUploadGoneMs = 2000;
   // Caps so a hostile/broken sender can't grow these Strings until the
   // internal heap dies: REPL lines beyond 4 KB are refused, uploads beyond
   // 256 KB abort the transfer. Both Strings live in internal RAM, so an upload
   // fails on allocation well before the 256 KB cap on this board; the cap is
   // the backstop, the allocation check below is the real limit.
   constexpr size_t kMaxUpload = 256 * 1024;
-  if (overflowed && !Serial.available() && millis() - last_discard >= kResyncQuietMs) {
-    overflowed = false;
+
+  const auto abortUpload = [](const char *why) {
+    uploading = false;
+    upload = "";
+    line = "";
+    line_lost = false;
+    skip = Skip::ToAppEnd;
+    last_skipped = millis();
+    Serial.printf("[app] upload aborted: %s; ignoring input until app-end\n", why);
+  };
+
+  if (skip != Skip::None && !Serial.available() &&
+      millis() - last_skipped >= (skip == Skip::ToPause ? kPauseMs : kUploadGoneMs)) {
+    if (skip == Skip::ToAppEnd) Serial.println("[app] no app-end, accepting input again");
+    skip = Skip::None;
+    line = "";
   }
   while (const int waiting = Serial.available()) {
     if (waiting < 0) break;  // the port has no buffer at all
-    if (waiting >= static_cast<int>(kJsvmSerialRxBytes) && !overflowed) {
-      overflowed = true;
-      line = "";
-      line_lost = false;
+    // The driver drops bytes only when the buffer is full. One short of full
+    // counts too, because a drop between available() and the read() below is
+    // seen here only after that read has taken a byte out.
+    if (waiting >= static_cast<int>(kJsvmSerialRxBytes) - 1 && skip == Skip::None) {
       if (uploading) {
-        uploading = false;
-        upload = "";
-        Serial.println("[app] upload aborted: serial input arrived faster than it could be read");
+        abortUpload("serial input arrived faster than it could be read");
       } else {
+        line = "";
+        line_lost = false;
+        skip = Skip::ToPause;
         Serial.println("[app] input ignored: too long, or arrived faster than it could be read");
       }
     }
     const char ch = static_cast<char>(Serial.read());
-    if (overflowed) {
-      last_discard = millis();
+    if (skip != Skip::None) {
+      last_skipped = millis();
+      if (skip == Skip::ToAppEnd) {
+        if (ch == '\n') {
+          if (line == "app-end") skip = Skip::None;
+          line = "";
+        } else if (ch != '\r' && line.length() <= strlen("app-end")) {
+          line.concat(ch);  // one byte past a match is enough to rule it out
+        }
+      }
       continue;
     }
     if (ch == '\r') continue;
@@ -356,9 +389,7 @@ static void pollSerialRepl() {
     if (line_lost) {
       line_lost = false;
       if (uploading) {
-        uploading = false;
-        upload = "";
-        Serial.println("[app] upload aborted: a line was too long or memory ran out");
+        abortUpload("a line was too long or memory ran out");
       } else {
         Serial.println("[app] line ignored: longer than the 4 KB cap");
       }
@@ -366,10 +397,7 @@ static void pollSerialRepl() {
       continue;
     }
     if (uploading && upload.length() + line.length() > kMaxUpload) {
-      uploading = false;
-      upload = "";
-      Serial.println("[app] upload aborted: exceeds 256 KB cap");
-      line = "";
+      abortUpload("exceeds 256 KB cap");
       continue;
     }
 
@@ -388,9 +416,7 @@ static void pollSerialRepl() {
         // Out of internal RAM. String's += reports this by quietly not
         // growing, which would surface as a script that is missing a line
         // somewhere in the middle and still gets written out.
-        uploading = false;
-        upload = "";
-        Serial.println("[app] upload aborted: out of memory");
+        abortUpload("out of memory");
       }
     } else if (line == "home") {
       jsvm_app_request(g_cfg.launcher);

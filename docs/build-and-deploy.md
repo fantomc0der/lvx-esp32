@@ -106,12 +106,12 @@ While the firmware runs, the serial port accepts one line at a time:
 | `unpin` | back to booting the launcher |
 | `ls [dir]` | list a directory, default `/` |
 | `rm <path>` | delete a file |
-| `app-begin [path]` … `app-end` | receive a script and write it, then run it. With no path it replaces whatever is running, which is the usual edit loop; give a path to add a new app, e.g. `app-begin /apps/clock.js`. The whole transfer is capped at 256 KB, but the transfer buffer is internal RAM, so a large upload fails on allocation long before that. Either one, a line over the 4 KB cap, or input arriving faster than it is read aborts the upload rather than writing a truncated script |
+| `app-begin [path]` … `app-end` | receive a script and write it, then run it. With no path it replaces whatever is running, which is the usual edit loop; give a path to add a new app, e.g. `app-begin /apps/clock.js`. The whole transfer is capped at 256 KB, but the transfer buffer is internal RAM, so a large upload fails on allocation long before that. Either one, a line over the 4 KB cap, or input arriving faster than it is read aborts the upload rather than writing a truncated script, and the board then ignores input until `app-end`, or until 2 seconds pass with nothing arriving, so the rest of the file does not run in the REPL |
 | anything else | evaluated as JavaScript in the running app; result or exception prints back |
 
 Paths are on the SD card, or on the flash partition with a `flash:` prefix.
 
-A line can be up to 4 KB (4096 bytes, newline excluded) and can arrive in a single write. A longer one is refused with a message and never evaluated or stored. The receive buffer holds one such line plus 256 bytes; if a burst fills it, the board says so and discards input until the sender has paused for 50 ms, because the bytes the USB driver dropped may have included a newline. Leave a gap between long lines, as `push.ps1` does, and that never comes up. Firmware built before this buffer was enlarged silently corrupts any line of 256 bytes or more.
+A line can be up to 4 KB (4096 bytes, newline excluded) and can arrive in a single write. A longer one is refused with a message and never evaluated or stored. The receive buffer holds one such line plus 256 bytes; if a burst fills it, the board says so and discards input until the sender has paused for 50 ms (an upload is aborted instead, as above), because the bytes the USB driver dropped may have included a newline. Leave a gap between long lines, as `push.ps1` does, and that never comes up. Firmware built before this buffer was enlarged silently corrupts any line of 256 bytes or more.
 
 **Send UTF-8.** The upload is a plain byte stream, so a terminal that transmits ASCII silently replaces every non-ASCII character with `?` — a `°` in a script becomes `?` on screen, and nothing reports an error. In PowerShell that means setting the encoding explicitly, since `SerialPort` defaults to ASCII:
 

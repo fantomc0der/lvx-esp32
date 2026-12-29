@@ -72,7 +72,7 @@ Serial.setRxBufferSize(kJsvmSerialRxBytes);  // from js_bindings.h, before begin
 Serial.begin(115200);
 ```
 
-This is required on any board that uses the supervisor's serial protocol, and nothing fails at build time without it. The core's default is 256 bytes, the USB CDC driver drops whatever does not fit with no error, and the supervisor recognises an overflow by the buffer holding exactly this many bytes. A sketch that skips the call silently corrupts every serial line of 256 bytes or more. It costs 4 KB of internal RAM.
+This is required on any board that uses the supervisor's serial protocol, and nothing fails at build time without it. The core's default is 256 bytes, the USB CDC driver drops whatever does not fit with no error, and the supervisor recognises an overflow by the buffer coming within one byte of this size, so pass the constant rather than a number of your own. A sketch that skips the call silently corrupts every serial line of 256 bytes or more. It costs 4 KB of internal RAM.
 
 Return `0` and `NAN` for anything a board lacks, and the corresponding script calls degrade to zero and `null` rather than failing.
 
