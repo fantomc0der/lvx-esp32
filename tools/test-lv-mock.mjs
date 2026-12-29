@@ -61,6 +61,27 @@ it("an app lays itself out for the size it is given", () => {
   eq(points({ size: { w: 480, h: 320 } }), 60, "chart points on a wider one");
 });
 
+it("a label or checkbox given no text shows LVGL's placeholder", () => {
+  const { lv, dump } = makeLv();
+  lv.label(lv.screen());
+  lv.checkbox(lv.screen(), {});
+  lv.label(lv.screen(), { text: "" });
+  lv.button(lv.screen());
+  eq(dump(), 'label "Text"\ncheckbox "Check box"\nlabel ""\nbutton\n');
+});
+
+it("a button's text goes into the first label inside it, or a new one", () => {
+  const { lv, stats } = makeLv();
+  const bare = lv.button(lv.screen(), { text: "a" });
+  eq(bare.kids.map(k => [k.tag, k.props.text]), [["label", "a"]], "a bare button grows a label");
+  const own = lv.button(lv.screen());
+  lv.arc(own);
+  const label = lv.label(own, { text: "mine" });
+  const created = stats.created;
+  own.set({ text: "b" });
+  eq([label.props.text, stats.created - created], ["b", 0], "and one that has a label uses it");
+});
+
 it("bounds are the panel's until a test says otherwise, per widget", () => {
   const { lv, setBounds } = makeLv({ bounds: w => (w.tag === "arc" ? { w: 50 } : undefined) });
   const a = lv.obj(lv.screen()), b = lv.obj(lv.screen()), arc = lv.arc(lv.screen());

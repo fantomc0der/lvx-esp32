@@ -68,6 +68,22 @@ A capitalised name is a component, per JSX's own rule: `<Header />` calls the fu
 
 Text children set the `text` prop on the tags that have one (`<label>`, `<button>`, `<row>`, `<checkbox>`), so `<button>Scan</button>` and `<button text="Scan" />` are the same thing. A string anywhere else becomes a `<label>`, which is what makes `<obj>{message}</obj>` render.
 
+One of those four tags has either text or child widgets, never both. Its children decide which, on every render, and it can go from any of these to any other:
+
+| Children of `<label>`, `<button>`, `<row>`, `<checkbox>` | Its text | Widgets inside |
+|---|---|---|
+| none, or only `null`, `undefined` and booleans | empty | none |
+| strings and numbers only, such as `Page {n}` | all of them, joined | none |
+| at least one element, such as `<label>` or `<Icon />` | empty | every child in order, with each string or number as a `<label>` of its own |
+
+- **A `text` prop wins.** Whatever the children are, they are not mounted while it is there.
+- **A component counts as an element**, whatever it returns. A `<Caption />` that returns a string puts a `<label>` inside the button instead of setting the button's text, and that label is not centred the way the button's own text is. A fragment is a component too.
+- **Child widgets that give way to text are removed like any others**: cleanups run, refs are cleared, and going back mounts them afresh with new state.
+- **A button that has had text keeps the label LVGL gave it for that**, empty, after its other children. In a flex button it still takes up one gap.
+- **A row's text is fixed on the board once the row exists.** The runtime sends the change, but `.set({ text })` does nothing to a list row in the current firmware. Put the text in the row's `key` to have the row replaced instead.
+
+On every other tag each string and each number is a `<label>` of its own, so `<obj>Page {n}</obj>` is two labels. Join them yourself (`{"Page " + n}`) to get one.
+
 Adding a tag is a firmware change, not a runtime one: a tag is only a name for an `lv` maker, so `<image>` cannot exist until `lv.image()` does. `tools/check-js-api.mjs` enforces exactly that, failing the build if the runtime lists a tag the C layer has no maker for.
 
 ### Event props
@@ -165,7 +181,7 @@ Three limits are real and worth reading before you hit them:
 
 ## Testing without a board
 
-The reconciler is pure bookkeeping over `lv` calls, so a fake `lv` proves the bookkeeping. [`tools/lv-mock.mjs`](../tools/lv-mock.mjs) is that fake, and it mirrors the C layer where the behaviour is load-bearing: a handle to a deleted widget throws the way `jsvm_arg_widget()` does, `.set()` ignores `undefined`, and a button given `text` grows a label child, and `.value(n)` from code raises `change` on a textarea and on nothing else.
+The reconciler is pure bookkeeping over `lv` calls, so a fake `lv` proves the bookkeeping. [`tools/lv-mock.mjs`](../tools/lv-mock.mjs) is that fake, and it mirrors the C layer where the behaviour is load-bearing: a handle to a deleted widget throws the way `jsvm_arg_widget()` does, `.set()` ignores `undefined`, a button given `text` puts it in the first label inside it or grows one, a label or checkbox given none shows LVGL's placeholder, and `.value(n)` from code raises `change` on a textarea and on nothing else.
 
 ```powershell
 node tools/test-jsx.mjs     # the transform
