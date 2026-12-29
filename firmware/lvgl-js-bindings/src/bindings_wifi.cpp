@@ -158,22 +158,20 @@ bool jsvm_wifi_autoconnect() {
 
 static JSValue js_wifi_save(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
   if (argc < 1) return JS_ThrowTypeError(ctx, "save(ssid, password) needs an ssid");
-  const char *ssid = JS_ToCString(ctx, argv[0]);
-  if (!ssid) return JS_EXCEPTION;
-  const char *pass = (argc >= 2 && !JS_IsUndefined(argv[1])) ? JS_ToCString(ctx, argv[1]) : nullptr;
+  JsvmText ssid, pass;
+  if (!ssid.read(ctx, argv[0])) return JS_EXCEPTION;
+  const bool has_pass = argc >= 2 && !JS_IsUndefined(argv[1]);
+  if (has_pass && !pass.read(ctx, argv[1])) return JS_EXCEPTION;
 
   Preferences p;
   const bool ok = p.begin(kPrefsNamespace, false);
   if (ok) {
-    p.putString("ssid", ssid);
-    p.putString("pass", pass ? pass : "");
+    p.putString("ssid", ssid.c_str());
+    p.putString("pass", has_pass ? pass.c_str() : "");
     p.end();
-    start_connection(ssid, pass ? pass : "");
-    Serial.printf("[wifi] saved, connecting to %s\n", ssid);
+    start_connection(ssid.c_str(), has_pass ? pass.c_str() : "");
+    Serial.printf("[wifi] saved, connecting to %s\n", ssid.c_str());
   }
-
-  JS_FreeCString(ctx, ssid);
-  if (pass) JS_FreeCString(ctx, pass);
   return JS_NewBool(ctx, ok);
 }
 
@@ -411,6 +409,9 @@ static void fetch_poll_timer(lv_timer_t *) {
 static JSValue js_fetch(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
   if (argc < 1) return JS_ThrowTypeError(ctx, "fetch(url) needs a url");
   g_network_touched = true;
+  // Ahead of the checks, because it can run script that calls fetch() itself.
+  JsvmText url;
+  if (!url.read(ctx, argv[0])) return JS_EXCEPTION;
   if (g_fetch_busy) return JS_ThrowInternalError(ctx, "a fetch is already in flight");
   // Reachable only right after an app switch, where the previous app's request
   // was abandoned but its worker has not finished. Refusing is the honest
@@ -419,11 +420,8 @@ static JSValue js_fetch(JSContext *ctx, JSValueConst, int argc, JSValueConst *ar
     return JS_ThrowInternalError(ctx, "the previous fetch is still finishing");
   if (WiFi.status() != WL_CONNECTED) return JS_ThrowInternalError(ctx, "not connected to wifi");
 
-  const char *url = JS_ToCString(ctx, argv[0]);
-  if (!url) return JS_EXCEPTION;
-  strncpy(g_fetch_url, url, sizeof(g_fetch_url) - 1);
+  strncpy(g_fetch_url, url.c_str(), sizeof(g_fetch_url) - 1);
   g_fetch_url[sizeof(g_fetch_url) - 1] = '\0';
-  JS_FreeCString(ctx, url);
 
   if (!g_fetch_q) g_fetch_q = xQueueCreate(4, sizeof(FetchResult *));
   if (!g_fetch_q) return JS_ThrowOutOfMemory(ctx);

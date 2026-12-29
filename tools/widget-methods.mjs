@@ -229,7 +229,8 @@ function* throwingConditions(cSource) {
 // failure mode a check like this must not have.
 export function deriveModel(cSource) {
   // {"list", W_LIST} -> tag to enumerator, then
-  // case W_LIST: obj = lv_list_create(...) -> enumerator to LVGL class.
+  // case W_LIST: create = lv_list_create; cls = &lv_list_class; -> enumerator to
+  // LVGL class. A row whose two halves name different classes gives neither.
   const kindOfTag = new Map();
   const makersBlock = cSource.match(/kMakers\[\]\s*=\s*\{([\s\S]*?)\};/);
   if (makersBlock) {
@@ -238,14 +239,15 @@ export function deriveModel(cSource) {
     }
   }
   const classOfKind = new Map();
-  for (const m of cSource.matchAll(/case\s+(\w+):\s*obj\s*=\s*lv_(\w+)_create\s*\(/g)) {
+  for (const m of cSource.matchAll(/case\s+(\w+):\s*create\s*=\s*lv_(\w+)_create;\s*cls\s*=\s*&lv_\2_class;/g)) {
     classOfKind.set(m[1], m[2]);
   }
 
   const classOfTag = new Map();
   for (const [tag, kind] of kindOfTag) {
     const cls = classOfKind.get(kind);
-    if (cls) classOfTag.set(tag, cls);
+    if (!cls) throw new Error(`cannot see which class lv.${tag}() makes — js_lv_make moved`);
+    classOfTag.set(tag, cls);
   }
 
   // The prototype's method names, and the C function behind each one.
@@ -315,7 +317,7 @@ export function deriveModel(cSource) {
   const tagOfClass = new Map();
   for (const [tag, cls] of classOfTag) tagOfClass.set(cls, tag);
 
-  return { classOfTag, classesOfMethod, refusedByMethod, tagOfClass };
+  return { classOfTag, classOfKind, classesOfMethod, refusedByMethod, tagOfClass };
 }
 
 // ---------------------------------------------------------------- the scripts

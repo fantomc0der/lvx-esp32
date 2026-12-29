@@ -1,0 +1,115 @@
+// test_wifi.cpp — the arguments of fetch() and wifi.save().
+//
+// Both keep state outside the VM, in g_fetch_* and in storage, and converting what
+// they are given can run script that reaches the same state. The radio and the HTTP
+// client are stubs, so nothing here says anything about a network.
+
+#include "host_test.h"
+
+#include "stubs/Preferences.h"
+#include "stubs/WiFi.h"
+
+using namespace host_test;
+
+namespace {
+
+void finish() {
+  jsvm_stop();
+  host_settle();
+}
+
+// Runs the worker, then the timer that collects its result, then the promise jobs.
+void deliver() {
+  host_run_tasks();
+  host_tick(100);
+}
+
+void a_fetch_answers() {
+  const size_t base = host_heap_live_bytes();
+  const size_t mark = host_serial_mark();
+  check("fetch: script evaluates", run_script(R"JS(
+    wifi.save("net", "secret");
+    fetch("http://a/").then(r => console.log("got=" + r.status + " " + r.body));
+  )JS"));
+  check_eq("fetch: one worker is started", g_host_tasks.size(), 1);
+  deliver();
+  check_printed("fetch: the promise settles", mark, "got", "200 http://a/");
+  finish();
+  check_eq("fetch: nothing is leaked", host_heap_live_bytes(), base);
+}
+
+// The inner call is the one in flight by the time the outer one can start, so the
+// outer one is refused the way any second fetch() is.
+void a_fetch_from_the_url_of_another() {
+  const size_t base = host_heap_live_bytes();
+  const size_t mark = host_serial_mark();
+  check("fetch: nested script evaluates", run_script(R"JS(
+    const url = { toString() {
+      fetch("http://inner/").then(r => console.log("inner=" + r.body));
+      return "http://outer/";
+    } };
+    try { fetch(url); console.log("outer=started"); } catch (e) { console.log("outer=" + e.message); }
+  )JS"));
+  check_printed("fetch: the outer call is refused", mark, "outer", "a fetch is already in flight");
+  check_eq("fetch: only the inner worker is started", g_host_tasks.size(), 1);
+  deliver();
+  check_printed("fetch: the inner one gets its answer", mark, "inner", "http://inner/");
+  finish();
+  check_eq("fetch: the nested call leaks nothing", host_heap_live_bytes(), base);
+}
+
+void a_url_that_throws_or_disconnects() {
+  const size_t mark = host_serial_mark();
+  check("fetch: hostile-url script evaluates", run_script(R"JS(
+    const why = url => { try { fetch(url); return "started"; } catch (e) { return e.message; } };
+    console.log("threw=" + why({ toString() { throw new Error("hostile"); } }));
+    console.log("offline=" + why({ toString() { wifi.forget(); return "http://a/"; } }));
+    wifi.save("net", "secret");
+    console.log("after=" + why("http://b/"));
+  )JS"));
+  check_printed("fetch: what the url throws is passed on", mark, "threw", "hostile");
+  check_printed("fetch: a url that disconnects is refused", mark, "offline", "not connected to wifi");
+  check_printed("fetch: and the next one starts", mark, "after", "started");
+  check_eq("fetch: with the only worker", g_host_tasks.size(), 1);
+  deliver();
+  finish();
+}
+
+String stored(const char *key) {
+  Preferences p;
+  p.begin("jsvm-wifi", true);
+  return p.getString(key, "(none)");
+}
+
+void saving_is_all_or_nothing() {
+  const size_t mark = host_serial_mark();
+  check("wifi: save script evaluates", run_script(R"JS(
+    wifi.save("home", "right");
+    const hostile = { toString() { throw new Error("hostile"); } };
+    const why = (...args) => { try { return wifi.save(...args); } catch (e) { return e.message; } };
+    console.log("password=" + why("other", hostile));
+    console.log("ssid=" + why(hostile, "wrong"));
+  )JS"));
+  check_printed("wifi: a password that throws is passed on", mark, "password", "hostile");
+  check_printed("wifi: so is an ssid", mark, "ssid", "hostile");
+  check("wifi: the saved ssid stays", strcmp(stored("ssid").c_str(), "home") == 0);
+  check("wifi: with its password", strcmp(stored("pass").c_str(), "right") == 0);
+  jsvm_repl_line("wifi.save('open')");
+  check("wifi: a network without one is saved", strcmp(stored("ssid").c_str(), "open") == 0);
+  check("wifi: with an empty password", stored("pass").isEmpty());
+  finish();
+}
+
+}  // namespace
+
+int main() {
+  host_lvgl_begin();
+
+  a_fetch_answers();
+  a_fetch_from_the_url_of_another();
+  a_url_that_throws_or_disconnects();
+  saving_is_all_or_nothing();
+
+  host_lvgl_end();
+  return report("test_wifi");
+}

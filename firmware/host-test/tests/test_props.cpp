@@ -17,7 +17,7 @@ namespace {
 
 // ---- the ordering rule ------------------------------------------------------
 
-// The rule bindings_lv.cpp calls out explicitly: apply_props reads `value` near
+// The rule bindings_lv.cpp calls out explicitly: apply_props sets `value` near
 // the top, before `options` exists, and LVGL clamps a selection against an empty
 // list to zero. So `value` is applied a second time after the options are set.
 // Without that, `{options, value}` in one call always lands on item 0.
@@ -54,27 +54,61 @@ void options_and_value_in_one_call() {
                   console.log('sel=' + d.value());
                 )JS",
                 "sel=1");
+
+  // Something with no length is no list and changes nothing. An empty list is one.
+  expect_output("props: options that are no list are ignored, an empty list is not",
+                R"JS(
+                  const seen = [];
+                  for (const tag of ["dropdown", "roller"]) {
+                    const w = lv[tag](lv.screen(), { options: ["a","b","c"], value: 2 });
+                    seen.push(w.set({ options: {} }).set({ options: 5 }).value(), w.set({ options: [] }).value());
+                  }
+                  console.log('kept=' + seen);
+                )JS",
+                "kept=2,0,2,0");
+}
+
+// Any truthy value turns these on, not only a number other than zero.
+void on_off_values_are_booleans() {
+  expect_output("props: a switch, a checkbox and an led take a truthy value",
+                R"JS(
+                  const seen = [];
+                  for (const tag of ["switch", "checkbox", "led"]) {
+                    const w = lv[tag](lv.screen(), { value: "yes" });
+                    seen.push(w.value(), w.value("").value(), w.set({ value: true }).value(), w.value(0).value(), w.value({}).value());
+                  }
+                  console.log('on=' + seen.map(Number).join(""));
+                )JS",
+                "on=101011010110101");
 }
 
 // ---- colours ----------------------------------------------------------------
 
+uint32_t rgb_of(lv_color_t c) { return lv_color_to_u32(c) & 0xffffff; }
+
 void colour_parsing() {
   // A hex string with and without the leading '#', and a plain number, are all
-  // accepted forms. Be clear about how little this proves: the binding exposes no
-  // style getter, so nothing here can read a colour back, and these cases assert
-  // only that the three forms parse without throwing and leave a live widget.
-  // Measured, not assumed — making parse_color() return false unconditionally
-  // leaves both cases below passing. The colours themselves are verified by
-  // looking at the panel, and docs/host-test.md says so.
-  expect_output("props: colours parse in every accepted form",
-                R"JS(
-                  const scr = lv.screen();
-                  const a = lv.obj(scr, { w: 10, h: 10, bg: "#ff8800" });
-                  const b = lv.obj(scr, { w: 10, h: 10, bg: "ff8800" });
-                  const c = lv.obj(scr, { w: 10, h: 10, bg: 0xff8800 });
-                  console.log('colours=' + [a,b,c].every(x => x.index() >= 0));
-                )JS",
-                "colours=true");
+  // accepted forms. The binding has no style getter, so they are read back through
+  // LVGL. Anything else is ignored, and an object is not converted.
+  check("props: colour script evaluates", run_script(R"JS(
+    const scr = lv.screen();
+    for (const bg of ["#ff8800", "ff8800", 0xff8800]) lv.obj(scr, { bg });
+    lv.obj(scr, { bg: "#ff8800" }).set({ bg: true }).set({ bg: { toString: () => "#112233" } });
+    lv.chart(scr, { seriesColor: "#ff8800" });
+    lv.chart(scr, {});
+  )JS"));
+  lv_obj_t *scr = lv_screen_active();
+  for (int32_t i = 0; i < 4; i++)
+    check_eq("props: a colour reaches the style", rgb_of(lv_obj_get_style_bg_color(lv_obj_get_child(scr, i), LV_PART_MAIN)),
+             0xff8800);
+  const uint32_t line[] = {0xff8800, rgb_of(lv_palette_main(LV_PALETTE_CYAN))};
+  for (int32_t i = 0; i < 2; i++) {
+    lv_obj_t *chart = lv_obj_get_child(scr, 4 + i);
+    check_eq("props: a chart's line has its colour, or cyan",
+             rgb_of(lv_chart_get_series_color(chart, lv_chart_get_series_next(chart, nullptr))), line[i]);
+  }
+  jsvm_stop();
+  host_settle();
 
   // A malformed colour must not throw either. strtoul stops at the first bad
   // character, so this documents that the parse degrades instead of failing.
@@ -84,6 +118,20 @@ void colour_parsing() {
                   console.log('badcolour=' + (o.index() >= 0));
                 )JS",
                 "badcolour=true");
+}
+
+// A component that has no props to give passes undefined or null.
+void props_may_be_missing() {
+  expect_output("props: every maker and .set() take something that is no object",
+                R"JS(
+                  const tags = Object.keys(lv).filter(k => !["screen", "size", "timer", "symbol"].includes(k));
+                  let made = 0;
+                  for (const tag of tags)
+                    for (const none of [undefined, null, 5, "text"])
+                      made += lv[tag](lv.screen(), none).set(none).index() >= 0;
+                  console.log('made=' + tags.length + ' ' + made);
+                )JS",
+                "made=17 68");
 }
 
 // ---- sizes ------------------------------------------------------------------
@@ -305,8 +353,8 @@ void unknown_props_are_ignored() {
 // ---- alignment and flex tables ---------------------------------------------
 
 void alignment_names_are_accepted() {
-  // Position, not absence of a throw. apply_props walks kAligns and does nothing
-  // on no match (bindings_lv.cpp:239-241) — the case above proves that — so a
+  // Position, not absence of a throw. PropReader::word() walks kAligns and does nothing
+  // on no match — the case above proves that — so a
   // try/catch here could never fire, and a name deleted or misspelled in the C
   // table would leave a "does it throw" assertion reporting PASS. Verified: two
   // names mangled in kAligns, suite still green.
@@ -394,7 +442,7 @@ void alignment_names_are_accepted() {
   // children overflow, so each gets its own case: enough children to force a
   // second line, then assert where they actually went. Without both, one of the
   // two wrap entries in kFlexFlows would be unasserted — a misspelling falls back
-  // to no flow at all, which apply_props does not report.
+  // to no flow at all, which read_props does not report.
   //
   // "Something wrapped" is not enough to tell the two apart, which is the
   // permutation gap the review named: six 30px children in a 100px box produce a
@@ -433,7 +481,7 @@ void alignment_names_are_accepted() {
                 )JS",
                 "colwrapped=true");
 
-  // kFlexAligns, the third and last string→enum table in apply_props, and the
+  // kFlexAligns, the third and last string→enum table of the props, and the
   // one the review noted as unasserted. The box is deliberately *wider* than its
   // children need, and that free space is the mechanism: a main-axis placement
   // decides how to distribute what is left over, so END starts at `free`, CENTER
@@ -442,8 +490,8 @@ void alignment_names_are_accepted() {
   // start 15,53,91 / end 109,147,185 / center 62,100,138 / between 15,100,185 /
   // around 30,99,168 / evenly 38,99,160. Six distinct triples.
   //
-  // "start" is the value apply_props initialises place[] to before consulting the
-  // table, so it is the one name a misspelling is indistinguishable from — the
+  // "start" is the value a FlexAlign holds before the table is consulted,
+  // so it is the one name a misspelling is indistinguishable from — the
   // same limit top-left has, and stated for the same reason.
   //
   // As with kAligns, distinctness alone would not see a permuted table, so the
@@ -475,13 +523,13 @@ void alignment_names_are_accepted() {
                 "flexaligns=6/true");
 
   // flexAlign takes two shapes, and the case above only ever passes a string, so
-  // only the JS_IsString(v) half of the fetch at bindings_lv.cpp:343-344 runs.
+  // only the JS_IsString(v) half of PropReader::flex_align() runs.
   // The array form is the one every shipped app uses (app/apps/tasks.js) and the
   // one docs/binding-api.md documents, and it is the half reaching
   // JS_GetPropertyUint32 — a JSValue refcount pair inside a two-shape prop is
   // exactly what this suite is for.
   //
-  // apply_props passes place[1] to both the cross and the track argument, and
+  // apply_props passes flex_align.v.cross to both the cross and the track argument, and
   // those are different things in LVGL: cross_place positions an item inside its
   // own track, track_place positions the tracks inside the container. A track's
   // cross size is its widest child, so a single-child track leaves cross_place
@@ -613,7 +661,9 @@ int main() {
   host_lvgl_begin();
 
   options_and_value_in_one_call();
+  on_off_values_are_booleans();
   colour_parsing();
+  props_may_be_missing();
   size_parsing();
   text_round_trips();
   set_text_reaches_the_label();

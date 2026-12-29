@@ -1,0 +1,369 @@
+// test_reentrancy.cpp — script that runs while a binding converts its arguments.
+//
+// A getter on a props object, the toString() or valueOf() of a value, and the
+// Error.prepareStackTrace() of a conversion that fails all run in the middle of a
+// binding's own work, and may delete the widget it is working on.
+//
+// The cases are generated in JavaScript: every key a widget reads, found by handing
+// it a Proxy, so that a prop added later is covered without touching this file, in
+// every form that runs script, with everything that script can do. ASan is what
+// notices a binding still using the widget. The rest is checked by the script.
+
+#include "host_test.h"
+
+#include "jsvm_internal.h"
+#include "stubs/FS.h"
+
+using namespace host_test;
+
+namespace {
+
+fs::FS g_sd;
+
+const char *kMatrix = R"JS(
+const NEXT = "/next.js";
+let box, w, acted, act;
+
+// What the script run by a conversion does, once. `end` is how the call must then
+// come out for a call on w.
+const ACTIONS = [
+  { name: "deletes the widget", run: () => w.delete(), end: "gone", needsWidget: true },
+  { name: "deletes the parent", run: () => box.delete(), end: "gone" },
+  { name: "cleans the parent", run: () => box.clean(), end: "gone", needsWidget: true },
+  { name: "cleans the screen", run: () => lv.screen().clean(), end: "gone" },
+  { name: "launches an app", run: () => { sys.launch(NEXT); }, end: "ok" },
+  { name: "throws", run: () => { throw new Error("hostile"); }, end: "threw" },
+];
+const hit = () => { if (!acted) { acted = true; act.run(); } };
+
+// An object whose conversion to a string or a number runs hit().
+const hostile = v => ({ toString() { hit(); return String(v); }, valueOf() { hit(); return v; } });
+
+// Runs one call and says how it came out.
+function outcome(call) {
+  try { call(); return "ok"; } catch (e) {
+    if (!(e instanceof Error)) return "threw " + String(e);
+    return { "widget has been deleted": "gone", "hostile": "threw" }[e.message] || "failed";
+  }
+}
+
+const VALUES = {
+  align: "center", text: "x", bg: "#112233", color: "#112233", borderColor: "#112233",
+  seriesColor: "#112233", font: 16, range: [0, 50], angles: [0, 90], divs: [2, 3],
+  flex: "row", flexAlign: ["center", "end"], options: ["a", "b"], placeholder: "p",
+  duration: 500, sweep: 90, w: 40, h: 40,
+};
+const valueOfKey = key => (key in VALUES ? VALUES[key] : 1);
+
+// The props whose value is looked at but never converted, being a flag, a colour or
+// a list, and the kinds of widget whose value is a number or text.
+const AS_IT_IS = ["bg", "color", "borderColor", "seriesColor", "scroll", "hidden", "clickable",
+                  "knob", "infinite", "password", "oneLine", "flexAlign", "range", "angles",
+                  "divs", "options"];
+const VALUED = ["slider", "bar", "arc", "roller", "dropdown", "textarea"];
+const isConverted = (kind, key) => (key === "value" ? VALUED.includes(kind) : !AS_IT_IS.includes(key));
+
+// Every way of putting script behind one key: [form, props(), whether it runs].
+function forms(kind, key) {
+  const v = valueOfKey(key), runs = isConverted(kind, key);
+  const out = [
+    ["getter", () => ({ get [key]() { hit(); return v; } }), true],
+    ["conversion", () => ({ [key]: hostile(v) }), runs],
+  ];
+  if (runs) out.push(["failed conversion", () => ({ [key]: Symbol("no") }), "fails"]);
+  if (Array.isArray(v)) {
+    out.push(["getter of the first item", () => ({ [key]: { get 0() { hit(); return v[0]; }, 1: v[1], length: 2 } }), true]);
+    out.push(["getter of the second item", () => ({ [key]: { 0: v[0], get 1() { hit(); return v[1]; }, length: 2 } }), true]);
+    const itemRuns = key !== "flexAlign";   // which only looks at strings
+    out.push(["conversion of the first item", () => ({ [key]: [hostile(v[0]), v[1]] }), itemRuns]);
+    out.push(["conversion of the second item", () => ({ [key]: [v[0], hostile(v[1])] }), itemRuns]);
+  }
+  if (key === "options") {
+    out.push(["getter of the length", () => ({ [key]: { 0: "a", get length() { hit(); return 1; } } }), true]);
+    out.push(["conversion of the length", () => ({ [key]: { 0: "a", length: hostile(1) } }), true]);
+  }
+  return out;
+}
+
+const cases = [];
+const build = kind => {
+  lv.screen().clean();
+  box = lv.obj(lv.screen(), { w: 200, h: 150 });
+  w = kind && lv[kind](box, { w: 50, h: 50 });
+};
+const state = () => JSON.stringify([w.bounds(), w.value()]);
+
+// `runs` is false for a value that must not be converted, and "fails" for one that
+// cannot be, where the script runs from Error.prepareStackTrace().
+function add(name, runs, action, prepare, call, verify) {
+  cases.push({ name: `${name}, ${action.name}`, launches: runs && action.end === "ok", run() {
+    prepare();
+    act = action;
+    acted = false;
+    if (runs === "fails") Error.prepareStackTrace = () => { hit(); return ""; };
+    const came = outcome(call);
+    Error.prepareStackTrace = undefined;
+    if (acted !== !!runs) return `the script ${acted ? "ran" : "did not run"}`;
+    const want = !runs ? "ok" : runs === "fails" ? "failed" : action.end;
+    if (came !== want && !(runs === "fails" && came === "threw")) return `came out as ${came}, not ${want}`;
+    return verify(came) || "";
+  } });
+}
+
+function keysRead(give) {
+  const seen = new Set();
+  give(new Proxy({}, { get(t, k) { seen.add(k); } }));
+  return [...seen];
+}
+
+const KINDS = ["obj", "button", "label", "slider", "switch", "arc", "list", "chart", "tabview",
+               "textarea", "keyboard", "bar", "checkbox", "roller", "dropdown", "spinner", "led"];
+build("obj");
+const COMMON = keysRead(p => w.set(p));
+let keyCount = 0;
+
+for (const kind of KINDS) {
+  build(kind);
+  const setKeys = keysRead(p => w.set(p));
+  const makeKeys = keysRead(p => lv[kind](box, p));
+  for (const key of makeKeys) {
+    // What every widget reads in the same way is tried on one of them.
+    if (kind !== "obj" && COMMON.includes(key) && !["value", "text", "range", "color"].includes(key)) continue;
+    keyCount++;
+    // A second prop, to see whether the rest of the object was applied.
+    const mark = key === "h" ? { w: 71 } : { h: 71 };
+    const marked = props => Object.defineProperties(props, Object.getOwnPropertyDescriptors(mark));
+
+    for (const [form, props, runs] of forms(kind, key)) {
+      for (const action of ACTIONS) {
+        let before;
+        if (setKeys.includes(key)) {
+          add(`${kind}.set, ${form} of ${key}`, runs, action, () => { build(kind); before = state(); },
+              () => w.set(marked(props())), came => {
+            if (came === "ok") return state() === before && "the other prop was not applied";
+            if (action.end !== "gone") return state() !== before && "the widget changed";
+          });
+        }
+        if (action.needsWidget) continue;
+        let made;
+        add(`lv.${kind}, ${form} of ${key}`, runs, action, () => { build(null); made = null; },
+            () => { made = lv[kind](box, marked(props())); }, came => {
+          if (came === "ok") return made.index() !== 0 && "the widget is not in its parent";
+          if (action.end !== "gone") return lv.label(box, {}).index() !== 0 && "a widget was left behind";
+        });
+      }
+    }
+  }
+}
+
+// The methods that convert an argument: [kind, name, call, a good value].
+const METHODS = [
+  ...VALUED.map(kind => [kind, "value", v => w.value(v), 1]),
+  ["obj", "on", v => w.on(v, () => {}), "click"],
+  ["list", "add", v => w.add(v), "row"],
+  ["tabview", "addTab", v => w.addTab(v), "tab"],
+  ["chart", "push", v => w.push(v), 1],
+  ["obj", "index", v => w.index(v), 0],
+];
+for (const [kind, name, call, good] of METHODS) {
+  for (const [form, value, runs] of [["conversion", () => hostile(good), true],
+                                     ["failed conversion", () => Symbol("no"), "fails"]]) {
+    for (const action of ACTIONS) {
+      let before;
+      add(`${kind}.${name}, ${form}`, runs, action, () => { build(kind); before = state(); },
+          () => call(value()), came =>
+            came !== "ok" && action.end !== "gone" && state() !== before && "the widget changed");
+    }
+  }
+}
+
+// What holds no widget has only to finish, or to pass on what was thrown.
+let t;
+const FUNCTIONS = [
+  ["lv.timer", v => { t = lv.timer(v, () => {}); t.stop(); }, 50],
+  ["sys.launch", v => sys.launch(v), NEXT],
+  ["sys.pin", v => sys.pin(v), "/a.js"],
+  ["fs.read", v => fs.read(v), "/a"],
+  ["fs.exists", v => fs.exists(v), "/a"],
+  ["fs.remove", v => fs.remove(v), "/a"],
+  ["fs.mkdir", v => fs.mkdir(v), "/d"],
+  ["fs.list", v => fs.list(v), "/"],
+  ["fs.isDir", v => fs.isDir(v), "/a"],
+  ["fs.write, the path", v => fs.write(v, "text"), "/a"],
+  ["fs.write, the text", v => fs.write("/a", v), "text"],
+  ["fs.append, the text", v => fs.append("/a", v), "text"],
+];
+for (const [name, call, good] of FUNCTIONS) {
+  for (const action of ACTIONS) {
+    const plain = { ...action, end: action.end === "gone" ? "ok" : action.end };
+    add(name, true, plain, () => build("obj"), () => call(hostile(good)), () => "");
+    cases[cases.length - 1].launches = name === "sys.launch" ? action.end !== "threw" : action.end === "ok";
+  }
+}
+
+// A binding added later has to be put in one of the lists here, or named as one that
+// converts nothing.
+const CONVERTS_NOTHING = {
+  widget: ["clean", "delete", "bounds", "target"],
+  lv: ["screen", "size", "symbol", ...KINDS],
+  sys: ["heap", "battery", "uptime", "fps", "backlight", "info", "unpin", "pinned"],
+  fs: ["available"],
+};
+build("obj");
+const covered = {
+  widget: [...METHODS.map(m => m[1]), "set"],
+  ...Object.fromEntries(["lv", "sys", "fs"].map(module =>
+    [module, FUNCTIONS.map(f => f[0].split(/[.,]/)).filter(f => f[0] === module).map(f => f[1])])),
+};
+const surface = { widget: Object.getPrototypeOf(w), lv, sys, fs };
+const missed = Object.keys(surface).flatMap(module => Object.getOwnPropertyNames(surface[module])
+  .filter(name => !covered[module].includes(name) && !CONVERTS_NOTHING[module].includes(name))
+  .map(name => module + "." + name));
+
+globalThis.step = i => {
+  const c = cases[i];
+  console.log(`case=${c.name}`);
+  const problem = c.run();
+  console.log(`launches=${c.launches && !problem.startsWith("the script")}`);
+  console.log(`problem=${problem}`);
+};
+console.log(`keys=${keyCount}`);
+console.log(`cases=${cases.length}`);
+console.log(`missed=${missed}`);
+)JS";
+
+std::string printed_since(size_t mark, const char *key) {
+  const std::string got = host_serial_since(mark);
+  const std::string want = std::string(key) + "=";
+  const size_t at = got.find(want);
+  if (at == std::string::npos) return "(not printed)";
+  const size_t from = at + want.size();
+  return got.substr(from, got.find('\n', from) - from);
+}
+
+void run_case(int i) {
+  const size_t mark = host_serial_mark();
+  jsvm_repl_line(("step(" + std::to_string(i) + ")").c_str());
+  // Draws what is left, so a widget half set up would show.
+  host_settle();
+  const char *launch = jsvm_take_pending_launch();
+  const std::string name = "reentrancy: " + printed_since(mark, "case");
+  const std::string problem = printed_since(mark, "problem");
+  if (!problem.empty()) bad(name.c_str(), problem);
+  else if ((launch ? "true" : "false") != printed_since(mark, "launches")) bad(name.c_str(), "wrong launch request");
+  else ok(name.c_str());
+}
+
+void the_matrix() {
+  const size_t base = host_heap_live_bytes();
+  const size_t mark = host_serial_mark();
+  // The parser's frames are several times their size on the board under ASan, so
+  // the generator needs more stack than a script gets there.
+  run_script("");
+  JS_SetMaxStackSize(JS_GetRuntime(jsvm_ctx), 256 * 1024);
+  jsvm_repl_line(kMatrix);
+  const int count = atoi(printed_since(mark, "cases").c_str());
+  // Every prop once, and those that differ by kind on each kind.
+  check("reentrancy: the props were found", atoi(printed_since(mark, "keys").c_str()) > 100);
+  check_printed("reentrancy: every binding has a case", mark, "missed", "");
+  for (int i = 0; i < count; i++) run_case(i);
+  jsvm_stop();
+  host_settle();
+  check_eq("reentrancy: the matrix leaks nothing", host_heap_live_bytes(), base);
+}
+
+// ---- the cases that are not about a widget that goes ------------------------
+
+// An item is converted once. Measuring the list with one conversion and filling it
+// with another would overflow for a toString() that answers differently.
+void options_that_change_their_mind() {
+  expect_output("reentrancy: an option that grows is converted once", R"JS(
+    let calls = 0;
+    const item = { toString() { return ++calls === 1 ? "a" : "b".repeat(5000); } };
+    const d = lv.dropdown(lv.screen(), { options: [item, "z"], value: 1 });
+    console.log("got=" + calls + " " + d.value());
+  )JS", "got=1 1");
+  expect_output("reentrancy: a list whose length changes meanwhile", R"JS(
+    const list = ["a", { toString() { list.length = 0; return "b"; } }, "c"];
+    const d = lv.roller(lv.screen(), { options: list, value: 2 });
+    console.log("got=" + d.value());
+  )JS", "got=2");
+  expect_output("reentrancy: a long list", R"JS(
+    const d = lv.dropdown(lv.screen(), { options: Array.from({ length: 300 }, (_, i) => "option " + i), value: 299 });
+    console.log("got=" + d.value());
+  )JS", "got=299");
+}
+
+// The same binding on the same widget, from inside itself. The inner call finishes
+// first, so the outer one's props are what the widget ends up with.
+void a_set_inside_a_set() {
+  expect_output("reentrancy: .set() from its own getter", R"JS(
+    const s = lv.slider(lv.screen(), { range: [0, 100] });
+    let inner;
+    s.set({ get pad() { s.set({ value: 10 }); inner = s.value(); return 0; }, value: 20 });
+    console.log("got=" + inner + " " + s.value());
+  )JS", "got=10 20");
+  expect_output("reentrancy: .set() that never stops recursing throws", R"JS(
+    const o = lv.obj(lv.screen(), { w: 50, h: 50 });
+    const props = { h: 60, get pad() { o.set(props); return 0; } };
+    let threw = false;
+    try { o.set(props); } catch (e) { threw = e instanceof RangeError || /stack/i.test(e.message); }
+    const lived = o.set({ w: 80 }) === o;
+    console.log("got=" + threw + " " + lived);
+  )JS", "got=true true");
+}
+
+// A conversion that stops another timer, and one that throws, which makes none.
+void a_timer_period_that_runs_script() {
+  const size_t mark = host_serial_mark();
+  check("reentrancy: timer script evaluates", run_script(R"JS(
+    let first = 0, second = 0, never = 0;
+    const t = lv.timer(20, () => first++);
+    lv.timer({ valueOf() { t.stop(); return 20; } }, () => second++);
+    try { lv.timer({ valueOf() { throw 1; } }, () => never++); } catch (e) {}
+    globalThis.report = () => console.log("got=" + first + " " + (second > 0) + " " + never);
+  )JS"));
+  host_tick(100);
+  jsvm_repl_line("report()");
+  check_printed("reentrancy: only the timer that was made runs", mark, "got", "0 true 0");
+  jsvm_stop();
+  host_settle();
+}
+
+// The path is converted before the text is, and the file opened after both.
+void a_file_removed_while_it_is_written() {
+  expect_output("reentrancy: fs.write whose text removes the file", R"JS(
+    fs.write("/f", "old");
+    const wrote = fs.write("/f", { toString() { fs.remove("/f"); return "new"; } });
+    console.log("got=" + wrote + " " + fs.read("/f"));
+  )JS", "got=true new");
+}
+
+// Making an object for a script runs a setter that script put on Object.prototype.
+void a_setter_on_the_prototype() {
+  expect_output("reentrancy: .bounds() whose result deletes the widget", R"JS(
+    const o = lv.obj(lv.screen(), { w: 50, h: 50 });
+    let ran = false;
+    Object.defineProperty(Object.prototype, "x", { configurable: true, set() { if (!ran) { ran = true; o.delete(); } } });
+    const b = o.bounds();
+    delete Object.prototype.x;
+    console.log("got=" + ran + " " + (b.w > 0));
+  )JS", "got=true true");
+}
+
+}  // namespace
+
+int main() {
+  jsvm_set_filesystem(&g_sd, nullptr);
+  host_lvgl_begin();
+
+  the_matrix();
+  options_that_change_their_mind();
+  a_set_inside_a_set();
+  a_timer_period_that_runs_script();
+  a_file_removed_while_it_is_written();
+  a_setter_on_the_prototype();
+
+  host_lvgl_end();
+  return report("test_reentrancy");
+}

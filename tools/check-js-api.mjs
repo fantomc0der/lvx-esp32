@@ -15,7 +15,7 @@
 // panel — but only where the file leaves no doubt about the receiver's kind;
 // see tools/widget-methods.mjs for what that means and what it skips.
 //
-// Props are checked against the keys apply_props() reads and the kinds of widget
+// Props are checked against the keys read_props() reads and the kinds of widget
 // each one has an effect on. The board ignores the rest by design, so that a
 // script degrades on older firmware; here `<label flexAling="center" />` and
 // `<label points={8} />` both fail. Covered: JSX attributes on lowercase tags in

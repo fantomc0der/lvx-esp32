@@ -161,7 +161,7 @@ check("checkbox reads back true", () => cb.value() === true);
 check("checkbox reads back false", () => { cb.value(false); return cb.value() === false; });
 
 const roller = lv.roller(forms, { options: ["red", "green", "blue"], value: 1 });
-// The trap this covers: apply_props reads `value` before it reads `options`,
+// The trap this covers: apply_props applies `value` before it applies `options`,
 // so a selection passed alongside the list it indexes into would land on 0
 // unless it is applied a second time.
 check("roller takes options and a selection in one call", () => roller.value() === 1);
@@ -258,6 +258,56 @@ check("stale handle throws after clean()", () => {
   const kid = lv.label(doomed, { text: "k" });
   doomed.clean();
   return threw(() => kid.set({ text: "boom" })) && threw(() => kid.value());
+});
+
+// ---------------------------------------------------------------- arguments that run script
+//
+// A getter or a toString() runs in the middle of a binding's own work, and these
+// delete the widget it is working on. Firmware that goes on to use the widget
+// writes to freed memory, so there a failure can be a crash or a hang here rather
+// than a FAIL line, or a PASS with the heap already damaged. The host build has
+// every binding under AddressSanitizer; these say the board does the same.
+function refusesDeleted(fn) {
+  try { fn(); return "did not throw"; } catch (e) { return e.message === "widget has been deleted" || e.message; }
+}
+
+check("set() refuses a widget its getter deleted", () => {
+  const l = lv.label(scr, { text: "x", hidden: true });
+  return refusesDeleted(() => l.set({ text: "y", get pad() { l.delete(); return 3; } }));
+});
+check("add() refuses a list its toString() deleted", () => {
+  const l = lv.list(scr, { w: 20, h: 20, hidden: true });
+  return refusesDeleted(() => l.add({ toString() { l.delete(); return "row"; } }));
+});
+check("on() refuses a widget its toString() deleted", () => {
+  const o = lv.obj(scr, { w: 10, h: 10, hidden: true });
+  return refusesDeleted(() => o.on({ toString() { o.delete(); return "click"; } }, () => {}));
+});
+check("a maker refuses a parent its props deleted", () => {
+  const box = lv.obj(scr, { w: 10, h: 10, hidden: true });
+  return refusesDeleted(() => lv.label(box, { get text() { box.delete(); return "x"; } }));
+});
+check("set() passes on what a getter throws and changes nothing", () => {
+  const s = lv.slider(scr, { w: 20, h: 10, value: 5, hidden: true });
+  let said = "";
+  try { s.set({ value: 9, get pad() { throw new Error("mine"); } }); } catch (e) { said = e.message; }
+  const v = s.value();
+  s.delete();
+  return (said === "mine" && v === 5) || `${said} ${v}`;
+});
+// Converted twice, the longer answer would overflow the space measured for the first.
+check("options converts each item once", () => {
+  let calls = 0;
+  const d = lv.dropdown(scr, { hidden: true, options: [{ toString: () => "a".repeat(++calls * 200) }, "b"] });
+  d.delete();
+  return calls === 1 || calls;
+});
+check("set() recursing without end throws", () => {
+  const o = lv.obj(scr, { w: 10, h: 10, hidden: true });
+  const props = { get pad() { o.set(props); return 0; } };
+  const ok = threw(() => o.set(props)) && o.set({ pad: 1 }) === o;
+  o.delete();
+  return ok;
 });
 
 // ---------------------------------------------------------------- text input
@@ -400,6 +450,16 @@ check("fetch exists", () => typeof fetch === "function");
 check("fetch without a connection fails fast", () => {
   if (wifi.status().connected) return true;   // can't test the guard when up
   return threw(() => fetch("http://example.com"));
+});
+
+// The inner call takes the one slot there is. Firmware that checks the slot before
+// it converts the url starts two, and loses the inner promise.
+check("fetch from the url of another is the one that runs", () => {
+  if (!wifi.status().connected) return true;
+  let said = "started";
+  const url = { toString() { fetch("http://127.0.0.1/").catch(() => {}); return "http://127.0.0.1/"; } };
+  try { fetch(url).catch(() => {}); } catch (e) { said = e.message; }
+  return said === "a fetch is already in flight" || said;
 });
 
 // ---------------------------------------------------------------- app switching

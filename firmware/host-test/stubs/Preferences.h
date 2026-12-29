@@ -1,7 +1,8 @@
 // Preferences.h — the host stand-in for NVS-backed preferences.
 //
 // Used by bindings_sys.cpp for the app pin (sys.pin()), which needs exactly
-// begin/end/getString/putString/remove. Backed by a process-local store, so it
+// begin/end/getString/putString/remove, and by bindings_wifi.cpp for the network to
+// join, which adds clear and the getString that returns a String. Backed by a process-local store, so it
 // behaves like NVS within a run without persisting beyond it: the store outlives
 // any single Preferences instance, the way NVS outlives the handle that opened it.
 //
@@ -14,6 +15,8 @@
 #pragma once
 
 #include <stddef.h>
+
+#include "WString.h"
 
 class Preferences {
  public:
@@ -30,7 +33,10 @@ class Preferences {
   // truncated path.
   size_t getString(const char *key, char *buf, size_t len);
 
+  String getString(const char *key, const char *fallback);
+
   bool remove(const char *key);
+  bool clear();
 
   // Host-side reset, so one test's pin cannot leak into the next.
   static void host_clear();
