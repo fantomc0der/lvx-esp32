@@ -8,6 +8,7 @@
 //
 //   kMakers[] + js_lv_make's switch   tag -> the LVGL class the maker builds
 //   a throwing lv_obj_check_type      method -> the classes it accepts
+//   kMadeOfParts[]                    the classes no widget can be made inside
 //
 // The JS side is deliberately shallow. A bare identifier is followed only when
 // the file leaves no doubt about it: every declaration of that name is a direct
@@ -250,6 +251,15 @@ export function deriveModel(cSource) {
     classOfTag.set(tag, cls);
   }
 
+  // {&lv_roller_class, "roller"}, the classes made_of_parts() holds for. The name is
+  // what a script is told, so it has to be the maker's.
+  const madeOfParts = [];
+  const partsBlock = cSource.match(/kMadeOfParts\[\]\s*=\s*\{([\s\S]*?)\n\};/);
+  for (const m of partsBlock?.[1].matchAll(/\{\s*&lv_(\w+)_class\s*,\s*"(\w+)"\s*\}/g) ?? []) {
+    if (classOfTag.get(m[2]) !== m[1]) throw new Error(`kMadeOfParts[] calls lv_${m[1]}_class "${m[2]}"`);
+    madeOfParts.push(m[1]);
+  }
+
   // The prototype's method names, and the C function behind each one.
   const fnOfMethod = new Map();
   const re = /JS_SetPropertyStr\(\s*ctx,\s*wproto,\s*"(\w+)",\s*JS_NewCFunction\(\s*ctx,\s*(\w+)/g;
@@ -258,13 +268,15 @@ export function deriveModel(cSource) {
   // Each restriction is one early return, in one of two shapes. A guard naming the
   // class a method takes is `if (!lv_obj_check_type(obj, &lv_<class>_class)) return
   // JS_ThrowTypeError(...)`, and one naming the classes it refuses is the same
-  // without the `!`, joined by `||` when there are several. A throwing guard that
+  // without the `!`, joined by `||` when there are several, or else is
+  // `if (made_of_parts(obj))`, which may keep the name it returns. A throwing guard that
   // checks a class in any other shape stops the tool, since skipping it would let
   // the calls it refuses pass. The class checks that pick a behaviour rather than
   // refuse one do not throw, so they are not guards. Attributing a guard to the
   // nearest function header above it avoids having to match C braces. A guard on a
   // widget that came in as an argument (`ta = jsvm_arg_widget(ctx, argv[0])`) says
-  // nothing about which widgets have the method.
+  // nothing about which widgets have the method. In js_lv_make that argument is the
+  // parent, so what a guard refuses there is what no widget can be made inside.
   const starts = [];
   for (const m of cSource.matchAll(/JSValue\s+(\w+)\s*\(\s*JSContext/g)) {
     starts.push([m.index, m[1]]);
@@ -272,20 +284,29 @@ export function deriveModel(cSource) {
   const methodFns = new Set(fnOfMethod.values());
   const classesOfFn = new Map();
   const refusedByFn = new Map();
+  const refusedParents = new Set();
   const check = String.raw`lv_obj_check_type\(\s*(\w+)\s*,\s*&lv_(\w+)_class\s*\)`;
   const takes = new RegExp(`^!\\s*${check}$`);
   const refuses = new RegExp(`^${check}$`);
   for (const { at, cond } of throwingConditions(cSource)) {
-    if (!/\blv_obj_(check_type|has_class)\b/.test(cond)) continue;
+    if (!/\b(lv_obj_check_type|lv_obj_has_class|made_of_parts)\b/.test(cond)) continue;
     const [from, owner] = starts.findLast(([start]) => start < at) ?? [0, null];
     const body = cSource.slice(from, at);
     const onArgument = name => new RegExp(`\\b${name}\\s*=\\s*jsvm_arg_widget\\(ctx,\\s*argv\\b`).test(body);
 
     const take = cond.match(takes);
-    const parts = take ? [take] : cond.split("||").map(part => part.trim().match(refuses));
-    if (parts.includes(null) || new Set(parts.map(p => p[1])).size > 1)
+    const listed = cond.match(/^(?:const char \*\w+ = )?made_of_parts\((\w+)\)$/);
+    const parts = take ? [take]
+      : listed ? madeOfParts.map(cls => [cond, listed[1], cls])
+      : cond.split("||").map(part => part.trim().match(refuses));
+    if (!parts.length || parts.includes(null) || new Set(parts.map(p => p[1])).size > 1)
       throw new Error(`unrecognised class guard in ${owner}: if (${cond.replace(/\s+/g, " ")})`);
-    if (onArgument(parts[0][1])) continue;
+    if (onArgument(parts[0][1])) {
+      if (owner !== "js_lv_make") continue;
+      if (take) throw new Error(`js_lv_make names the parents it takes, not the ones it refuses: ${cond}`);
+      for (const [, , cls] of parts) refusedParents.add(cls);
+      continue;
+    }
     if (!methodFns.has(owner))
       throw new Error(`class guard in ${owner}, which is not a widget method`);
 
@@ -311,13 +332,15 @@ export function deriveModel(cSource) {
     throw new Error("no per-kind method guards found — lv_obj_check_type moved");
   if (refusedByMethod.size === 0)
     throw new Error("no method refuses a kind — the guard in js_widget_clean moved");
+  if (refusedParents.size === 0)
+    throw new Error("no kind is refused as a parent — the guard in js_lv_make moved");
 
   // Reporting reads better in the vocabulary a script is written in, so a
   // guard's LVGL class is named back as the maker that builds it.
   const tagOfClass = new Map();
   for (const [tag, cls] of classOfTag) tagOfClass.set(cls, tag);
 
-  return { classOfTag, classOfKind, classesOfMethod, refusedByMethod, tagOfClass };
+  return { classOfTag, classOfKind, classesOfMethod, refusedByMethod, refusedParents, tagOfClass };
 }
 
 // ---------------------------------------------------------------- the scripts
@@ -379,6 +402,15 @@ function makerAt(tokens, k, classOfTag) {
   if (!isName(tag) || !classOfTag.has(tag.v)) return null;
   if (!isPunc(tokens[k + 3], "(")) return null;
   return tag.v;
+}
+
+// The index after a maker call at `k` and the links chained to it that hand the
+// same widget back, or 0 if a bracket never closes.
+function afterWidget(tokens, k) {
+  let at = matchGroup(tokens, k + 3) + 1;
+  while (isAccess(tokens[at]) && CHAINS.has(tokens[at + 1]?.v) && isPunc(tokens[at + 2], "("))
+    at = matchGroup(tokens, at + 2) + 1;
+  return at;
 }
 
 // Every bare identifier the file rebinds in a way this scan cannot follow.
@@ -449,8 +481,14 @@ function widgetLocals(tokens, classOfTag) {
     // to disqualify it rather than simply not being a maker declaration.
     if (!isPunc(tokens[k + 2], "=")) { shadowed.add(name.v); continue; }
 
+    // The widget has to be the whole value: `lv.tabview(p).addTab("a")` is another
+    // one. What follows it either ends the declaration or starts a new line.
     const tag = makerAt(tokens, k + 3, classOfTag);
-    if (!tag) { shadowed.add(name.v); continue; }
+    const end = tag ? afterWidget(tokens, k + 3) : 0;
+    const after = tokens[end];
+    const whole = end && (!after || (after.kind === "punc" ? /^[;,)}]$/.test(after.v)
+                                                                  : after.line > tokens[end - 1].line));
+    if (!whole) { shadowed.add(name.v); continue; }
     const seen = kinds.get(name.v);
     if (seen !== undefined && seen !== tag) conflicted.add(name.v);
     kinds.set(name.v, tag);
@@ -461,7 +499,8 @@ function widgetLocals(tokens, classOfTag) {
 }
 
 // Visits every call whose widget kind this scan is certain about: onMaker(tag,
-// open) for `lv.<tag>(...)`, onMethod(tag, receiver, method, open) for a method
+// open, parent) for `lv.<tag>(...)`, where `parent` is the tag of the widget it is
+// made inside or null if that is not certain, and onMethod(tag, receiver, method, open) for a method
 // on such a widget. `method` is the name's token and `open` the index of the
 // call's `(`.
 export function walkWidgetCalls(tokens, classOfTag, { onMaker, onMethod }) {
@@ -482,12 +521,20 @@ export function walkWidgetCalls(tokens, classOfTag, { onMaker, onMethod }) {
     }
   };
 
+  // The tag of the widget that tokens[from, to) is, if it is nothing but one.
+  const widgetIn = (from, to) => {
+    const t = tokens[from];
+    if (to === from + 1) return isName(t) ? locals.get(t.v) ?? null : null;
+    const tag = makerAt(tokens, from, classOfTag);
+    return tag && afterWidget(tokens, from) === to ? tag : null;
+  };
+
   for (let k = 0; k < tokens.length; k++) {
     // lv.chart(p, {}).push(3) — the kind is right there in the expression.
     const tag = makerAt(tokens, k, classOfTag);
     if (tag) {
-      onMaker?.(tag, k + 3);
       const close = matchGroup(tokens, k + 3);
+      onMaker?.(tag, k + 3, widgetIn(...splitOn(tokens, k + 4, close, ",")[0]));
       if (close !== -1) followChain(close + 1, tag, `lv.${tag}()`);
       continue;
     }
@@ -523,5 +570,21 @@ export function findWrongKindCalls(src, model) {
     },
   });
 
+  return problems;
+}
+
+// Reports { line, tag, parent } for every maker certainly given a parent the
+// firmware refuses.
+export function findWrongParents(src, model) {
+  const { classOfTag, refusedParents } = model;
+  const { tokens, skipLines } = tokenize(src);
+  const problems = [];
+  walkWidgetCalls(tokens, classOfTag, {
+    onMaker(tag, open, parent) {
+      const { line } = tokens[open];
+      if (refusedParents.has(classOfTag.get(parent)) && !skipLines.has(line)) problems.push({ line, tag, parent });
+    },
+    onMethod() {},
+  });
   return problems;
 }

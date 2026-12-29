@@ -5,8 +5,9 @@
 // it and frees it at one place; nothing here stores a JSValue.
 //
 // Adding a widget is three lines: a WidgetKind, a case in js_lv_make's switch,
-// and a row in kMakers. They all share apply_props, which is why this file has
-// no per-widget structure — there is nothing per-widget to hold.
+// and a row in kMakers, plus one in kMadeOfParts if LVGL builds it out of children
+// it finds by position or by pointer. They all share apply_props, which is why
+// this file has no per-widget structure — there is nothing per-widget to hold.
 
 #include "jsvm_internal.h"
 
@@ -770,17 +771,30 @@ static JSValue js_widget_target(JSContext *ctx, JSValueConst this_val, int argc,
   return JS_DupValue(ctx, this_val);
 }
 
+// The kinds LVGL builds out of ordinary children: a roller's and a textarea's label,
+// a tabview's bar and pages. It goes back to those by their position among the
+// children or by a pointer it keeps, so a script may not delete them (clean()), nor
+// have widgets of its own among them (a maker), where .index() could put one in
+// their place. tools/widget-methods.mjs reads this table.
+static const struct { const lv_obj_class_t *cls; const char *name; } kMadeOfParts[] = {
+    {&lv_roller_class, "roller"},
+    {&lv_tabview_class, "tabview"},
+    {&lv_textarea_class, "textarea"},
+};
+
+// The name of the kind if obj is one of those, or null.
+static const char *made_of_parts(lv_obj_t *obj) {
+  for (auto &k : kMadeOfParts)
+    if (lv_obj_check_type(obj, k.cls)) return k.name;
+  return nullptr;
+}
+
 // widget.clean() — delete all children (their event bindings are released by
 // the LV_EVENT_DELETE hooks).
-//
-// Refuses the kinds LVGL builds out of ordinary children, which would go with the
-// rest: a roller's and a textarea's label, a tabview's bar and pages. LVGL goes on
-// using those, through a NULL or a freed pointer.
 static JSValue js_widget_clean(JSContext *ctx, JSValueConst this_val, int, JSValueConst *) {
   lv_obj_t *obj = jsvm_arg_widget(ctx, this_val);
   if (!obj) return JS_EXCEPTION;
-  if (lv_obj_check_type(obj, &lv_roller_class) || lv_obj_check_type(obj, &lv_tabview_class) ||
-      lv_obj_check_type(obj, &lv_textarea_class))
+  if (made_of_parts(obj))
     return JS_ThrowTypeError(ctx, "clean() would delete the parts this widget is made of");
   lv_obj_clean(obj);
   return JS_DupValue(ctx, this_val);
@@ -809,6 +823,10 @@ static JSValue js_widget_delete(JSContext *ctx, JSValueConst this_val, int, JSVa
 // widget.index() / .index(n) — read or set this widget's position among its
 // parent's children. Reordering existing widgets is how a keyed list survives a
 // reshuffle without deleting and rebuilding the rows that only moved.
+//
+// Any position is safe. The one widget a script can hold that LVGL finds by its
+// position is a tab page, and moving that only changes which tab shows it. The
+// rest are kept out of such places by kMadeOfParts.
 static JSValue js_widget_index(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
   int32_t n = 0;
   if (argc >= 1 && JS_ToInt32(ctx, &n, argv[0])) return JS_EXCEPTION;
@@ -881,6 +899,8 @@ static JSValue js_lv_make(JSContext *ctx, JSValueConst, int argc, JSValueConst *
 
   lv_obj_t *parent = jsvm_arg_widget(ctx, argv[0]);
   if (!parent) return JS_EXCEPTION;
+  if (const char *kind = made_of_parts(parent))
+    return JS_ThrowTypeError(ctx, "an lv.%s cannot have other widgets inside it", kind);
   lv_obj_t *obj = create(parent);
   if (!obj) return JS_ThrowInternalError(ctx, "widget create failed");
   if (magic == W_TEXTAREA) {

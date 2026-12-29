@@ -80,6 +80,23 @@ it("clean() refuses the widgets the firmware does and empties the rest", () => {
   eq(box.clean().kids.length, 0, "children left");
 });
 
+it("a maker refuses the parents the firmware does", () => {
+  const c = readFileSync("firmware/lvgl-js-bindings/src/bindings_lv.cpp", "utf8");
+  const { classOfTag, refusedParents } = deriveModel(c);
+  const { lv, stats } = makeLv();
+  for (const tag of classOfTag.keys()) {
+    const parent = lv[tag](lv.screen());
+    const made = stats.created;
+    if (refusedParents.has(classOfTag.get(tag))) {
+      throws(() => lv.label(parent), TypeError, `an lv.${tag} cannot have other widgets inside it`);
+      eq([parent.kids.length, stats.created], [0, made], `what an lv.${tag} was given`);
+    } else {
+      eq(lv.label(parent).parent === parent, true, `an lv.${tag} as a parent`);
+    }
+  }
+  eq(lv.label(lv.tabview(lv.screen()).addTab("a")).index(), 0, "a label in a tab");
+});
+
 it("a set() with a value raises change once every prop is in", () => {
   const { lv } = makeLv();
   const ta = lv.textarea(lv.screen());

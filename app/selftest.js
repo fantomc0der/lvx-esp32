@@ -473,6 +473,34 @@ check("clean() refuses a tabview", () => {
   return refused && typeof tabs.addTab("x").bounds().w === "number";
 });
 
+// Nor can a script add to those children. Firmware that lets it makes the label and
+// fails these, but does not crash: only one moved to the front of a roller does that.
+const refusesInside = (kind, w) => {
+  let said = "made one";
+  try { lv.label(w, { text: "x" }); } catch (e) { said = `${e instanceof TypeError} ${e.message}`; }
+  return said === `true an lv.${kind} cannot have other widgets inside it` || said;
+};
+
+check("a textarea refuses a widget inside it", () => {
+  const ta = lv.textarea(scr, { w: 80, h: 30, hidden: true });
+  const refused = refusesInside("textarea", ta);
+  ta.value("kept");
+  return ta.value() === "kept" && refused;
+});
+
+check("a roller refuses a widget inside it", () => {
+  const roller = lv.roller(scr, { options: ["a", "b"], hidden: true });
+  const refused = refusesInside("roller", roller);
+  roller.set({ options: ["c", "d"], value: 1 });
+  return roller.value() === 1 && refused;
+});
+
+check("a tabview refuses a widget beside its tabs", () => {
+  const tabs = lv.tabview(scr, { w: 80, h: 60, hidden: true });
+  const refused = refusesInside("tabview", tabs);
+  return lv.label(tabs.addTab("x"), { text: "y" }).index() === 0 && refused;
+});
+
 check("setting a textarea's text raises one change", () => {
   const ta = lv.textarea(scr, { maxLength: 9, hidden: true });
   const seen = [];

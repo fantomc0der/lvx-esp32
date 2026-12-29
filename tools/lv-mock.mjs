@@ -12,8 +12,9 @@
 //   * A handle to a deleted widget throws, the way jsvm_arg_widget() does with
 //     lv_obj_is_valid(). A runtime bug that writes through a stale handle fails
 //     here instead of corrupting the heap on the panel.
-//   * A method called on the wrong kind of widget, or target() given anything
-//     but a textarea or null, throws the TypeError the board does.
+//   * A method called on the wrong kind of widget, target() given anything but a
+//     textarea or null, or a maker given a parent of a kind that takes no widgets
+//     (MADE_OF_PARTS), throws the TypeError the board does.
 //   * .set() ignores undefined and null, so "the prop was removed" and "the
 //     prop was never there" are indistinguishable — the reason the runtime
 //     carries a RESET table.
@@ -189,7 +190,8 @@ function dumpTree(node, indent) {
 // What LVGL puts in a new widget (LV_WIDGETS_HAS_DEFAULT_VALUE in lv_conf.h).
 const PLACEHOLDER = { label: "Text", checkbox: "Check box" };
 
-// The widgets LVGL builds out of children, which js_widget_clean() refuses.
+// The widgets LVGL builds out of children, kMadeOfParts[] in the C: clean() refuses
+// them, and so does a maker as a parent.
 export const MADE_OF_PARTS = ["roller", "tabview", "textarea"];
 
 // The widgets a person can change by touch, or by typing.
@@ -223,6 +225,8 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
 
   function makeWidget(tag, parent, props) {
     const given = props && readProps(props);
+    if (tag !== "tab" && MADE_OF_PARTS.includes(parent?.tag))   // a tab is LVGL's own
+      throw new TypeError(`an lv.${parent.tag} cannot have other widgets inside it`);
     const w = {
       id: nextId++,
       tag,

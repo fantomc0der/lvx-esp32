@@ -13,7 +13,9 @@
 // layer registers. Widget methods are checked against the kind of widget they
 // are called on, so `lv.label(p, {}).push(3)` fails here instead of on the
 // panel — but only where the file leaves no doubt about the receiver's kind;
-// see tools/widget-methods.mjs for what that means and what it skips.
+// see tools/widget-methods.mjs for what that means and what it skips. So is the
+// parent a maker is given, and in a .jsx source what is written inside an element,
+// since some kinds cannot have a widget made inside them.
 //
 // Props are checked against the keys read_props() reads and the kinds of widget
 // each one has an effect on. The board ignores the rest by design, so that a
@@ -36,9 +38,9 @@
 
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { deriveModel, findWrongKindCalls } from "./widget-methods.mjs";
-import { derivePropModel, deriveJsxModel, findBadProps, findBadJsxProps,
-         describeBadProp } from "./widget-props.mjs";
+import { deriveModel, findWrongKindCalls, findWrongParents } from "./widget-methods.mjs";
+import { derivePropModel, deriveJsxModel, findBadProps, findBadJsxProps, findWrongJsxParents,
+         describeBadProp, describeWrongJsxParent } from "./widget-props.mjs";
 import { deriveSymbols, findUnknownSymbols, findUndrawable, describeUndrawable } from "./font-glyphs.mjs";
 import { transformJsx } from "./jsx.mjs";
 
@@ -169,6 +171,10 @@ for (const file of SCRIPTS.flatMap(d => [...scripts(d)])) {
         console.error(`${file}:${p.line}  ${describeBadProp(p)}`);
         problems++;
       }
+      for (const p of findWrongJsxParents(text, jsxProps, file)) {
+        console.error(`${file}:${p.line}  ${describeWrongJsxParent(p)}`);
+        problems++;
+      }
       reportUndrawable(file, findUndrawable(transformJsx(text, file), widgets, text));
     } catch (e) {
       console.error(e.message);   // the transform's own errors carry file:line
@@ -195,6 +201,11 @@ for (const file of SCRIPTS.flatMap(d => [...scripts(d)])) {
     console.error(
       `${file}:${p.line}  ${p.receiver} is an lv.${p.tag}, and .${p.method}() ` +
       (p.allowed ? `only works on ${p.allowed.map(k => `lv.${k}`).join(" or ")}` : "refuses that kind"));
+    problems++;
+  }
+
+  for (const p of findWrongParents(text, widgets)) {
+    console.error(`${file}:${p.line}  lv.${p.tag}() is given an lv.${p.parent} as its parent, which refuses other widgets`);
     problems++;
   }
 

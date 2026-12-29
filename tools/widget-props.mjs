@@ -260,18 +260,20 @@ export function deriveJsxModel(uiSource, props, model) {
   for (const [tag] of parentMade)
     if (!made.has(tag)) throw new Error(`cannot see which prop <${tag}> hands its parent`);
 
-  return { props, classOfTag: model.classOfTag, anywhere, made };
+  return { props, classOfTag: model.classOfTag, refusedParents: model.refusedParents, anywhere, made,
+           parentOf: new Map(parentMade) };
 }
 
 // ---------------------------------------------------------------- the scripts
 
 const SKIP = /(?:\/\/|\/\*).*\bcheck-js-api:\s*ignored prop on purpose\b/;
+const SKIP_KIND = /(?:\/\/|\/\*).*\bcheck-js-api:\s*wrong kind on purpose\b/;
 
 // Lines that opt out. Read off the raw text, because the JSX transform drops a
 // comment between attributes.
-function skippedLines(src) {
+function skippedLines(src, marker = SKIP) {
   const out = new Set();
-  src.split("\n").forEach((line, k) => { if (SKIP.test(line)) out.add(k + 1); });
+  src.split("\n").forEach((line, k) => { if (marker.test(line)) out.add(k + 1); });
   return out;
 }
 
@@ -402,6 +404,42 @@ export function findBadJsxProps(src, jsx, file) {
     }
   });
   return problems.sort((a, b) => a.line - b.line);
+}
+
+// The line of `code` its value is on, if it is nothing but a string, a template with
+// no substitutions or a number, and 0 for any other expression.
+function literalLine(code) {
+  const { tokens } = tokenize(code);
+  const literal = (tokens.length === 1 && tokens[0].pieces) || !Number.isNaN(Number(code.replace(/_/g, "")));
+  return literal ? tokens[0].line : 0;
+}
+
+// Reports { line, child, parent, takes } for every element, and every text, written
+// among the children of an element that cannot have it: one the firmware refuses as a
+// parent, unless the child is the one the parent makes itself. `child` is null for
+// text, and `takes` the tag that would do, or null.
+export function findWrongJsxParents(src, jsx, file) {
+  const { classOfTag, refusedParents, parentOf } = jsx;
+  const skip = skippedLines(src, SKIP_KIND);
+  const problems = [];
+  const check = (child, line, parent) => {
+    if (!refusedParents.has(classOfTag.get(parent)) || skip.has(line)) return;
+    const takes = [...parentOf].find(([, p]) => p === parent)?.[0] ?? null;
+    if (child === null || child !== takes) problems.push({ line, child, parent, takes });
+  };
+  transformJsx(src, file, ({ name, line, parent }) => {
+    if (classOfTag.has(name) || parentOf.has(name)) check(name, line, parent);
+  }, ({ line, parent, code }) => {
+    if (code === null) return check(null, line, parent);
+    const at = literalLine(code);
+    if (at) check(null, line + at - 1, parent);
+  });
+  return problems;
+}
+
+export function describeWrongJsxParent({ child, parent, takes }) {
+  return `${child ? `<${child}>` : "text"} cannot go inside <${parent}>, which takes ` +
+         (takes ? `only <${takes}>` : "no children");
 }
 
 export function describeBadProp(p) {
