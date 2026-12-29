@@ -307,6 +307,16 @@ it("the panel is dimmed only while a focus block is counting", async () => {
   eq(b.levels, [60, 18, 60, 18, 60], "at launch, start, pause, resume, abandon");
 });
 
+it("a setting changed while dimmed takes effect at once", async () => {
+  const b = await boot({ files: { [SETTINGS]: '{"dim":true,"brightness":60}' } });
+  b.hook.do("set", { focusMs: 60000 });
+  b.hook.do("start");
+  b.hook.do("set", { brightness: 50 });
+  b.hook.do("set", { dim: false });
+  b.hook.do("set", { dim: true });
+  eq(b.levels, [60, 18, 15, 50, 15], "at launch, start, a new brightness, dimming off, dimming on");
+});
+
 it("an abandoned focus block is logged with its elapsed time; an abandoned break is not", async () => {
   const b = await boot();
   b.hook.do("set", { focusMs: 60000, breakMs: 60000 });
