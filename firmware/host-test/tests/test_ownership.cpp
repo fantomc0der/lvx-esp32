@@ -788,8 +788,7 @@ void key_handler_case(const Trigger &t, const Action &a) {
     ta.value("ab");
     globalThis.ran = 0;
     globalThis.finished = 0;
-    let busy = false;    // for the "change" that setting the text raises inside the handler
-    )JS" + t.on + ".on('" + t.event + "', () => { if (busy || ran++) return; busy = true; " + a.js + R"JS(; finished++; busy = false; });
+    )JS" + t.on + ".on('" + t.event + "', () => { if (ran++) return; " + a.js + R"JS(; finished++; });
     globalThis.gone = () => Object.entries({ ta, kb }).filter(([, w]) => {
       try { w.index(); return false; } catch (e) { return e.message === "widget has been deleted"; }
     }).map(([k]) => k).join(" ");
@@ -858,22 +857,29 @@ void a_handler_may_add_a_handler_and_delete_its_widget() {
   }
 }
 
-// The deletion can also come from an event raised by a handler of the same widget.
+// The deletion can also come from an event raised while a handler of the same widget
+// is running. No call a script makes raises one, so a callback of the test's does it
+// here, when the handler makes a label.
 void a_nested_handler_may_delete_the_widget() {
   check("nested: script evaluates", run_script(R"JS(
     globalThis.log = "";
-    const ta = lv.textarea(lv.screen(), {});
-    ta.on("change", () => {
+    const box = lv.obj(lv.screen(), {});
+    globalThis.b = lv.button(lv.screen(), {});
+    b.on("click", () => {
       log += "<";
-      if (log === "<") ta.value("again");
-      else ta.delete();
+      if (log === "<") lv.label(box, {});
+      else b.delete();
       log += ">";
     });
-    ta.on("change", () => { log += "x"; });
-    ta.value("x");
+    b.on("click", () => { log += "x"; });
   )JS"));
+  lv_obj_t *b = on_screen(&lv_button_class);
+  lv_obj_add_event_cb(on_screen(&lv_obj_class), [](lv_event_t *e) {
+    lv_obj_send_event(static_cast<lv_obj_t *>(lv_event_get_user_data(e)), LV_EVENT_CLICKED, nullptr);
+  }, LV_EVENT_CHILD_CREATED, b);
+  lv_obj_send_event(b, LV_EVENT_CLICKED, nullptr);
   check_js("nested: both calls finish and no other handler runs", "log", "<<>>");
-  check("nested: the field is gone", on_screen(&lv_textarea_class) == nullptr);
+  check("nested: the widget is gone", on_screen(&lv_button_class) == nullptr);
   jsvm_stop();
   host_settle();
 }
@@ -920,41 +926,6 @@ void a_script_never_changes_a_live_event_list() {
     for (int i = 0; i < 3; i++)
       check_eq((std::string("event list: unchanged by ") + line).c_str(), lv_obj_get_event_count(objs[i]), before[i]);
   }
-  jsvm_stop();
-  host_settle();
-}
-
-// Setting a field's text raises "change" from inside the call, and with maxLength
-// set LVGL adds the characters one at a time, raising it after each.
-void a_change_handler_may_delete_the_field_being_set() {
-  for (const char *props : {"{}", "{ maxLength: 9 }"}) {
-    for (const char *call : {"ta.value('hello')", "ta.set({ value: 'hello', pad: 3, placeholder: 'x', maxLength: 7 })"}) {
-      const std::string name = std::string("set text: ") + call + " on " + props;
-      const std::string make = std::string("globalThis.seen = []; globalThis.ta = lv.textarea(lv.screen(), ") + props + ");";
-      check((name + ", evaluates").c_str(),
-            run_script((make + "ta.on('change', w => seen.push(w.value()));" + call).c_str()));
-      check_js((name + ", one change, with the whole text").c_str(), "seen.join()", "hello");
-      check((name + ", evaluates with a deleting handler").c_str(),
-            run_script((make + "ta.on('change', w => { seen.push(w.value()); w.delete(); });" + call).c_str()));
-      check_js((name + ", deleted once").c_str(), "seen.join()", "hello");
-      check((name + ", and gone").c_str(), on_screen(&lv_textarea_class) == nullptr);
-      jsvm_stop();
-      host_settle();
-    }
-  }
-}
-
-// The other kinds raise nothing when a script sets their value.
-void only_a_textarea_raises_change_when_set() {
-  check("set value: script evaluates", run_script(R"JS(
-    globalThis.changes = 0;
-    const s = lv.slider(lv.screen(), {});
-    s.on("change", () => changes++);
-    s.value(5);
-    s.set({ value: 6 });
-    lv.textarea(lv.screen(), {}).on("change", () => changes++).set({ pad: 2 });
-  )JS"));
-  check_js("set value: a slider raises no change, nor a textarea given no value", "changes", "0");
   jsvm_stop();
   host_settle();
 }
@@ -1786,6 +1757,200 @@ void raised_again_events_are_heard_as_lvgl_raised_them() {
   host_settle();
 }
 
+// ---- who raises "change" -------------------------------------------------------
+
+// A person does, and nothing a script calls. `heard` gets the value each one came with.
+const char *const kHearChange =
+    "globalThis.heard = []; w.on('change', (w, ...at) => heard.push(w.value() + (at.length === 2 ? '' : ' without a place')));";
+
+const Gesture *gesture(const char *name) {
+  for (auto &g : kGestures) if (strcmp(g.name, name) == 0) return &g;
+  return nullptr;
+}
+
+// Every prop a kind reads, found by giving it a Proxy, is set to values of each sort,
+// and every method is called. The screen is laid out and drawn after each, because LVGL
+// leaves some of the work until then.
+void nothing_a_script_does_raises_change() {
+  const Gesture none{"none", [](Finger &, lv_obj_t *) {}};
+  for (auto &k : kHandled) {
+    const std::string name = std::string("script: ") + k.tag;
+    check((name + ", script evaluates").c_str(), gesture_case(k, none, false, std::string(kHearChange) + R"JS(
+      globalThis.steps = [];
+      const step = (name, f) => steps.push([name, f]);
+      const keys = [];
+      w.set(new Proxy({}, { get(_, k) { if (!keys.includes(k)) keys.push(k); } }));
+      const values = { w: [90, 250, "50%"], h: [40, 100], pad: [3, 9], border: [1, 3],
+                       options: [["x", "y", "z", "b"], ["b"], "x\ny"], range: [[50, 90], [0, 20], [0, 100]] };
+      const any = [1, 0, 4, true, false, "a longer text", "", [1, 3]];
+      for (const k of keys)
+        for (const v of values[k] ?? any) step(`${k}: ${JSON.stringify(v)}`, () => w.set({ [k]: v }));
+      for (const v of any) step(`value(${JSON.stringify(v)})`, () => w.value(v));
+      step("options, value and infinite", () => w.set({ options: ["p", "q", "r"], value: 2, infinite: true }));
+      step("value and maxLength", () => w.set({ value: "past the end", maxLength: 3 }));
+      const calls = { add: ["row"], addTab: ["tab"], push: [5], target: [null], index: [0], bounds: [], clean: [] };
+      const reads = ["set", "on", "value", "delete"];   // above, or nothing to hear afterwards
+      const methods = Object.getOwnPropertyNames(Object.getPrototypeOf(w)).filter(m => m !== "constructor");
+      for (const m in calls) step(m, () => w[m](...calls[m]));
+      globalThis.missed = methods.filter(m => !(m in calls) && !reads.includes(m)).join();
+      globalThis.seen = new Set();
+      globalThis.guilty = "";
+      globalThis.run = i => {
+        try { steps[i][1](); } catch (e) { if (!/only works on|would delete|not a function|convert/.test(e.message)) guilty += e.message; }
+        seen.add(w.value());
+      };
+      globalThis.after = i => { if (heard.splice(0).length) guilty += `[${steps[i][0]}]`; };
+    )JS"));
+    check_js((name + ", every method is tried").c_str(), "missed", "");
+    const size_t mark = host_serial_mark();
+    jsvm_repl_line("console.log('steps=' + steps.length)");
+    const std::string said = host_serial_since(mark);
+    const int steps = atoi(said.c_str() + said.find("steps=") + 6);
+    check((name + ", there are steps").c_str(), steps > 100);
+    for (int i = 0; i < steps; i++) {
+      jsvm_repl_line(("run(" + std::to_string(i) + ")").c_str());
+      draw_a_frame();
+      jsvm_repl_line(("after(" + std::to_string(i) + ")").c_str());
+    }
+    check_js((name + ", raised a change or threw").c_str(), "guilty", "");
+    // A widget whose value never moved would have had nothing to raise.
+    const bool has_value = strstr(" slider switch arc bar checkbox roller dropdown led textarea ",
+                                  (std::string(" ") + k.tag + " ").c_str());
+    check_js((name + ", its value moved").c_str(), "seen.size > 1", has_value ? "true" : "false");
+    jsvm_stop();
+    host_settle();
+  }
+}
+
+// With a maxLength LVGL adds the characters of a text one at a time, and raises the
+// event after each. The mute ends with the call, so the next key is heard.
+void setting_a_fields_text_is_silent_and_typing_is_not() {
+  for (const char *props : {"", "maxLength: 9", "password: true", "oneLine: true", "password: true, maxLength: 9"}) {
+    for (const char *call : {"ta.value('hello')", "ta.set({ value: 'hello', pad: 3, placeholder: 'x' })",
+                             "ta.value('x').value('').set({ value: 'hello' })"}) {
+      const std::string name = std::string("set text: ") + call + " on { " + props + " }";
+      check((name + ", evaluates").c_str(), run_script((std::string(R"JS(
+        globalThis.heard = [];
+        const ta = globalThis.ta = lv.textarea(lv.screen(), { value: "made", )JS") + props + R"JS( });
+        lv.keyboard(lv.screen(), {}).target(ta);
+        ta.on("change", w => heard.push(w.value()));
+      )JS" + call).c_str()));
+      check_js((name + ", heard").c_str(), "ta.value() + ' ' + heard.length", "hello 0");
+      press_key(on_screen(&lv_keyboard_class), "q");
+      check_js((name + ", then a key").c_str(), "heard.join()", "helloq");
+      jsvm_stop();
+      host_settle();
+    }
+  }
+}
+
+// LVGL works a tabview's tab out from how far it is scrolled, so one that is made wider
+// can end on an earlier tab. It does so while it lays the screen
+// out, which setting a textarea's text makes it do in the middle: a handler that ran
+// there could delete the textarea under it, or the tabview.
+void a_resize_that_changes_the_tab_raises_no_change() {
+  for (const char *line : {"t.set({ w: 300 })", "t.set({ w: 300 }).bounds()", "t.set({ w: 300 }); ta.value('x')",
+                           "box.set({ w: '100%' }); ta.value('x')", "t.set({ w: 300 }); ta.set({ value: 'x', pad: 3 })"}) {
+    const std::string name = std::string("resized tabview: ") + line;
+    check((name + ", script evaluates").c_str(), run_script(R"JS(
+      const s = lv.screen();
+      globalThis.box = lv.obj(s, { w: 90, h: "100%", pad: 0, border: 0 });
+      globalThis.t = lv.tabview(box, { w: "100%", h: 150 });
+      for (const n of ["a", "b"]) t.addTab(n);
+      globalThis.ta = lv.textarea(s, { y: 200, h: 20 });
+      globalThis.heard = 0;
+      ta.on("change", () => { heard += 10; });
+      t.on("change", () => { heard++; if (heard > 1) { ta.delete(); t.delete(); } });
+    )JS"));
+    lv_obj_t *t = nth_child({0, 0});
+    {
+      Finger finger;
+      finger.tap_middle(lv_tabview_get_tab_button(t, 1), 50);
+    }
+    check_js((name + ", a tapped tab is heard").c_str(), "heard", "1");
+    jsvm_repl_line(line);
+    draw_a_frame();
+    check_js((name + ", the resize is not").c_str(), "heard", "1");
+    check_eq((name + ", though it changed the tab").c_str(), lv_tabview_get_tab_active(t), 0);
+    jsvm_stop();
+    host_settle();
+  }
+}
+
+// What a finger does is heard, with the value already set and where the finger is.
+// A gesture raises one, except that a drag of a slider or an arc raises one for
+// each value on the way.
+void what_a_person_does_raises_change() {
+  static const struct { const char *tag, *by, *expr, *want; } kCases[] = {
+      {"slider", "tap", "heard.join()", "50"},
+      {"slider", "tap twice", "heard.join()", "50"},
+      {"slider", "drag right", "heard.length > 3 && new Set(heard).size === heard.length && heard.at(-1) === String(w.value())", "true"},
+      {"switch", "tap", "heard.join()", "true"},
+      {"switch", "tap twice", "heard.join()", "true,false"},
+      {"checkbox", "tap", "heard.join()", "true"},
+      {"checkbox", "tap twice", "heard.join()", "true,false"},
+      {"arc", "drag right", "heard.length > 3 && heard.at(-1) === String(w.value())", "true"},
+      {"roller", "fling up", "heard.join()", "3"},
+      {"roller", "tap", "heard.join()", "1"},
+      {"dropdown", "tap", "heard.join()", ""},
+      {"dropdown", "tap, then elsewhere", "heard.join()", ""},
+      {"dropdown", "open, pick another row", "heard.join()", "0"},
+      {"dropdown", "open, pick the same row", "heard.join()", "1"},
+      {"textarea", "tap", "heard.join()", ""},
+      {"textarea", "typed q", "heard.join()", "abq"},
+      {"textarea", "typed tick", "heard.join()", ""},
+      {"keyboard", "key q", "heard.join()", "undefined"},
+      {"keyboard", "key tick", "heard.join()", "undefined"},
+      {"chart", "tap", "heard.join()", "undefined"},
+      {"tabview", "tap the second tab", "heard.join()", "undefined"},
+      {"tabview", "swipe to the next tab", "heard.join()", "undefined"},
+  };
+  for (auto &c : kCases) {
+    const std::string name = std::string("person: ") + c.tag + " by " + c.by;
+    const Handled *kind = nullptr;
+    for (auto &k : kHandled) if (strcmp(k.tag, c.tag) == 0) kind = &k;
+    check((name + ", script evaluates").c_str(), gesture_case(*kind, *gesture(c.by), false, kHearChange));
+    check_js(name.c_str(), c.expr, c.want);
+    end_gesture_case(name);
+  }
+}
+
+// One change for each key that alters the text, none for one that does not, and none
+// more for a handler that writes the text back.
+void typing_raises_one_change_a_key() {
+  static const char *const kBack = LV_SYMBOL_BACKSPACE, *const kEnter = LV_SYMBOL_NEW_LINE;
+  static const struct { const char *name, *props, *rewrite; std::initializer_list<const char *> keys; const char *want; } kCases[] = {
+      {"letters", "", "", {"q", "w"}, "abq,abqw"},
+      {"backspace, also once it is empty", "", "", {kBack, kBack, kBack}, "a,"},
+      {"enter", "", "", {kEnter, "q"}, "ab\\n,ab\\nq"},
+      {"enter in one line", "oneLine: true", "", {kEnter, "q"}, "abq"},
+      {"a password", "password: true", "", {"q", kBack}, "abq,ab"},
+      {"keys past maxLength", "maxLength: 3", "", {"q", "w", kEnter, kBack, "e"}, "abq,ab,abe"},
+      {"the arrows and the shift key", "", "", {LV_SYMBOL_LEFT, "ABC", LV_SYMBOL_RIGHT, "Q"}, "abQ"},
+      {"a handler that writes the text back", "", "w.value(w.value().toUpperCase())", {"q", "w"}, "abq,ABQw"},
+      {"the same under maxLength", "maxLength: 4", "w.value(w.value().toUpperCase())", {"q", "w", "e"}, "abq,ABQw"},
+  };
+  for (auto &c : kCases) {
+    const std::string name = std::string("typing: ") + c.name;
+    check((name + ", script evaluates").c_str(), run_script((std::string(R"JS(
+      globalThis.heard = [];
+      globalThis.places = [];
+      globalThis.ta = lv.textarea(lv.screen(), { w: 200, h: 40, value: "ab", )JS") + c.props + R"JS( });
+      ta.on("change", (w, x, y) => { heard.push(w.value()); places.push(x + "/" + y); )JS" + c.rewrite + R"JS( });
+      lv.keyboard(lv.screen(), { w: "100%", h: 130, align: "bottom-mid" }).target(ta);
+    )JS").c_str()));
+    Finger finger;
+    for (const char *key : c.keys) {
+      check((name + ", there is such a key").c_str(), finger.tap_key(on_screen(&lv_keyboard_class), key, 50));
+      const std::string at = std::to_string(Finger::at.x) + "/" + std::to_string(Finger::at.y);
+      check_js((name + ", with the place of the key").c_str(), ("places.splice(0).every(p => p === '" + at + "')").c_str(), "true");
+    }
+    check_js(name.c_str(), "JSON.stringify(heard.join()).slice(1, -1)", c.want);
+    jsvm_stop();
+    host_settle();
+  }
+}
+
 // ---- an arc whose knob comes and goes ---------------------------------------
 
 // An arc over a button that hears what goes past it, and a slider beside them.
@@ -1949,8 +2114,6 @@ int main() {
   a_nested_handler_may_delete_the_widget();
   handlers_run_in_order_and_new_ones_wait();
   a_script_never_changes_a_live_event_list();
-  a_change_handler_may_delete_the_field_being_set();
-  only_a_textarea_raises_change_when_set();
   every_maker_is_in_the_table();
   clean_is_refused_where_the_children_are_the_widget();
   a_script_widget_goes_only_where_it_is_safe();
@@ -1964,6 +2127,11 @@ int main() {
   what_a_widget_shows_may_be_replaced();
   any_handler_may_delete_its_own_widget();
   raised_again_events_are_heard_as_lvgl_raised_them();
+  nothing_a_script_does_raises_change();
+  setting_a_fields_text_is_silent_and_typing_is_not();
+  a_resize_that_changes_the_tab_raises_no_change();
+  what_a_person_does_raises_change();
+  typing_raises_one_change_a_key();
   only_an_arc_with_a_knob_can_be_dragged();
   a_drag_ends_when_the_knob_goes();
 

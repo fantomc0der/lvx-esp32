@@ -89,7 +89,9 @@ Adding a tag is a firmware change, not a runtime one: a tag is only a name for a
 
 ### Event props
 
-`onClick`, `onChange`, `onPress`, `onPressing`, `onLongPress`, `onReady`, `onCancel` — the seven `.on()` events. The handler receives one object: `{ target, type, x, y }`, plus `value` on a change event, where `target` is the widget handle and `x`/`y` are the touch point in screen coordinates while an input device is dispatching (which includes a change raised from inside a click handler, since the finger is still down).
+`onClick`, `onChange`, `onPress`, `onPressing`, `onLongPress`, `onReady`, `onCancel` — the seven `.on()` events. The handler receives one object: `{ target, type, x, y }`, plus `value` on a change event, where `target` is the widget handle and `x`/`y` are the touch point in screen coordinates while an input device is dispatching.
+
+`onChange` is called for what a person does and never for what the app does, so a render that writes `value` back does not call it, and neither does `ref.current.value(v)`. [Who raises change](binding-api.md#who-raises-change) has the rule and what each widget reports.
 
 Passing a fresh arrow function on every render is free and expected. The runtime registers one trampoline per widget per event and swaps the function it reads, so there is never a second `.on()` and never a stale closure.
 
@@ -168,7 +170,7 @@ An effect, a cleanup or a function ref that throws is reported on its own and st
 
 The host drains the promise queue until it is empty, so a component that sets state on every render would hold it there with the panel frozen. The runtime stops such a component. It counts in rounds: a round is all the work between two moments with nothing left to render, so an ordinary state write is one short round.
 
-- **What is bounded.** In one round a component renders at most 50 times in a row for state it keeps setting itself, whether from its body, an effect, an effect cleanup, a function ref or an event its own render raises. It renders at most 100 times for state set by something else (a child, another component's effect, a promise), and each of those starts the 50 again. That is what lets a component that a runaway keeps writing to, and that sets state of its own in answer, outlast the runaway instead of being stopped for it. Renders passed down by a parent do not count. A component that mounts another copy of itself on every state write is stopped 50 levels down, whatever fragments, wrappers or lists the copies are mounted through. A tree takes at most 50 `render()` or `.update()` calls made from inside a render, a ref or an effect.
+- **What is bounded.** In one round a component renders at most 50 times in a row for state it keeps setting itself, whether from its body, an effect, an effect cleanup or a function ref. It renders at most 100 times for state set by something else (a child, another component's effect, a promise), and each of those starts the 50 again. That is what lets a component that a runaway keeps writing to, and that sets state of its own in answer, outlast the runaway instead of being stopped for it. Renders passed down by a parent do not count. A component that mounts another copy of itself on every state write is stopped 50 levels down, whatever fragments, wrappers or lists the copies are mounted through. A tree takes at most 50 `render()` or `.update()` calls made from inside a render, a ref or an effect.
 - **What is reported.** One line per stopped component per round, naming it and whoever set its state: `[ui] runaway render: <Parent> stopped after 100 renders in a row, its state set by <Child>`. A `render()` or `.update()` past its limit throws an error that names the calling component instead.
 - **What is left.** The stopped component keeps the widgets and effects of its last render. Its state keeps the last value written, which is therefore newer than what it shows, and the next write that changes it, or the next render of its parent, brings it up to date. Everything else that was queued renders normally, and every count starts again with the next round.
 
@@ -190,7 +192,7 @@ Three limits are real and worth reading before you hit them:
 
 ## Testing without a board
 
-The reconciler is pure bookkeeping over `lv` calls, so a fake `lv` proves the bookkeeping. [`tools/lv-mock.mjs`](../tools/lv-mock.mjs) is that fake, and it mirrors the C layer where the behaviour is load-bearing: a handle to a deleted widget throws the way `jsvm_arg_widget()` does, `.set()` ignores `undefined`, a button or list row given `text` puts it in the first label inside it or grows one, a label or checkbox given none shows LVGL's placeholder, a roller, a textarea and a tabview refuse a widget made inside them, a picker given new options keeps the option it has selected, and `.value(n)` from code raises `change` on a textarea and on nothing else.
+The reconciler is pure bookkeeping over `lv` calls, so a fake `lv` proves the bookkeeping. [`tools/lv-mock.mjs`](../tools/lv-mock.mjs) is that fake, and it mirrors the C layer where the behaviour is load-bearing: a handle to a deleted widget throws the way `jsvm_arg_widget()` does, `.set()` ignores `undefined`, a button or list row given `text` puts it in the first label inside it or grows one, a label or checkbox given none shows LVGL's placeholder, a roller, a textarea and a tabview refuse a widget made inside them, a picker given new options keeps the option it has selected, and nothing done from code raises `change`.
 
 ```powershell
 node tools/test-jsx.mjs     # the transform
