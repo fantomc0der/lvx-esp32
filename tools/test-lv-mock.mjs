@@ -90,6 +90,16 @@ it("a button's text goes into the first label inside it, or a new one", () => {
   eq([label.props.text, stats.created - created], ["b", 0], "and one that has a label uses it");
 });
 
+it("a list row's text goes into the label the list gave it", () => {
+  const { lv, stats, dump } = makeLv();
+  const row = lv.list(lv.screen()).add("a");
+  const created = stats.created;
+  row.set({ text: "b" });
+  eq(row.kids.map(k => [k.tag, k.props.text]), [["label", "b"]], "the label");
+  eq(stats.created - created, 0, "widgets made");
+  eq(dump(), 'list\n  row "b"\n', "the tree");
+});
+
 it("bounds are the panel's until a test says otherwise, per widget", () => {
   const { lv, setBounds } = makeLv({ bounds: w => (w.tag === "arc" ? { w: 50 } : undefined) });
   const a = lv.obj(lv.screen()), b = lv.obj(lv.screen()), arc = lv.arc(lv.screen());

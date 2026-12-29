@@ -201,6 +201,14 @@ eq(kinds("opa", withProp(`v = get("opa"); if (has(v)) lv_obj_set_style_opa(obj, 
    "any", "a new prop is picked up");
 eq(kinds("opa", withProp(`if (lv_obj_check_type(obj, &lv_bar_class)) { v = get("opa"); if (has(v)) f(obj); ${FREE} }`)),
    "bar", "a new prop inside a type test");
+eq(kinds("opa", withProp(`v = get("opa"); if (has(v) && lv_obj_has_class(obj, &lv_bar_class)) f(obj); ${FREE}`)),
+   "bar slider", "an is-a test lets in the makers derived from the class");
+eq(kinds("opa", withProp(`v = get("opa"); if (lv_obj_has_class(obj, &lv_arc_class)) f(obj); ${FREE}`)),
+   "arc spinner", "a spinner being the other one");
+eq(kinds("opa", withProp(`v = get("opa"); if (lv_obj_has_class(obj, &lv_led_class)) f(obj); ${FREE}`)),
+   "led", "an is-a test on a class no maker derives from");
+eq(kinds("opa", withProp(`v = get("opa"); if (lv_obj_has_class(other, &lv_led_class)) f(obj); ${FREE}`)),
+   "any", "a type test of something else");
 eq(kinds("opa", withProp(`v = get("opa"); if (has(v) && lv_obj_check_type(obj, &lv_led_class)) f(obj); ${FREE}`)),
    "led", "a type test inside a larger condition");
 eq(kinds("opa", withProp(`v = JS_GetPropertyStr(ctx, props, "opa"); if (has(v)) f(obj); ${FREE}`)),
@@ -226,7 +234,7 @@ function propsThrow(cSrc, what) {
 }
 propsThrow(cSource.replaceAll("apply_props", "set_props"), "apply_props() renamed");
 propsThrow(cSource.replaceAll("js_lv_make", "js_make"), "the maker renamed");
-propsThrow(cSource.replaceAll("lv_obj_check_type", "lv_obj_is_kind"), "the type tests renamed");
+propsThrow(cSource.replace(/lv_obj_(check_type|has_class)/g, "lv_obj_is_kind"), "the type tests renamed");
 propsThrow(cSource.replace('  v = get("pad");', '  v = get(name);'), "a key that is not a literal");
 propsThrow(cSource.replace('  v = get("pad");', '  more_props(ctx, obj, props);\n  v = get("pad");'),
            "props handed to a function that could read more keys");

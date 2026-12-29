@@ -46,7 +46,7 @@ Accepted at creation and via `.set(props)`. Unknown keys are ignored (scripts sh
 | `flexAlign` | `"center"`, or `["main", "cross"]`; each of `start`, `end`, `center`, `between`, `around`, `evenly` |
 | `align` | `center`, `top-left`, `top-mid`, `top-right`, `left-mid`, `right-mid`, `bottom-left`, `bottom-mid`, `bottom-right`; `x`/`y` become offsets from it |
 | `x`, `y` | offsets with `align`, absolute position without |
-| `text` | labels, buttons and checkboxes |
+| `text` | labels, buttons, list rows and checkboxes |
 | `bg`, `color` | background / text color: `"#RRGGBB"` string or `0xRRGGBB` number |
 | `font` | `14`, `16`, `20`, `28`, or `40` (the compiled-in montserrat sizes). All five draw the same characters: printable ASCII, `°`, `•` and [the icons in `lv.symbol`](#symbols), and nothing else |
 | `range` | `[min, max]` for slider/bar/arc, Y axis for chart |
@@ -190,7 +190,7 @@ Two things that stay in pixels no matter what:
 - `.set(props)` — apply props, returns the widget (chainable)
 - `.on(event, fn)` — `"click"`, `"change"`, `"pressing"`, `"press"`, `"longpress"`; returns the widget. While an input device is dispatching, the callback is `fn(widget, x, y)` with the current touch point in screen coordinates; otherwise just `fn(widget)`. The coordinates come from the input device rather than from this event, so a `.value(n)` made inside a click handler raises a `"change"` that carries the click's coordinates — treat `x, y` as "where the finger is", not "where this event happened". `"longpress"` fires while the finger is still down, and LVGL still sends `"click"` when it lifts — a long-press gesture that must not also count as a tap has to claim the click itself, which is what [`app/app.js`](../app/app.js) does with a flag it clears on `"press"`
 - `.value()` / `.value(n)` — get/set for slider, bar, arc, switch, checkbox, led, and the two pickers (where it is the selected index, so a script indexes its own `options` array rather than parsing a string back)
-- `.add(text)` — lists only; returns the row's button handle
+- `.add(text)` — lists only; returns the row's button handle, whose text `.set({ text })` changes
 - `.addTab(name)` — tabviews only; returns the tab's content container
 - `.push(n)` — charts only; appends to the series, shifting left when full
 - `.clean()` — deletes all children (their callbacks are released via the DELETE hooks)

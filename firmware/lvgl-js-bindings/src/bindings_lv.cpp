@@ -158,7 +158,7 @@ static void widget_set_text(lv_obj_t *obj, const char *text) {
     lv_checkbox_set_text(obj, text);
     return;
   }
-  if (lv_obj_check_type(obj, &lv_button_class)) {
+  if (lv_obj_has_class(obj, &lv_button_class)) {  // a list row is a kind of button
     // Reuse the button's existing label child if it has one, else create it.
     lv_obj_t *lbl = nullptr;
     for (uint32_t i = 0; i < lv_obj_get_child_count(obj); i++) {

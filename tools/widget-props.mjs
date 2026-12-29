@@ -3,8 +3,9 @@
 // The board ignores a prop it does not know, so a typo, a prop that does not
 // exist and a prop on the wrong widget all look the same there: nothing
 // happens. apply_props() in bindings_lv.cpp already says which keys are read
-// and, through its lv_obj_check_type() tests, which widgets each has an effect
-// on, so both are derived from it here rather than restated.
+// and, through its lv_obj_check_type() and lv_obj_has_class() tests, which
+// widgets each has an effect on, so both are derived from it here rather than
+// restated.
 //
 // A key's kinds come from what its value is used for. Between reading a key and
 // being done with it, every use of the widget sits under some set of type
@@ -13,7 +14,7 @@
 // any test, or a test this cannot read, makes the key valid everywhere: a
 // missed report costs less than a false one.
 
-import { tokenize, isPunc, isName, matchGroup, splitOn, walkWidgetCalls } from "./widget-methods.mjs";
+import { DERIVED, tokenize, isPunc, isName, matchGroup, splitOn, walkWidgetCalls } from "./widget-methods.mjs";
 import { transformJsx } from "./jsx.mjs";
 
 // ---------------------------------------------------------------- from the C
@@ -37,6 +38,8 @@ function cFunction(cSource, name) {
   return { returns: m[1], params, tokens: tokens.slice(0, close + 1) };
 }
 
+const TYPE_TESTS = ["lv_obj_check_type", "lv_obj_has_class"];
+
 // The classes a condition proves the widget to be when it holds, or null.
 function provenBy(tokens, from, to, ctx) {
   const ors = splitOn(tokens, from, to, "||");
@@ -47,8 +50,12 @@ function provenBy(tokens, from, to, ctx) {
   if (isPunc(tokens[from], "(") && matchGroup(tokens, from) === to - 1)
     return provenBy(tokens, from + 1, to - 1, ctx);
   const text = tokens.slice(from, to).map(t => t.v).join(" ");
-  const check = text.match(/^lv_obj_check_type \( (\w+) , & lv_(\w+)_class \)$/);
-  if (check) return check[1] === ctx.obj ? new Set([check[2]]) : null;
+  const check = text.match(/^(\w+) \( (\w+) , & lv_(\w+)_class \)$/);
+  if (check && TYPE_TESTS.includes(check[1])) {
+    if (check[2] !== ctx.obj) return null;
+    const derived = check[1] === "lv_obj_has_class" ? DERIVED[check[3]] ?? [] : [];
+    return new Set([check[3], ...derived]);
+  }
   const kind = text.match(/^magic == (\w+)$/);
   if (kind && ctx.classOfKind.has(kind[1])) return new Set([ctx.classOfKind.get(kind[1])]);
   return ctx.aliases.get(text) ?? null;
@@ -104,7 +111,7 @@ function affected(tokens, at, from, to, ctx) {
   for (let k = from; k < to; k++) {
     const t = tokens[k];
     if (!isName(t) || t.dotted || t.v !== ctx.obj) continue;
-    if (isPunc(tokens[k - 1], "(") && tokens[k - 2]?.v === "lv_obj_check_type") continue;
+    if (isPunc(tokens[k - 1], "(") && TYPE_TESTS.includes(tokens[k - 2]?.v)) continue;
     uses++;
     out = either(out, both(at[k], affectedByCall(tokens, k, ctx)));
     if (!out) return null;

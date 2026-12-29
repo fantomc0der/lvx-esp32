@@ -104,11 +104,11 @@ The script source is read into a PSRAM buffer, evaluated, and freed; QuickJS cop
 
 Take `lv.button(parent, { text: "Scan", w: 84 })`.
 
-All eleven constructors are the same C function. `js_lv_make` is registered once per widget type with `JS_NewCFunctionMagic`, and QuickJS passes back the `magic` integer it was registered with, which is the `WidgetKind` enum value. That is why adding a widget type is a two-line change rather than a new function.
+All seventeen constructors are the same C function. `js_lv_make` is registered once per widget type with `JS_NewCFunctionMagic`, and QuickJS passes back the `magic` integer it was registered with, which is the `WidgetKind` enum value. That is why adding a widget type is a two-line change rather than a new function.
 
 The call unwraps its parent with `arg_widget()`, which is `JS_GetOpaque2` against the widget class ID: it both fetches the `lv_obj_t*` and type-checks the JS object, throwing if a script passes something that is not a widget. It creates the LVGL object, applies props, and wraps the result.
 
-`apply_props()` is a flat sequence of "read key, act if present, free the value". Two conventions matter there. Unknown keys are ignored rather than rejected, so a script written for newer firmware degrades on older firmware instead of throwing; `tools/check-js-api.mjs` reports them on the PC instead, from the keys and `lv_obj_check_type()` tests it reads out of this function, which is why a key has to be a string literal in the `get("...")` call (the check stops with an error otherwise). And every `JSValue` returned by `JS_GetPropertyStr` is freed on every path, including the ones where the value is not used, which is why the function reads repetitively; that repetition is the leak-avoidance discipline, not an accident.
+`apply_props()` is a flat sequence of "read key, act if present, free the value". Two conventions matter there. Unknown keys are ignored rather than rejected, so a script written for newer firmware degrades on older firmware instead of throwing; `tools/check-js-api.mjs` reports them on the PC instead, from the keys and the `lv_obj_check_type()` and `lv_obj_has_class()` tests it reads out of this function, which is why a key has to be a string literal in the `get("...")` call (the check stops with an error otherwise). And every `JSValue` returned by `JS_GetPropertyStr` is freed on every path, including the ones where the value is not used, which is why the function reads repetitively; that repetition is the leak-avoidance discipline, not an accident.
 
 Wrapping is `wrap_widget()`: a new object of the widget class with the `lv_obj_t*` stored as its opaque pointer. The class has **no finalizer**, deliberately, which is the subject of the ownership section below.
 
@@ -253,7 +253,7 @@ The allocator has one non-negotiable rule, learned by crashing: `js_malloc_usabl
 
 ## Extending it
 
-**A new prop:** add a block to `apply_props()`. Read the key, act if present, free the value on every path. Type-specific props go inside an `lv_obj_check_type()` guard, as the arc and chart props do.
+**A new prop:** add a block to `apply_props()`. Read the key, act if present, free the value on every path. Type-specific props go inside an `lv_obj_check_type()` guard, as the arc and chart props do. That matches one class exactly, which keeps a spinner (derived from the arc) and a slider (from the bar) out of their parent's branch; use `lv_obj_has_class()` where a derived widget should count too, as `text` does for a list row, which is a kind of button.
 
 **A new widget:** add an enum value to `WidgetKind`, a `case` in `js_lv_make`'s switch, and an entry in the `kMakers` table. If it needs post-creation setup, follow the chart precedent, which stashes its series pointer in the widget's `user_data` so `.push()` can find it later.
 
