@@ -104,7 +104,7 @@ The script source is read into a PSRAM buffer, evaluated, and freed; QuickJS cop
 
 Take `lv.button(parent, { text: "Scan", w: 84 })`.
 
-All eleven constructors are the same C function. `js_lv_make` is registered once per widget type with `JS_NewCFunctionMagic`, and QuickJS passes back the `magic` integer it was registered with, which is the `WidgetKind` enum value. That is why adding a widget type is a two-line change rather than a new function.
+All seventeen constructors are the same C function. `js_lv_make` is registered once per widget type with `JS_NewCFunctionMagic`, and QuickJS passes back the `magic` integer it was registered with, which is the `WidgetKind` enum value. That is why adding a widget type is a two-line change rather than a new function.
 
 The call unwraps its parent with `arg_widget()`, which is `JS_GetOpaque2` against the widget class ID: it both fetches the `lv_obj_t*` and type-checks the JS object, throwing if a script passes something that is not a widget. It creates the LVGL object, applies props, and wraps the result.
 
