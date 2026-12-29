@@ -21,6 +21,9 @@
 //     widget tree, so a wrapper is a weak reference. jsvm_arg_widget()
 //     validates every handle, so one left stale by a .clean() raises a JS
 //     TypeError instead of writing into freed memory.
+//   * That check holds until script runs again, and converting a script's value
+//     can run script. So a binding converts everything it was given first, and
+//     calls jsvm_arg_widget() after that.
 //
 // Reasoning and the teardown-order rationale: docs/runtime-architecture.md.
 
@@ -134,14 +137,22 @@ JSValue jsvm_wrap_widget(JSContext *ctx, lv_obj_t *obj) {
 // every use. lv_obj_is_valid() only compares pointers while walking the screen
 // tree and never dereferences the candidate, making it safe on an
 // already-freed pointer, and cheap at the object counts a small UI holds.
-lv_obj_t *jsvm_arg_widget(JSContext *ctx, JSValueConst v) {
+//
+// The class is for the caller who has converted arguments for it since. A widget
+// made in the meantime can stand at the address of the one that was deleted.
+lv_obj_t *jsvm_arg_widget(JSContext *ctx, JSValueConst v, const lv_obj_class_t *cls) {
   lv_obj_t *obj = static_cast<lv_obj_t *>(JS_GetOpaque2(ctx, v, jsvm_widget_class));
   if (obj == nullptr) return nullptr;  // JS_GetOpaque2 already threw
-  if (!lv_obj_is_valid(obj)) {
+  if (!lv_obj_is_valid(obj) || (cls && lv_obj_get_class(obj) != cls)) {
     JS_ThrowTypeError(ctx, "widget has been deleted");
     return nullptr;
   }
   return obj;
+}
+
+const lv_obj_class_t *jsvm_arg_class(JSContext *ctx, JSValueConst v) {
+  const lv_obj_t *obj = jsvm_arg_widget(ctx, v);
+  return obj ? lv_obj_get_class(obj) : nullptr;
 }
 
 // ---------------------------------------------------------------- event bindings

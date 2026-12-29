@@ -5,11 +5,12 @@
 # against the Arduino stubs in stubs/. What it produces: one test binary per
 # suite under tests/, all built with -fsanitize=address,undefined.
 #
-# Scope: JSVM_WITH_WIFI=0. The wifi module needs WiFi.h, HTTPClient.h and
-# NetworkClientSecure.h, which is the largest stub surface in the layer and the
-# least testable without a network; issue #16 scopes it out of the first pass.
-# sys and fs are compiled in, because their stubs are small and real. So is
-# wifi_retry.h, the module's retry schedule, which needs only the clock.
+# Scope: the suites run with JSVM_WITH_WIFI=0 except test_wifi, which links a second
+# build of the layer with the module in it. WiFi.h, HTTPClient.h and
+# NetworkClientSecure.h are stubbed only as far as fetch() and wifi.save() need to be
+# called, since nothing about a network can be tested here. sys and fs are compiled
+# in, because their stubs are small and real. So is wifi_retry.h, the module's retry
+# schedule, which needs only the clock.
 
 cmake_minimum_required(VERSION 3.22)
 project(lvgl_js_bindings_host_test CXX C)
@@ -100,7 +101,7 @@ target_compile_options(host_quickjs PRIVATE -w -fno-strict-aliasing)
 # pass to jsvm_core.cpp + bindings_lv.cpp for exactly this reason; the path
 # resolution in jsvm_app.cpp it also lists is the natural next step, and
 # docs/host-test.md records what adding it would cost.
-add_library(host_bindings STATIC
+set(HOST_BINDINGS_SOURCES
   ${BINDINGS_DIR}/jsvm_core.cpp
   ${BINDINGS_DIR}/bindings_lv.cpp
   ${BINDINGS_DIR}/bindings_sys.cpp
@@ -110,6 +111,10 @@ add_library(host_bindings STATIC
   stubs/preferences_stub.cpp
   host_harness.cpp
 )
+add_library(host_bindings STATIC ${HOST_BINDINGS_SOURCES})
+add_library(host_bindings_wifi STATIC ${HOST_BINDINGS_SOURCES} ${BINDINGS_DIR}/bindings_wifi.cpp)
+target_compile_definitions(host_bindings PUBLIC JSVM_WITH_WIFI=0)
+target_compile_definitions(host_bindings_wifi PUBLIC JSVM_WITH_WIFI=1)
 # -Wall -Wextra, so "third-party built quietly, ours not" is actually true rather
 # than everything being built with Ubuntu's bare defaults.
 #
@@ -121,27 +126,34 @@ add_library(host_bindings STATIC
 #
 # Not -Werror either: the binding layer targets a 32-bit machine, so a host warning
 # about width is information rather than grounds to fail a build.
-target_compile_options(host_bindings PRIVATE -Wall -Wextra -Wno-unused-parameter)
-# Not part of -fsanitize=undefined, and scripts hand the layer doubles: a NaN or an
-# out-of-range number cast to an int without a check gives whatever the CPU does,
-# which is not the same here as on the ESP32.
-target_compile_options(host_bindings PRIVATE -fsanitize=float-cast-overflow)
-target_include_directories(host_bindings PUBLIC
-  ${CMAKE_CURRENT_SOURCE_DIR}
-  ${CMAKE_CURRENT_SOURCE_DIR}/stubs
-  ${BINDINGS_DIR}
-)
-target_link_libraries(host_bindings PUBLIC host_quickjs lvgl)
-target_compile_definitions(host_bindings PUBLIC JSVM_WITH_WIFI=0 JSVM_WITH_SYS=1 JSVM_WITH_FS=1)
+foreach(lib host_bindings host_bindings_wifi)
+  target_compile_options(${lib} PRIVATE -Wall -Wextra -Wno-unused-parameter)
+  # Not part of -fsanitize=undefined, and scripts hand the layer doubles: a NaN or an
+  # out-of-range number cast to an int without a check gives whatever the CPU does,
+  # which is not the same here as on the ESP32.
+  target_compile_options(${lib} PRIVATE -fsanitize=float-cast-overflow)
+  target_include_directories(${lib} PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/stubs
+    ${BINDINGS_DIR}
+  )
+  target_link_libraries(${lib} PUBLIC host_quickjs lvgl)
+  target_compile_definitions(${lib} PUBLIC JSVM_WITH_SYS=1 JSVM_WITH_FS=1)
+endforeach()
 
 # ---- tests ------------------------------------------------------------------
 enable_testing()
 
 # One binary per suite: a crash under ASan takes the process down, so separate
 # binaries mean one failing suite still lets the others report.
-foreach(suite test_ownership test_props test_reload test_modules test_wifi_retry)
+foreach(suite test_ownership test_props test_reentrancy test_reuse test_reload test_modules test_wifi
+        test_wifi_retry)
   add_executable(${suite} tests/${suite}.cpp)
-  target_link_libraries(${suite} PRIVATE host_bindings)
+  if(suite STREQUAL test_wifi)
+    target_link_libraries(${suite} PRIVATE host_bindings_wifi)
+  else()
+    target_link_libraries(${suite} PRIVATE host_bindings)
+  endif()
   # The suites need the warning flags too: host_bindings sets them PRIVATE, so
   # they do not propagate, and test code that nothing checks is how a suite ends
   # up asserting something other than what it reads as asserting.

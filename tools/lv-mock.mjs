@@ -17,6 +17,9 @@
 //   * .set() ignores undefined and null, so "the prop was removed" and "the
 //     prop was never there" are indistinguishable — the reason the runtime
 //     carries a RESET table.
+//   * A props object is read in full before anything is done with it, so a getter
+//     that throws leaves a widget as it was, or unmade, and one that deletes the
+//     widget makes .set() throw.
 //   * A button's or a list row's `text` goes into the first label inside it,
 //     whoever made that, or a new one if there is none, so widget counts match.
 //   * A label or checkbox given no text shows LVGL's placeholder.
@@ -208,7 +211,18 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
 
   const die = () => { throw new TypeError("widget has been deleted"); };
 
+  // The C layer's `has()` check: undefined and null mean "not given".
+  function readProps(p) {
+    const given = [];
+    for (const k in p) {
+      const v = p[k];
+      if (v !== undefined && v !== null) given.push([k, v]);
+    }
+    return given;
+  }
+
   function makeWidget(tag, parent, props) {
+    const given = props && readProps(props);
     const w = {
       id: nextId++,
       tag,
@@ -225,19 +239,23 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
 
     const live = () => { if (w.dead) die(); return w; };
 
-    w.set = p => {
-      live();
+    const apply = given => {
       stats.sets++;
       let changed = false;
-      if (w.born) patches.push({ tag: w.tag, keys: Object.keys(p).sort() });
-      for (const k in p) {
-        // The C layer's `has()` check: undefined and null mean "not given".
-        if (p[k] === undefined || p[k] === null) continue;
-        w.props[k] = p[k];
+      for (const [k, v] of given) {
+        w.props[k] = v;
         if (k === "value") changed = true;
-        if (k === "text" && (tag === "button" || tag === "row")) ensureLabel(w, p[k]);
+        if (k === "text" && (tag === "button" || tag === "row")) ensureLabel(w, v);
       }
       if (changed) valueSet(w);
+    };
+
+    w.set = p => {
+      live();
+      const given = readProps(p);
+      live();
+      patches.push({ tag: w.tag, keys: Object.keys(p).sort() });
+      apply(given);
       return w;
     };
 
@@ -322,8 +340,7 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
     if (tag in PLACEHOLDER) w.props.text = PLACEHOLDER[tag];
     if (parent) parent.kids.push(w);
     stats.created++;
-    if (props) w.set(props);
-    w.born = true;
+    if (given) apply(given);
     return w;
   }
 

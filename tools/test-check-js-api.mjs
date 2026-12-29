@@ -82,6 +82,7 @@ function throws(cSrc, what) {
 }
 throws("", "nothing to read at all");
 throws(cSource.replace("kMakers[]", "kWidgets[]"), "the maker table renamed");
+throws(cSource.replace("cls = &lv_led_class;", "cls = &lv_bar_class;"), "a maker whose props are read for another class");
 throws(cSource.replaceAll("wproto", "widgetProto"), "the prototype renamed");
 throws(cSource.replaceAll("lv_obj_check_type", "lv_obj_is_kind"), "the guards renamed");
 throws(cSource.replace("lv_obj_check_type(obj, &lv_tabview_class) ||", "isMadeOfParts(obj) ||"),
@@ -220,44 +221,56 @@ eq(kinds("color"), "any", "color has a case for the led and one for the rest");
 eq(kinds("points"), "chart", "points sits in the chart's block");
 eq(kinds("options"), "dropdown roller", "options sits in a block for two kinds");
 eq(kinds("visibleRows"), "roller", "a kind tested through a named bool");
-eq(kinds("infinite"), "roller", "a read nested in another prop's");
+eq(kinds("infinite"), "roller", "a field used in a statement about another");
 eq(kinds("range"), "arc bar chart slider", "a chain of tests with no final else");
 eq(kinds("text"), "button checkbox label", "the kinds a helper handles");
 eq(kinds("value"), "arc bar checkbox dropdown led roller slider switch textarea",
-   "the kinds a helper handles, over two reads");
+   "the kinds a helper handles, over two uses");
 eq(kinds("seriesColor"), "chart", "a key only the maker reads");
 ok(!props.set.has("seriesColor"), "and .set() does not");
 eq(kinds("textAlign"), "absent", "a key nothing reads");
 
-// Changes to apply_props(), with nothing else touched.
-const withProp = code => derivePropModel(cSource.replace('  v = get("pad");', `${code}\n  v = get("pad");`), model);
-const FREE = "JS_FreeValue(ctx, v);";
-eq(kinds("opa", withProp(`v = get("opa"); if (has(v)) lv_obj_set_style_opa(obj, 1, 0); ${FREE}`)),
-   "any", "a new prop is picked up");
-eq(kinds("opa", withProp(`if (lv_obj_check_type(obj, &lv_bar_class)) { v = get("opa"); if (has(v)) f(obj); ${FREE} }`)),
+// A new prop, read by `read` and applied by `apply`, with nothing else touched.
+const PAD = '  in.number("pad", &p->pad);\n';
+const APPLY_PAD = "  if (p.pad.given) lv_obj_set_style_pad_all(obj, p.pad.v, 0);\n";
+const READ = 'in.number("opa", &p->opa);';
+const withSource = (read, apply) =>
+  cSource.replace(PAD, () => `  ${read}\n${PAD}`).replace(APPLY_PAD, () => `  ${apply}\n${APPLY_PAD}`);
+const withProp = (apply, read = READ) => derivePropModel(withSource(read, apply), model);
+eq(kinds("opa", withProp("if (p.opa.given) lv_obj_set_style_opa(obj, 1, 0);")), "any", "a new prop is picked up");
+eq(kinds("opa", withProp("if (lv_obj_check_type(obj, &lv_bar_class)) { if (p.opa.given) f(obj); }")),
    "bar", "a new prop inside a type test");
-eq(kinds("opa", withProp(`v = get("opa"); if (has(v) && lv_obj_has_class(obj, &lv_bar_class)) f(obj); ${FREE}`)),
+eq(kinds("opa", withProp("if (p.opa.given && lv_obj_has_class(obj, &lv_bar_class)) f(obj);")),
    "bar slider", "an is-a test lets in the makers derived from the class");
-eq(kinds("opa", withProp(`v = get("opa"); if (lv_obj_has_class(obj, &lv_arc_class)) f(obj); ${FREE}`)),
+eq(kinds("opa", withProp("if (lv_obj_has_class(obj, &lv_arc_class)) f(obj, p.opa.v);")),
    "arc spinner", "a spinner being the other one");
-eq(kinds("opa", withProp(`v = get("opa"); if (lv_obj_has_class(obj, &lv_led_class)) f(obj); ${FREE}`)),
+eq(kinds("opa", withProp("if (lv_obj_has_class(obj, &lv_led_class)) f(obj, p.opa.v);")),
    "led", "an is-a test on a class no maker derives from");
-eq(kinds("opa", withProp(`v = get("opa"); if (lv_obj_has_class(other, &lv_led_class)) f(obj); ${FREE}`)),
+eq(kinds("opa", withProp("if (lv_obj_has_class(other, &lv_led_class)) f(obj, p.opa.v);")),
    "any", "a type test of something else");
-eq(kinds("opa", withProp(`v = get("opa"); if (has(v) && lv_obj_check_type(obj, &lv_led_class)) f(obj); ${FREE}`)),
+eq(kinds("opa", withProp("if (p.opa.given && lv_obj_check_type(obj, &lv_led_class)) f(obj);")),
    "led", "a type test inside a larger condition");
-eq(kinds("opa", withProp(`v = JS_GetPropertyStr(ctx, props, "opa"); if (has(v)) f(obj); ${FREE}`)),
-   "any", "a new prop read without the get() shorthand");
-eq(kinds("opa", withProp(`v = get("opa"); if (has(v) || lv_obj_check_type(obj, &lv_led_class)) f(obj); ${FREE}`)),
+eq(kinds("opa", withProp("if (p.opa.given || lv_obj_check_type(obj, &lv_led_class)) f(obj);")),
    "any", "a type test that does not have to hold");
-eq(kinds("opa", withProp(`v = get("opa"); if (!lv_obj_check_type(obj, &lv_led_class)) f(obj); ${FREE}`)),
+eq(kinds("opa", withProp("if (!lv_obj_check_type(obj, &lv_led_class)) f(obj, p.opa.v);")),
    "any", "a negated type test");
-eq(kinds("opa", withProp(`v = get("opa"); if (lv_obj_check_type(obj, &lv_led_class)) f(obj); else g(obj); ${FREE}`)),
+eq(kinds("opa", withProp("if (p.opa.given) { if (lv_obj_check_type(obj, &lv_led_class)) f(obj); else g(obj); }")),
    "any", "an else that handles the rest");
-eq(kinds("opa", withProp(`v = get("opa"); if (lv_obj_check_type(obj, &lv_led_class)) f(obj); ${FREE} g(obj, n);`)),
-   "any", "a use after the value is freed");
-eq(kinds("opa", withProp(`v = get("opa"); if (has(v)) elsewhere(obj); ${FREE}`)),
-   "any", "a helper this source does not define");
+eq(kinds("opa", withProp("if (p.opa.given) { if (lv_obj_check_type(obj, &lv_led_class)) f(obj); g(obj); }")),
+   "any", "a second use in the same block, outside the test");
+eq(kinds("opa", withProp("if (lv_obj_check_type(obj, &lv_led_class)) f(obj, p.opa.v); if (p.opa.given) g(obj);")),
+   "any", "a second use in another statement");
+eq(kinds("opa", withProp("if (lv_obj_check_type(obj, &lv_led_class)) f(obj, p.opa.v); g(obj);")),
+   "led", "a statement that does not use the prop");
+eq(kinds("opa", withProp("if (p.opa.given) elsewhere(obj);")), "any", "a helper this source does not define");
+eq(kinds("opa", withProp("if (p.opa.given) f(obj);", `if (cls == &lv_led_class) ${READ}`)),
+   "led", "a prop only read for one class");
+eq(kinds("opa", withProp("if (lv_obj_has_class(obj, &lv_bar_class)) f(obj, p.opa.v);",
+                         `if (cls == &lv_slider_class || cls == &lv_led_class) ${READ}`)),
+   "slider", "a prop limited in both halves");
+eq(kinds("opa", withProp("if (lv_obj_check_type(obj, &lv_bar_class)) f(obj, p.opa.v);",
+                         `if (cls == &lv_led_class) ${READ}`)),
+   "any", "two halves that contradict each other are taken as misread");
 
 function propsThrow(cSrc, what) {
   try {
@@ -268,11 +281,21 @@ function propsThrow(cSrc, what) {
   }
 }
 propsThrow(cSource.replaceAll("apply_props", "set_props"), "apply_props() renamed");
+propsThrow(cSource.replaceAll("read_props", "get_props"), "read_props() renamed");
 propsThrow(cSource.replaceAll("js_lv_make", "js_make"), "the maker renamed");
 propsThrow(cSource.replace(/lv_obj_(check_type|has_class)/g, "lv_obj_is_kind"), "the type tests renamed");
-propsThrow(cSource.replace('  v = get("pad");', '  v = get(name);'), "a key that is not a literal");
-propsThrow(cSource.replace('  v = get("pad");', '  more_props(ctx, obj, props);\n  v = get("pad");'),
-           "props handed to a function that could read more keys");
+propsThrow(cSource.replace(/^  +(if \(.*\) )?in\..*$/gm, ""), "nothing read");
+const APPLY = "if (p.opa.given) f(obj);";
+for (const [read, apply, what] of [
+  ["in.number(name, &p->opa);", APPLY, "a key that is not a literal"],
+  ["more_props(ctx, props, p);", APPLY, "props handed to a function that could read more keys"],
+  ["more_props(in, p);", APPLY, "a reader handed to one"],
+  ['JSValue v = JS_GetPropertyStr(ctx, props, "opa");', APPLY, "a key read around the reader"],
+  ["PropReader more(ctx, props);", APPLY, "a second reader"],
+  [READ, "", "a prop that is read and not applied"],
+  ['in.number("opa", &opa);', APPLY, "a prop that is read into something else"],
+  [READ, "more_props(obj, p);", "values handed to a function whole"],
+]) propsThrow(withSource(read, apply), what);
 
 // ---------------------------------------------------------------- the prop scan
 

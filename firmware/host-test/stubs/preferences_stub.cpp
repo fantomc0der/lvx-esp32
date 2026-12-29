@@ -60,11 +60,24 @@ size_t Preferences::getString(const char *key, char *buf, size_t len) {
   return v.size() + 1;  // includes the terminator, as the core's does
 }
 
+String Preferences::getString(const char *key, const char *fallback) {
+  if (!open_ || !key) return String(fallback);
+  const auto &ns = store()[ns_];
+  const auto it = ns.find(key);
+  return String(it == ns.end() ? fallback : it->second.c_str());
+}
+
 bool Preferences::remove(const char *key) {
   if (!open_ || read_only_ || !key) return false;
   auto ns_it = store().find(ns_);
   if (ns_it == store().end()) return false;
   return ns_it->second.erase(key) != 0;
+}
+
+bool Preferences::clear() {
+  if (!open_ || read_only_) return false;
+  store()[ns_].clear();
+  return true;
 }
 
 void Preferences::host_clear() { store().clear(); }

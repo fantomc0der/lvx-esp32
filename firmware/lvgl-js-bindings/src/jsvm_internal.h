@@ -48,7 +48,44 @@ JSValue jsvm_wrap_widget(JSContext *ctx, lv_obj_t *obj);
 
 // Unwraps and validates. Returns null with a JS exception pending if the value
 // is not a widget, or if its widget has since been deleted.
-lv_obj_t *jsvm_arg_widget(JSContext *ctx, JSValueConst v);
+//
+// The pointer is good until script next runs, and these can run it: JS_ToInt32()
+// and the other JS_To* except JS_ToBool(), JS_GetProperty*(), and any JS_Throw*(),
+// through Error.prepareStackTrace(). So convert every argument to a C value first,
+// and call this after the last of them. When the conversion depends on the kind of
+// widget, get that from jsvm_arg_class() and pass it here as cls, so that another
+// kind of widget is refused like a deleted one.
+lv_obj_t *jsvm_arg_widget(JSContext *ctx, JSValueConst v, const lv_obj_class_t *cls = nullptr);
+
+// The class of the widget, checked the same way. Unlike the widget, it is constant
+// data that script cannot take away.
+const lv_obj_class_t *jsvm_arg_class(JSContext *ctx, JSValueConst v);
+
+// ---------------------------------------------------------------- arguments
+// A value converted to text, which is let go with this object, so that no return
+// between the conversion and the use can leak it.
+class JsvmText {
+ public:
+  JsvmText() = default;
+  JsvmText(const JsvmText &) = delete;
+  JsvmText &operator=(const JsvmText &) = delete;
+  ~JsvmText() { if (s_) JS_FreeCString(ctx_, s_); }
+
+  // False with an exception pending if it cannot be converted. Text from an earlier
+  // call is let go either way.
+  bool read(JSContext *ctx, JSValueConst v) {
+    if (s_) JS_FreeCString(ctx_, s_);
+    ctx_ = ctx;
+    s_ = JS_ToCString(ctx, v);
+    return s_ != nullptr;
+  }
+
+  const char *c_str() const { return s_; }  // null until read() succeeds
+
+ private:
+  JSContext *ctx_ = nullptr;
+  const char *s_ = nullptr;
+};
 
 // ---------------------------------------------------------------- owned bindings
 // Both of these hand a JS callback to the core, which dups it, dispatches it

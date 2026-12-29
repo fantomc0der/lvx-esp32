@@ -89,6 +89,24 @@ it("a set() with a value raises change once every prop is in", () => {
   eq(seen, [["x", 3]]);
 });
 
+it("a getter that throws leaves the widget as it was", () => {
+  const { lv, screen, patches, stats } = makeLv();
+  const l = lv.label(screen, { text: "before" });
+  const props = { text: "after", get pad() { throw new Error("no"); } };
+  const sets = stats.sets;
+  throws(() => l.set(props), Error, "no");
+  eq([l.props.text, patches.length, stats.sets - sets], ["before", 0, 0]);
+  throws(() => lv.label(screen, props), Error, "no");
+  eq(screen.kids.length, 1, "and makes no widget");
+});
+
+it("a getter that deletes the widget makes set() throw", () => {
+  const { lv, screen } = makeLv();
+  const l = lv.label(screen, { text: "before" });
+  throws(() => l.set({ text: "after", get pad() { l.delete(); return 3; } }), TypeError, "widget has been deleted");
+  eq(l.props.text, "before");
+});
+
 // ---------------------------------------------------------------- the panel
 
 it("the panel is 320x172 unless a test picks another", () => {
