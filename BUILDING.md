@@ -50,6 +50,10 @@ Flashing is a one-time step; after that the UI is data. You deploy `app.js` by S
 
 What CI cannot do is run the real test suite. [`app/selftest.js`](app/selftest.js) executes on the board and reports over serial, so it needs hardware; a hosted runner has none. Run it yourself after any change to the binding layer (see [`docs/build-and-deploy.md`](docs/build-and-deploy.md)), or attach a board to a self-hosted runner if you want it automated.
 
+## Line endings
+
+[`.gitattributes`](.gitattributes) normalises line endings: every text file is LF in the repository and is checked out as LF on every platform, Windows included, whatever `core.autocrlf` is set to. An editor that saves CRLF does no harm, because git converts the file back to LF when you stage it.
+
 ## If something misbehaves
 
 The three that account for nearly all bring-up pain: a **charge-only USB cable** enumerates nothing at all (no error, just silence); **only one process can hold the COM port**, so close any monitor before uploading; and if an upload can't connect, hold BOOT, tap RESET, release BOOT, and retry (the COM number often changes in bootloader mode).

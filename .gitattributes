@@ -1,0 +1,13 @@
+# Text is LF in the repository and in every working tree, whatever a clone's
+# core.autocrlf or core.eol says. That includes the PowerShell scripts, which
+# Windows PowerShell 5.1 and pwsh both run with LF, and the vendored engine,
+# which upstream stores as LF.
+* text=auto eol=lf
+
+# Images are named rather than left to git's content detection.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary

@@ -33,10 +33,11 @@ const EXAMPLES = "examples";
 const RUNTIME = "app/lib/ui.js";
 
 // Every file is read with line endings normalised, sources and outputs alike.
-// Git checks these files out with CRLF on Windows (core.autocrlf) and the
-// generator emits LF, so a build from raw sources would carry \r into the
-// output and the check would call every file stale on a fresh Windows clone
-// while passing in CI. The board does not care either way: the upload
+// .gitattributes makes git check text out as LF, but the working tree can still
+// hold CRLF: an editor that saves it, or a clone whose files were checked out
+// with CRLF and not refreshed. The generator emits LF, so building from such a
+// file would carry \r into the output, and the check would call an output stale
+// that git considers unchanged. The board does not care either way: the upload
 // protocol strips \r a line at a time.
 const readText = path => readFileSync(path, "utf8").split("\r\n").join("\n");
 
