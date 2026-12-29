@@ -1137,11 +1137,12 @@ uint32_t lists_on_screen() {
 struct WhileOpen { const char *js, *options; int32_t selected; };
 const char *const kSixOptions = "o0\no1\no2\no3\no4\no5";
 const WhileOpen kWhileOpen[] = {
-    {"d.set({ options: ['a', 'b', 'c', 'd'] })", "a\nb\nc\nd", 0},
-    {"d.set({ options: 'a\\nb' })", "a\nb", 0},
+    {"d.set({ options: ['a', 'b', 'c', 'd'] })", "a\nb\nc\nd", 2},
+    {"d.set({ options: 'a\\nb' })", "a\nb", 1},
     {"d.set({ options: ['a'] })", "a", 0},
     {"d.set({ options: [] })", "", 0},
-    {"d.set({ options: OPTS.concat('more', 'and more') })", "o0\no1\no2\no3\no4\no5\nmore\nand more", 0},
+    {"d.set({ options: OPTS.concat('more', 'and more') })", "o0\no1\no2\no3\no4\no5\nmore\nand more", 2},
+    {"d.set({ options: ['new', 'newer'].concat(OPTS) })", "new\nnewer\no0\no1\no2\no3\no4\no5", 4},
     {"d.set({ options: OPTS.concat('more'), value: 2 })", "o0\no1\no2\no3\no4\no5\nmore", 2},
     {"d.set({ options: ['a', 'b'], value: 9 })", "a\nb", 1},
     {"d.set({ options: OPTS })", kSixOptions, 2},
@@ -1158,9 +1159,9 @@ const WhileOpen kWhileOpen[] = {
     {"d.set({ flex: 'row', flexAlign: 'center', scroll: false, clickable: false, range: [0, 9] })", kSixOptions, 2},
     {"d.set({ hidden: true })", kSixOptions, 2},
     {"box.set({ hidden: true })", kSixOptions, 2},
-    {"d.set({ hidden: true, options: ['a', 'b', 'c', 'd'] })", "a\nb\nc\nd", 0},
+    {"d.set({ hidden: true, options: ['a', 'b', 'c', 'd'] })", "a\nb\nc\nd", 2},
     {"lv.screen().set({ font: 20 })", kSixOptions, 2},
-    {"d.set({ options: ['a', 'b', 'c', 'd'] }); lv.screen().set({ font: 20 })", "a\nb\nc\nd", 0},
+    {"d.set({ options: ['a', 'b', 'c', 'd'] }); lv.screen().set({ font: 20 })", "a\nb\nc\nd", 2},
     {"d.index(0).bounds()", kSixOptions, 2},
     {"lv.label(d, {}); d.clean()", kSixOptions, 2},
     {"d.delete()", nullptr, 0},
@@ -1241,7 +1242,7 @@ void an_open_dropdown_may_be_changed_or_deleted() {
 }
 
 // An app that refreshes the options every few seconds must not move the list under
-// the user's finger. It does move where the selection does, since a row that is not
+// the user's finger. It does move to a row that a value selects, since one that is not
 // in view cannot be seen to be the selected one.
 void a_refresh_leaves_an_open_list_where_the_user_scrolled_it() {
   check("dropdown refresh: script evaluates", run_script(R"JS(
@@ -1260,11 +1261,13 @@ void a_refresh_leaves_an_open_list_where_the_user_scrolled_it() {
   check("dropdown refresh: the list was dragged", dragged > 20);
 
   for (const char *line : {"d.set({ options: nets(31), value: 1 })", "d.set({ options: nets(31) })",
-                           "d.set({ options: nets(29), value: 1 })"}) {
+                           "d.set({ options: nets(29), value: 1 })",
+                           "d.set({ options: ['new', 'newer'].concat(nets(29)) })"}) {
     jsvm_repl_line(line);
     draw_a_frame();
     check_eq((std::string("dropdown refresh: mid-drag, not scrolled by ") + line).c_str(), lv_obj_get_scroll_y(list), dragged);
   }
+  check_eq("dropdown refresh: though the selected option has moved down", lv_dropdown_get_selected(dd), 3);
   Finger::down = false;
   host_tick(1000);
   check("dropdown refresh: a drag does not pick a row", lv_dropdown_is_open(dd));
@@ -1273,8 +1276,9 @@ void a_refresh_leaves_an_open_list_where_the_user_scrolled_it() {
   draw_a_frame();
   check("dropdown refresh: a new selection is scrolled to",
         row_y(dd, 20) > list->coords.y1 && row_y(dd, 20) < list->coords.y2);
+  const int32_t there = lv_obj_get_scroll_y(list);
   jsvm_repl_line("d.set({ options: nets(29) })");
-  check_eq("dropdown refresh: back to the first row without a value", lv_obj_get_scroll_y(list), 0);
+  check_eq("dropdown refresh: and without one it stays there", lv_obj_get_scroll_y(list), there);
 
   jsvm_repl_line("d.set({ value: 28 })");
   const int32_t tall = lv_obj_get_height(list);
@@ -1283,6 +1287,14 @@ void a_refresh_leaves_an_open_list_where_the_user_scrolled_it() {
   check("dropdown refresh: the list shrinks to its options", lv_obj_get_height(list) < tall);
   check("dropdown refresh: and the one row is in view",
         row_y(dd, 0) > list->coords.y1 && row_y(dd, 0) < list->coords.y2);
+
+  jsvm_repl_line("d.set({ options: nets(30), value: 20 })");
+  draw_a_frame();
+  check("dropdown refresh: a value the old options had no row for is scrolled to",
+        row_y(dd, 20) > list->coords.y1 && row_y(dd, 20) < list->coords.y2);
+  const char *copy = lv_dropdown_get_options(dd);
+  jsvm_repl_line("d.set({ options: nets(30) })");
+  check("dropdown refresh: options it already has are not set again", lv_dropdown_get_options(dd) == copy);
 
   // "ready" is what a script hears when the list opens, and none of the above opened it.
   jsvm_repl_line("globalThis.readies = 0; d.on('ready', () => readies++); d.set({ options: nets(3) })");
@@ -1384,30 +1396,55 @@ void an_open_dropdown_survives_the_component_runtime() {
 // is replaced under a finger and under the animation that follows one.
 void a_rollers_options_may_change_while_it_moves() {
   for (const char *infinite : {"false", "true"}) {
-    for (const char *options : {"['a', 'b']", "['a']", "['e', 'd', 'c', 'b', 'a']"}) {
+    for (const char *change : {"options: ['a', 'b']", "options: ['a']", "options: ['e', 'd', 'c', 'b', 'a']",
+                               "options: ['c', 'e', 'c', 'd', 'e']", "infinite: !INFINITE",
+                               "options: OPTS, infinite: !INFINITE", "options: OPTS", "infinite: INFINITE",
+                               "options: OPTS.slice(), infinite: INFINITE"}) {
       for (bool held : {true, false}) {
-        const std::string name = std::string("roller: ") + options + (held ? " under a finger" : " mid-animation") +
+        const std::string name = std::string("roller: ") + change + (held ? " under a finger" : " mid-animation") +
                                  ", infinite " + infinite;
-        check((name + ", script evaluates").c_str(), run_script((std::string(R"JS(
-          globalThis.r = lv.roller(lv.screen(), { options: ["a", "b", "c", "d", "e"], value: 2, infinite: )JS") +
-          infinite + " });").c_str()));
+        check((name + ", script evaluates").c_str(), run_script((std::string("globalThis.INFINITE = ") + infinite + R"JS(;
+          globalThis.OPTS = ["a", "b", "c", "d", "e"];
+          globalThis.r = lv.roller(lv.screen(), { options: OPTS, value: 2, infinite: INFINITE });
+          globalThis.change = props => {
+            const now = props.options || OPTS, row = r.value(), first = now.indexOf(OPTS[row]);
+            globalThis.want = now[row] === OPTS[row] ? row : first < 0 ? Math.min(row, now.length - 1) : first;
+            globalThis.passed = first >= 0 && first < want;
+            r.set(props);
+          };
+        )JS").c_str()));
         lv_obj_t *r = on_screen(&lv_roller_class);
+        lv_obj_t *label = lv_obj_get_child(r, 0);
         Finger finger;
         lv_obj_update_layout(r);
+        const int32_t still = label->coords.y1;
         Finger::at = {(r->coords.x1 + r->coords.x2) / 2, (r->coords.y1 + r->coords.y2) / 2};
         Finger::down = true;
         host_tick(50);
         for (int i = 0; i < 4; i++) { Finger::at.y -= 8; host_tick(20); }
         Finger::down = held;
         host_tick(20);
-        jsvm_repl_line((std::string("r.set({ infinite: ") + infinite + ", options: " + options + " })").c_str());
+        lv_obj_update_layout(r);
+        const int32_t moved = label->coords.y1;
+        check((name + ", it is on the move").c_str(), moved != still);
+        jsvm_repl_line((std::string("change({ ") + change + " })").c_str());
+        lv_obj_update_layout(r);
+        const bool nothing_new = strstr(change, "OPTS") ? !strstr(change, "!") : !strcmp(change, "infinite: INFINITE");
+        if (nothing_new) {
+          check_eq((name + ", not disturbed").c_str(), label->coords.y1, moved);
+          if (!held) {
+            host_tick(50);
+            check((name + ", and goes on moving").c_str(), label->coords.y1 != moved);
+          }
+        }
         draw_a_frame();
-        if (!held) check_js((name + ", the first is selected").c_str(), "r.value()", "0");
+        check_js((name + ", the option is still selected").c_str(), "r.value() - want", "0");
+        if (strstr(change, "'c', 'e', 'c'"))
+          check_js((name + ", and not the one like it further up").c_str(), "passed", "true");
         Finger::down = false;
         host_tick(1000);
         lv_obj_update_layout(r);
         // The selected row is the one in the middle.
-        lv_obj_t *label = lv_obj_get_child(r, 0);
         const int32_t h = lv_font_get_line_height(lv_obj_get_style_text_font(r, LV_PART_MAIN)) +
                           lv_obj_get_style_text_line_space(r, LV_PART_MAIN);
         const int32_t rows = lv_obj_get_height(label) / h;

@@ -58,7 +58,7 @@ Note that the stored copy always ends with exactly one more newline than the fil
 [`app/selftest.js`](../app/selftest.js) is a script you deploy exactly like `app.js`. It exercises the binding surface and prints a `PASS`/`FAIL` line per check, or `SKIP` and why for one that the board's state rules out, ending with a count:
 
 ```
-SELFTEST 130 passed, 0 failed, 1 skipped
+SELFTEST 144 passed, 0 failed, 1 skipped
 ```
 
 Anything other than `0 failed` means the bindings regressed. One check needs Wi-Fi to be connected and one needs it not to be, so one is always skipped; run it connected after a change to `fetch()`. It covers widget construction, props, values, chaining, misuse rejection, `sys.*`, `fs.*`, timers, promise resolution, and the `.delete()`/`.index()` pair the component runtime is built on, plus regression checks for two use-after-free bugs that were found on hardware (a timer callback stopping its own timer, and a widget handle used after its container was cleaned). Touch-driven behaviour is not covered, since a tap cannot be synthesized, and neither is any answer from a network. Run it after any change to the binding library, then re-deploy `app.js`.
@@ -75,7 +75,7 @@ node tools/build-app.mjs ui-selftest
 ```
 
 ```
-UISELFTEST 19 passed, 0 failed
+UISELFTEST 21 passed, 0 failed
 ```
 
 Unlike the binding selftest, most of this ground *is* covered without hardware — [`tools/test-ui.mjs`](../tools/test-ui.mjs) runs the reconciler against a fake `lv` in CI, and covers more cases than this does, since a mock can count widget creations and inspect the props of each `.set()`. What only the board can show is that the bookkeeping matches LVGL: that `lv_obj_move_to_index` really reorders, that a deleted widget really invalidates its handle, and that a render deferred into a promise microtask really lands within a frame. Run it after changing [`app/lib/ui.js`](../app/lib/ui.js), then put the launcher back with `.\push.ps1 app\app.js`.

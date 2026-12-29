@@ -26,6 +26,9 @@
 //   * A label or checkbox given no text shows LVGL's placeholder.
 //   * Setting a value from code raises `change` on a textarea and on nothing
 //     else. A value a person changed is change() on the object makeLv() returns.
+//   * New options for a roller or a dropdown keep the option that is selected, by its
+//     text, or else the row, and a value is held to the rows there are. `infinite`
+//     stays as it was last given, in w.props. An open list is not modelled.
 //   * An LED's value and brightness are separate, and brightness does not change
 //     what .value() returns. What the two come to on the panel is lamp().
 //   * Timers run by advance() come due, and take their turns, the way LVGL's do.
@@ -192,6 +195,18 @@ function dumpTree(node, indent) {
 // What LVGL puts in a new widget (LV_WIDGETS_HAS_DEFAULT_VALUE in lv_conf.h).
 const PLACEHOLDER = { label: "Text", checkbox: "Check box" };
 
+// How many options LVGL puts in a new picker, "Option 1" and so on.
+const PLACEHOLDER_ROWS = { roller: 5, dropdown: 3 };
+
+// The rows an `options` prop comes to, or null for something that is not a list.
+function rowsOf(options) {
+  if (typeof options !== "string") {
+    if (options.length === undefined) return null;
+    options = Array.from(options, String).join("\n");
+  }
+  return options.split("\n");
+}
+
 // The widgets LVGL builds out of children, kMadeOfParts[] in the C: clean() refuses
 // them, and so does a maker as a parent.
 export const MADE_OF_PARTS = ["roller", "tabview", "textarea"];
@@ -239,6 +254,7 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
       dead: false,
       rect: null,     // setBounds()
       pushed: [],     // every value a chart was given, including any scrolled off
+      rows: null,     // a picker's options, one string each
     };
 
     widgets.add(w);
@@ -248,11 +264,13 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
     const apply = given => {
       stats.sets++;
       let changed = false;
+      const row = w.props.value;
       for (const [k, v] of given) {
         w.props[k] = v;
         if (k === "value") changed = true;
         if (k === "text" && (tag === "button" || tag === "row")) ensureLabel(w, v);
       }
+      if (w.rows) pickRow(w, row, given);
       if (changed) valueSet(w);
     };
 
@@ -275,7 +293,7 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
     w.value = v => {
       live();
       if (v === undefined) return tag === "led" ? !!(w.props.value ?? true) : w.props.value;
-      w.props.value = v;
+      w.props.value = w.rows ? heldTo(w.rows, v) : v;
       valueSet(w);
       return w;
     };
@@ -344,10 +362,32 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
     };
 
     if (tag in PLACEHOLDER) w.props.text = PLACEHOLDER[tag];
+    if (tag in PLACEHOLDER_ROWS) {
+      w.rows = Array.from({ length: PLACEHOLDER_ROWS[tag] }, (_, i) => `Option ${i + 1}`);
+      w.props.value = 0;
+      // There is no selection to keep in those, so a maker's options start at the first.
+      if (given && !given.some(([k]) => k === "value")) given.push(["value", 0]);
+    }
     if (parent) parent.kids.push(w);
     stats.created++;
     if (given) apply(given);
     return w;
+  }
+
+  // The row a value selects: a whole number, and the last row for one past the end.
+  const heldTo = (rows, v) => Math.max(0, Math.min(v | 0, rows.length - 1));
+
+  // What a picker has selected once `given` is applied to it, `row` being what it had.
+  // Without a value it is the option with the same text, the same row first, or else
+  // the row. The one row of an empty list is not looked for. See row_to_keep().
+  function pickRow(w, row, given) {
+    const { options, value } = Object.fromEntries(given);
+    const old = w.rows;
+    if (options !== undefined) w.rows = rowsOf(options) ?? old;
+    if (value !== undefined) row = value;
+    else if (old.join("\n") !== "" && w.rows[row] !== old[row] && w.rows.includes(old[row]))
+      row = w.rows.indexOf(old[row]);
+    w.props.value = heldTo(w.rows, row);
   }
 
   // A button or row given text writes it to the first label it holds, which may
