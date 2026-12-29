@@ -279,6 +279,31 @@ it("an event raised inside a touch carries its coordinates, and outside one has 
 
 // ---------------------------------------------------------------- storage
 
+it("remove() is true for a file that was there and false for anything else", () => {
+  const fs = makeFs({ "/d/a": "1" });
+  eq([fs.remove("/d/a"), fs.exists("/d/a")], [true, false], "an existing file");
+  eq(fs.remove("/d/a"), false, "a missing file");
+  eq(fs.remove("/none/a"), false, "a missing directory");
+});
+
+it("writing into a missing directory returns false until mkdir() makes it", () => {
+  const fs = makeFs();
+  eq([fs.write("/d/a", "1"), fs.append("/d/a", "1")], [false, false], "no directory");
+  eq([fs.files, fs.isDir("/d")], [{}, false], "nothing was created");
+  fs.mkdir("/d");
+  eq([fs.write("/d/a", "1"), fs.append("/d/b", "2"), fs.append("/d/b", "3")], [true, true, true], "once it exists");
+  eq(fs.files, { "/d/a": "1", "/d/b": "23" }, "append() created its file");
+  eq([fs.write("/top", "4"), fs.write("flash:/top", "5")], [true, true], "either root is always there");
+});
+
+it("a file the test starts with has its directories, and they outlive it", () => {
+  const fs = makeFs({ "/d/e/a": "1" });
+  eq([fs.isDir("/d/e"), fs.list("/d/e"), fs.list("/d")], [true, ["a"], ["e"]]);
+  fs.remove("/d/e/a");
+  eq(fs.list("/d/e"), [], "after the only file in it is removed");
+  eq([fs.write("/d/e/b", "2"), fs.list("/d/e")], [true, ["b"]], "and a new one is listed");
+});
+
 it("a refused call returns what the board returns and changes nothing", () => {
   const fs = makeFs({ "/a": "old" }, { "/d": ["x"] });
   const undo = ["read", "write", "append", "exists", "remove", "mkdir", "isDir", "list"].map(m => fs.fail(m));

@@ -159,7 +159,7 @@ The same fake runs a whole app: evaluate its built file with `lv`, `sys`, `fs` a
 - **Touch.** `fire(widget, event, x, y)` raises an event. `change(widget, value)` is a person dragging or typing: it sets the value, then raises `change`.
 - **Measurements.** There is no layout, so `.bounds()` is the whole panel unless a test says otherwise, with `setBounds(widget, rect)` or, for a component that measures as it mounts, `makeLv({ bounds: widget => rect })`.
 - **Charts.** `chart.pushed` holds every value `.push(n)` was given.
-- **Storage.** `makeFs(files, dirs)` is an in-memory `fs`. `fs.fail("write")` makes a call return what the board returns for a refusal, `fs.fail("read", { path, error })` makes it throw for one path, and `fs.unmount()` is a board with no storage at all. A read over 256 KB throws, as on the board.
+- **Storage.** `makeFs(files, dirs)` is an in-memory `fs` that, like the board's, will not write into a directory nobody made and returns `false` for removing a file that is not there. `fs.fail("write")` makes a call return what the board returns for a refusal, `fs.fail("read", { path, error })` makes it throw for one path, and `fs.unmount()` is a board with no storage at all. A read over 256 KB throws, as on the board.
 
 This does not replace [`app/selftest.js`](../app/selftest.js), which is still the only thing that tests the binding layer, and still needs the panel.
 

@@ -32,7 +32,9 @@ const MAX_READ = 256 * 1024;   // kMaxRead in bindings_fs.cpp
 
 // A memory-backed `fs`, enough for an app that keeps a little state. Same
 // contract as bindings_fs.cpp: read() gives the text or null, write() gives a
-// boolean, and available() is how a script finds out whether to bother.
+// boolean, and available() is how a script finds out whether to bother. Writing
+// does not create a missing directory, so it returns false there. `dirs` maps a
+// directory to the names in it, and the directories `files` needs are added.
 //
 // Two methods are the test's, not the board's:
 //
@@ -44,6 +46,29 @@ const MAX_READ = 256 * 1024;   // kMaxRead in bindings_fs.cpp
 export function makeFs(files = {}, dirs = {}) {
   let mounted = true;
   const failures = [];
+
+  // The directory a path is in: "" for the card's root, "flash:" for the other.
+  const parentOf = p => p.slice(0, p.lastIndexOf("/"));
+  const isRoot = d => d === "" || d === "flash:";
+  const nameOf = p => p.slice(p.lastIndexOf("/") + 1);
+
+  // Lists a path in its directory, creating that and the ones above it.
+  function enter(p) {
+    const d = parentOf(p);
+    if (isRoot(d)) return;
+    if (!(d in dirs)) { dirs[d] = []; enter(d); }
+    if (!dirs[d].includes(nameOf(p))) dirs[d].push(nameOf(p));
+  }
+  for (const p in files) enter(p);
+
+  function put(p, text) {
+    const d = parentOf(p);
+    if (!(p in files) && !isRoot(d) && !(d in dirs)) return false;
+    files[p] = text;
+    enter(p);
+    return true;
+  }
+
   const calls = {
     read: p => {
       if (!(p in files)) return null;
@@ -51,10 +76,16 @@ export function makeFs(files = {}, dirs = {}) {
         throw new RangeError(`file larger than the ${MAX_READ} byte read limit`);
       return files[p];
     },
-    write: (p, text) => { files[p] = String(text); return true; },
-    append: (p, text) => { files[p] = (files[p] || "") + String(text); return true; },
+    write: (p, text) => put(p, String(text)),
+    append: (p, text) => put(p, (files[p] || "") + String(text)),
     exists: p => p in files,
-    remove: p => { delete files[p]; return true; },
+    remove: p => {
+      if (!(p in files)) return false;
+      delete files[p];
+      const d = parentOf(p);
+      if (d in dirs) dirs[d] = dirs[d].filter(n => n !== nameOf(p));
+      return true;
+    },
     mkdir: p => { dirs[p] = dirs[p] || []; return true; },
     isDir: p => p in dirs,
     // Bare names, and null for anything that is not a directory — the same
