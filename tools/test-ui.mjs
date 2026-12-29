@@ -756,6 +756,196 @@ it("unmount() takes the whole tree down", () => {
   eq(dump(), "");
 });
 
+// ---------------------------------------------------------------- text and children
+
+// Everything a widget can be given as children, and what each kind of tag makes
+// of it: `text` is what a tag that takes text shows, `kids` the child widgets
+// it holds. Any other tag shows no text and holds `kids`, or `plain` where that
+// is different. The tests below go from each of these to each of the others.
+const CHILDREN = {
+  "no children": () => ({ args: [], text: "", kids: [] }),
+  "null and false": () => ({ args: [null, false], text: "", kids: [] }),
+  "an empty string": () => ({ args: [""], text: "", kids: [], plain: ['label ""'] }),
+  "text": () => ({ args: ["hi"], text: "hi", kids: [], plain: ['label "hi"'] }),
+  "a number": () => ({ args: [0], text: "0", kids: [], plain: ['label "0"'] }),
+  "several pieces of text": () => ({ args: ["a", 7], text: "a7", kids: [],
+                                     plain: ['label "a"', 'label "7"'] }),
+  "one label": ({ h }) => ({ args: [h("label", { text: "in" })], text: "", kids: ['label "in"'] }),
+  "a keyed element": ({ h }) => ({ args: [h("led", { key: "k" })], text: "", kids: ["led"] }),
+  "several elements": ({ h }) => ({ args: [h("arc", null), h("label", { text: "in" })], text: "",
+                                    kids: ["arc", 'label "in"'] }),
+  "text and an element": ({ h }) => ({ args: ["hi", h("arc", null)], text: "",
+                                       kids: ['label "hi"', "arc"] }),
+  "a component of an element": (ui, { Arc }) => ({ args: [ui.h(Arc)], text: "", kids: ["arc"] }),
+  "a component of text": (ui, { Text }) => ({ args: [ui.h(Text)], text: "", kids: ['label "said"'] }),
+  "a component of null": (ui, { Nothing }) => ({ args: [ui.h(Nothing)], text: "", kids: [] }),
+};
+
+const TEXT_TAGS = ["label", "button", "checkbox", "row"];
+
+// A host widget whose children are whatever go() was last given.
+function hostOf(tag, first) {
+  const env = fresh();
+  const { h, render, useState } = env.ui;
+  const parts = { Arc: () => h("arc", null), Text: () => "said", Nothing: () => null };
+  const spec = name => CHILDREN[name](env.ui, parts);
+  let set;
+  function App() {
+    const [name, setName] = useState(first);
+    set = setName;
+    const w = h(tag, null, ...spec(name).args);
+    return tag === "row" ? h("list", null, w) : w;
+  }
+  render(h(App));
+  const top = env.screen.kids[0];
+  const w = tag === "row" ? top.kids[0] : top;
+  return {
+    go: async name => { set(name); await settle(); },
+    // What the panel would show: the widget's own text, which for a button or
+    // row is in the label the C layer made, and then the widgets inside.
+    check: (name, when) => {
+      const s = spec(name), takesText = TEXT_TAGS.includes(tag);
+      const caption = w.kids.find(k => k.synthetic);
+      const shown = tag === "button" || tag === "row"
+        ? (caption ? caption.props.text : "") : (w.props.text ?? "");
+      ok(!w.dead, when + ": the widget itself is kept");
+      eq(shown, takesText ? s.text : "", when + ": its text");
+      eq(env.dump(w).split("\n").slice(0, -1), takesText ? s.kids : s.plain || s.kids, when + ": its child widgets");
+      // A list makes a row's label before the row can be given anything else.
+      if (tag !== "row" && caption)
+        eq(w.kids.indexOf(caption), w.kids.length - 1, when + ": the label it grew comes last");
+    },
+  };
+}
+
+for (const tag of [...TEXT_TAGS, "obj"]) {
+  for (const from in CHILDREN) {
+    it(`<${tag}> goes from ${from} to anything and back`, async () => {
+      for (const to in CHILDREN) {
+        const host = hostOf(tag, from);
+        host.check(from, "mounted with " + from);
+        for (const name of [to, from, to]) {
+          await host.go(name);
+          host.check(name, `${from} and ${to}, now ${name}`);
+        }
+      }
+    });
+  }
+}
+
+it("the text prop wins over element children, at mount and afterwards", async () => {
+  const { ui, dump } = fresh();
+  const { h, render } = ui;
+  const at = text => h("button", { text }, h("arc", null));
+  const tree = render(at("Save"));
+  eq(dump(), 'button "Save"\n', "mounted with both");
+  tree.update(at(undefined));
+  eq(dump(), 'button ""\n  arc\n', "the prop went away");
+  tree.update(at("Save"));
+  eq(dump(), 'button "Save"\n', "and came back");
+});
+
+it("children that give way to text are let go once, and mounted afresh afterwards", async () => {
+  const { ui, dump, stats } = fresh();
+  const { h, render, useState, useEffect } = ui;
+  const log = [], ref = { current: null };
+  let show, poke;
+  function Inner() {
+    const [n, setN] = useState(0);
+    poke = () => setN(n + 1);
+    useEffect(() => { log.push("up"); return () => log.push("down"); }, []);
+    return h("label", { text: "in " + n, ref });
+  }
+  function App() {
+    const [text, setText] = useState(null);
+    show = setText;
+    return h("button", null, text === null ? h(Inner) : text);
+  }
+  render(h(App));
+  poke();
+  await settle();
+  eq(dump(), 'button\n  label "in 1"\n');
+  const stale = poke, deleted = stats.deleted;
+
+  show("a");
+  await settle();
+  show("b");
+  await settle();
+  eq(log, ["up", "down"], "effects after the switch to text");
+  eq(ref.current, null, "the ref was cleared");
+  eq(stats.deleted - deleted, 1, "widgets deleted");
+  stale();
+  await settle();
+  eq(dump(), 'button "b"\n', "a late state write does not bring it back");
+
+  show(null);
+  await settle();
+  eq(dump(), 'button ""\n  label "in 0"\n', "mounted again, from its first state");
+  eq(log, ["up", "down", "up"], "effects after the switch back");
+  ok(ref.current && !ref.current.dead, "the ref has the new widget");
+});
+
+it("a ref passed between a widget and its child follows the switch to text and back", () => {
+  const { ui, screen } = fresh();
+  const { h, render } = ui;
+  const ref = { current: null };
+  const inside = () => h("button", null, h("label", { text: "in", ref }));
+  const tree = render(inside());
+  tree.update(h("button", { ref }, "hi"));
+  ok(ref.current === screen.kids[0], "the button has it");
+  tree.update(inside());
+  eq(ref.current.props.text, "in", "and then the label inside");
+});
+
+it("a child that throws as it replaces text leaves the widget empty until it mounts", () => reporting(async errors => {
+  const { ui, dump } = fresh();
+  const { h, render, useState } = ui;
+  let go;
+  function Bad({ fail }) { if (fail) throw new Error("nope"); return h("arc", null); }
+  function App() {
+    const [step, setStep] = useState("text");
+    go = setStep;
+    return h("button", null, step === "text" ? "hi" : h(Bad, { fail: step === "bad" }));
+  }
+  render(h(App));
+  for (const [step, expected] of [["bad", 'button ""\n'], ["good", 'button ""\n  arc\n'],
+                                  ["text", 'button "hi"\n'], ["bad", 'button ""\n'],
+                                  ["text", 'button "hi"\n']]) {
+    go(step);
+    await settle();
+    eq(dump(), expected, "after " + step);
+  }
+  eq(errors.length, 2, "one report for each throw");
+}));
+
+it("children whose cleanup throws still give way to text", () => reporting(async errors => {
+  const { ui, dump } = fresh();
+  const { h, render, useEffect } = ui;
+  function Bad() {
+    useEffect(() => () => { throw new Error("nope"); }, []);
+    return h("arc", null);
+  }
+  const tree = render(h("button", null, h(Bad), h("led", null)));
+  tree.update(h("button", null, "hi"));
+  eq(dump(), 'button "hi"\n');
+  eq(errors.length, 1, "the cleanup was reported");
+}));
+
+it("a .set() that throws on the way to text is sent again", () => {
+  const { ui, dump, screen } = fresh();
+  const { h, render } = ui;
+  const tree = render(h("button", null, h("arc", null)));
+  const w = screen.kids[0], set = w.set;
+  w.set = () => { throw new Error("nope"); };
+  let threw = false;
+  try { tree.update(h("button", null, "hi")); } catch { threw = true; }
+  ok(threw, "update() threw");
+  eq(dump(), "button\n", "the child has gone");
+  w.set = set;
+  tree.update(h("button", null, "hi"));
+  eq(dump(), 'button "hi"\n');
+});
+
 // ---------------------------------------------------------------- throwing
 
 // A render that throws has to leave a tree the next one can work from. Each

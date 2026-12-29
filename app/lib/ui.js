@@ -46,6 +46,10 @@ const FIXED_ORDER = { tabview: true };
 // Tags where text children set the `text` prop instead of becoming a widget.
 const TEXT_PROP = { label: true, button: true, row: true, checkbox: true };
 
+// Tags LVGL creates with a placeholder of its own ("Text", "Check box"), which
+// has to be blanked when the tree gives no text.
+const PLACEHOLDER = { label: true, checkbox: true };
+
 // on<Event> prop -> the .on() event name.
 const EVENTS = {
   onClick: "click", onChange: "change", onPress: "press", onPressing: "pressing",
@@ -393,6 +397,7 @@ function mountHost(vnode, box, owner) {
   }
   const text = textOf(vnode);
   if (text !== null) create.text = text;
+  else if (PLACEHOLDER[tag]) create.text = RESET.text;
 
   const parentMade = !!PARENT_MADE[tag];
   if (parentMade) {
@@ -417,7 +422,7 @@ function mountHost(vnode, box, owner) {
     bindEvents(inst, props);
     moveRef(inst, props.ref);
 
-    // A widget whose text came from its children has no child widgets.
+    // A widget with text has no child widgets: see textOf().
     if (text === null) mountKids(inst, vnode.kids, inst.w, inst);
   } catch (e) {
     unmount(inst);
@@ -547,6 +552,10 @@ function updateEvents(inst, props) {
 
 // ---------------------------------------------------------------- diffing
 
+// A host widget has either text or child widgets, never both. This is the text,
+// or null when its children are to be mounted: the tag takes no text, or there
+// is no `text` prop and the children are not all text. The prop wins over any
+// children, and one element among them makes the strings label widgets too.
 function textOf(vnode) {
   if (!TEXT_PROP[vnode.type]) return null;
   if (vnode.props.text !== undefined) return String(vnode.props.text);
@@ -626,13 +635,19 @@ function patch(inst, vnode) {
     return inst;
   }
 
+  // Child widgets go before the text is set, because the C layer writes a
+  // button's text into the first label it finds inside. The other way round the
+  // text is cleared first, for the same reason.
+  const text = textOf(vnode);
+  if (text !== null) diffKids(inst, []);
+
   // Recorded once the widget has the props, so that a .set() that throws is sent
   // again by the next render instead of being taken for done.
   diffProps(inst, inst.vnode, vnode);
   inst.vnode = vnode;
   updateEvents(inst, vnode.props);
   moveRef(inst, vnode.props.ref);
-  if (textOf(vnode) === null) diffKids(inst, vnode.kids);
+  if (text === null) diffKids(inst, vnode.kids);
   return inst;
 }
 
