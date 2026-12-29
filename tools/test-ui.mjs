@@ -13,6 +13,8 @@
 // which is the same thing the board does with the real one.
 
 import { readFileSync } from "node:fs";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { makeLv, makeFs } from "./lv-mock.mjs";
 
 let passed = 0, failed = 0;
@@ -1311,9 +1313,11 @@ for (const [how, make] of Object.entries(SPINNERS)) {
     const { h, render } = ui;
     const loop = { on: true, fuse: fuse() };
     render(h(make(ui, loop)));
-    if (how.startsWith("a change")) loop.set(0.5);
+    // This one needs a first write from outside, which is a render of its own.
+    const poked = how.startsWith("a change") ? 1 : 0;
+    if (poked) loop.set(0.5);
     await settle();
-    eq(loop.fuse.count, 1 + LIMIT, "the mount and then the limit");
+    eq(loop.fuse.count, 1 + poked + LIMIT, "the mount and then the limit");
     eq(errors, [`[ui] runaway render: <Loop> stopped after ${LIMIT} renders in a row, its state set by <Loop>`],
        "what was reported");
 
@@ -1327,7 +1331,7 @@ for (const [how, make] of Object.entries(SPINNERS)) {
     loop.set(0);
     await settle();
     eq(errors.length, 2, "a second runaway is stopped too");
-    eq(loop.fuse.count, 1 + LIMIT + 1 + LIMIT, "after as many renders as the first");
+    eq(loop.fuse.count, 1 + poked + LIMIT + 1 + 1 + LIMIT, "after the same limit, counted from the outside write");
   }));
 }
 
@@ -1401,7 +1405,7 @@ it("a stopped component stays stopped and is reported once, however often it is 
   }
   render([h(A), h(B)]);
   await settle();
-  eq(blow.count, 1 + LIMIT, "renders");
+  eq(blow.count, 1 + 1 + LIMIT, "the mount, the first write from B, and then the limit");
   eq(runaways(errors).length, 1, "reports");
 }));
 
@@ -1533,29 +1537,146 @@ it("separate updates do not add up to a runaway", () => reporting(async errors =
     return h("label", { text: `n${n} m${m}` });
   }
   const tree = render(h(App, { m: 0 }));
-  for (let i = 1; i <= LIMIT * 2; i++) { setN(i); await settle(); }
+  for (let i = 1; i <= LIMIT * 3; i++) { setN(i); await settle(); }
   // No flush comes between these.
-  for (let i = 1; i <= LIMIT * 2; i++) tree.update(h(App, { m: i }));
-  eq(dump(), `label "n${LIMIT * 2} m${LIMIT * 2}"\n`);
+  for (let i = 1; i <= LIMIT * 3; i++) tree.update(h(App, { m: i }));
+  eq(dump(), `label "n${LIMIT * 3} m${LIMIT * 3}"\n`);
   eq(errors, [], "errors");
 }));
 
-it("a tree that grows a level per state write is stopped", () => reporting(async errors => {
+// Where the next copy of a tree that grows itself is mounted. Only `open` changes
+// from one render to the next, so whatever is around the copy was already there.
+const GROWERS = {
+  "on its own": (h, copy) => copy,
+  "in a fragment": (h, copy, { Fragment }) => h(Fragment, null, copy),
+  "in a wrapper component": (h, copy) => h(Wrap, null, copy),
+  "in wrappers in a widget": (h, copy) => h(Wrap, null, h("obj", null, h(Wrap, null, copy))),
+  "in a keyed list": (h, copy) => [h(Leaf, { key: "a" }), copy && { ...copy, key: "b" }],
+  "in a keyed wrapper": (h, copy) => [h(Leaf, { key: "a" }), h(Wrap, { key: "b" }, copy)],
+};
+function Wrap({ children }) { return children; }
+function Leaf() { return null; }
+
+// What sets `open`.
+const GROW_BY = {
+  "an effect": ({ useEffect }, set) => { useEffect(() => { set(true); }, []); },
+  "the render body": (_, set) => { set(true); },
+  "a child's effect": null,
+};
+
+for (const [where, place] of Object.entries(GROWERS)) for (const [how, drive] of Object.entries(GROW_BY)) {
+  it(`a tree that grows a copy ${where} from ${how} is stopped`, () => reporting(async errors => {
+    const { ui } = fresh();
+    const { h, render, useState, useEffect } = ui;
+    const blow = fuse();
+    function Opener({ set }) { useEffect(() => { set(true); }, []); return null; }
+    function Node() {
+      blow();
+      const [open, set] = useState(false);
+      if (drive) drive(ui, set);
+      const tree = place(h, open ? h(Node) : null, ui);
+      return drive ? tree : h(ui.Fragment, null, h(Opener, { set }), h(ui.Fragment, null, tree));
+    }
+    render(h(Node));
+    await settle();
+    eq(blow.count, 2 * LIMIT + 1, "renders: two for each node but the last");
+    eq(runaways(errors).length, 1, "reports");
+    ok(errors[0].includes("<Node> stopped"), errors[0]);
+  }));
+}
+
+it("a tree that grows through new roots is stopped", () => reporting(async errors => {
   const { ui } = fresh();
-  const { h, render, useState, useEffect } = ui;
+  const { h, Fragment, render, useState, useEffect } = ui;
   const blow = fuse();
+  function Mounter() { useEffect(() => { render(h(Fragment, null, h(Node))); }, []); return null; }
   function Node() {
     blow();
     const [open, set] = useState(false);
     useEffect(() => { set(true); }, []);
-    return open ? h(Node) : null;
+    return h(Fragment, null, open ? h(Mounter) : null);
   }
   render(h(Node));
   await settle();
-  // Each node renders twice, except the one that was stopped.
-  eq(blow.count, 2 * LIMIT + 1, "renders");
+  ok(blow.count <= 2 * LIMIT + 1, "renders: " + blow.count);
   eq(runaways(errors).length, 1, "reports");
 }));
+
+it("a component after one that threw does not take on its depth", () => reporting(async errors => {
+  const { ui, dump } = fresh();
+  const { h, render, useState, useEffect } = ui;
+  const tall = LIMIT - 10;
+  let go;
+  function Late() {
+    const [n, set] = useState(0);
+    go = set;
+    if (n > 0 && n < 20) set(n + 1);
+    return h("label", { text: "late" + n });
+  }
+  function Node({ at }) {
+    const [open, set] = useState(false);
+    useEffect(() => { if (at < tall) set(true); else { set(true); go(1); } }, []);
+    if (at === tall && open) throw new Error("nope");
+    return open ? h(Node, { at: at + 1 }) : null;
+  }
+  render([h(Late), h(Node, { at: 0 })]);
+  await settle();
+  eq(errors.length, 1, "errors");
+  ok(errors[0].includes("failed to render"), errors[0]);
+  eq(dump(), 'label "late20"\n');
+}));
+
+// A component that answers each write from a runaway with one of its own.
+const ANSWERS = {
+  "in an effect": ({ useEffect }, n, d, setD) => { useEffect(() => { setD(n * 2); }, [n]); },
+  "in its body": (_, n, d, setD) => { if (d !== n * 2) setD(n * 2); },
+};
+
+for (const [how, answer] of Object.entries(ANSWERS)) for (const bFirst of [true, false]) {
+  it(`a component that answers a runaway's writes ${how} is not blamed, written ${bFirst ? "before" : "after"} the runaway itself`, () => reporting(async errors => {
+    const { ui, dump } = fresh();
+    const { h, render, useState, useEffect } = ui;
+    const blow = fuse();
+    let setB;
+    function A() { blow(); const [n, set] = useState(0); useEffect(() => { if (bFirst) setB(n + 1); set(n + 1); if (!bFirst) setB(n + 1); }); return null; }
+    function B() {
+      const [n, set] = useState(0);
+      const [d, setD] = useState(0);
+      setB = set;
+      answer(ui, n, d, setD);
+      return h("label", { text: `b${n} d${d}` });
+    }
+    render([h(B), h(A)]);
+    await settle();
+    eq(errors, [`[ui] runaway render: <A> stopped after ${LIMIT} renders in a row, its state set by <A>`]);
+    eq(dump(), `label "b${LIMIT + 1} d${2 * (LIMIT + 1)}"\n`, "B has the last write and its answer to it");
+  }));
+}
+
+it("a component does not keep an unmounted one that wrote to it alive", async () => {
+  setFlagsFromString("--expose_gc");
+  const gc = runInNewContext("gc");
+  const { ui } = fresh();
+  const { h, render, useState, useRef, useEffect } = ui;
+  let held;
+  const tree = render(null);
+  (() => {
+    let setB;
+    function B() { const [n, set] = useState(0); setB = set; return h("label", { text: "b" + n }); }
+    function A() {
+      const big = useRef(null);
+      if (!big.current) { big.current = { big: true }; held = new WeakRef(big.current); }
+      useEffect(() => { setB(1); }, []);
+      return null;
+    }
+    tree.update([h(B), h(A)]);
+    tree.update([h(B)]);
+  })();
+  await settle();
+  await settle();
+  gc();
+  eq(held.deref() === undefined, true, "the writer was collected");
+});
 
 it("depth reached in one round does not count against the next", () => reporting(async errors => {
   const { ui, dump } = fresh();

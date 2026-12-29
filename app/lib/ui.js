@@ -185,37 +185,36 @@ let scheduled = false;
 
 // The runaway guard. jsvm_pump() drains jobs until there are none, so state that
 // never settles would otherwise spin there with the panel frozen. A round is
-// the work between two quiet points (nothing dirty, no flush to come). In one
-// round a component is rendered at most LIMIT times for state it keeps setting
-// itself, and a tree takes at most LIMIT render() or .update() calls from inside
-// other renders and effects. Renders passed down by a parent are not counted:
-// the parent's own were.
+// the work between two quiet points (nothing dirty, no flush to come). These are
+// kept per instance and start again with each round:
 //
-// State set by something else gets twice that. A component that a runaway keeps
-// writing to renders as often as the runaway does, and has to outlast it to end
-// up showing the last write and not be taken for the culprit.
+//   own    renders in a row for state the component set itself, or on a root,
+//          render() and .update() calls from inside a render, ref or effect
+//   fed    renders for state something else set
+//   depth  how many instances above it have rendered for state of their own.
+//          A tree that mounts a new copy of itself per write never renders the
+//          same instance often, but it does go deeper
 //
-// A tree that grows by one level per state write never renders the same instance
-// twice, so an instance also starts out with the number of such writes it took
-// to get to it (`depth`).
+// An outside write starts `own` again and gets twice the limit, because a
+// component that a runaway keeps writing to renders as often as the runaway
+// does, and more often if it works something out from each write. It has to
+// outlast the runaway to show the last write and not be taken for the culprit.
+//
+// Renders passed down by a parent are not counted: the parent's own were.
 const LIMIT = 50;
 let round = 0;
 let acting = null;   // whose render, ref or effect is running, or the root
 
-// The guard's fields, for an instance made by whatever is acting now.
-function counters() {
-  const inRound = acting && acting.round === round;
-  return { round, renders: 0, by: null, stopped: false,
-           depth: inRound ? acting.depth + (acting.renders ? 1 : 0) : 0 };
+function joinRound(inst) {
+  if (inst.round === round) return;
+  inst.round = round;
+  inst.depth = inst.own = inst.fed = 0;
+  inst.stopped = false;
 }
 
-function overLimit(inst, limit) {
-  if (inst.round !== round) {
-    inst.round = round;
-    inst.depth = inst.renders = 0;
-    inst.stopped = false;
-  }
-  return inst.depth + ++inst.renders > limit;
+// The depth of whatever is made or rendered by the instance that is acting.
+function depthHere() {
+  return acting ? acting.depth + (acting.own || acting.fed ? 1 : 0) : 0;
 }
 
 function nameOf(fn) {
@@ -223,9 +222,15 @@ function nameOf(fn) {
 }
 
 function invalidate(inst) {
-  if (inst.gone || inst.dirty) return;
+  if (inst.gone) return;
+  // Of several writes before one render, an outside one is what counts. The
+  // writer is kept by name, so that this does not keep an unmounted one alive.
+  if (!inst.dirty || acting !== inst) {
+    inst.outside = acting !== inst;
+    inst.by = acting && nameOf(acting.fn);
+  }
+  if (inst.dirty) return;
   inst.dirty = true;
-  inst.by = acting;
   dirty.push(inst);
   schedule();
 }
@@ -248,19 +253,21 @@ function flush() {
     inst.dirty = false;
     // Only this component is skipped, and only until the round ends. Whatever
     // else is queued still renders, and with this one out of it the loop ends.
-    const by = inst.by;
-    const limit = by === inst ? LIMIT : 2 * LIMIT;
-    const over = overLimit(inst, limit);
+    joinRound(inst);
     if (inst.stopped) continue;
-    if (over) {
+    if (inst.outside) { inst.fed++; inst.own = 0; }
+    else inst.own++;
+    if (inst.depth + (inst.outside ? inst.fed / 2 : inst.own) > LIMIT) {
       inst.stopped = true;
-      console.error("[ui] runaway render: " + nameOf(inst.fn) + " stopped after " + limit +
-                    " renders in a row" + (by ? ", its state set by " + nameOf(by.fn) : ""));
+      console.error("[ui] runaway render: " + nameOf(inst.fn) + " stopped after " +
+                    (inst.outside ? 2 * LIMIT : LIMIT) + " renders in a row" +
+                    (inst.by ? ", its state set by " + inst.by : ""));
       continue;
     }
     try {
       renderComponent(inst);
     } catch (e) {
+      acting = null;
       console.error("[ui] " + nameOf(inst.fn) + " failed to render:", e);
     }
   }
@@ -272,7 +279,8 @@ function flush() {
 // them here would recurse once per call instead of looping.
 function enter(root) {
   const outer = acting;
-  if (outer && overLimit(root, LIMIT))
+  joinRound(root);
+  if (outer && root.depth + ++root.own > LIMIT)
     throw new Error("runaway render: " + nameOf(outer.fn) +
                     " called render() or .update() after " + LIMIT + " in a row");
   acting = root;
@@ -359,7 +367,7 @@ function mount(vnode, box, owner) {
   if (typeof vnode.type === "function") {
     const inst = { kind: "comp", vnode, fn: vnode.type, key: vnode.key, hooks: [],
                    pending: [], kids: [], box, owner, dirty: false, mounted: false,
-                   gone: false, ...counters() };
+                   gone: false, round: -1 };
     try {
       renderComponent(inst);
     } catch (e) {
@@ -431,6 +439,8 @@ function mountKids(into, kids, box, owner) {
 function renderComponent(inst) {
   const asked = inst.pending.length;
   const outer = acting;
+  joinRound(inst);
+  inst.depth = Math.max(inst.depth, depthHere());
   acting = inst;
   try {
     const prevInst = current, prevHook = hookAt;
@@ -454,7 +464,7 @@ function renderComponent(inst) {
     forgetEffects(inst, asked);
     throw e;
   }
-  acting = outer;   // after a throw, leave() does this
+  acting = outer;   // after a throw, flush() or leave() does this
   if (inst.pending.length) effectQueue.push(inst);
 }
 
@@ -762,7 +772,7 @@ function collect(inst, out, box) {
 function render(tree, parent) {
   const box = parent || lv.screen();
   const root = { kind: "frag", key: null, vnode: null, kids: [], box, owner: null,
-                 gone: false, ...counters() };
+                 gone: false, round, depth: depthHere(), own: 0, fed: 0 };
   root.owner = root;   // the root owns its own box, so reorder() has a start point
   const outer = enter(root);
   try {
