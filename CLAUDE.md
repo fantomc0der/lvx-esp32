@@ -45,6 +45,7 @@ node tools/test-check-js-api.mjs         # that check's own tests
 node tools/test-jsx.mjs                  # the JSX transform
 node tools/test-ui.mjs                   # the component runtime, against a fake lv
 node tools/build-app.mjs --check         # fail if a committed app/apps/*.js is stale
+node tools/test-focus.mjs                # the Focus app end to end, against a fake lv, clock and fs
 ```
 
 Plus the host build, which is the one place the C layer is *executed* off-hardware (`docs/host-test.md`). It compiles `jsvm_core.cpp`, `bindings_lv.cpp`, `bindings_sys.cpp` and `bindings_fs.cpp` against Arduino stubs and runs them under AddressSanitizer, with both historical use-after-frees as regression cases:
