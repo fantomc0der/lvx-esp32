@@ -187,6 +187,10 @@ Two things that stay in pixels no matter what:
 
 `options` and `value` in the same call work as you would expect — `lv.roller(p, { options: ["a", "b", "c"], value: 2 })` selects `"c"`. That is not free: props are applied in a fixed order and `value` comes before `options`, so the selection is applied a second time once the list exists. Without that, LVGL would clamp a selection made against an empty list to zero. Worth knowing only because it is the one place where a prop is not simply written once.
 
+New `options` without a `value` select the first one, on both pickers, and raise no `"change"`. So an app that refreshes a list passes the `value` to keep. A dropdown given exactly the options it already has keeps its selection.
+
+A dropdown's options may be set while the user has its list open, by a timer or a `fetch()` for instance. The list stays open, shows the new options, and is resized and placed to fit them. It also stays where the user scrolled it, unless the selected index changed, in which case it scrolls to that. A finger that is on the list at that moment picks whatever row is under it when it lifts. Hiding a dropdown, or what contains it, does not close its list, which LVGL keeps on the screen itself; deleting either one takes the list along.
+
 ### Widget methods
 
 - `.set(props)` — apply props, returns the widget (chainable)

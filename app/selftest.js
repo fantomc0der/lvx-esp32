@@ -184,6 +184,12 @@ check("roller accepts a newline string too", () => {
 const dd = lv.dropdown(forms, { options: ["one", "two", "three"], value: 2 });
 check("dropdown takes options and a selection in one call", () => dd.value() === 2);
 check("dropdown selection round-trips", () => { dd.value(0); return dd.value() === 0; });
+check("dropdown keeps its selection when given the options it has, and not when given others", () => {
+  dd.set({ options: ["one", "two", "three"], value: 1 }).set({ options: ["one", "two", "three"] });
+  const kept = dd.value();
+  dd.set({ options: ["one", "two", "four"] });
+  return kept === 1 && dd.value() === 0;
+});
 
 check("spinner creates and takes its timings", () => {
   const sp = lv.spinner(forms, { w: 20, h: 20, duration: 800, sweep: 60 });

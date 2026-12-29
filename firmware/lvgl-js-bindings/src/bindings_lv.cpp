@@ -397,8 +397,8 @@ static void widget_set_text(lv_obj_t *obj, const char *text) {
 
 // No binding adds or removes a callback on a widget a script already holds, except
 // the one .on() may add first of all: see EventHub in jsvm_core.cpp. So everything
-// a textarea or a keyboard needs is put on it by js_lv_make().
-static lv_obj_t *g_muted = nullptr;  // the textarea whose text is being set
+// a textarea, a dropdown or a keyboard needs is put on it by js_lv_make().
+static lv_obj_t *g_muted = nullptr;  // the textarea being set, or the dropdown being refitted
 
 static void mute_event_cb(lv_event_t *e) {
   if (lv_event_get_current_target(e) == g_muted) lv_event_stop_processing(e);
@@ -443,6 +443,37 @@ static void widget_set_value(lv_obj_t *obj, const WidgetValue &v, bool *changed)
     textarea_set_text_muted(obj, v.text.c_str());
     *changed = true;
   }
+}
+
+// Replaces a dropdown's options, and then its selection.
+//
+// The list is a label on the screen that LVGL points at the dropdown's own copy of
+// the options when it opens, and leaves pointing there when it closes. Setting new
+// ones frees that copy, so the label is made to let go of it first, open or not.
+//
+// An open list stays open, or one refreshed by a timer would keep snapping shut.
+// lv_dropdown_open() is what gives a list its text, size and place, and it can be
+// called on an open one. It scrolls to the selected row, which would take the list
+// out from under a finger at every refresh, so unless the selection moved the list
+// goes back to where it was. It also raises "ready", which is muted because nothing
+// has opened, and a handler setting the options would come back here without end.
+static void dropdown_set_options(lv_obj_t *obj, const char *options, const WidgetValue &value,
+                                 bool *changed) {
+  // Any value has been applied to these already, and LVGL would select the first row.
+  if (strcmp(options, lv_dropdown_get_options(obj)) == 0) return;
+
+  lv_obj_t *list = lv_dropdown_get_list(obj);
+  const int32_t scroll = lv_obj_get_scroll_y(list);
+  const uint32_t selected = lv_dropdown_get_selected(obj);
+  lv_label_set_text_static(lv_obj_get_child(list, 0), "");
+  lv_dropdown_set_options(obj, options);
+  widget_set_value(obj, value, changed);
+  if (!lv_dropdown_is_open(obj)) return;
+
+  g_muted = obj;
+  lv_dropdown_open(obj);
+  g_muted = nullptr;
+  if (lv_dropdown_get_selected(obj) == selected) lv_obj_scroll_to_y(list, scroll, LV_ANIM_OFF);
 }
 
 // ---------------------------------------------------------------- applying props
@@ -543,16 +574,18 @@ static void apply_props(lv_obj_t *obj, const Props &p) {
   // choose from, and LVGL clamps a selection made against an empty list to
   // zero. So `value` is applied a second time below, once the options exist —
   // otherwise `{options: [...], value: 2}` in a single call would always land on
-  // the first item.
+  // the first item. A `value` that was not given is 0, the item LVGL selects for new
+  // options anyway. A roller has to be told even so: LVGL leaves it standing at the
+  // old item, or moving there, when the new text is the size of the old.
   if (lv_obj_check_type(obj, &lv_roller_class) || lv_obj_check_type(obj, &lv_dropdown_class)) {
     const bool roller = lv_obj_check_type(obj, &lv_roller_class);
     if (p.options.given) {
       if (roller) {
         lv_roller_set_options(obj, p.options.v.s, p.infinite.v ? LV_ROLLER_MODE_INFINITE : LV_ROLLER_MODE_NORMAL);
+        widget_set_value(obj, p.value.v, &changed);
       } else {
-        lv_dropdown_set_options(obj, p.options.v.s);
+        dropdown_set_options(obj, p.options.v.s, p.value.v, &changed);
       }
-      if (p.value.given) widget_set_value(obj, p.value.v, &changed);
     }
     if (roller) {
       if (p.visible_rows.given) lv_roller_set_visible_row_count(obj, p.visible_rows.v < 1 ? 1 : p.visible_rows.v);
@@ -908,6 +941,7 @@ static JSValue js_lv_make(JSContext *ctx, JSValueConst, int argc, JSValueConst *
     lv_obj_add_event_cb(obj, mute_event_cb, LV_EVENT_VALUE_CHANGED, nullptr);
     lv_obj_add_event_cb(obj, textarea_deleted_cb, LV_EVENT_DELETE, nullptr);
   }
+  if (magic == W_DROPDOWN) lv_obj_add_event_cb(obj, mute_event_cb, LV_EVENT_READY, nullptr);
   if (magic == W_KEYBOARD) {
     lv_obj_remove_event_cb(obj, lv_keyboard_def_event_cb);
     lv_obj_add_event_cb(obj, keyboard_key_cb, LV_EVENT_VALUE_CHANGED, nullptr);

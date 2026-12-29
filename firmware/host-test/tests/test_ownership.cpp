@@ -1087,6 +1087,375 @@ void moving_a_tab_page_swaps_the_tabs_pages() {
   host_settle();
 }
 
+// ---- a dropdown and its list ----------------------------------------------------
+
+// LVGL draws the list as a label on the screen that borrows the dropdown's own copy
+// of the options, and goes on pointing at them after it has closed. So the cases
+// here change or delete the dropdown under a list that is open, or has been, and
+// then draw and use what is left.
+
+lv_obj_t *list_label(lv_obj_t *dd) { return lv_obj_get_child(lv_dropdown_get_list(dd), 0); }
+
+void draw_a_frame() {
+  lv_obj_invalidate(lv_screen_active());
+  host_tick(50);
+}
+
+// The screen's y of a row of the list, whether or not it is scrolled to there.
+int32_t row_y(lv_obj_t *dd, int32_t row) {
+  lv_obj_t *label = list_label(dd);
+  const int32_t h = lv_font_get_line_height(lv_obj_get_style_text_font(label, LV_PART_MAIN)) +
+                    lv_obj_get_style_text_line_space(label, LV_PART_MAIN);
+  return label->coords.y1 + row * h + h / 3;
+}
+
+// A row the user can see that is not the selected one, or the only one there is.
+int32_t another_row(lv_obj_t *dd) {
+  const lv_area_t &a = lv_dropdown_get_list(dd)->coords;
+  const int32_t count = lv_dropdown_get_option_count(dd), selected = lv_dropdown_get_selected(dd);
+  for (int32_t i = 0; i < count; i++)
+    if (i != selected && row_y(dd, i) > a.y1 && row_y(dd, i) < a.y2) return i;
+  return selected;
+}
+
+lv_obj_t *find_dropdown(lv_obj_t *in) {
+  for (uint32_t i = 0; i < lv_obj_get_child_count(in); i++) {
+    lv_obj_t *c = lv_obj_get_child(in, i);
+    if (lv_obj_check_type(c, &lv_dropdown_class)) return c;
+    if (lv_obj_t *deeper = find_dropdown(c)) return deeper;
+  }
+  return nullptr;
+}
+
+uint32_t lists_on_screen() {
+  uint32_t n = 0;
+  for (uint32_t i = 0; i < lv_obj_get_child_count(lv_screen_active()); i++)
+    n += lv_obj_check_type(lv_obj_get_child(lv_screen_active(), i), &lv_dropdownlist_class);
+  return n;
+}
+
+// What a script can do to an open dropdown, with the options and the selection it
+// should be left with. A null `options` is for the ones that take it away.
+struct WhileOpen { const char *js, *options; int32_t selected; };
+const char *const kSixOptions = "o0\no1\no2\no3\no4\no5";
+const WhileOpen kWhileOpen[] = {
+    {"d.set({ options: ['a', 'b', 'c', 'd'] })", "a\nb\nc\nd", 0},
+    {"d.set({ options: 'a\\nb' })", "a\nb", 0},
+    {"d.set({ options: ['a'] })", "a", 0},
+    {"d.set({ options: [] })", "", 0},
+    {"d.set({ options: OPTS.concat('more', 'and more') })", "o0\no1\no2\no3\no4\no5\nmore\nand more", 0},
+    {"d.set({ options: OPTS.concat('more'), value: 2 })", "o0\no1\no2\no3\no4\no5\nmore", 2},
+    {"d.set({ options: ['a', 'b'], value: 9 })", "a\nb", 1},
+    {"d.set({ options: OPTS })", kSixOptions, 2},
+    {"d.set({ options: OPTS, value: 1 })", kSixOptions, 1},
+    {"for (let i = 0; i < 9; i++) d.set({ options: OPTS.slice(i % 5), value: 1 })", "o3\no4\no5", 1},
+    {"d.set({ value: 4 })", kSixOptions, 4},
+    {"d.value(4)", kSixOptions, 4},
+    {"d.value(99)", kSixOptions, 5},
+    {"d.set({ text: 'x' })", kSixOptions, 2},
+    {"d.set({ font: 28 })", kSixOptions, 2},
+    {"d.set({ w: 90, h: 50, align: 'top-right', x: -5, y: 5 })", kSixOptions, 2},
+    {"d.set({ x: 9, y: 9 })", kSixOptions, 2},
+    {"d.set({ bg: 'ff0000', color: '00ff00', border: 2, borderColor: '0000ff', pad: 4, radius: 3 })", kSixOptions, 2},
+    {"d.set({ flex: 'row', flexAlign: 'center', scroll: false, clickable: false, range: [0, 9] })", kSixOptions, 2},
+    {"d.set({ hidden: true })", kSixOptions, 2},
+    {"box.set({ hidden: true })", kSixOptions, 2},
+    {"d.set({ hidden: true, options: ['a', 'b', 'c', 'd'] })", "a\nb\nc\nd", 0},
+    {"lv.screen().set({ font: 20 })", kSixOptions, 2},
+    {"d.set({ options: ['a', 'b', 'c', 'd'] }); lv.screen().set({ font: 20 })", "a\nb\nc\nd", 0},
+    {"d.index(0).bounds()", kSixOptions, 2},
+    {"lv.label(d, {}); d.clean()", kSixOptions, 2},
+    {"d.delete()", nullptr, 0},
+    {"d.set({ options: ['a', 'b', 'c', 'd'] }).delete()", nullptr, 0},
+    {"box.clean()", nullptr, 0},
+    {"outer.clean()", nullptr, 0},
+    {"box.delete()", nullptr, 0},
+    {"outer.delete()", nullptr, 0},
+    {"outer.index(-1); lv.screen().clean()", nullptr, 0},
+    {"lv.screen().clean()", nullptr, 0},
+    {"sys.launch('/next.js')", nullptr, 0},
+};
+
+// Where the user is when it happens: looking at the list, holding a finger on a row
+// of it, or done with it.
+enum class ListIs { Open, Pressed, Closed };
+
+void while_open_case(const WhileOpen &a, ListIs is) {
+  const std::string name = std::string("dropdown: ") +
+      (is == ListIs::Open ? "open, " : is == ListIs::Pressed ? "pressed, " : "closed again, ") + a.js;
+  if (!run_script(R"JS(
+    const OPTS = ["o0", "o1", "o2", "o3", "o4", "o5"];
+    globalThis.outer = lv.obj(lv.screen(), { w: "100%", h: "100%", pad: 0, border: 0 });
+    globalThis.box = lv.obj(outer, { w: "100%", h: "100%", pad: 0, border: 0 });
+    globalThis.d = lv.dropdown(box, { w: 120, options: OPTS, value: 2 });
+    globalThis.events = "";
+    for (const e of ["change", "ready", "cancel"]) d.on(e, w => { events += e + w.value() + " "; });
+  )JS")) return bad(name.c_str(), "script did not evaluate");
+
+  Finger finger;
+  lv_obj_t *dd = find_dropdown(lv_screen_active());
+  finger.tap_middle(dd, 50);
+  if (!lv_dropdown_is_open(dd)) return bad(name.c_str(), "a tap did not open the list");
+  draw_a_frame();
+  if (is == ListIs::Closed) finger.tap_middle(dd, 50);
+  if (is == ListIs::Pressed) {
+    Finger::at = {lv_dropdown_get_list(dd)->coords.x1 + 10, row_y(dd, another_row(dd))};
+    Finger::down = true;
+    host_tick(50);
+  }
+  jsvm_repl_line("events = ''");
+  const size_t mark = host_serial_mark();
+  jsvm_repl_line(a.js);
+  if (host_serial_contains_since(mark, "Error")) bad(name.c_str(), host_serial_since(mark));
+  draw_a_frame();
+  if (jsvm_take_pending_launch()) run_script("lv.dropdown(lv.screen(), {});");
+
+  if (!a.options) {
+    Finger::down = false;
+    draw_a_frame();
+    check_eq((name + ", its list went with it").c_str(), lists_on_screen(), strstr(a.js, "launch") ? 1 : 0);
+  } else {
+    check((name + ", the options").c_str(), strcmp(lv_dropdown_get_options(dd), a.options) == 0);
+    check_eq((name + ", the selection").c_str(), lv_dropdown_get_selected(dd), a.selected);
+    check((name + ", the list stays as it was").c_str(), lv_dropdown_is_open(dd) == (is != ListIs::Closed));
+    check_js((name + ", and the script hears nothing of it").c_str(), "events", "");
+    if (is == ListIs::Pressed) {
+      Finger::down = false;
+      draw_a_frame();
+    } else {
+      if (is == ListIs::Closed) lv_dropdown_open(dd);
+      check((name + ", the list shows the options").c_str(), strcmp(lv_label_get_text(list_label(dd)), a.options) == 0);
+      const int32_t row = another_row(dd);
+      finger.tap(lv_dropdown_get_list(dd)->coords.x1 + 10, row_y(dd, row), 50);
+      check_eq((name + ", a row can be picked").c_str(), lv_dropdown_get_selected(dd), row);
+    }
+    check((name + ", which closes the list").c_str(), !lv_dropdown_is_open(dd));
+    draw_a_frame();
+  }
+  jsvm_stop();
+  host_settle();
+  check_eq((name + ", stopped").c_str(), lv_obj_get_child_count(lv_screen_active()), 0);
+}
+
+void an_open_dropdown_may_be_changed_or_deleted() {
+  for (ListIs is : {ListIs::Open, ListIs::Pressed, ListIs::Closed})
+    for (auto &a : kWhileOpen) while_open_case(a, is);
+}
+
+// An app that refreshes the options every few seconds must not move the list under
+// the user's finger. It does move where the selection does, since a row that is not
+// in view cannot be seen to be the selected one.
+void a_refresh_leaves_an_open_list_where_the_user_scrolled_it() {
+  check("dropdown refresh: script evaluates", run_script(R"JS(
+    globalThis.nets = n => Array.from({ length: n }, (_, i) => "net " + i + " of " + n);
+    globalThis.d = lv.dropdown(lv.screen(), { w: 140, options: nets(30), value: 1 });
+  )JS"));
+  lv_obj_t *dd = on_screen(&lv_dropdown_class), *list = lv_dropdown_get_list(dd);
+  Finger finger;
+  finger.tap_middle(dd, 50);
+  draw_a_frame();
+  Finger::at = {list->coords.x1 + 10, list->coords.y2 - 10};
+  Finger::down = true;
+  host_tick(50);
+  for (int i = 0; i < 8; i++) { Finger::at.y -= 10; host_tick(20); }
+  const int32_t dragged = lv_obj_get_scroll_y(list);
+  check("dropdown refresh: the list was dragged", dragged > 20);
+
+  for (const char *line : {"d.set({ options: nets(31), value: 1 })", "d.set({ options: nets(31) })",
+                           "d.set({ options: nets(29), value: 1 })"}) {
+    jsvm_repl_line(line);
+    draw_a_frame();
+    check_eq((std::string("dropdown refresh: mid-drag, not scrolled by ") + line).c_str(), lv_obj_get_scroll_y(list), dragged);
+  }
+  Finger::down = false;
+  host_tick(1000);
+  check("dropdown refresh: a drag does not pick a row", lv_dropdown_is_open(dd));
+
+  jsvm_repl_line("d.set({ options: nets(30), value: 20 })");
+  draw_a_frame();
+  check("dropdown refresh: a new selection is scrolled to",
+        row_y(dd, 20) > list->coords.y1 && row_y(dd, 20) < list->coords.y2);
+  jsvm_repl_line("d.set({ options: nets(29) })");
+  check_eq("dropdown refresh: back to the first row without a value", lv_obj_get_scroll_y(list), 0);
+
+  jsvm_repl_line("d.set({ value: 28 })");
+  const int32_t tall = lv_obj_get_height(list);
+  jsvm_repl_line("d.set({ options: ['only'] })");
+  draw_a_frame();
+  check("dropdown refresh: the list shrinks to its options", lv_obj_get_height(list) < tall);
+  check("dropdown refresh: and the one row is in view",
+        row_y(dd, 0) > list->coords.y1 && row_y(dd, 0) < list->coords.y2);
+
+  // "ready" is what a script hears when the list opens, and none of the above opened it.
+  jsvm_repl_line("globalThis.readies = 0; d.on('ready', () => readies++); d.set({ options: nets(3) })");
+  check_js("dropdown refresh: is not heard as opening", "readies", "0");
+  finger.tap_middle(dd, 50);
+  finger.tap_middle(dd, 50);
+  check("dropdown refresh: closed and opened again", lv_dropdown_is_open(dd));
+  check_js("dropdown refresh: which is heard", "readies", "1");
+  jsvm_stop();
+  host_settle();
+}
+
+// LVGL raises "ready" from inside lv_dropdown_open(), between showing the list and
+// giving it its text, and "change" from the release of a row.
+void a_dropdown_handler_may_set_the_options() {
+  for (const char *event : {"ready", "change", "cancel"}) {
+    const std::string name = std::string("dropdown handler: ") + event;
+    check((name + ", script evaluates").c_str(), run_script((std::string(R"JS(
+      globalThis.ran = 0;
+      globalThis.d = lv.dropdown(lv.screen(), { options: ["a", "b", "c"], value: 2 });
+      d.on(")JS") + event + R"JS(", () => { ran++; d.set({ options: ["x", "y", "z", "n" + ran], value: 1 }); });
+    )JS").c_str()));
+    lv_obj_t *dd = on_screen(&lv_dropdown_class);
+    Finger finger;
+    finger.tap_middle(dd, 50);
+    draw_a_frame();
+    finger.tap(lv_dropdown_get_list(dd)->coords.x1 + 10, row_y(dd, another_row(dd)), 50);
+    draw_a_frame();
+    check_js((name + ", runs once").c_str(), "ran", "1");
+    check((name + ", and its options are in").c_str(), strcmp(lv_dropdown_get_options(dd), "x\ny\nz\nn1") == 0);
+    jsvm_stop();
+    host_settle();
+  }
+}
+
+// The row a user picks may be what dismisses the picker.
+void a_change_handler_may_delete_the_dropdown() {
+  for (const char *gone : {"d.delete()", "box.clean()", "box.delete()", "lv.screen().clean()"}) {
+    const std::string name = std::string("dropdown handler: change, ") + gone;
+    check((name + ", script evaluates").c_str(), run_script((std::string(R"JS(
+      globalThis.ran = 0;
+      const box = lv.obj(lv.screen(), { w: "100%", h: "100%" });
+      const d = lv.dropdown(box, { options: ["a", "b", "c"], value: 2 });
+      d.on("change", () => { ran++; )JS") + gone + "; });").c_str()));
+    lv_obj_t *dd = find_dropdown(lv_screen_active());
+    Finger finger;
+    finger.tap_middle(dd, 50);
+    finger.tap(lv_dropdown_get_list(dd)->coords.x1 + 10, row_y(dd, another_row(dd)), 50);
+    draw_a_frame();
+    check_js((name + ", runs once").c_str(), "ran", "1");
+    check_eq((name + ", its list went with it").c_str(), lists_on_screen(), 0);
+    jsvm_stop();
+    host_settle();
+  }
+}
+
+// The runtime sends options only when their contents change, and deletes what it
+// unmounts itself.
+void an_open_dropdown_survives_the_component_runtime() {
+  check("dropdown jsx: script evaluates", run_script((read_file(UI_RUNTIME_PATH) + R"JS(
+    globalThis.opts = ["a", "b", "c"];
+    globalThis.sets = 0;
+    globalThis.tree = () => UI.h("dropdown", { w: 120, options: opts.slice(), value: 1, ref: w => {
+      if (!w || w.counted) return;
+      w.counted = true;
+      const set = w.set;
+      w.set = p => { sets++; return set.call(w, p); };
+    } });
+    globalThis.root = UI.render(tree());
+  )JS").c_str()));
+  lv_obj_t *dd = find_dropdown(lv_screen_active());
+  Finger finger;
+  finger.tap_middle(dd, 50);
+  draw_a_frame();
+  jsvm_repl_line("root.update(tree())");
+  draw_a_frame();
+  check_js("dropdown jsx: equal options in a new array are not sent", "sets", "0");
+  jsvm_repl_line("opts = ['x', 'y', 'z', 'w']; root.update(tree())");
+  draw_a_frame();
+  check_js("dropdown jsx: other options are", "sets", "1");
+  check("dropdown jsx: the open list shows them",
+        lv_dropdown_is_open(dd) && strcmp(lv_label_get_text(list_label(dd)), "x\ny\nz\nw") == 0);
+  jsvm_repl_line("root.update(null)");
+  draw_a_frame();
+  check_eq("dropdown jsx: unmounted while open, its list goes too", lists_on_screen(), 0);
+  jsvm_repl_line("root.update(tree())");
+  draw_a_frame();
+  finger.tap_middle(find_dropdown(lv_screen_active()), 50);
+  jsvm_repl_line("root.unmount()");
+  draw_a_frame();
+  check_eq("dropdown jsx: and with the whole tree", lists_on_screen(), 0);
+  jsvm_stop();
+  host_settle();
+}
+
+// ---- text and data LVGL holds a copy of --------------------------------------------
+
+// A roller's label has a copy of its own, so there is nothing here to dangle, but it
+// is replaced under a finger and under the animation that follows one.
+//
+// Nothing is drawn meanwhile: LVGL's roller shifts a negative number while drawing
+// one that is off its row, which the sanitizer stops at.
+void a_rollers_options_may_change_while_it_moves() {
+  lv_display_t *disp = lv_display_get_default();
+  lv_display_enable_invalidation(disp, false);
+  for (const char *infinite : {"false", "true"}) {
+    for (const char *options : {"['a', 'b']", "['a']", "['e', 'd', 'c', 'b', 'a']"}) {
+      for (bool held : {true, false}) {
+        const std::string name = std::string("roller: ") + options + (held ? " under a finger" : " mid-animation") +
+                                 ", infinite " + infinite;
+        check((name + ", script evaluates").c_str(), run_script((std::string(R"JS(
+          globalThis.r = lv.roller(lv.screen(), { options: ["a", "b", "c", "d", "e"], value: 2, infinite: )JS") +
+          infinite + " });").c_str()));
+        lv_obj_t *r = on_screen(&lv_roller_class);
+        Finger finger;
+        lv_obj_update_layout(r);
+        Finger::at = {(r->coords.x1 + r->coords.x2) / 2, (r->coords.y1 + r->coords.y2) / 2};
+        Finger::down = true;
+        host_tick(50);
+        for (int i = 0; i < 4; i++) { Finger::at.y -= 8; host_tick(20); }
+        Finger::down = held;
+        host_tick(20);
+        jsvm_repl_line((std::string("r.set({ infinite: ") + infinite + ", options: " + options + " })").c_str());
+        draw_a_frame();
+        if (!held) check_js((name + ", the first is selected").c_str(), "r.value()", "0");
+        Finger::down = false;
+        host_tick(1000);
+        lv_obj_update_layout(r);
+        // The selected row is the one in the middle.
+        lv_obj_t *label = lv_obj_get_child(r, 0);
+        const int32_t h = lv_font_get_line_height(lv_obj_get_style_text_font(r, LV_PART_MAIN)) +
+                          lv_obj_get_style_text_line_space(r, LV_PART_MAIN);
+        const int32_t rows = lv_obj_get_height(label) / h;
+        const int32_t middle = ((r->coords.y1 + r->coords.y2) / 2 - label->coords.y1) / h;
+        const int32_t count = lv_roller_get_option_count(r);
+        check((name + ", a row is in the middle").c_str(), middle >= 0 && middle <= rows);
+        check_eq((name + ", and it is the selected one").c_str(), middle % count, lv_roller_get_selected(r));
+        jsvm_stop();
+        host_settle();
+      }
+    }
+  }
+  lv_display_enable_invalidation(disp, true);
+}
+
+// The rest of what a script hands a widget to show, replaced between two frames.
+void what_a_widget_shows_may_be_replaced() {
+  check("replaced: script evaluates", run_script(R"JS(
+    const s = lv.screen();
+    const all = [
+      [lv.label(s, {}), n => ({ text: "label " + n })], [lv.button(s, {}), n => ({ text: "button " + n })],
+      [lv.checkbox(s, {}), n => ({ text: "box " + n })], [lv.list(s, {}).add("row"), n => ({ text: "row " + n })],
+      [lv.textarea(s, {}), n => ({ placeholder: "hint " + n })], [lv.textarea(s, {}), n => ({ value: "text " + n })],
+      [lv.chart(s, { points: 60 }), n => ({ points: n })],
+    ];
+    const chart = all.at(-1)[0];
+    globalThis.replace = n => {
+      for (const [w, props] of all) w.set(props(n));
+      for (let i = 0; i < 70; i++) chart.push(i);
+    };
+  )JS"));
+  for (const char *n : {"50", "3", "9999"}) {
+    const size_t mark = host_serial_mark();
+    jsvm_repl_line((std::string("replace(") + n + "); console.log('done=1')").c_str());
+    draw_a_frame();
+    check_printed((std::string("replaced: drawn after ") + n).c_str(), mark, "done", "1");
+  }
+  jsvm_stop();
+  host_settle();
+}
+
 }  // namespace
 
 int main() {
@@ -1123,6 +1492,13 @@ int main() {
   clean_is_refused_where_the_children_are_the_widget();
   a_script_widget_goes_only_where_it_is_safe();
   moving_a_tab_page_swaps_the_tabs_pages();
+  an_open_dropdown_may_be_changed_or_deleted();
+  a_refresh_leaves_an_open_list_where_the_user_scrolled_it();
+  a_dropdown_handler_may_set_the_options();
+  a_change_handler_may_delete_the_dropdown();
+  an_open_dropdown_survives_the_component_runtime();
+  a_rollers_options_may_change_while_it_moves();
+  what_a_widget_shows_may_be_replaced();
 
   const int rc = report("test_ownership");
   host_lvgl_end();
