@@ -14,9 +14,9 @@ import { readFileSync, readdirSync, mkdtempSync, writeFileSync, rmSync } from "n
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync, spawnSync } from "node:child_process";
-import { deriveModel, findWrongKindCalls } from "./widget-methods.mjs";
-import { derivePropModel, deriveJsxModel, findBadProps, findBadJsxProps,
-         describeBadProp } from "./widget-props.mjs";
+import { deriveModel, findWrongKindCalls, findWrongParents } from "./widget-methods.mjs";
+import { derivePropModel, deriveJsxModel, findBadProps, findBadJsxProps, findWrongJsxParents,
+         describeBadProp, describeWrongJsxParent } from "./widget-props.mjs";
 import { SYMBOLS, deriveSymbols, findUnknownSymbols, findUndrawable, describeUndrawable }
   from "./font-glyphs.mjs";
 import { transformJsx } from "./jsx.mjs";
@@ -69,15 +69,18 @@ for (const m of ["set", "on", "value", "clean", "delete", "index", "bounds"]) {
 eq([...model.refusedByMethod].map(([m, c]) => [m, [...c].sort()]), [["clean", ["roller", "tabview", "textarea"]]],
    "clean() is the one method that refuses kinds");
 
+// And so does a maker, about its parent.
+eq([...model.refusedParents].sort(), ["roller", "tabview", "textarea"], "the kinds nothing can be made inside");
+
 // The failure mode that matters most: a table this stops recognising must stop
 // the tool, not empty out. An empty table accepts every script, so the check
 // would go quiet at exactly the moment the C stopped matching its assumptions.
-function throws(cSrc, what) {
+function throws(cSrc, what, saying = "") {
   try {
     deriveModel(cSrc);
     failures.push([what, "an error", "no error"]);
-  } catch {
-    passed++;
+  } catch (e) {
+    ok(e.message.includes(saying), `${what}, as "${saying}"`);
   }
 }
 throws("", "nothing to read at all");
@@ -85,8 +88,14 @@ throws(cSource.replace("kMakers[]", "kWidgets[]"), "the maker table renamed");
 throws(cSource.replace("cls = &lv_led_class;", "cls = &lv_bar_class;"), "a maker whose props are read for another class");
 throws(cSource.replaceAll("wproto", "widgetProto"), "the prototype renamed");
 throws(cSource.replaceAll("lv_obj_check_type", "lv_obj_is_kind"), "the guards renamed");
-throws(cSource.replace("lv_obj_check_type(obj, &lv_tabview_class) ||", "isMadeOfParts(obj) ||"),
-       "a refusal that is only partly a class check");
+throws(cSource.replaceAll("kMadeOfParts[]", "kParts[]"), "the table of kinds made of parts renamed", "unrecognised class guard");
+throws(cSource.replace('{&lv_roller_class, "roller"}', '{&lv_roller_class, "picker"}'), "a kind called what no maker is");
+throws(cSource.replace('{&lv_roller_class, "roller"}', '{&lv_roller_class, "arc"}'), "or what another one is");
+throws(cSource.replace("if (made_of_parts(obj))", "if (made_of_parts(obj) && argc)"), "that table used with a second condition");
+throws(cSource.replace("if (made_of_parts(obj))", "if (is_made_up(obj))"), "clean() refusing nothing the tool can see");
+throws(cSource.replace("made_of_parts(parent)", "is_made_up(parent)"), "nor a maker");
+throws(cSource.replace("const char *kind = made_of_parts(parent)", "!lv_obj_check_type(parent, &lv_obj_class)"),
+       "a maker that names the parent it takes", "js_lv_make names");
 
 // A guard written into js_widget_index, which has none, in the shapes one could take.
 const INDEX = /(JSValue js_widget_index\(JSContext[^{]*\{)/;
@@ -99,18 +108,22 @@ eq(refusedBy('if (lv_obj_check_type(obj, &lv_arc_class)) return JS_ThrowRangeErr
    "a refusal with another error");
 eq(refusedBy(`if (lv_obj_check_type(obj, &lv_arc_class)) ${THROW}
   if (lv_obj_check_type(obj, &lv_led_class)) ${THROW}`), ["arc", "led"], "two refusals in one method");
+eq(refusedBy(`if (lv_obj_check_type(obj, &lv_arc_class) || lv_obj_check_type(obj, &lv_led_class)) ${THROW}`),
+   ["arc", "led"], "two kinds in one refusal");
 eq(refusedBy(`lv_obj_t *other = jsvm_arg_widget(ctx, argv[0]);
   if (lv_obj_check_type(other, &lv_arc_class)) ${THROW}`), [], "a refusal of an argument");
+ok(!deriveModel(guarded(`lv_obj_t *other = jsvm_arg_widget(ctx, argv[0]);
+  if (lv_obj_check_type(other, &lv_arc_class)) ${THROW}`)).refusedParents.has("arc"), "which is no maker's parent");
 for (const [cond, what] of [
   ["lv_obj_has_class(obj, &lv_arc_class)", "a refusal by lv_obj_has_class"],
   ["lv_obj_check_type(obj, &lv_arc_class) && argc > 0", "a refusal with a second condition"],
   ["argc > 0 || lv_obj_check_type(obj, &lv_arc_class)", "a refusal joined to something else"],
+  ["lv_obj_check_type(obj, &lv_arc_class) || is_odd(obj)", "or the other way round"],
   ["!lv_obj_check_type(obj, &lv_arc_class) && !lv_obj_check_type(obj, &lv_led_class)", "a guard taking two kinds"],
   ["lv_obj_check_type(obj, &lv_arc_class) || lv_obj_check_type(other, &lv_led_class)", "a refusal over two widgets"],
 ]) throws(guarded(`if (${cond}) ${THROW}`), what);
 throws(`${cSource}\nstatic JSValue refuse(JSContext *ctx, lv_obj_t *obj) {
   if (lv_obj_check_type(obj, &lv_arc_class)) ${THROW}\n}`, "a refusal in a helper");
-throws(cSource.replace(/if \(lv_obj_check_type\(obj, &lv_roller_class\) \|\| lv_obj_check_type\(obj, &lv_tabview_class\)[^;]*;/, ""), "no refusal at all");
 
 // ---------------------------------------------------------------- the scan
 
@@ -205,6 +218,39 @@ quiet(`const o = lv.obj(s, {});\no.push(1);  // check-js-api: wrong kind on purp
       "a line marked on purpose");
 flags(`const o = lv.obj(s, {});\no.push(1);\no.add("x");  // check-js-api: wrong kind on purpose`,
       ["o.push"], "the marker covers only its own line");
+
+// A name is the widget only if that is the whole of what it was given.
+quiet(`const page = lv.tabview(s, {}).addTab("a");\npage.clean();`, "a tab page is not the tabview");
+quiet(`const n = lv.label(s, {}) && rows;\nn.push(1);`, "nor is what follows an operator");
+quiet(`const x = lv.label(s, {})[k];\nx.push(1);`, "or an index");
+quiet(`const x = lv.label(s, {}) instanceof Y;\nx.push(1);`, "or a word on the same line");
+quiet(`const x = lv.label(s, {}).on("click", f).add;\nx.push(1);`, "or a property at the end of a chain");
+flags(`const l = lv.label(s, {})\n  .set({ w: 1 })\n  .on("click", f);\nl.push(1);`, ["l.push"], "a chain that ends in the widget");
+quiet(`const x = lv.label(s, {}).set[0];\nx.push(1);`, "or of a method in it");
+flags(`const f = () => l.push(1);\nconst l = lv.label(s, {})`, ["l.push"], "a declaration at the very end");
+flags(`const l = lv.label(s, {})\nl.push(1)`, ["l.push"], "a declaration with no semicolon");
+flags(`const l = lv.label(s, {}), n = 1;\nl.push(1);`, ["l.push"], "or with another after it");
+
+// ---------------------------------------------------------------- the parents
+
+const parents = (src, expected, what) =>
+  eq(findWrongParents(src, model).map(p => `${p.line} ${p.tag} in ${p.parent}`), expected, what);
+
+for (const tag of ["roller", "tabview", "textarea"])
+  parents(`const w = lv.${tag}(s, {});\nlv.label(w, { text: "x" });`, [`2 label in ${tag}`], `a widget in a ${tag}`);
+parents(`lv.obj(lv.roller(s, {}))`, ["1 obj in roller"], "a parent made on the spot");
+parents(`lv.obj(lv.roller(s, {}).set({ w: 1 }), {})`, ["1 obj in roller"], "and through a chain");
+parents(`const r = lv.roller(s);\nconst l = lv.label(r, {});`, ["2 label in roller"], "in a declaration");
+parents([...model.classOfTag.keys()].filter(t => !["roller", "tabview", "textarea"].includes(t))
+  .map(t => `const ${t}_ = lv.${t}(s, {});\nlv.label(${t}_, {});`).join("\n"), [], "the kinds that take widgets");
+parents(`const t = lv.tabview(s, {});\nconst page = t.addTab("a");\nlv.label(page, {});`, [], "a tab page");
+parents(`const page = lv.tabview(s, {}).addTab("a");\nlv.label(page, {});\nlv.label(lv.tabview(s).addTab("b"));`, [],
+        "a tab page made in one go");
+parents(`const r = lv.roller(s, {});\nlv.label(f(r), {});\nlv.label(r.x, {});\nlv.label(a ? r : s, {});`, [],
+        "an expression that only mentions one");
+parents(`function f(r) { lv.label(r, {}); }\nconst r = lv.roller(s, {});`, [], "a parameter of the same name");
+parents(`const s = lv.screen();\nlv.label(s, { x: lv.roller(s) });\nlv.label();`, [], "a roller that is not the parent");
+parents(`const r = lv.roller(s, {});\nlv.label(r, {});  // check-js-api: wrong kind on purpose`, [], "on purpose");
 
 // ---------------------------------------------------------------- the prop table
 
@@ -377,6 +423,29 @@ badAttrs(`<label\n  gap={1}  // check-js-api: ignored prop on purpose\n  wrap\n/
          "a marked attribute, and only that line");
 badAttrs(`<label gap={1} /* check-js-api: ignored prop on purpose */ />`, [], "marked in a block comment");
 
+const nested = (src, expected, what) =>
+  eq(findWrongJsxParents(src, jsx, "test.jsx").map(p => `${p.line} ${describeWrongJsxParent(p)}`), expected, what);
+
+nested(`<roller>\n  <label />\n</roller>`, ["2 <label> cannot go inside <roller>, which takes no children"], "an element in a roller");
+nested(`<textarea>\n\n  hello\n</textarea>`, ["3 text cannot go inside <textarea>, which takes no children"], "text in a textarea");
+nested(`<tabview>\n<label /><tab name="a"><label /></tab></tabview>`,
+       ["2 <label> cannot go inside <tabview>, which takes only <tab>"], "anything but a tab in a tabview");
+nested(`<tabview>hi<row /></tabview>`, ["1 text cannot go inside <tabview>, which takes only <tab>",
+       "1 <row> cannot go inside <tabview>, which takes only <tab>"], "text and a row in one");
+nested(`<roller><tab name="a" /></roller>`, ["1 <tab> cannot go inside <roller>, which takes no children"], "a tab elsewhere");
+nested(`<roller>{on && <led />}{rows.map(r => <><bar /></>)}</roller>`,
+       ["1 <led> cannot go inside <roller>, which takes no children",
+        "1 <bar> cannot go inside <roller>, which takes no children"], "inside braces and a fragment");
+nested(`<obj>text<label />{x}<roller /><button>a<led /></button><arc><label /></arc></obj>`, [], "what other elements hold");
+nested(`<roller>\n  {/* nothing */}\n</roller>`, [], "a roller with only a comment in it");
+nested(`<roller><Rows /></roller>`, [], "a component, which may render nothing");
+nested(`<roller><Card><label /></Card></roller>`, [], "or do anything with its own children");
+nested(`<roller options={f(<label />)} /> `, [], "an element in an attribute");
+nested(`<roller><Card icon={<label />} /></roller>`, [], "or in a child's");
+nested(`<obj><roller /><label /></obj>`, [], "an element after a roller");
+nested(`<><roller></roller><label /></>`, [], "or after one that is closed");
+nested(`<roller>\n  <label // check-js-api: wrong kind on purpose\n  />\n</roller>`, [], "an element marked on purpose");
+
 for (const name of ["NOT_A_PROP", "EVENTS", "PARENT_MADE", "addTab"]) {
   let threw = false;
   try { deriveJsxModel(uiSource.replaceAll(name, "moved"), props, model); } catch { threw = true; }
@@ -509,6 +578,8 @@ try {
   for (const [name, text, expected] of [
     ["bad.js", `const l = lv.label(lv.screen(), {});\nl.set({ gap: 1 });\n`, /bad\.js:2  "gap" on l /],
     ["bad.jsx", `const a = 1;\nrender(<label gap={1} />);\n`, /bad\.jsx:2  "gap" on <label>/],
+    ["bad.js", `const r = lv.roller(lv.screen());\nlv.label(r);\n`, /bad\.js:2  lv\.label\(\) is given an lv\.roller/],
+    ["bad.jsx", `const a = 1;\nrender(<roller><label /></roller>);\n`, /bad\.jsx:2  <label> cannot go inside <roller>/],
     ["bad.js", `const s = 1;\nlv.symbol.tick;\n`, /bad\.js:2  lv\.symbol\.tick is not a symbol/],
     ["bad.js", `lv.label(lv.screen(), {\n  text: "é" });\n`, /bad\.js:2  "é" \(U\+00E9\) is not/],
     ["bad.jsx", `const a = 1;\nrender(<label>é</label>);\n`, /bad\.jsx:2  "é" \(U\+00E9\) is not/],

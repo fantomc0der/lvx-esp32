@@ -958,54 +958,134 @@ void only_a_textarea_raises_change_when_set() {
   host_settle();
 }
 
-// ---- clean() on a widget made of parts --------------------------------------
+// ---- widgets made of parts ---------------------------------------------------
 
-// LVGL finds a roller's label and a tabview's bar and pages by child index, and a
-// textarea's label by pointer. Every other kind is cleaned and then used here, so
-// one LVGL starts building out of children fails rather than halting a panel.
+// Everything a script can hold. LVGL finds a roller's label and a tabview's bar and
+// pages by child index, and a textarea's label by pointer, so the children of those
+// three are not a script's to delete or to add to. The rest are cleaned, filled and
+// reordered here and then used, which is what `use` is for, so one LVGL starts
+// building out of children fails rather than halting a panel.
+const struct { const char *tag; bool refused; const char *use; } kKinds[] = {
+    {"obj", false, "lv.label(w, {})"},
+    {"button", false, "w.set({ text: 'again' })"},
+    {"label", false, "w.set({ text: 'again' })"},
+    {"slider", false, "w.value(3); w.value()"},
+    {"switch", false, "w.value(true); w.value()"},
+    {"arc", false, "w.value(3); w.value()"},
+    {"list", false, "w.add('again').set({ text: 'x' })"},
+    {"chart", false, "w.push(3)"},
+    {"tabview", true, "w.addTab('again'); w.set({ bar: 20 })"},
+    {"textarea", true, "w.value('again'); w.value()"},
+    {"keyboard", false, "w.target(null)"},
+    {"bar", false, "w.value(3); w.value()"},
+    {"checkbox", false, "w.set({ text: 'again', value: true }); w.value()"},
+    {"roller", true, "w.set({ options: ['c', 'd'], value: 1 }); w.value()"},
+    {"dropdown", false, "w.set({ options: ['c', 'd'], value: 1 }); w.value()"},
+    {"spinner", false, "w.set({ duration: 500 })"},
+    {"led", false, "w.value(true); w.value()"},
+    {"list row", false, "w.set({ text: 'again' })"},
+    {"tab page", false, "tabs.addTab('again'); tabs.set({ bar: 20 })"},
+    {"screen", false, "lv.label(w, {})"},
+};
+
+// Makes w of the kind and use() from the table. A row and a page have one before them.
+bool make_kind(const char *tag, const char *use) {
+  return run_script((std::string(R"JS(
+    const make = {
+      "list row": () => { const l = lv.list(lv.screen(), {}); l.add("first"); return l.add("row"); },
+      "tab page": () => { globalThis.tabs = lv.tabview(lv.screen(), {}); tabs.addTab("first"); return tabs.addTab("one"); },
+      "screen": () => lv.screen(),
+    };
+    lv.obj(lv.screen(), { hidden: true });
+    const tag = ")JS") + tag + R"JS(";
+    globalThis.w = make[tag] ? make[tag]() : lv[tag](lv.screen(), { text: "x", options: ["a", "b"] });
+    globalThis.use = () => { )JS" + use + R"JS(; };
+    globalThis.attempt = fn => {
+      try { fn(); globalThis.got = "allowed"; }
+      catch (e) { globalThis.got = (e instanceof TypeError ? "TypeError: " : "other: ") + e.message; }
+      use();
+    };
+  )JS").c_str());
+}
+
+void every_maker_is_in_the_table() {
+  std::string tags;
+  for (auto &k : kKinds) tags += std::string("'") + k.tag + "',";
+  check("kinds: script evaluates", run_script(""));
+  check_js("kinds: every maker has a row",
+           ("Object.keys(lv).filter(n => typeof lv[n] === 'function' && !['screen', 'size', 'timer', " + tags +
+            "].includes(n)).join()").c_str(), "");
+  jsvm_stop();
+  host_settle();
+}
+
 void clean_is_refused_where_the_children_are_the_widget() {
-  static const struct { const char *tag; bool refused; const char *use; } kKinds[] = {
-      {"obj", false, "lv.label(w, {})"},
-      {"button", false, "w.set({ text: 'again' })"},
-      {"label", false, "w.set({ text: 'again' })"},
-      {"slider", false, "w.value(3); w.value()"},
-      {"switch", false, "w.value(true); w.value()"},
-      {"arc", false, "w.value(3); w.value()"},
-      {"list", false, "w.add('again').set({ text: 'x' })"},
-      {"chart", false, "w.push(3)"},
-      {"tabview", true, "w.addTab('again'); w.set({ bar: 20 })"},
-      {"textarea", true, "w.value('again'); w.value()"},
-      {"keyboard", false, "w.target(null)"},
-      {"bar", false, "w.value(3); w.value()"},
-      {"checkbox", false, "w.set({ text: 'again', value: true }); w.value()"},
-      {"roller", true, "w.set({ options: ['c', 'd'], value: 1 }); w.value()"},
-      {"dropdown", false, "w.set({ options: ['c', 'd'], value: 1 }); w.value()"},
-      {"spinner", false, "w.set({ duration: 500 })"},
-      {"led", false, "w.value(true); w.value()"},
-      {"list row", false, "w.set({ text: 'again' })"},
-      {"tab page", false, "lv.label(w, {})"},
-  };
   for (auto &k : kKinds) {
     const std::string name = std::string("clean: ") + k.tag;
-    check((name + ", script evaluates").c_str(), run_script((std::string(R"JS(
-      const make = {
-        "list row": () => lv.list(lv.screen(), {}).add("row"),
-        "tab page": () => lv.tabview(lv.screen(), {}).addTab("one"),
-      };
-      const tag = ")JS") + k.tag + R"JS(";
-      const w = make[tag] ? make[tag]() : lv[tag](lv.screen(), { text: "x", options: ["a", "b"] });
-      lv.label(w, {});
-      try { w.clean(); globalThis.got = "cleaned"; }
-      catch (e) { globalThis.got = e instanceof TypeError ? "refused" : "other"; }
-      )JS" + k.use + ";").c_str()));
+    check((name + ", script evaluates").c_str(), make_kind(k.tag, k.use));
+    if (!k.refused) jsvm_repl_line("lv.label(w, {})");
+    jsvm_repl_line("attempt(() => w.clean())");
     check_js((name + (k.refused ? " is refused" : " is allowed")).c_str(), "got",
-             k.refused ? "refused" : "cleaned");
+             k.refused ? "TypeError: clean() would delete the parts this widget is made of" : "allowed");
     // And it can still be drawn. Not a refused one: LVGL's roller shifts a negative
     // number while drawing, which the sanitizer stops at.
     if (!k.refused) host_tick(50);
     jsvm_stop();
     host_settle();
   }
+}
+
+// A script's own widget among the ones LVGL finds by position is taken for one of
+// them once .index() has put it there: a roller given options writes them into
+// whatever is its first child as if it were a label.
+void a_script_widget_goes_only_where_it_is_safe() {
+  static const struct { const char *name, *run; } kMoves[] = {
+      {"added", "kid()"},
+      {"moved to the front", "const k = kid(); k.index(0); if (k.index() !== 0) throw Error('not moved')"},
+      {"moved among others", "const k = kid(); kid(); for (const at of [1, -1, 0]) { k.index(at); use(); }"},
+      {"moved and deleted", "const k = kid(); k.index(0); use(); k.delete()"},
+      {"inside one that moves", "kid(); for (const at of [0, 1, 0]) { w.index(at); use(); }"},
+  };
+  Finger finger;
+  for (auto &k : kKinds) {
+    for (auto &move : kMoves) {
+      for (const char *kid : {"obj", "label", "button"}) {
+        const std::string name = std::string(k.tag) + ": " + kid + " " + move.name;
+        check((name + ", script evaluates").c_str(), make_kind(k.tag, k.use));
+        jsvm_repl_line((std::string("globalThis.kid = () => lv.") + kid + "(w, { text: 'kid' })").c_str());
+        // w, but for a row or a page the list or the tabview it is in.
+        const bool screen = strcmp(k.tag, "screen") == 0;
+        lv_obj_t *w = screen ? lv_screen_active() : lv_obj_get_child(lv_screen_active(), 1);
+        const uint32_t parts = lv_obj_get_child_count(w);
+        jsvm_repl_line((std::string("attempt(() => { ") + move.run + "; })").c_str());
+        const std::string refusal = std::string("TypeError: an lv.") + k.tag + " cannot have other widgets inside it";
+        check_js(name.c_str(), "got", k.refused ? refusal.c_str() : "allowed");
+        if (k.refused) {
+          check_eq((name + ", nothing was made").c_str(), lv_obj_get_child_count(w), parts);
+        } else {
+          finger.tap_middle(w, 50);
+        }
+        jsvm_stop();
+        host_settle();
+      }
+    }
+  }
+}
+
+// The one widget a script can hold that LVGL does find by position. Nothing breaks:
+// the page is shown by the tab whose place it took.
+void moving_a_tab_page_swaps_the_tabs_pages() {
+  check("tab page: script evaluates", run_script(R"JS(
+    const tabs = lv.tabview(lv.screen(), {});
+    globalThis.a = tabs.addTab("a");
+    globalThis.b = tabs.addTab("b");
+    globalThis.shown = () => [a, b].map(p => { const x = p.bounds().x; return x >= 0 && x < lv.size().w; }).join();
+  )JS"));
+  check_js("tab page: the first tab shows the first page", "shown()", "true,false");
+  jsvm_repl_line("b.index(0)");
+  check_js("tab page: and the page moved to its place after that", "shown()", "false,true");
+  jsvm_stop();
+  host_settle();
 }
 
 }  // namespace
@@ -1040,7 +1120,10 @@ int main() {
   a_script_never_changes_a_live_event_list();
   a_change_handler_may_delete_the_field_being_set();
   only_a_textarea_raises_change_when_set();
+  every_maker_is_in_the_table();
   clean_is_refused_where_the_children_are_the_widget();
+  a_script_widget_goes_only_where_it_is_safe();
+  moving_a_tab_page_swaps_the_tabs_pages();
 
   const int rc = report("test_ownership");
   host_lvgl_end();

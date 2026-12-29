@@ -83,6 +83,8 @@ One of those four tags has either text or child widgets, never both. Its childre
 
 On every other tag each string and each number is a `<label>` of its own, so `<obj>Page {n}</obj>` is two labels. Join them yourself (`{"Page " + n}`) to get one.
 
+**Three tags take no children.** `<roller>` and `<textarea>` take none at all, and `<tabview>` only `<tab>`s, because the firmware [refuses those widgets as a parent](binding-api.md#lv--widgets). Text counts, since it would become a `<label>`: a field's text is `<textarea value="…" />`. `tools/check-js-api.mjs` fails on an element or text written inside one of them, a `{…}` included, and cannot see one that a component renders there. On the board that render throws like [any other](#when-a-render-throws), with `[ui] <App> failed to render: TypeError: an lv.roller cannot have other widgets inside it`. A line that means it opts out with a `// check-js-api: wrong kind on purpose` comment.
+
 Adding a tag is a firmware change, not a runtime one: a tag is only a name for an `lv` maker, so `<image>` cannot exist until `lv.image()` does. `tools/check-js-api.mjs` enforces exactly that, failing the build if the runtime lists a tag the C layer has no maker for.
 
 ### Event props
@@ -180,7 +182,7 @@ Three limits are real and worth reading before you hit them:
 
 ## Testing without a board
 
-The reconciler is pure bookkeeping over `lv` calls, so a fake `lv` proves the bookkeeping. [`tools/lv-mock.mjs`](../tools/lv-mock.mjs) is that fake, and it mirrors the C layer where the behaviour is load-bearing: a handle to a deleted widget throws the way `jsvm_arg_widget()` does, `.set()` ignores `undefined`, a button or list row given `text` puts it in the first label inside it or grows one, a label or checkbox given none shows LVGL's placeholder, and `.value(n)` from code raises `change` on a textarea and on nothing else.
+The reconciler is pure bookkeeping over `lv` calls, so a fake `lv` proves the bookkeeping. [`tools/lv-mock.mjs`](../tools/lv-mock.mjs) is that fake, and it mirrors the C layer where the behaviour is load-bearing: a handle to a deleted widget throws the way `jsvm_arg_widget()` does, `.set()` ignores `undefined`, a button or list row given `text` puts it in the first label inside it or grows one, a label or checkbox given none shows LVGL's placeholder, a roller, a textarea and a tabview refuse a widget made inside them, and `.value(n)` from code raises `change` on a textarea and on nothing else.
 
 ```powershell
 node tools/test-jsx.mjs     # the transform

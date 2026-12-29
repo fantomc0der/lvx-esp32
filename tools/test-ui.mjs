@@ -1156,6 +1156,42 @@ it("a mount that throws part way takes down what it had made", () => reporting(a
   eq(dump(), "obj\n", "a late state write does not bring it back");
 }));
 
+for (const [tag, child] of [["roller", "an element"], ["textarea", "text"], ["tabview", "an element"]]) {
+  it(`${child} inside a <${tag}> is reported and leaves the ${tag} as it was`, () => reporting(async errors => {
+    const { ui, screen, dump, stats } = fresh();
+    const { h, render, useState } = ui;
+    let show;
+    function App() {
+      const [on, setOn] = useState(false);
+      show = setOn;
+      return h("obj", null,
+        h(tag, { w: 80 }, tag === "tabview" && h("tab", { name: "a" }), on && (child === "text" ? "hi" : h("led"))),
+        h("label", { text: "on " + on }));
+    }
+    render(h(App));
+    const before = dump(), widget = screen.kids[0].kids[0];
+    show(true);
+    await settle();
+    eq(errors, [`[ui] <App> failed to render: TypeError: an lv.${tag} cannot have other widgets inside it`], "reported");
+    eq(dump(), tag === "tabview" ? 'obj\n  label "on false"\n' : before, "what is on screen");
+    const n = alive(stats);
+    show(false);
+    await settle();
+    eq(errors.length, 1, "taking it out again renders");
+    eq(dump(), before, "and brings back what there was");
+    if (tag !== "tabview") eq([screen.kids[0].kids[0] === widget, alive(stats)], [true, n], "the same widget");
+  }));
+}
+
+it("a first render with a child inside a <roller> throws and leaves nothing", () => {
+  const { ui, dump } = fresh();
+  const { h, render } = ui;
+  let said = null;
+  try { render([h("label", { text: "a" }), h("roller", null, h("label", { key: "b", text: "b" }))]); } catch (e) { said = e; }
+  ok(said instanceof TypeError && said.message === "an lv.roller cannot have other widgets inside it", `threw ${said}`);
+  eq(dump(), "", "what is on screen");
+});
+
 it("a list row that throws after the list made it is deleted, and its ref never called", () => reporting(async errors => {
   const { ui, screen, dump } = fresh();
   const { h, render, useState } = ui;
