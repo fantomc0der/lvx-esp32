@@ -31,6 +31,8 @@
 //     stays as it was last given, in w.props. An open list is not modelled.
 //   * An LED's value and brightness are separate, and brightness does not change
 //     what .value() returns. What the two come to on the panel is lamp().
+//   * An arc's knob comes and goes with `knob`, and change() refuses an arc that has
+//     none or was given `clickable: false`, whichever was set first.
 //   * Timers run by advance() come due, and take their turns, the way LVGL's do.
 //
 // There is no layout engine here, so .bounds() is only ever what a test says it
@@ -536,7 +538,8 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
     // then `change` is raised.
     change: (w, value, x = 0, y = 0) => {
       if (w.dead) die();
-      if (!TOUCHABLE.includes(w.tag) || w.props.knob === false)
+      const { knob = true, clickable = true } = w.props;
+      if (!TOUCHABLE.includes(w.tag) || (w.tag === "arc" && !(knob && clickable)))
         throw new Error(`nobody can change this ${w.tag} by touching it`);
       w.props.value = value;
       fire(w, "change", x, y);

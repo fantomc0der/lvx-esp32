@@ -459,6 +459,34 @@ it("only a widget that can be touched can be changed by a person", () => {
   throws(() => change(gone, 1), TypeError, "widget has been deleted");
 });
 
+it("a person can change an arc while it has a knob and is clickable", () => {
+  const { lv, change } = makeLv();
+  const arc = lv.arc(lv.screen(), { value: 1 });
+  let changes = 0;
+  arc.on("change", () => changes++);
+  const steps = [
+    [{}, true],
+    [{ knob: false }, false],
+    [{ clickable: true }, false],
+    [{ knob: null }, false],
+    [{ knob: true }, true],
+    [{ clickable: false }, false],
+    [{ knob: false }, false],
+    [{ knob: true }, false],
+    [{ clickable: true }, true],
+    [{ knob: 0 }, false],
+    [{ knob: 1 }, true],
+  ];
+  steps.forEach(([props, can], i) => {
+    const what = `after ${JSON.stringify(props)}, step ${i}`;
+    arc.set(props).value(0);
+    changes = 0;
+    if (can) change(arc, 9);
+    else throws(() => change(arc, 9), Error, "nobody can change this arc");
+    eq([changes, arc.value()], can ? [1, 9] : [0, 0], what);
+  });
+});
+
 it("an event raised inside a touch carries its coordinates, and outside one has none", () => {
   const { lv, fire } = makeLv();
   const field = lv.textarea(lv.screen());

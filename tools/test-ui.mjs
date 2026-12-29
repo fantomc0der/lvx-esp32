@@ -260,6 +260,31 @@ it("a picker without a value prop keeps the option a person picked", async () =>
   }
 });
 
+it("an arc's knob comes and goes between renders, on the same widget", async () => {
+  const { ui, patches, stats, screen, change } = fresh();
+  const { h, render } = ui;
+  const values = [];
+  const arc = props => h("arc", { value: 5, onChange: e => values.push(e.value), ...props });
+  const root = render(arc({ knob: true }));
+  const w = screen.kids[0];
+  const draggable = () => { try { change(w, 7); return true; } catch { return false; } };
+  const after = props => {
+    patches.length = 0;
+    root.update(arc(props));
+    return [patches.map(p => p.keys.join()).join(), draggable()];
+  };
+  eq(after({ knob: false }), ["knob", false], "taken off");
+  eq(after({ knob: false }), ["", false], "not sent again");
+  eq(after({ knob: true }), ["knob", true], "put back");
+  eq(after({ knob: false }), ["knob", false], "taken off again");
+  eq(after({}), ["knob", true], "back when the prop is gone, as on an arc that never had it");
+  eq(after({ clickable: false, knob: false }), ["clickable,knob", false], "neither");
+  eq(after({ clickable: false }), ["knob", false], "a knob, on an arc that is not clickable");
+  eq(after({}), ["clickable", true], "and both");
+  eq(values, [7, 7, 7], "each drag was heard once");
+  eq([stats.created, stats.deleted, screen.kids[0] === w], [1, 0, true], "one arc all along");
+});
+
 it("an led's value and brightness can change one at a time", async () => {
   const { ui, patches, screen, lamp } = fresh();
   const { h, render, useState } = ui;
