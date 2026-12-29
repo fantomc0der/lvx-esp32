@@ -833,7 +833,7 @@ void a_picker_keeps_what_is_selected() {
       {"v", "w", "x", "y", "z", "s", "t"},       // all gone, more
       {"aa", "bb", "cc", "dd", "ee", "c ", "e"}, // longer ones that start alike
       {"a", "a", "c", "c", "e", "e"},            // twice, the first where it was
-      {"e", "c", "c", "a", "e"},             // twice, the second where it was
+      {"e", "c", "c", "a", "e"},                 // twice, the second where it was
       {"x", "c", "y", "c", "e", "a", "a"},       // twice, neither where it was
       {"", "c", ""},
       {"only"},
@@ -864,10 +864,13 @@ void a_picker_keeps_what_is_selected() {
     // Nobody picked the one empty row of an empty list, so it is not looked for.
     const Rows blank_later = {"a", "", "b"};
     picker_case(k.tag, k.infinite, k.open, {}, 0, "{ options: ['a', '', 'b'] }", &blank_later, k.infinite, nullptr);
-    // But an empty row of a list that has others is one like any other.
-
+    // But an empty row of a list that has others is one like any other, the last included.
+    const Rows blank_moved = {"x", "y", ""};
+    picker_case(k.tag, k.infinite, k.open, {"a", "", "b"}, 1, "{ options: ['x', 'y', ''] }", &blank_moved, k.infinite, nullptr);
+    picker_case(k.tag, k.infinite, k.open, {"a", ""}, 1, "{ options: ['x', 'y', ''] }", &blank_moved, k.infinite, nullptr);
   }
 }
+
 // LVGL makes a picker with "Option 1" and so on in it, which nobody picked either.
 void a_new_picker_starts_on_the_first_option() {
   expect_output("pickers: a new one does not look for LVGL's placeholder",
@@ -886,13 +889,13 @@ void a_new_picker_starts_on_the_first_option() {
 void a_rollers_mode_is_remembered() {
   check("pickers: mode script evaluates", run_script(R"JS(
     globalThis.r = lv.roller(lv.screen(), { infinite: true });
-    r.set({ options: ["a", "b", "c"], value: 1 }).set({ options: ["b", "c"] }).set({ options: ["z", "b"] });
+    r.set({ options: ["a", "b", "c"], value: 1 }).set({ options: ["b", "c"] }).set({ options: ["z", "y", "b"] });
   )JS"));
   lv_obj_t *r = on_screen(0);
   bool infinite;
-  check_text("pickers: the last options are in", options_of(r, &infinite).c_str(), "z\nb");
+  check_text("pickers: the last options are in", options_of(r, &infinite).c_str(), "z\ny\nb");
   check("pickers: and still go round", infinite);
-  check_eq("pickers: on the option that was selected at first", lv_roller_get_selected(r), 1);
+  check_eq("pickers: on the option that was selected at first", lv_roller_get_selected(r), 2);
   jsvm_repl_line("r.set({ infinite: null })");
   options_of(r, &infinite);
   check("pickers: a mode of null is none given", infinite);
@@ -917,6 +920,7 @@ void a_rollers_mode_is_remembered() {
                 )JS",
                 "held=3333330033333300");
 }
+
 // ---- lv.symbol --------------------------------------------------------------
 
 // Every name in lv.symbol has to be a glyph in every font a script can select,

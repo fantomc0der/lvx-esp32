@@ -205,11 +205,21 @@ for (const [kind, make] of [
   };
   check(`${kind} keeps the option it has selected when given others`, () =>
     after({ options: ["x", "y", "z", "c"] }) === 3 && after({ options: ["c", "c", "c"] }) === 2 &&
-    after({ options: ["x", "c", "y", "c"], value: 0 }) === 0);
+    after({ options: ["x", "c", "y", "c"], value: 0 }) === 0 &&
+    after({ options: ["a", "", "b"], value: 1 }, { options: ["x", "y", ""] }) === 2 &&
+    after({ options: ["a", ""], value: 1 }, { options: ["x", "y", ""] }) === 2);
   check(`${kind} keeps the row when that option is gone, or the last there is`, () =>
     after({ options: ["x", "y", "z"] }) === 2 && after({ options: ["x", "y"] }) === 1);
   check(`${kind} starts again after an empty list`, () =>
     after({ options: [] }) === 0 && after({ options: [] }, { options: ["a", ""] }) === 0);
+  check(`${kind} raises no change when its options move the selection`, () => {
+    const w = make();
+    let raised = 0;
+    w.on("change", () => raised++);
+    const rows = [["c", "x", "y"], ["x", "y", "c"], ["v", "w"]].map(options => w.set({ options }).value());
+    w.delete();
+    return rows.join() === "0,2,1" && raised === 0;
+  });
 }
 check("new pickers start on the first option, whatever LVGL had in them", () =>
   [lv.dropdown(forms, { options: ["none", "Option 1"] }), lv.roller(forms, { options: ["none", "Option 1"] })]

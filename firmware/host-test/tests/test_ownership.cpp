@@ -1397,8 +1397,9 @@ void an_open_dropdown_survives_the_component_runtime() {
 void a_rollers_options_may_change_while_it_moves() {
   for (const char *infinite : {"false", "true"}) {
     for (const char *change : {"options: ['a', 'b']", "options: ['a']", "options: ['e', 'd', 'c', 'b', 'a']",
-                               "infinite: !INFINITE", "options: OPTS, infinite: !INFINITE",
-                               "options: OPTS", "infinite: INFINITE", "options: OPTS.slice(), infinite: INFINITE"}) {
+                               "options: ['c', 'e', 'c', 'd', 'e']", "infinite: !INFINITE",
+                               "options: OPTS, infinite: !INFINITE", "options: OPTS", "infinite: INFINITE",
+                               "options: OPTS.slice(), infinite: INFINITE"}) {
       for (bool held : {true, false}) {
         const std::string name = std::string("roller: ") + change + (held ? " under a finger" : " mid-animation") +
                                  ", infinite " + infinite;
@@ -1406,8 +1407,9 @@ void a_rollers_options_may_change_while_it_moves() {
           globalThis.OPTS = ["a", "b", "c", "d", "e"];
           globalThis.r = lv.roller(lv.screen(), { options: OPTS, value: 2, infinite: INFINITE });
           globalThis.change = props => {
-            const now = props.options || OPTS, at = now.indexOf(OPTS[r.value()]);
-            globalThis.want = at < 0 ? Math.min(r.value(), now.length - 1) : at;
+            const now = props.options || OPTS, row = r.value(), first = now.indexOf(OPTS[row]);
+            globalThis.want = now[row] === OPTS[row] ? row : first < 0 ? Math.min(row, now.length - 1) : first;
+            globalThis.passed = first >= 0 && first < want;
             r.set(props);
           };
         )JS").c_str()));
@@ -1437,6 +1439,8 @@ void a_rollers_options_may_change_while_it_moves() {
         }
         draw_a_frame();
         check_js((name + ", the option is still selected").c_str(), "r.value() - want", "0");
+        if (strstr(change, "'c', 'e', 'c'"))
+          check_js((name + ", and not the one like it further up").c_str(), "passed", "true");
         Finger::down = false;
         host_tick(1000);
         lv_obj_update_layout(r);
