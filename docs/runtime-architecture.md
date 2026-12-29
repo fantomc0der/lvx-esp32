@@ -298,7 +298,7 @@ The allocator has one non-negotiable rule, learned by crashing: `js_malloc_usabl
 
 **A new prop:** add a field to `Props`, a line to `read_props()` that reads the key into it, and a block to `apply_props()` that acts if it was given. Type-specific props are read under a `cls ==` test and applied inside an `lv_obj_check_type()` guard, as the arc and chart props are. That matches one class exactly, which keeps a spinner (derived from the arc) and a slider (from the bar) out of their parent's branch; use `lv_obj_has_class()` where a derived widget should count too, as `text` does for a list row, which is a kind of button.
 
-**A new widget:** add an enum value to `WidgetKind`, a `case` in `js_lv_make`'s switch, and an entry in the `kMakers` table. If LVGL builds it out of children that it finds by position or by pointer, add it to `kMadeOfParts` too ([why](#pointers-lvgl-keeps-from-one-widget-to-another)). If it needs post-creation setup, follow the chart precedent, which stashes its series pointer in the widget's `user_data` so `.push()` can find it later.
+**A new widget:** add an enum value to `WidgetKind`, a `case` in `js_lv_make`'s switch, and an entry in the `kMakers` table. If LVGL builds it out of children that it finds by position or by pointer, add it to `kMadeOfParts` too ([why](#pointers-lvgl-keeps-from-one-widget-to-another)). If it needs post-creation setup, follow the chart precedent, which stashes its series pointer in the widget's `user_data` so `.push()` can find it later. An LED keeps two values there that LVGL has only one place for, packed into the pointer itself (`led_set()`), so there is nothing to free.
 
 **A new event:** add a row to `kEvents`. The trampoline and the DELETE-hook ownership come for free.
 

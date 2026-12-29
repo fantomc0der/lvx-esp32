@@ -817,6 +817,10 @@
 #endif
 
 #define LV_USE_LED        1
+#if LV_USE_LED
+    /** The least brightness an LED can be drawn with. LVGL's own default is 80, which is not dark. */
+    #define LV_LED_BRIGHT_MIN 0
+#endif
 
 #define LV_USE_LINE       1
 

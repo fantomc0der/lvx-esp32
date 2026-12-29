@@ -47,7 +47,7 @@ One process-level rule holds everywhere: **a single task does everything.** `loo
 
 Two Arduino libraries hold the reusable part: `quickjs-ng/` (the vendored engine) and `lvgl-js-bindings/` (the LVGL bindings plus the app supervisor). `boards/waveshare-s3-touch-147/` is the sketch that owns the hardware, and `app/app.js` is the launcher that ships to the board.
 
-The board sketch is the source of hardware truth, and its glue files (`board_pins.h`, `jd9853_panel.h`, `axs5106l_touch.*`, `lv_conf.h`) are where hardware fixes land. Its `lv_conf.h` enables Montserrat 28 and 40 alongside the smaller sizes, because scripts can select them.
+The board sketch is the source of hardware truth, and its glue files (`board_pins.h`, `jd9853_panel.h`, `axs5106l_touch.*`, `lv_conf.h`) are where hardware fixes land. Its `lv_conf.h` enables Montserrat 28 and 40 alongside the smaller sizes, because scripts can select them, and sets `LV_LED_BRIGHT_MIN` to 0, because an LED that is off should be dark.
 
 Everything above the hardware, meaning the VM, the LVGL bindings, the ownership machinery, the boot chain, the reload path, and the serial protocol, is documented in [`runtime-architecture.md`](runtime-architecture.md). What a port to another board actually has to supply is in [`portability.md`](portability.md).
 

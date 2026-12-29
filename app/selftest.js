@@ -202,6 +202,15 @@ const led = lv.led(forms, { w: 12, h: 12, color: "#4CAF50", value: true });
 check("led reads back on", () => led.value() === true);
 check("led reads back off", () => { led.value(false); return led.value() === false; });
 check("led accepts a brightness", () => led.set({ value: true, brightness: 120 }) === led);
+// How bright a lamp is drawn cannot be read back, so what is checked here is that no
+// brightness changes whether it is on. The host build covers the rest.
+check("a low brightness does not turn an led off", () =>
+  led.set({ value: true, brightness: 40 }).value() === true && led.set({ brightness: 0 }).value() === true);
+check("a high brightness does not turn an led on", () =>
+  led.value(false).set({ brightness: 200 }).value() === false);
+check("led value and brightness in one call, in either order", () =>
+  led.set({ value: false, brightness: 200 }).value() === false &&
+  led.set({ brightness: 40, value: true }).value() === true);
 
 // ---------------------------------------------------------------- delete and index
 //
