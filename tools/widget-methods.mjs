@@ -205,6 +205,11 @@ export function tokenize(src) {
 
 // ---------------------------------------------------------------- from the C
 
+// The makers whose class LVGL derives from another maker's. lv_obj_has_class()
+// holds for these too where lv_obj_check_type() does not, and our C never says
+// so. test_props.cpp in the host build checks this list against LVGL.
+export const DERIVED = { bar: ["slider"], arc: ["spinner"] };
+
 // Reads the two tables out of bindings_lv.cpp. Throws rather than returning an
 // empty model: an empty one would let every script pass, which is the one
 // failure mode a check like this must not have.

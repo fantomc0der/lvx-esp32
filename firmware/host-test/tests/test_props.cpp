@@ -168,6 +168,66 @@ void text_round_trips() {
                 "label=true");
 }
 
+// ---- text a script cannot read back -----------------------------------------
+
+lv_obj_t *on_screen(int index) { return lv_obj_get_child(lv_screen_active(), index); }
+
+void check_text(const char *name, const char *got, const char *want) {
+  if (strcmp(got, want) == 0) ok(name);
+  else bad(name, std::string("got \"") + got + "\", want \"" + want + "\"");
+}
+
+// A script can write a label's text and not read it, so LVGL is asked instead.
+void set_text_reaches_the_label() {
+  check("props: the text script runs", run_script(R"JS(
+    const list = lv.list(lv.screen(), { w: 200, h: 100 });
+    globalThis.row = list.add("before");
+    globalThis.blank = list.add("");
+    globalThis.button = lv.button(lv.screen(), { text: "before" });
+    globalThis.checkbox = lv.checkbox(lv.screen(), { text: "before" });
+    globalThis.label = lv.label(lv.screen(), { text: "before" });
+  )JS"));
+  lv_obj_t *list = on_screen(0), *button = on_screen(1);
+  lv_obj_t *row = lv_obj_get_child(list, 0), *blank = lv_obj_get_child(list, 1);
+  lv_obj_t *caption = lv_obj_get_child(row, 0);
+  check_text("props: a row starts with the text it was added with",
+             lv_list_get_button_text(list, row), "before");
+  lv_obj_update_layout(row);
+  lv_area_t was, is;
+  lv_obj_get_coords(caption, &was);
+
+  jsvm_repl_line("for (const w of [row, blank, button, checkbox, label]) w.set({ text: 'after' })");
+  host_settle();
+
+  check_text("props: .set({text}) changes a list row", lv_list_get_button_text(list, row), "after");
+  check_text("props: and a row added with no text", lv_list_get_button_text(list, blank), "after");
+  check_eq("props: in the label the list gave it, not a second one", lv_obj_get_child_count(row), 1);
+  lv_obj_update_layout(row);
+  lv_obj_get_coords(caption, &is);
+  check("props: which stays where the list put it", is.x1 == was.x1 && is.y1 == was.y1);
+
+  check_eq("props: a button keeps one label too", lv_obj_get_child_count(button), 1);
+  check_text("props: .set({text}) changes a button",
+             lv_label_get_text(lv_obj_get_child(button, 0)), "after");
+  check_text("props: .set({text}) changes a checkbox", lv_checkbox_get_text(on_screen(2)), "after");
+  check_text("props: .set({text}) changes a label", lv_label_get_text(on_screen(3)), "after");
+  jsvm_stop();
+  host_settle();
+}
+
+// The measurement app/selftest.js makes on the board, where LVGL cannot be
+// asked: a second line of text makes a row taller.
+void a_row_grows_with_its_text() {
+  expect_output("props: a second line of text makes a row taller",
+                R"JS(
+                  const row = lv.list(lv.screen(), { w: 200, h: 100 }).add("one");
+                  const h = row.bounds().h;
+                  row.set({ text: "one\ntwo" });
+                  console.log('taller=' + (row.bounds().h > h));
+                )JS",
+                "taller=true");
+}
+
 // ---- ranges and values ------------------------------------------------------
 
 void ranges_clamp() {
@@ -478,6 +538,36 @@ void wrong_kind_method_throws() {
                 "rightkind=true");
 }
 
+// The pairs of makers where one's class derives from the other's. DERIVED in
+// tools/widget-methods.mjs is this same list, for reading lv_obj_has_class()
+// tests out of bindings_lv.cpp.
+void derived_makers_are_the_known_ones() {
+  const struct { const char *tag; const lv_obj_class_t *cls; } makers[] = {
+      {"obj", &lv_obj_class}, {"button", &lv_button_class}, {"label", &lv_label_class},
+      {"slider", &lv_slider_class}, {"switch", &lv_switch_class}, {"arc", &lv_arc_class},
+      {"list", &lv_list_class}, {"chart", &lv_chart_class}, {"tabview", &lv_tabview_class},
+      {"textarea", &lv_textarea_class}, {"keyboard", &lv_keyboard_class}, {"bar", &lv_bar_class},
+      {"checkbox", &lv_checkbox_class}, {"roller", &lv_roller_class},
+      {"dropdown", &lv_dropdown_class}, {"spinner", &lv_spinner_class}, {"led", &lv_led_class}};
+  // In a box, because a dropdown puts its list on the screen as well.
+  std::string src = "const box = lv.obj(lv.screen());\n", pairs;
+  for (auto &m : makers) src += std::string("lv.") + m.tag + "(box);\n";
+  check("props: every maker runs", run_script(src.c_str()));
+  int index = 0;
+  for (auto &m : makers) {
+    lv_obj_t *w = lv_obj_get_child(on_screen(0), index++);
+    if (!lv_obj_check_type(w, m.cls)) pairs += std::string("(") + m.tag + " is not its own class) ";
+    for (auto &base : makers) {
+      if (base.cls == m.cls || base.cls == &lv_obj_class) continue;
+      if (lv_obj_has_class(w, base.cls)) pairs += std::string(m.tag) + "<" + base.tag + " ";
+    }
+  }
+  check_text("props: only slider and spinner derive from another maker's class",
+             pairs.c_str(), "slider<bar spinner<arc ");
+  jsvm_stop();
+  host_settle();
+}
+
 // ---- lv.symbol --------------------------------------------------------------
 
 // Every name in lv.symbol has to be a glyph in every font a script can select,
@@ -526,10 +616,13 @@ int main() {
   colour_parsing();
   size_parsing();
   text_round_trips();
+  set_text_reaches_the_label();
+  a_row_grows_with_its_text();
   ranges_clamp();
   unknown_props_are_ignored();
   alignment_names_are_accepted();
   wrong_kind_method_throws();
+  derived_makers_are_the_known_ones();
   every_symbol_is_in_every_font();
 
   const int rc = report("test_props");
