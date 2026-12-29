@@ -587,6 +587,10 @@ function diffKids(ownerInst, newKids) {
     for (const o of old) {
       if (!reused.has(o)) { unmount(o); structural = true; }
     }
+    // The owner lists only what is still alive while the rest is worked out: a
+    // component patched below may reorder this owner's widgets from its own
+    // diff, and a throw below must not leave a deleted child behind.
+    ownerInst.kids = old.filter(o => reused.has(o));
     for (let i = 0; i < next.length; i++) {
       if (next[i]) {
         patch(next[i], newKids[i]);
@@ -629,6 +633,9 @@ function reorder(owner, box) {
 
 function collect(inst, out, box) {
   for (const k of inst.kids) {
+    // A child unmounted by a diff that is still running stays listed until that
+    // diff ends, and its widget is already deleted.
+    if (k.gone) continue;
     if (k.kind === "host") {
       if (k.box === box) out.push(k.w);
     } else {

@@ -80,7 +80,7 @@ Passing a fresh arrow function on every render is free and expected. The runtime
 
 `key` identifies a child across renders. Without one, children are matched by position, which is right for a fixed layout and wrong for a list that reorders. With one, a child that moves takes its widget with it.
 
-`ref` gives you the widget handle itself, for the things a tree cannot express: `chart.push(n)`, `keyboard.target(field)`, reading `textarea.value()`, measuring with `.bounds()`. Pass an object from `useRef(null)` and read `.current`, or pass a function to be called with the widget (and with `null` when it goes away).
+`ref` gives you the widget handle itself, for the things a tree cannot express: `chart.push(n)`, `keyboard.target(field)`, reading `textarea.value()`, measuring with `.bounds()`. Pass an object from `useRef(null)` and read `.current`, or pass a function to be called with the widget (and with `null` when it goes away). When one ref is handed from a widget to another in the same render, an object ref always ends on the widget that took it, while a function ref can be called with the new widget and then with `null`, depending on which of the two the diff reaches first. Prefer `useRef` for a ref that is shared or moved.
 
 ```jsx
 const chart = useRef(null);

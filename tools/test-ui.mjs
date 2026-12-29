@@ -559,6 +559,128 @@ it("an object ref moved to an earlier sibling is not cleared by the one that gav
   eq(ref.current && ref.current.props.text, "first", "ref after the move");
 });
 
+it("an object ref taken over from a later sibling is not cleared when that sibling is removed", async () => {
+  const { ui, dump } = fresh();
+  const { h, render, useRef, useState } = ui;
+  let ref, shrink;
+  function App() {
+    const [short, setShort] = useState(false);
+    ref = useRef(null);
+    shrink = () => setShort(true);
+    return h("obj", null,
+      h("label", { text: "first", ref: short ? ref : undefined }),
+      !short && h("label", { text: "second", ref }));
+  }
+  render(h(App));
+  eq(ref.current && ref.current.props.text, "second", "ref before the removal");
+  shrink();
+  await settle();
+  eq(dump(), 'obj\n  label "first"\n', "what is mounted");
+  eq(ref.current && ref.current.props.text, "first", "ref after the removal");
+});
+
+// The keyed diff deletes what is going away before it patches what stays. The
+// owner must stop listing the deleted children at that point, because a sibling
+// component that changes shape in the same render reorders the owner's widgets
+// from inside its own diff.
+it("a keyed replacement beside a component that changes shape in the same render", async () => {
+  const { ui, dump } = fresh();
+  const { h, render, useState } = ui;
+  const errors = [];
+  const realError = console.error;
+  console.error = (...a) => errors.push(a.join(" "));
+  try {
+    let flip;
+    function Status({ on }) {
+      return on ? h("label", { text: "on" }) : null;
+    }
+    function App() {
+      const [on, setOn] = useState(false);
+      flip = () => setOn(true);
+      return h("obj", null,
+        h(Status, { on }),
+        on ? h("arc", { key: "b" }) : h("label", { key: "a", text: "A" }));
+    }
+    render(h(App));
+    eq(dump(), 'obj\n  label "A"\n');
+    flip();
+    await settle();
+    eq(errors, [], "nothing was reported");
+    eq(dump(), 'obj\n  label "on"\n  arc\n');
+  } finally {
+    console.error = realError;
+  }
+});
+
+// The positional diff removes a child and goes on to its later siblings with
+// the removed one still listed, so the same reorder has to step over it.
+it("a positional replacement before a component that changes shape in the same render", async () => {
+  const { ui, dump } = fresh();
+  const { h, render, useState } = ui;
+  const errors = [];
+  const realError = console.error;
+  console.error = (...a) => errors.push(a.join(" "));
+  try {
+    let flip, flop;
+    function Status({ on }) {
+      return on ? h("label", { text: "on" }) : null;
+    }
+    function App() {
+      const [on, setOn] = useState(false);
+      flip = () => setOn(true);
+      flop = () => setOn(false);
+      return h("obj", null,
+        on ? h("arc", null) : h("label", { text: "A" }),
+        h(Status, { on }));
+    }
+    render(h(App));
+    eq(dump(), 'obj\n  label "A"\n');
+    flip();
+    await settle();
+    eq(errors, [], "nothing was reported");
+    eq(dump(), 'obj\n  arc\n  label "on"\n');
+    flop();
+    await settle();
+    eq(errors, [], "nothing was reported on the way back");
+    eq(dump(), 'obj\n  label "A"\n', "and the owner was left in step with the screen");
+  } finally {
+    console.error = realError;
+  }
+});
+
+it("a keyed replacement that throws does not leave the owner holding a deleted child", async () => {
+  const { ui, dump } = fresh();
+  const { h, render, useState } = ui;
+  const errors = [];
+  const realError = console.error;
+  console.error = (...a) => errors.push(a.join(" "));
+  try {
+    let go;
+    function Fussy({ fail }) {
+      if (fail) throw new Error("nope");
+      return h("arc", null);
+    }
+    function App() {
+      const [step, setStep] = useState(0);
+      go = setStep;
+      return h("obj", null, step === 0
+        ? h("label", { key: "a", text: "A" })
+        : h(Fussy, { key: "b", fail: step === 1 }));
+    }
+    render(h(App));
+    go(1);
+    await settle();
+    eq(errors.length, 1, "the failed render was reported");
+    ok(errors[0].includes("nope"), "with the component's own error");
+    go(2);
+    await settle();
+    eq(errors.length, 1, "the next render went through");
+    eq(dump(), "obj\n  arc\n", "and mounted the replacement");
+  } finally {
+    console.error = realError;
+  }
+});
+
 it("a component that throws is reported and does not take the tree with it", async () => {
   const { ui, dump } = fresh();
   const { h, render, useState } = ui;

@@ -235,14 +235,15 @@ for (let i = newKids.length; i < old.length; i++) { unmount(old[i]); structural 
 const type = tagOf(o); let byKey = pool.get(type); if (!byKey) pool.set(type, byKey = new Map()); byKey.set(o.key, o); } const reused = new Set(); let unkeyedAt = 0;
 for (const v of newKids) { const key = isText(v) ? null : v.key; let o = null; if (key !== null) { const byKey = pool.get(typeOf(v)); o = (byKey && byKey.get(key)) || null;
 } else { while (unkeyedAt < old.length && old[unkeyedAt].key !== null) unkeyedAt++; o = old[unkeyedAt] || null; unkeyedAt++; } if (o && !reused.has(o) && compatible(o, v)) {
-reused.add(o); next.push(o); } else { next.push(null); } } for (const o of old) { if (!reused.has(o)) { unmount(o); structural = true; } } for (let i = 0; i < next.length; i++) {
-if (next[i]) { patch(next[i], newKids[i]); } else { next[i] = mount(newKids[i], box, owner); structural = true; } } if (!structural) { for (let i = 0; i < next.length; i++) {
-if (next[i] !== old[i]) { structural = true; break; } } } } ownerInst.kids = next; if (structural && owner && !FIXED_ORDER[owner.tag]) reorder(owner, box); }
-function tagOf(inst) { return inst.kind === "comp" ? inst.fn : inst.tag; } function typeOf(vnode) { return isText(vnode) ? "label" : vnode.type; } function reorder(owner, box) {
-const widgets = []; collect(owner, widgets, box); for (let i = 0; i < widgets.length; i++) { if (widgets[i].index() !== i) widgets[i].index(i); } }
-function collect(inst, out, box) { for (const k of inst.kids) { if (k.kind === "host") { if (k.box === box) out.push(k.w); } else { collect(k, out, box); } } }
-function render(tree, parent) { const box = parent || lv.screen(); box.clean(); const root = { kind: "frag", key: null, vnode: null, kids: [], box, owner: null, gone: false };
-root.owner = root; root.kids = mountKids(flatten(tree), box, root); reorder(root, box); runEffects(); return { update(next) { diffKids(root, flatten(next)); runEffects(); },
+reused.add(o); next.push(o); } else { next.push(null); } } for (const o of old) { if (!reused.has(o)) { unmount(o); structural = true; } }
+ownerInst.kids = old.filter(o => reused.has(o)); for (let i = 0; i < next.length; i++) { if (next[i]) { patch(next[i], newKids[i]); } else {
+next[i] = mount(newKids[i], box, owner); structural = true; } } if (!structural) { for (let i = 0; i < next.length; i++) { if (next[i] !== old[i]) { structural = true; break; } } }
+} ownerInst.kids = next; if (structural && owner && !FIXED_ORDER[owner.tag]) reorder(owner, box); } function tagOf(inst) { return inst.kind === "comp" ? inst.fn : inst.tag; }
+function typeOf(vnode) { return isText(vnode) ? "label" : vnode.type; } function reorder(owner, box) { const widgets = []; collect(owner, widgets, box);
+for (let i = 0; i < widgets.length; i++) { if (widgets[i].index() !== i) widgets[i].index(i); } } function collect(inst, out, box) { for (const k of inst.kids) {
+if (k.gone) continue; if (k.kind === "host") { if (k.box === box) out.push(k.w); } else { collect(k, out, box); } } } function render(tree, parent) {
+const box = parent || lv.screen(); box.clean(); const root = { kind: "frag", key: null, vnode: null, kids: [], box, owner: null, gone: false }; root.owner = root;
+root.kids = mountKids(flatten(tree), box, root); reorder(root, box); runEffects(); return { update(next) { diffKids(root, flatten(next)); runEffects(); },
 unmount() { for (const k of root.kids) unmount(k); root.kids = []; }, }; } const UI = { h, Fragment, render, useState, useEffect, useRef, useMemo, useCallback, useInterval };
 return UI; })();
 __app();
