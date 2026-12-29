@@ -101,7 +101,7 @@ Passing a fresh arrow function on every render is free and expected. The runtime
 
 ```jsx
 <switch value={dim} onChange={e => setDim(e.value)} />                          // shows dim
-<slider defaultValue={80} onChange={e => sys.backlight(e.value)} />             // starts at 80, then is the person's
+<slider defaultValue={sys.backlight()} onChange={e => sys.backlight(e.value)} />   // starts at the level now, then is the person's
 ```
 
 - **With `value`, store what `onChange` reports, or the change is undone.** That holds for a handler that declines it, stores what the state already was or throws, and for an input with no `onChange`, which is therefore read-only. A handler that stores something else shows that instead.
@@ -233,6 +233,7 @@ The same fake runs a whole app: evaluate its built file with `lv`, `sys`, `fs` a
 - **Measurements.** There is no layout, so `.bounds()` is the whole panel unless a test says otherwise, with `setBounds(widget, rect)` or, for a component that measures as it mounts, `makeLv({ bounds: widget => rect })`.
 - **Charts.** `chart.pushed` holds every value `.push(n)` was given.
 - **LEDs.** `lamp(led)` is how brightly the board draws it, 0 to 255, which a script cannot read: its `brightness` while it is on, and 0 while it is off.
+- **Backlight.** `sys.backlight()` reads what the app last set, and starts at the board's level. `sys.nextApp()`, which only the fake has, puts it back as a switch to another app does, so run the next app with the same `sys` after it.
 - **Storage.** `makeFs(files, dirs)` is an in-memory `fs` that, like the board's, will not write into a directory nobody made and returns `false` for removing a file that is not there. `fs.fail("write")` makes a call return what the board returns for a refusal, `fs.fail("read", { path, error })` makes it throw for one path, and `fs.unmount()` is a board with no storage at all. A read over 256 KB throws, as on the board.
 
 This does not replace [`app/selftest.js`](../app/selftest.js), which is still the only thing that tests the binding layer, and still needs the panel.

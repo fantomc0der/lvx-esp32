@@ -95,6 +95,20 @@ bool jsvm_wifi_autoconnect();
 bool jsvm_network_setup_needed();
 #endif
 
+// ---- backlight --------------------------------------------------------------
+
+// The level a board gets when it does not choose one.
+constexpr uint8_t kJsvmDefaultBacklight = 80;
+
+// Sets the panel backlight, 0-100, through jsvm_host_backlight(), and remembers
+// the level, which is what sys.backlight() with no argument reads. Over 100 is
+// 100. Set the level here rather than on the pin, or scripts read a level the
+// panel is not at.
+void jsvm_set_backlight(uint8_t percent);
+
+// The level last set, or kJsvmDefaultBacklight before any was.
+uint8_t jsvm_backlight();
+
 // ---- app switching ---------------------------------------------------------
 
 // Returns the script a running app asked to launch via sys.launch(), or null
@@ -179,6 +193,11 @@ struct JsvmAppConfig {
   // pin removing it, or the touch panel failing outright. -1 for a board with no
   // spare button, which gives up that guarantee.
   int home_button_pin = -1;
+
+  // The backlight level every script starts at, 0-100. The supervisor sets it
+  // before each one, so a level an app chose ends with that app. The first of
+  // those is also what turns the panel on, so setup() need not.
+  uint8_t backlight = kJsvmDefaultBacklight;
 };
 
 // Mounts the supervisor and boots the first script: the pinned app if one is
@@ -203,7 +222,7 @@ bool jsvm_app_request(const char *path);
 const char *jsvm_app_current();
 
 // ---- host hooks: implement these in your sketch -----------------------------
-// These are what sys.fps(), sys.backlight() and sys.battery() call.
+// These are what sys.fps(), jsvm_set_backlight() and sys.battery() call.
 
 // Frames pushed to the panel in the last second; return 0 if you don't track it.
 uint32_t jsvm_host_fps();

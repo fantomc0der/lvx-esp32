@@ -82,7 +82,7 @@ static void lv_touch_cb(lv_indev_t *, lv_indev_data_t *data) {
 
 static void setBacklight(uint8_t percent) {
   if (percent > 100) percent = 100;
-  // Floor of 12/255: 0% looks identical to a crashed board.
+  // Floor of 12/255: an unlit panel looks identical to a crashed board.
   analogWrite(LCD_PIN_BL, map(percent, 0, 100, 12, 255));
 }
 
@@ -170,10 +170,10 @@ void setup() {
   cfg.launcher = "/app.js";
   cfg.wifi_app = "/apps/wifi.js";
   cfg.home_button_pin = BOOT_BTN_PIN;
+  cfg.backlight = 80;
   jsvm_app_begin(cfg);
 
   fps_window_start = millis();
-  setBacklight(80);
 }
 
 void loop() {

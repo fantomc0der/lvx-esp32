@@ -90,31 +90,49 @@ void sys_backlight_clamps_and_reaches_the_host() {
   host_settle();
 }
 
-// REGRESSION: a no-argument call used to be read as "set it to 0", which on the
-// real board dims the panel to its PWM floor and looks like a crash rather than
-// a mistake in the script. Both halves are asserted: the script sees a
-// TypeError, and the hook is never reached, so the panel cannot have moved.
-// host_hooks_reset() rests at 100 and the old bug wrote 0, so a pass here cannot
-// be the old behaviour landing on the expected value.
-void sys_backlight_without_an_argument_throws() {
+// Runs first, while no level has been set in this process.
+void sys_backlight_reads_the_default_before_any_is_set() {
   host_hooks_reset();
+  expect_output("sys: backlight() before any level is set reads the default",
+                "console.log('bl=' + sys.backlight());",
+                ("bl=" + std::to_string(kJsvmDefaultBacklight)).c_str());
+  check_eq("sys: reading the level does not set one", host_backlight_call_count(), 0);
+}
 
-  expect_output("sys: backlight() with no argument throws",
+// What is read is what the panel was given, not what was asked for, so writing
+// back what was read changes nothing.
+void sys_backlight_reads_the_level_in_force() {
+  host_hooks_reset();
+  expect_output("sys: backlight() reads the level in force",
                 R"JS(
-                  let threw = false;
-                  try { sys.backlight(); } catch (e) { threw = e instanceof TypeError; }
-                  console.log('blthrew=' + threw);
+                  const seen = [30, 0, 62.7, -5, 999].map(v => {
+                    const set = sys.backlight(v);
+                    const reads = sys.backlight();
+                    sys.backlight(reads);
+                    return set === undefined && sys.backlight() === reads ? reads : "bad";
+                  });
+                  console.log('bl=' + seen);
                 )JS",
-                "blthrew=true");
+                "bl=30,0,62,0,100");
+  check_eq("sys: only the ten writes reached the host", host_backlight_call_count(), 10);
 
-  check_eq("sys: a throwing backlight() never reached the host",
-           host_backlight_call_count(), 0);
-  check_eq("sys: the level is untouched after a throw", (int)host_backlight(), 100);
+  // The level is the panel's and not the script's: what puts it back between
+  // apps is the supervisor, through this same function.
+  expect_output("sys: the level outlives the script", "console.log('bl=' + sys.backlight());", "bl=100");
+  host_hooks_reset();
+  jsvm_set_backlight(45);
+  check_eq("sys: a level the host sets reaches the hook", (int)host_backlight(), 45);
+  expect_output("sys: a script reads the level the host set", "console.log('bl=' + sys.backlight());", "bl=45");
+  jsvm_set_backlight(200);
+  check_eq("sys: a level over 100 from the host is 100", (int)host_backlight(), 100);
+  check_eq("sys: and reads as 100", (int)jsvm_backlight(), 100);
+}
 
-  // The same failure with an argument present, which is where the likelier
-  // routes are. Every one of these used to reach the host as 0 or 1: JS
-  // conversion sends null, false and "" to 0 without complaint, and the two
-  // fast-pathed ones never even call ToNumber. The config-file shape is the one
+// An argument that is not a number throws, and the hook is never reached, so the
+// panel cannot have moved.
+void sys_backlight_refuses_what_is_not_a_number() {
+  // JS conversion sends null, false and "" to 0 without complaint, and null and
+  // the booleans never even reach ToNumber. The config-file shape is the one
   // worth naming, since JSON has no undefined and a missing brightness arrives
   // as null. 0 cannot be the sentinel for any of it, because 0 is a level a
   // script may legitimately ask for, so the type is checked before conversion.
@@ -135,6 +153,7 @@ void sys_backlight_without_an_argument_throws() {
       "sys.backlight(80n)",
   };
   for (const char *call : not_numbers) {
+    jsvm_set_backlight(64);
     host_hooks_reset();
     const std::string src = std::string("let threw = false;\ntry { ") + call +
                             "; } catch (e) { threw = e instanceof TypeError; }\n"
@@ -144,6 +163,7 @@ void sys_backlight_without_an_argument_throws() {
     check_eq((name + ", never reaching the host").c_str(),
              host_backlight_call_count(), 0);
     check_eq((name + ", leaving the level alone").c_str(), (int)host_backlight(), 100);
+    check_eq((name + ", and it still reads the same").c_str(), (int)jsvm_backlight(), 64);
   }
 
   // The string hint is the only part of the message a caller acts on, and it is
@@ -480,9 +500,11 @@ void fs_without_a_filesystem_throws() {
 int main() {
   host_lvgl_begin();
 
+  sys_backlight_reads_the_default_before_any_is_set();
   sys_reports_what_the_hooks_say();
   sys_backlight_clamps_and_reaches_the_host();
-  sys_backlight_without_an_argument_throws();
+  sys_backlight_reads_the_level_in_force();
+  sys_backlight_refuses_what_is_not_a_number();
   sys_info_and_heap_have_the_documented_shape();
   time_keeps_going_past_32_bits();
   timer_periods_are_clamped();
