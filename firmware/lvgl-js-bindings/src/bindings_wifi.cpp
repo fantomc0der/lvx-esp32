@@ -22,6 +22,8 @@
 
 #if JSVM_WITH_WIFI
 
+#include "wifi_retry.h"
+
 #include <HTTPClient.h>
 #include <NetworkClientSecure.h>
 #include <Preferences.h>
@@ -49,11 +51,7 @@ static bool g_network_touched = false;
 // and we immediately ask again. The handler therefore only records what
 // happened; the timer, on the LVGL task, decides when to try again.
 static volatile uint8_t g_last_reason = 0;
-// On the 64-bit clock because it can sit unread for as long as the link holds,
-// which may be weeks. In 32 bits a leftover deadline can read as still to come
-// after the clock wraps, and the board would then not retry until it passed.
-static int64_t g_next_attempt = 0;
-static uint8_t g_attempts = 0;
+static WifiRetry g_retry;
 static lv_timer_t *g_supervisor = nullptr;
 
 // The distinction that matters when nothing connects: a typo versus a network
@@ -70,13 +68,6 @@ static const char *reason_name(uint8_t r) {
   }
 }
 
-// Where "not there right now" becomes "not there". The supervisor's backoff
-// below puts the 6th attempt about 64 seconds in (2+2+4+8+16+32), which is
-// longer than a router takes to reboot and shorter than anyone will stand in
-// front of a board wondering. Counting attempts rather than milliseconds keeps
-// this tied to the retry schedule: change the backoff and this moves with it.
-static const uint8_t kAttemptsUntilApIsGone = 6;
-
 // The second distinction, for the same reason codes: can a person at the setup
 // screen do anything about this, or is waiting the only cure?
 //
@@ -87,12 +78,12 @@ static const uint8_t kAttemptsUntilApIsGone = 6;
 // refused association, the first few attempts at anything — is what the
 // supervisor exists for, and the app should say "offline" rather than send
 // anyone to a screen with nothing to fix.
-static bool failure_needs_a_person(uint8_t r, uint8_t attempts) {
+static bool failure_needs_a_person(uint8_t r) {
   switch (r) {
     case WIFI_REASON_AUTH_FAIL:
     case WIFI_REASON_AUTH_EXPIRE:
     case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT: return true;
-    case WIFI_REASON_NO_AP_FOUND:            return attempts >= kAttemptsUntilApIsGone;
+    case WIFI_REASON_NO_AP_FOUND:            return g_retry.ap_is_gone();
     default:                                 return false;
   }
 }
@@ -119,23 +110,17 @@ static void wifi_event(WiFiEvent_t event, WiFiEventInfo_t info) {
 static void supervise(lv_timer_t *) {
   if (!g_want_connection) return;
   if (WiFi.status() == WL_CONNECTED) {
-    g_attempts = 0;
+    g_retry.connected();
     return;
   }
-  const int64_t now = jsvm_uptime_ms();
-  if (now < g_next_attempt) return;
-
-  const uint8_t shift = g_attempts < 5 ? g_attempts : 5;
-  uint32_t backoff = 2000u << shift;   // 2s, 4s, 8s, 16s, 32s, then 64s
-  if (backoff > 60000u) backoff = 60000u;
-  g_next_attempt = now + backoff;
+  if (!g_retry.due()) return;
+  const uint32_t backoff = g_retry.attempt();
 
   // Keep retrying forever (the network may come back) but stop narrating it.
-  if (g_attempts < 10) {
+  if (g_retry.attempts() <= 10) {
     Serial.printf("[wifi] %s — attempt %u, next in %lus\n", reason_name(g_last_reason),
-                  g_attempts + 1, (unsigned long)(backoff / 1000));
+                  g_retry.attempts(), (unsigned long)(backoff / 1000));
   }
-  g_attempts++;
   WiFi.reconnect();
 }
 
@@ -151,8 +136,7 @@ static void ensure_events() {
 static void start_connection(const char *ssid, const char *pass) {
   ensure_events();
   g_want_connection = true;
-  g_attempts = 0;
-  g_next_attempt = jsvm_uptime_ms() + 2000;  // let the initial begin() settle first
+  g_retry.start();
   WiFi.mode(WIFI_STA);
   WiFi.begin(ssid, pass);
   if (!g_supervisor) g_supervisor = lv_timer_create(supervise, 1000, nullptr);
@@ -223,8 +207,8 @@ static JSValue js_wifi_status(JSContext *ctx, JSValueConst, int, JSValueConst *)
   // "not connected" and the user isn't left guessing whether to wait or retype
   // the password. Empty while connected or before the first failed attempt.
   JS_SetPropertyStr(ctx, o, "error",
-                    JS_NewString(ctx, (!up && g_attempts > 0) ? reason_name(g_last_reason) : ""));
-  JS_SetPropertyStr(ctx, o, "attempts", JS_NewInt32(ctx, g_attempts));
+                    JS_NewString(ctx, (!up && g_retry.attempts() > 0) ? reason_name(g_last_reason) : ""));
+  JS_SetPropertyStr(ctx, o, "attempts", JS_NewInt32(ctx, g_retry.attempts()));
   return o;
 }
 
@@ -490,7 +474,7 @@ bool jsvm_network_setup_needed() {
   if (!g_network_touched) return false;
   if (WiFi.status() == WL_CONNECTED) return false;
   if (!g_want_connection) return true;
-  return failure_needs_a_person(g_last_reason, g_attempts);
+  return failure_needs_a_person(g_last_reason);
 }
 
 // ---------------------------------------------------------------- lifecycle

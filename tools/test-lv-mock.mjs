@@ -182,10 +182,12 @@ it("advance() fires each timer on its own period", async () => {
 });
 
 it("a timer period has a 10 ms floor", async () => {
-  const { lv, advance } = makeLv();
+  const { lv, advance, timers } = makeLv();
   let zero = 0, none = 0;
   lv.timer(0, () => { zero++; });
   lv.timer(undefined, () => { none++; });
+  // Before advance(), which never returns if a period is 0 or NaN.
+  eq([...timers].map(t => t.ms), [10, 10]);
   await advance(30);
   eq([zero, none], [3, 3]);
 });
