@@ -19,8 +19,9 @@
 // each one has an effect on. The board ignores the rest by design, so that a
 // script degrades on older firmware; here `<label flexAling="center" />` and
 // `<label points={8} />` both fail. Covered: JSX attributes on lowercase tags in
-// .jsx sources, and object literals passed to a maker or to .set() on a widget
-// whose kind is certain. A line that means it says so with
+// .jsx sources (where the names app/lib/ui.js handles itself are read from it),
+// and object literals passed to a maker or to .set() on a widget whose kind is
+// certain. A line that means it says so with
 // `check-js-api: ignored prop on purpose` in a comment. See
 // tools/widget-props.mjs.
 //
