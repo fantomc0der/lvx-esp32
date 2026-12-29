@@ -45,7 +45,7 @@ node tools/build-app.mjs counter     # app/src/counter.jsx -> app/apps/counter.j
 
 **Reordering without rebuilding.** Give a list's children `key` props and a reshuffle moves the existing widgets (`lv_obj_move_to_index`) instead of deleting and rebuilding them. Rebuilding is what an imperative version does, because working out the minimal set of moves by hand is not worth it for one screen.
 
-**The click-handler hazard, gone.** [`binding-api.md`](binding-api.md) warns that rebuilding the screen from inside a click handler deletes the widget LVGL is dispatching to, and tells you to defer by a tick — the `lv.timer(20, ...)` dance that [the pre-port `wifi`](../tools/fixtures/wifi-imperative.js) needed in six places. Under the runtime, a state write never renders immediately. It marks the component dirty and returns; the render happens in a promise microtask, which the host drains from `loop()` *after* `lv_timer_handler()` has returned. There is nothing to defer, because nothing was ever going to run during dispatch.
+**No render inside a handler.** Rebuilding the screen from inside a click handler deletes the widget LVGL is dispatching to. The bindings make that safe, but [the pre-port `wifi`](../tools/fixtures/wifi-imperative.js) put it off by a tick, with `lv.timer(20, ...)`, in six places. Under the runtime, a state write never renders immediately. It marks the component dirty and returns; the render happens in a promise microtask, which the host drains from `loop()` *after* `lv_timer_handler()` has returned. There is nothing to defer, because nothing was ever going to run during dispatch.
 
 ## What it costs
 

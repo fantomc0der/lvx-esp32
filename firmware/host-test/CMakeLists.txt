@@ -74,6 +74,11 @@ FetchContent_Declare(
   GIT_SHALLOW TRUE
 )
 FetchContent_MakeAvailable(lvgl)
+# LVGL's roller shifts a negative number whenever it draws between two rows. GCC
+# defines what that does, on the ESP32 too, and stopping at it would keep every
+# test from drawing a roller that moves.
+set_source_files_properties(${lvgl_SOURCE_DIR}/src/widgets/roller/lv_roller.c
+  TARGET_DIRECTORY lvgl PROPERTIES COMPILE_OPTIONS -fno-sanitize=shift)
 
 # ---- quickjs-ng -------------------------------------------------------------
 # The vendored copy, unmodified, so the host runs the same engine as the board.
