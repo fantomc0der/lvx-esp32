@@ -1,0 +1,388 @@
+// test-focus.mjs: the Focus app's own tests, run on the PC.
+//
+//   node tools/test-focus.mjs
+//
+// It evaluates app/apps/focus.js, the built file the card holds, exactly as the
+// board would, against the fake `lv` in lv-mock.mjs, a clock the test steps by
+// hand, and an fs that can be told to fail. So it covers the cases a board
+// makes awkward or impossible to stage: no storage, a write that is refused, a
+// read that throws, a counter file holding a number nothing should hold.
+//
+// Everything is driven through the hook the app publishes for that purpose,
+// globalThis.__focus, which goes through the same reducer as the buttons. What
+// this cannot show is anything that needs the panel: how the screens look, and
+// what a finger on the dial or a real long press does.
+
+import { readFileSync } from "node:fs";
+import { makeLv, makeFs } from "./lv-mock.mjs";
+
+const SRC = readFileSync("app/apps/focus.js", "utf8");
+
+let passed = 0, failed = 0;
+const failures = [];
+
+function test(name, fn) {
+  return Promise.resolve()
+    .then(fn)
+    .then(() => { passed++; })
+    .catch(e => { failed++; failures.push([name, e]); });
+}
+
+function eq(actual, expected, what) {
+  const a = typeof actual === "string" ? actual : JSON.stringify(actual);
+  const b = typeof expected === "string" ? expected : JSON.stringify(expected);
+  if (a !== b) throw new Error(`${what || "value"}:\n  expected: ${b}\n  actual:   ${a}`);
+}
+
+function ok(cond, what) {
+  if (!cond) throw new Error(what || "expected true");
+}
+
+const settle = () => new Promise(r => setImmediate(r));
+
+const LOG = "/focus/log.jsonl";
+const COUNT = "/focus/count.json";
+const SETTINGS = "/focus/settings.json";
+const TICK_MS = 100;
+
+// Starts the app. `files` seeds the memory fs and `fsOver` replaces methods of
+// it, which is how a test takes storage away or makes one call fail.
+async function boot({ files = {}, fsOver = {} } = {}) {
+  const env = makeLv();
+  // The panel the app was laid out for, which is not the mock's default.
+  env.lv.size = () => ({ w: 320, h: 172 });
+
+  const dirs = Object.keys(files).some(p => p.startsWith("/focus/")) ? { "/focus": [] } : {};
+  const fs = { ...makeFs(files, dirs), ...fsOver };
+
+  const lines = [], errors = [];
+  const con = {
+    log: (...a) => lines.push(a.join(" ")),
+    error: (...a) => errors.push(a.map(String).join(" ")),
+  };
+
+  let now = 100000;
+  const levels = [];
+  const sys = {
+    uptime: () => now,
+    backlight: n => { levels.push(n); },
+    heap: () => ({ internal: 1, psram: 1 }),
+    fps: () => 30, battery: () => null, info: () => ({}),
+    launch: () => true, pin: () => true, unpin: () => true, pinned: () => null,
+  };
+
+  new Function("lv", "fs", "sys", "console", SRC)(env.lv, fs, sys, con);
+  await settle();
+
+  const find = (tag, w = env.screen, out = []) => {
+    for (const k of w.kids) { if (k.tag === tag) out.push(k); find(tag, k, out); }
+    return out;
+  };
+
+  return {
+    env, fs, lines, errors, levels, find,
+    hook: globalThis.__focus,
+    // The mock fires every live timer on each tick whatever its period, so a
+    // step is one tick of the app's own 100 ms timer.
+    run: async ms => {
+      for (let t = 0; t < ms; t += TICK_MS) { now += TICK_MS; env.tick(); await settle(); }
+    },
+    // Moves the clock without firing anything, for timing a press.
+    wait: ms => { now += ms; },
+    // The main button on the timer screen: the only one in the right-hand column.
+    button: () => find("button").find(b => b.handlers.pressing),
+    tickTimers: () => [...env.timers].filter(t => !t.stopped && t.ms === TICK_MS).length,
+  };
+}
+
+const entry = (n, kind = "focus", ms = 60000) => JSON.stringify({ n, kind, ms }) + "\n";
+
+// ---------------------------------------------------------------- tests
+
+const tests = [];
+const it = (name, fn) => tests.push([name, fn]);
+
+it("with no storage it starts on defaults, runs a block, and says what it could not save", async () => {
+  const b = await boot({ fsOver: {
+    available: () => false, read: () => null, write: () => false, append: () => false,
+    exists: () => false, remove: () => false, mkdir: () => false, isDir: () => false, list: () => null,
+  } });
+  const d = b.hook.dump();
+  eq([d.settings.focusMs, d.settings.breakMs, d.storage], [1500000, 300000, false], "defaults");
+
+  b.hook.do("set", { brightness: 40 });
+  await b.run(1000);
+  eq(b.hook.dump().settings.brightness, 40, "the change still applies in memory");
+  ok(b.lines.some(l => l.includes("settings not saved")), "and is reported as not saved");
+
+  b.hook.do("set", { focusMs: 2000, breakMs: 1000 });
+  b.hook.do("start");
+  await b.run(2300);
+  eq(b.hook.dump().blocks, 1, "the block completed");
+  ok(b.lines.some(l => l.includes("log not written")), "its entry is reported as not written");
+  eq(b.errors, [], "errors");
+});
+
+it("a write that returns false is reported, not thrown", async () => {
+  const b = await boot({ fsOver: { write: () => false, append: () => false, mkdir: () => false } });
+  b.hook.do("set", { dim: true });
+  await b.run(1000);
+  ok(b.lines.some(l => l.includes("settings not saved")), "says not saved");
+  eq(b.errors, [], "errors");
+});
+
+it("a read that throws at start is survived with defaults", async () => {
+  const b = await boot({ fsOver: {
+    read: () => { throw new TypeError("no filesystem mounted for that path"); },
+  } });
+  ok(b.hook, "the app is up");
+  eq(b.hook.dump().settings.focusMs, 1500000, "default focus length");
+  eq(b.errors, [], "errors");
+});
+
+it("settings survive a restart, and a bad field costs only itself", async () => {
+  const a = await boot();
+  a.hook.do("set", { focusMs: 22 * 60000, breakMs: 10 * 60000, autoBreak: false, dim: true, brightness: 40 });
+  await a.run(1000);
+  eq(a.fs.files[SETTINGS], '{"focusMin":22,"breakMin":10,"autoBreak":false,"dim":true,"brightness":40}', "the file");
+
+  const b = await boot({ files: { ...a.fs.files } });
+  eq(b.hook.dump().settings, a.hook.dump().settings, "restored");
+
+  const c = await boot({ files: { [SETTINGS]: '{"focusMin":61,"breakMin":10,"dim":"yes","brightness":250}' } });
+  eq(c.hook.dump().settings, { focusMs: 1500000, breakMs: 600000, autoBreak: true, dim: false, brightness: 100 },
+     "out-of-range minutes and a wrong type fall back, the good field and a clamped one hold");
+});
+
+it("a test length the screen cannot produce is never written", async () => {
+  const b = await boot({ files: { [SETTINGS]: '{"focusMin":45,"breakMin":10}' } });
+  b.hook.do("set", { focusMs: 10000, breakMs: 5000 });
+  await b.run(1000);
+  ok(b.fs.files[SETTINGS].includes('"focusMin":45,"breakMin":10'), "the file keeps the last real choice");
+});
+
+it("set rejects lengths over 99:59 and accepts 99:59", async () => {
+  const b = await boot();
+  b.hook.do("set", { focusMs: 1e12 });
+  eq(b.hook.dump().settings.focusMs, 1500000, "1e12 ignored");
+  b.hook.do("set", { focusMs: 5999001 });
+  eq(b.hook.dump().settings.focusMs, 1500000, "one millisecond over ignored");
+  b.hook.do("set", { focusMs: 5999000 });
+  eq(b.hook.dump().settings.focusMs, 5999000, "99:59 accepted");
+});
+
+it("one tick timer while a block runs, none while it is paused", async () => {
+  const b = await boot();
+  b.hook.do("set", { focusMs: 60000 });
+  b.hook.do("start");
+  await b.run(300);
+  const counts = [];
+  for (let i = 0; i < 10; i++) {
+    b.hook.do("pause"); await b.run(200); counts.push(b.tickTimers());
+    b.hook.do("resume"); await b.run(200); counts.push(b.tickTimers());
+  }
+  eq(counts.join(""), "01".repeat(10), "timers alive after each pause and each resume");
+});
+
+it("time comes from the clock, and a pause holds it across screens", async () => {
+  const b = await boot();
+  b.hook.do("set", { focusMs: 10000, breakMs: 4000 });
+  b.hook.do("start");
+  await b.run(3200);
+  eq(b.hook.dump().time, "00:07", "3.2 s into a 10 s block");
+  b.hook.do("pause");
+  b.hook.do("screen", "log");
+  await b.run(5000);
+  b.hook.do("screen", "timer");
+  await settle();
+  eq(b.hook.dump().remainingMs, 6800, "nothing ran down while paused");
+});
+
+it("a finished block becomes a break, then idle, with one log line and three flashes", async () => {
+  const b = await boot({ files: { [SETTINGS]: '{"dim":true,"brightness":60}' } });
+  b.hook.do("set", { focusMs: 2000, breakMs: 1000 });
+  b.hook.do("start");
+  eq(b.levels, [60, 18], "dimmed while the block counts");
+  b.levels.length = 0;
+  await b.run(2000);
+  eq(b.hook.dump().phase, "break", "phase after the focus block");
+  eq(b.fs.files[LOG], entry(1, "focus", 2000), "the log file");
+  eq(b.fs.files[COUNT], '{"seq":1,"done":1}', "the counters");
+  await b.run(2000);
+  eq(b.hook.dump().phase, "idle", "phase after the break");
+  await b.run(1000);
+  eq(b.levels.slice(0, 7), [100, 5, 100, 5, 100, 5, 60], "the first pulse ends at the chosen brightness");
+  eq([b.hook.dump().pulsing, b.hook.dump().backlight], [false, 60], "and so does the second");
+});
+
+it("with auto-start off the break waits, and takes a changed length until it begins", async () => {
+  const b = await boot({ files: { [SETTINGS]: '{"autoBreak":false}' } });
+  b.hook.do("set", { focusMs: 2000, breakMs: 5000 });
+  b.hook.do("start");
+  await b.run(2000);
+  const d = b.hook.dump();
+  eq([d.phase, d.running, d.waiting, d.time], ["break", false, true, "00:05"], "waiting break");
+  b.hook.do("set", { breakMs: 600000 });
+  await settle();
+  eq(b.hook.dump().time, "10:00", "the waiting break took the new length");
+  b.hook.do("toggle");
+  eq([b.hook.dump().running, b.hook.dump().waiting], [true, false], "a tap begins it");
+});
+
+it("a new log row is added to the list and the old rows are kept", async () => {
+  const b = await boot({ files: { [LOG]: entry(1) + entry(2) + entry(3), [COUNT]: '{"seq":3,"done":3}' } });
+  b.hook.do("screen", "log");
+  await settle();
+  const list = b.find("list")[0];
+  ok(list, "the log screen has a list");
+  const before = list.kids.map(r => r.id);
+
+  b.hook.do("set", { focusMs: 2000, breakMs: 1000 });
+  b.hook.do("start");
+  const deleted = b.env.stats.deleted;
+  await b.run(2300);
+
+  eq(b.find("list")[0].id, list.id, "the list widget survived");
+  eq(list.kids.slice(1).map(r => r.id), before, "the old rows are the same widgets, below the new one");
+  ok(list.kids[0].props.text.startsWith("#4 "), "the new row is first: " + list.kids[0].props.text);
+  eq(b.env.stats.deleted - deleted, 0, "widgets deleted by the insert");
+  const ns = b.hook.log().map(e => e.n);
+  eq(new Set(ns).size, ns.length, "row numbers are unique");
+});
+
+it("the log is capped at 30 rows and the file is rewritten at 60 lines", async () => {
+  const lines = n => Array.from({ length: n }, (_, i) => entry(i + 1)).join("");
+  const a = await boot({ files: { [LOG]: lines(35) } });
+  eq([a.hook.log()[0].n, a.hook.log().at(-1).n, a.hook.dump().seq], [6, 35, 35], "the last 30 of 35");
+  eq(a.fs.files[LOG], lines(35), "a 35-line file is left alone");
+
+  const b = await boot({ files: { [LOG]: lines(59) } });
+  b.hook.do("set", { focusMs: 1000, breakMs: 1000 });
+  for (let i = 0; i < 2; i++) { b.hook.do("start"); await b.run(1000); await b.run(1000); }
+  eq(b.hook.dump().logFileLines, 30, "the append past 60 rewrote the file from memory");
+  eq(b.fs.files[LOG].split("\n").length - 1, 30, "lines actually in the file");
+});
+
+it("a damaged log loads what it can and is repaired", async () => {
+  const b = await boot({ files: { [LOG]:
+    entry(1, "focus", 1000) + "not json\n" + '{"n":2,"kind":"nap","ms":5}\n' +
+    entry(3, "focus", 2000) + entry(3, "abandoned", 900) + '{"n":4,"kind":"fo' } });
+  eq(b.hook.log().map(e => e.n + e.kind), ["1focus", "3abandoned"], "bad lines dropped, the last duplicate wins");
+  eq(b.fs.files[LOG], entry(1, "focus", 1000) + entry(3, "abandoned", 900), "the torn last line is gone from the file");
+  eq(b.errors, [], "errors");
+});
+
+it("a log too large to read is removed, and the app starts empty", async () => {
+  const files = { [LOG]: entry(1) };
+  const real = makeFs(files, { "/focus": [] });
+  const b = await boot({ files, fsOver: {
+    read: p => { if (p === LOG) throw new RangeError("file too large"); return real.read(p); },
+  } });
+  eq(b.hook.dump().logLength, 0, "no rows");
+  ok(!(LOG in b.fs.files), "the unreadable file is gone, so appends do not grow it further");
+  ok(b.lines.some(l => l.includes("is unreadable")), "and it says so");
+  eq(b.errors, [], "errors");
+});
+
+it("a count past 2^53 in storage does not stop numbering", async () => {
+  const b = await boot({ files: {
+    [COUNT]: '{"seq":9007199254740992,"done":9007199254740992}',
+    [LOG]: '{"n":9007199254740992,"kind":"focus","ms":1000}\n' + entry(2, "focus", 1000),
+  } });
+  eq([b.hook.dump().seq, b.hook.dump().blocks], [2, 1], "fell back to what the log holds");
+  b.hook.do("set", { focusMs: 1000, breakMs: 1000 });
+  for (let i = 0; i < 2; i++) { b.hook.do("start"); await b.run(1000); await b.run(1000); }
+  eq(b.hook.log().map(e => e.n), [2, 3, 4], "entries are numbered on");
+  eq(b.fs.files[COUNT], '{"seq":4,"done":3}', "and written");
+});
+
+it("clearing removes the file, keeps the counters, and falls back when remove() refuses", async () => {
+  const a = await boot({ files: { [LOG]: entry(1) + entry(2), [COUNT]: '{"seq":2,"done":2}' } });
+  a.hook.do("clearLog");
+  ok(!(LOG in a.fs.files), "the file is gone");
+  eq([a.hook.dump().logLength, a.hook.dump().seq, a.hook.dump().blocks], [0, 2, 2], "rows cleared, counters kept");
+
+  const b = await boot({ files: { [LOG]: entry(1) }, fsOver: { remove: () => false } });
+  b.hook.do("clearLog");
+  eq(b.fs.files[LOG], "", "the file is emptied instead");
+  eq(b.hook.dump().logLength, 0, "rows cleared");
+});
+
+it("a one-second hold abandons and claims the click; a shorter press is a tap", async () => {
+  const b = await boot();
+  b.hook.do("set", { focusMs: 60000 });
+  b.hook.do("start");
+  await b.run(200);
+
+  const fire = (event, n = 1) => { for (let i = 0; i < n; i++) b.env.fire(b.button(), event); };
+
+  // 600 ms: past LVGL's long press, short of the hold.
+  fire("press"); fire("pressing", 5); b.wait(450); fire("longpress"); b.wait(150); fire("pressing"); fire("click");
+  eq([b.hook.dump().phase, b.hook.dump().running], ["focus", false], "a 600 ms press paused the block");
+
+  fire("press"); fire("pressing", 5); b.wait(400); fire("longpress");
+  eq(b.hook.dump().phase, "focus", "the long press alone does not abandon");
+  b.wait(650); fire("pressing");
+  eq(b.hook.dump().phase, "idle", "the hold abandoned while the finger was down");
+  fire("click");
+  await settle();
+  eq(b.hook.dump().phase, "idle", "the click on lift did not start a new block");
+  eq(b.hook.dump().lastPress.abandonedBy, "hold", "which path abandoned");
+
+  fire("press"); fire("click");
+  eq(b.hook.dump().phase, "focus", "the next tap starts normally");
+});
+
+it("if pressing does not repeat, the long press abandons instead", async () => {
+  const b = await boot();
+  b.hook.do("set", { focusMs: 60000 });
+  b.hook.do("start");
+  await b.run(200);
+  const btn = b.button();
+  b.env.fire(btn, "press");
+  b.env.fire(btn, "pressing");
+  b.wait(400);
+  b.env.fire(btn, "longpress");
+  eq(b.hook.dump().phase, "idle", "abandoned at the long press");
+  b.env.fire(btn, "click");
+  eq([b.hook.dump().phase, b.hook.dump().lastPress.abandonedBy], ["idle", "longpress"], "claimed, and recorded");
+});
+
+it("the idle ring is a dial, and geom() follows the ring through a start and a stop", async () => {
+  const b = await boot();
+  const parts = () => ["ring", "d0", "d1", "d2", "d3", "d4"].filter(k => k in b.hook.geom());
+
+  const dial = b.find("arc")[0];
+  eq([dial.props.value, dial.props.range], [25, [1, 60]], "the dial shows the focus length");
+  dial.props.value = 22;
+  b.env.fire(dial, "change");
+  await settle();
+  eq(b.hook.dump().time, "22:00", "dragging it sets whole minutes");
+  eq(parts().length, 6, "ring and digits measured while idle");
+
+  // The dial and the progress ring are two widgets, swapped by key.
+  b.hook.do("start");
+  await settle();
+  const ring = b.find("arc")[0];
+  ok(ring.id !== dial.id && ring.props.knob === false, "a block shows a ring with no knob");
+  eq(parts().length, 6, "ring and digits measured while running");
+
+  b.hook.do("abandon");
+  await settle();
+  eq(parts().length, 6, "and again once the dial is back");
+});
+
+// ---------------------------------------------------------------- run
+
+for (const [name, fn] of tests) await test(name, fn);
+
+if (failed) {
+  console.error("");
+  for (const [name, e] of failures) {
+    console.error(`FAIL  ${name}`);
+    console.error("      " + String(e.message).split("\n").join("\n      "));
+  }
+  console.error(`\n${failed} failed, ${passed} passed`);
+  process.exit(1);
+}
+console.log(`ok — ${passed} focus app tests passed`);

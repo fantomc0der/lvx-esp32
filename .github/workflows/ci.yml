@@ -70,6 +70,13 @@ jobs:
       - name: Check the built apps match their sources
         run: node tools/build-app.mjs --check
 
+      # focus.jsx was written in JSX from the start, so there is no pre-port
+      # original to compare it against. It has tests of its own instead: the
+      # built file run against the fake `lv`, with a clock the test steps and an
+      # fs that can be made to fail.
+      - name: Test the Focus app
+        run: node tools/test-focus.mjs
+
       - name: Check relative links in docs
         run: |
           fail=0
