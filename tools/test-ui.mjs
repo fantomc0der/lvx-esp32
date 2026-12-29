@@ -778,6 +778,14 @@ const MOUNT_FAILURES = {
       Next: () => { if (boom) throw new Error("nope"); return h("arc", null); },
     };
   },
+  "a component part way through its children": ({ h }) => {
+    let boom = false;
+    function Bad() { if (boom) throw new Error("nope"); return null; }
+    return {
+      arm: () => { boom = true; return () => { boom = false; }; },
+      Next: () => [h("arc", null), h(Bad)],
+    };
+  },
   "a maker": ({ h }, lv) => {
     const real = lv.arc;
     return {
@@ -1027,6 +1035,105 @@ it("an effect asked for by a render that threw runs after the one that succeeds"
   eq(errors.length, 2, "two reports");
   eq(log, ["up 0 from 0", "down 0", "up 1 from 2"], "effects");
 }));
+
+it("a render that throws keeps the effects an earlier render is still waiting to run", () => reporting(async errors => {
+  const { ui } = fresh();
+  const { h, render, useState, useEffect } = ui;
+  const log = [];
+  let goParent, goChild;
+  // Parent and child are both dirty in one flush, the child first, so the child
+  // renders by itself and then again from the parent before any effect runs.
+  function Child({ fail }) {
+    const [n, setN] = useState(0);
+    goChild = setN;
+    useEffect(() => { log.push("effect " + n); }, [n]);
+    if (fail) throw new Error("nope");
+    return h("label", { text: String(n) });
+  }
+  function App() {
+    const [fail, setFail] = useState(false);
+    goParent = setFail;
+    return h(Child, { fail });
+  }
+  render(h(App));
+  goChild(1);
+  goParent(true);
+  await settle();
+  eq(errors.length, 1, "one report");
+  eq(log, ["effect 0", "effect 1"], "effects");
+}));
+
+it("an interval keeps up with state through renders that throw", () => reporting(async errors => {
+  const { ui, dump, tick } = fresh();
+  const { h, render, useState, useInterval } = ui;
+  function Fussy({ n }) {
+    if (n === 1 || n === 2) throw new Error("nope");
+    return h("label", { text: "n=" + n });
+  }
+  function App() {
+    const [n, setN] = useState(0);
+    // Reads n from its own render: the one from render 0 would write 1 for ever.
+    useInterval(() => setN(n + 1), 100);
+    return h(Fussy, { n });
+  }
+  render(h(App));
+  for (let i = 0; i < 3; i++) { tick(); await settle(); }
+  eq(errors.length, 2, "two reports");
+  eq(dump(), 'label "n=3"\n', "the component got past the values it throws on");
+}));
+
+it("a cleanup that takes the tree down does not take its own component down twice", () => reporting(async errors => {
+  const { ui, dump, stats } = fresh();
+  const { h, render, useEffect } = ui;
+  let downs = 0;
+  let tree;
+  function Old() {
+    useEffect(() => () => { downs++; tree.unmount(); }, []);
+    return h("label", { text: "old" });
+  }
+  tree = render(h(Old));
+  tree.update(h("arc", null));
+  eq(downs, 1, "times the cleanup ran");
+  eq(errors, [], "reports");
+  eq(dump(), "arc\n", "the update went on to mount its replacement");
+  tree.unmount();
+  eq(alive(stats), 0, "and still owns it");
+}));
+
+it("a function ref hears about its widget while the widget is still there, and the old ref before the new", () => {
+  const { ui } = fresh();
+  const { h, render } = ui;
+  const calls = [];
+  const named = name => {
+    let held;
+    return w => {
+      calls.push(name + (w ? " set" : held.dead ? " cleared late" : " cleared"));
+      held = w;
+    };
+  };
+  const a = named("a"), b = named("b");
+  const tree = render(h("label", { text: "t", ref: a }));
+  tree.update(h("label", { text: "t", ref: b }));
+  tree.update(null);
+  eq(calls, ["a set", "a cleared", "b set", "b cleared"], "ref calls");
+});
+
+it("a widget from a maker is created with its props and not sent them again", () => {
+  const { ui, patches } = fresh();
+  const { h, render } = ui;
+  render(h("obj", { w: 100 }, h("label", { text: "t", color: "#fff" })));
+  eq(patches, [], ".set() calls after creation");
+});
+
+it("a ref that stays the same is not called again by a re-render", async () => {
+  const { ui } = fresh();
+  const { h, render } = ui;
+  const calls = [];
+  const ref = w => calls.push(w ? w.tag : null);
+  const tree = render(h("label", { text: "a", ref }));
+  tree.update(h("label", { text: "b", ref }));
+  eq(calls, ["label"], "ref calls");
+});
 
 it("a .set() that throws is sent again by the next render", () => reporting(async errors => {
   const { ui, screen } = fresh();

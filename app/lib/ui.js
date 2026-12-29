@@ -158,6 +158,9 @@ function useEffect(fn, deps) {
 // An lv.timer owned by the component: stopped on unmount, restarted when the
 // interval changes, and always calling the newest callback rather than the one
 // that happened to be current when it started. Passing null for ms stops it.
+// The newest is taken even from a render that goes on to throw: state has moved
+// on by then, and a callback still holding the old value could go on writing it
+// back, which renders nothing and so never gets the component out of the throw.
 function useInterval(fn, ms) {
   const held = useRef(fn);
   held.current = fn;
@@ -250,7 +253,7 @@ function runEffects() {
 // the deps back would make the next render think they had already run.
 function forgetEffects(inst, from) {
   const pending = inst.pending;
-  for (let i = pending.length - 3; i >= from; i -= 3) pending[i].deps = pending[i + 2];
+  for (let i = from; i < pending.length; i += 3) pending[i].deps = pending[i + 2];
   pending.length = from;
 }
 
@@ -631,8 +634,9 @@ function diffKids(ownerInst, newKids) {
 
   // Whatever is created, removed or moved lands somewhere other than where the
   // tree says it belongs, so the widgets need putting back into declaration
-  // order. A vacancy is a new object, so filling one counts.
-  const structural = next.length !== old.length || next.some((k, i) => k !== old[i]);
+  // order. A vacancy is a new object, so filling one counts. Losing children off
+  // the end does not: the rest are already in order.
+  const structural = next.some((k, i) => k !== old[i]);
 
   for (const o of old) if (!reused.has(o)) unmount(o);
 
@@ -676,7 +680,6 @@ function reorder(owner, box) {
 
 function collect(inst, out, box) {
   for (const k of inst.kids) {
-    if (k.gone) continue;   // a vacancy
     if (k.kind === "host") {
       if (k.box === box) out.push(k.w);
     } else {

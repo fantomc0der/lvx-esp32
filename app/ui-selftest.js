@@ -232,7 +232,7 @@ console.error("[ui] <" + (inst.fn.name || "anonymous") + "> failed to render:", 
 while (effectQueue.length) { const inst = effectQueue.shift(); const pending = inst.pending; inst.pending = []; for (let i = 0; i < pending.length; i += 3) { if (inst.gone) break;
 const s = pending[i], fn = pending[i + 1]; if (s.cleanup) { safely(s.cleanup, "effect cleanup"); s.cleanup = null; } const r = safely(fn, "effect");
 s.cleanup = typeof r === "function" ? r : null; } } } function forgetEffects(inst, from) { const pending = inst.pending;
-for (let i = pending.length - 3; i >= from; i -= 3) pending[i].deps = pending[i + 2]; pending.length = from; } function safely(fn, what) { try { return fn(); } catch (e) {
+for (let i = from; i < pending.length; i += 3) pending[i].deps = pending[i + 2]; pending.length = from; } function safely(fn, what) { try { return fn(); } catch (e) {
 console.error("[ui] " + what + " threw:", e); return null; } } function mount(vnode, box, owner) { if (isText(vnode)) {
 const inst = mountHost(h("label", { text: String(vnode) }), box, owner); inst.autoLabel = true; return inst; } if (typeof vnode.type === "function") {
 const inst = { kind: "comp", vnode, fn: vnode.type, key: vnode.key, hooks: [], pending: [], kids: [], box, owner, dirty: false, mounted: false, gone: false }; try {
@@ -278,16 +278,15 @@ for (let i = 0; i < newKids.length; i++) { const o = old[i]; if (o && compatible
 const pool = new Map(); for (const o of old) { if (o.key === null) continue; const type = tagOf(o); let byKey = pool.get(type); if (!byKey) pool.set(type, byKey = new Map());
 byKey.set(o.key, o); } let unkeyedAt = 0; for (const v of newKids) { const key = isText(v) ? null : v.key; let o = null; if (key !== null) { const byKey = pool.get(typeOf(v));
 o = (byKey && byKey.get(key)) || null; } else { while (unkeyedAt < old.length && old[unkeyedAt].key !== null) unkeyedAt++; o = old[unkeyedAt] || null; unkeyedAt++; }
-if (o && !reused.has(o) && compatible(o, v)) { reused.add(o); next.push(o); } else { next.push(vacancy(key)); } } }
-const structural = next.length !== old.length || next.some((k, i) => k !== old[i]); for (const o of old) if (!reused.has(o)) unmount(o); ownerInst.kids = next; try {
-for (let i = 0; i < next.length; i++) { if (next[i].gone) next[i] = mount(newKids[i], box, owner); else patch(next[i], newKids[i]); } } finally {
-if (structural && owner && !FIXED_ORDER[owner.tag]) reorder(owner, box); } } function vacancy(key) { return { kind: "vacant", key, kids: [], gone: true }; }
-function tagOf(inst) { return inst.kind === "comp" ? inst.fn : inst.tag; } function typeOf(vnode) { return isText(vnode) ? "label" : vnode.type; } function reorder(owner, box) {
-const widgets = []; collect(owner, widgets, box); for (let i = 0; i < widgets.length; i++) { if (widgets[i].index() !== i) widgets[i].index(i); } }
-function collect(inst, out, box) { for (const k of inst.kids) { if (k.gone) continue; if (k.kind === "host") { if (k.box === box) out.push(k.w); } else { collect(k, out, box); } }
-} function render(tree, parent) { const box = parent || lv.screen(); box.clean(); const root = { kind: "frag", key: null, vnode: null, kids: [], box, owner: null, gone: false };
-root.owner = root; try { mountKids(root, flatten(tree), box, root); } catch (e) { for (const k of root.kids) unmount(k); throw e; } reorder(root, box); runEffects(); return {
-update(next) { try { diffKids(root, flatten(next)); } finally { runEffects(); } }, unmount() { for (const k of root.kids) unmount(k); root.kids = []; }, }; }
-const UI = { h, Fragment, render, useState, useEffect, useRef, useMemo, useCallback, useInterval };
+if (o && !reused.has(o) && compatible(o, v)) { reused.add(o); next.push(o); } else { next.push(vacancy(key)); } } } const structural = next.some((k, i) => k !== old[i]);
+for (const o of old) if (!reused.has(o)) unmount(o); ownerInst.kids = next; try { for (let i = 0; i < next.length; i++) { if (next[i].gone) next[i] = mount(newKids[i], box, owner);
+else patch(next[i], newKids[i]); } } finally { if (structural && owner && !FIXED_ORDER[owner.tag]) reorder(owner, box); } }
+function vacancy(key) { return { kind: "vacant", key, kids: [], gone: true }; } function tagOf(inst) { return inst.kind === "comp" ? inst.fn : inst.tag; }
+function typeOf(vnode) { return isText(vnode) ? "label" : vnode.type; } function reorder(owner, box) { const widgets = []; collect(owner, widgets, box);
+for (let i = 0; i < widgets.length; i++) { if (widgets[i].index() !== i) widgets[i].index(i); } } function collect(inst, out, box) { for (const k of inst.kids) {
+if (k.kind === "host") { if (k.box === box) out.push(k.w); } else { collect(k, out, box); } } } function render(tree, parent) { const box = parent || lv.screen(); box.clean();
+const root = { kind: "frag", key: null, vnode: null, kids: [], box, owner: null, gone: false }; root.owner = root; try { mountKids(root, flatten(tree), box, root); } catch (e) {
+for (const k of root.kids) unmount(k); throw e; } reorder(root, box); runEffects(); return { update(next) { try { diffKids(root, flatten(next)); } finally { runEffects(); } },
+unmount() { for (const k of root.kids) unmount(k); root.kids = []; }, }; } const UI = { h, Fragment, render, useState, useEffect, useRef, useMemo, useCallback, useInterval };
 return UI; })();
 __app();
