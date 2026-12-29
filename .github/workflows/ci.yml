@@ -40,7 +40,8 @@ jobs:
 
       # Catches the failures that would otherwise only show up on the device:
       # a script calling a binding the C layer does not register, or calling a
-      # widget method on a kind of widget that does not have it.
+      # widget method on a kind of widget that does not have it, or a prop that
+      # does nothing on the widget it is given to.
       - name: Check scripts against the binding surface
         run: node tools/check-js-api.mjs
 

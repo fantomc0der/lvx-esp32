@@ -22,6 +22,10 @@
 // unbalanced brace or quote inside a JSX expression container will also confuse
 // the scanner — write it outside the JSX if you ever need one.
 
+// tools/widget-props.mjs reads props through the same parser: `onElement`, when
+// given, is called with { name, attrs: [{ name, line }] } for each element. A
+// spread is not in `attrs`, since the names it carries are not in the source.
+
 const ID_START = /[A-Za-z_$]/;
 const ID_CHAR = /[A-Za-z0-9_$]/;
 
@@ -36,7 +40,7 @@ const EXPR_KEYWORDS = new Set([
   "do", "else", "yield", "await", "throw",
 ]);
 
-export function transformJsx(src, file = "<input>") {
+export function transformJsx(src, file = "<input>", onElement = null) {
   let i = 0;
   const n = src.length;
   let lastTok = "";    // last significant character
@@ -214,6 +218,7 @@ export function transformJsx(src, file = "<input>") {
     if (!name && src[i] !== ">") fail("expected an element name after <");
 
     const attrs = [];
+    const named = [];
     let spread = false;
     let selfClosing = false;
     let seen = start;   // everything up to here has had its newlines accounted for
@@ -258,8 +263,10 @@ export function transformJsx(src, file = "<input>") {
           continue;
         }
 
+        const line = onElement && src.slice(0, i).split("\n").length;
         const attr = readName();
         if (!attr) fail(`unexpected "${src[i]}" in <${name}>`);
+        named.push({ name: attr, line });
         skipSpace();
         if (src[i] !== "=") { attrs.push({ name: attr, expr: "true", nl }); continue; }
         i++;
@@ -286,6 +293,7 @@ export function transformJsx(src, file = "<input>") {
     } else {
       i++;   // the > of <>
     }
+    onElement?.({ name, attrs: named });
     // `seen` deliberately stays where the last attribute left it. A newline
     // between the final attribute and the closing `>` still has to come back,
     // and it does — as the first child's leading newlines, or in the remainder

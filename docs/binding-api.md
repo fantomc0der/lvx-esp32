@@ -37,7 +37,7 @@ The full modern language is available (closures, template literals, BigInt, JSON
 
 ### Props
 
-Accepted at creation and via `.set(props)`. Unknown keys are ignored (scripts should degrade, not throw, on older firmware).
+Accepted at creation and via `.set(props)`. Unknown keys are ignored (scripts should degrade, not throw, on older firmware). On the PC they are an error: [`tools/check-js-api.mjs`](../tools/check-js-api.mjs) fails on a key no widget reads (`flexAling`) and on one the widget it is given to never uses (`points` on a label), wherever it can see both the key and the kind of widget: JSX attributes, and object literals passed to a maker or to `.set()` on a widget it can follow (the same rule as for [methods](#widget-methods)). A line that means it opts out with a `// check-js-api: ignored prop on purpose` comment.
 
 | Key | Value |
 |---|---|
@@ -46,7 +46,7 @@ Accepted at creation and via `.set(props)`. Unknown keys are ignored (scripts sh
 | `flexAlign` | `"center"`, or `["main", "cross"]`; each of `start`, `end`, `center`, `between`, `around`, `evenly` |
 | `align` | `center`, `top-left`, `top-mid`, `top-right`, `left-mid`, `right-mid`, `bottom-left`, `bottom-mid`, `bottom-right`; `x`/`y` become offsets from it |
 | `x`, `y` | offsets with `align`, absolute position without |
-| `text` | labels and buttons |
+| `text` | labels, buttons and checkboxes |
 | `bg`, `color` | background / text color: `"#RRGGBB"` string or `0xRRGGBB` number |
 | `font` | `14`, `16`, `20`, `28`, or `40` (the compiled-in montserrat sizes) |
 | `range` | `[min, max]` for slider/bar/arc, Y axis for chart |
