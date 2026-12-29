@@ -491,6 +491,74 @@ it("refs point at the widget and are cleared on unmount", async () => {
   eq(ref.current, null, "ref after unmount");
 });
 
+// One ref passed to a child and then to the child that replaces it. Whichever
+// order the diff removes and adds in, the ref has to end on the widget that is
+// mounted. Keys send the replacement through the keyed diff; without them the
+// same trees go through the positional one.
+for (const mode of ["keyed", "positional"]) {
+  const key = k => (mode === "keyed" ? k : undefined);
+
+  it(`an object ref shared across a ${mode} replacement ends on the new widget`, async () => {
+    const { ui, dump } = fresh();
+    const { h, render, useRef, useState } = ui;
+    let ref, swap;
+    function App() {
+      const [swapped, setSwapped] = useState(false);
+      ref = useRef(null);
+      swap = () => setSwapped(true);
+      return h("obj", null, swapped
+        ? h("arc", { key: key("b"), ref })
+        : h("label", { key: key("a"), ref, text: "t" }));
+    }
+    render(h(App));
+    eq(ref.current && ref.current.tag, "label", "ref before the replacement");
+    swap();
+    await settle();
+    eq(dump(), "obj\n  arc\n", "what is mounted");
+    eq(ref.current && ref.current.tag, "arc", "ref after the replacement");
+  });
+
+  it(`a function ref shared across a ${mode} replacement is last called with the new widget`, async () => {
+    const { ui, dump } = fresh();
+    const { h, render, useState } = ui;
+    const calls = [];
+    const ref = w => calls.push(w ? w.tag : null);
+    let swap;
+    function App() {
+      const [swapped, setSwapped] = useState(false);
+      swap = () => setSwapped(true);
+      return h("obj", null, swapped
+        ? h("arc", { key: key("b"), ref })
+        : h("label", { key: key("a"), ref, text: "t" }));
+    }
+    render(h(App));
+    eq(calls, ["label"], "calls before the replacement");
+    swap();
+    await settle();
+    eq(dump(), "obj\n  arc\n", "what is mounted");
+    eq(calls, ["label", null, "arc"], "calls after the replacement");
+  });
+}
+
+it("an object ref moved to an earlier sibling is not cleared by the one that gave it up", async () => {
+  const { ui } = fresh();
+  const { h, render, useRef, useState } = ui;
+  let ref, move;
+  function App() {
+    const [moved, setMoved] = useState(false);
+    ref = useRef(null);
+    move = () => setMoved(true);
+    return h("obj", null,
+      h("label", { text: "first", ref: moved ? ref : undefined }),
+      h("label", { text: "second", ref: moved ? undefined : ref }));
+  }
+  render(h(App));
+  eq(ref.current && ref.current.props.text, "second", "ref before the move");
+  move();
+  await settle();
+  eq(ref.current && ref.current.props.text, "first", "ref after the move");
+});
+
 it("a component that throws is reported and does not take the tree with it", async () => {
   const { ui, dump } = fresh();
   const { h, render, useState } = ui;
