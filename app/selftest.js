@@ -66,6 +66,14 @@ check("switch reads back false", () => { sw.value(false); return sw.value() === 
 
 const arc = lv.arc(panel, { range: [0, 10], value: 7, knob: false });
 check("arc stores its value", () => arc.value() === 7);
+// Neither the knob nor whether a touch does anything can be read back, and this passes on
+// firmware that ignores `knob: true`. What it sees is that toggling leaves the rest alone.
+// The host build checks the drawing and the touch.
+check("arc keeps its value and place as its knob comes and goes", () => {
+  const seen = () => JSON.stringify([arc.value(), arc.bounds()]);
+  const before = seen();
+  return [true, false, true, true, false].every(knob => arc.set({ knob }) === arc && seen() === before);
+});
 
 const chart = lv.chart(panel, { w: 60, h: 30, points: 8, range: [0, 100] });
 check("chart.push is chainable", () => chart.push(42) === chart);

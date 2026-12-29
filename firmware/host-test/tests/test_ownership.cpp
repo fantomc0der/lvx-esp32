@@ -21,6 +21,7 @@
 // luck, whereas here either one fails the build.
 
 #include <lvgl.h>
+#include <src/widgets/arc/lv_arc_private.h>
 #include <src/widgets/buttonmatrix/lv_buttonmatrix_private.h>
 
 #include "host_test.h"
@@ -1785,6 +1786,139 @@ void raised_again_events_are_heard_as_lvgl_raised_them() {
   host_settle();
 }
 
+// ---- an arc whose knob comes and goes ---------------------------------------
+
+// An arc over a button that hears what goes past it, and a slider beside them.
+const char *const kArcScript = R"JS(
+  const s = lv.screen();
+  globalThis.heard = [];
+  globalThis.take = () => heard.splice(0).filter((e, i, all) => e !== all[i - 1]).join();
+  globalThis.under = lv.button(s, { w: 160, h: 160, x: 0, y: 0 });
+  globalThis.a = lv.arc(under, { w: 120, h: 120, align: "center" });
+  globalThis.other = lv.slider(s, { w: 100, h: 20, x: 190, y: 80 });
+  globalThis.act = null;
+  for (const e of ["press", "pressing", "change", "click", "longpress"]) {
+    a.on(e, () => { heard.push(e); if (act && act[0] === e) { const f = act[1]; act = null; f(); } });
+    under.on(e, () => heard.push("under " + e));
+  }
+)JS";
+
+lv_obj_t *arc_on_button() { return lv_obj_get_child(on_screen(&lv_button_class), 0); }
+
+// Puts a finger on the ring, at the top, or moves it `step` pixels along from there.
+void finger_on_ring(lv_obj_t *arc, int32_t step) {
+  Finger::at = {(arc->coords.x1 + arc->coords.x2) / 2 + step, arc->coords.y1 + 6};
+  Finger::down = true;
+  host_tick(60);
+}
+
+void lift() {
+  Finger::down = false;
+  host_tick(60);
+}
+
+void only_an_arc_with_a_knob_can_be_dragged() {
+  check("arc: script evaluates", run_script(kArcScript));
+  lv_obj_t *arc = arc_on_button();
+  Finger finger;
+  lv_obj_update_layout(arc);
+  const struct { const char *props; bool dragged; } steps[] = {
+      {"{}", true},
+      {"{ knob: false }", false},
+      {"{ clickable: true }", false},
+      {"{ knob: true }", true},
+      {"{ knob: true }", true},
+      {"{ clickable: false }", false},
+      {"{ knob: false }", false},
+      {"{ knob: true }", false},
+      {"{ clickable: true }", true},
+  };
+  for (auto &step : steps) {
+    const std::string name = std::string("arc: dragged after ") + step.props;
+    jsvm_repl_line((std::string("a.set(") + step.props + ").value(0); take()").c_str());
+    finger_on_ring(arc, 0);
+    finger_on_ring(arc, 15);
+    lift();
+    check_eq((name + ", moved").c_str(), lv_arc_get_value(arc) != 0, step.dragged);
+    check_js((name + ", heard").c_str(), "[...new Set(heard.splice(0))].sort().join()",
+             step.dragged ? "change,click,press,pressing" : "under click,under press,under pressing");
+  }
+  jsvm_stop();
+  host_settle();
+}
+
+// The finger is let go of there and then: the arc hears nothing more from it, and
+// neither does whatever is under the arc, until it is lifted.
+void a_drag_ends_when_the_knob_goes() {
+  const char *const kGone[] = {"a.set({ knob: false })", "a.set({ clickable: false })",
+                               "a.set({ knob: false }).set({ knob: true })",
+                               "a.set({ knob: false }); a.delete()"};
+  for (const char *gone : kGone) {
+    for (const char *from : {"press", "pressing", "change", "longpress", "outside"}) {
+      const std::string name = std::string("arc: ") + gone + " from " + from;
+      check((name + ", script evaluates").c_str(), run_script(kArcScript));
+      lv_obj_t *arc = arc_on_button();
+      Finger finger;
+      lv_obj_update_layout(arc);
+      const bool outside = strcmp(from, "outside") == 0;
+      // LVGL raises "change" while it handles the event that "pressing" is, so that one
+      // is on its way already, unless the arc is gone.
+      const bool deleted = strstr(gone, "delete");
+      const char *rest = strcmp(from, "change") == 0 && !deleted ? "pressing" : "";
+      if (!outside)
+        jsvm_repl_line((std::string("act = ['") + from + "', () => { " + gone + "; heard.length = 0; }]").c_str());
+      finger_on_ring(arc, 0);
+      if (strcmp(from, "longpress") == 0) host_tick(500);
+      if (outside) {
+        finger_on_ring(arc, 5);
+        jsvm_repl_line((std::string(gone) + "; heard.length = 0").c_str());
+      }
+      check_js((name + ", it ran").c_str(), "act === null", "true");
+      if (deleted) {
+        Finger::at.x += 20;
+        host_tick(600);
+        lift();
+        check_js((name + ", nothing more is heard").c_str(), "heard.splice(0).join()", rest);
+        finger.tap(8, 8, 50);
+        check_js((name + ", and the next tap is").c_str(), "take()", "under press,under pressing,under click");
+      } else {
+        const int32_t value = lv_arc_get_value(arc);
+        finger_on_ring(arc, 20);
+        host_tick(600);
+        finger_on_ring(arc, -20);
+        lift();
+        check_js((name + ", nothing more is heard").c_str(), "heard.splice(0).join()", rest);
+        check_eq((name + ", the value stays").c_str(), lv_arc_get_value(arc), value);
+        check((name + ", it is not left pressed").c_str(), !lv_obj_has_state(arc, LV_STATE_PRESSED));
+        check((name + ", nor dragging").c_str(), !reinterpret_cast<lv_arc_t *>(arc)->dragging);
+        jsvm_repl_line("a.set({ knob: true, clickable: true }).value(0)");
+        finger_on_ring(arc, 0);
+        finger_on_ring(arc, 15);
+        lift();
+        check((name + ", and it can be dragged again").c_str(), lv_arc_get_value(arc) != 0);
+      }
+      jsvm_stop();
+      host_settle();
+    }
+  }
+
+  check("arc: script evaluates for a finger elsewhere", run_script(kArcScript));
+  lv_obj_t *slider = on_screen(&lv_slider_class);
+  Finger finger;
+  lv_obj_update_layout(slider);
+  Finger::at = {slider->coords.x1 + 20, (slider->coords.y1 + slider->coords.y2) / 2};
+  Finger::down = true;
+  host_tick(50);
+  const int32_t before = lv_slider_get_value(slider);
+  jsvm_repl_line("a.set({ knob: false })");
+  Finger::at.x += 40;
+  host_tick(50);
+  check("arc: a finger on another widget keeps hold of it", lv_slider_get_value(slider) > before);
+  lift();
+  jsvm_stop();
+  host_settle();
+}
+
 }  // namespace
 
 int main() {
@@ -1830,6 +1964,8 @@ int main() {
   what_a_widget_shows_may_be_replaced();
   any_handler_may_delete_its_own_widget();
   raised_again_events_are_heard_as_lvgl_raised_them();
+  only_an_arc_with_a_knob_can_be_dragged();
+  a_drag_ends_when_the_knob_goes();
 
   const int rc = report("test_ownership");
   host_lvgl_end();

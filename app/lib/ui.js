@@ -65,7 +65,7 @@ const CREATE_ONLY = { seriesColor: true, name: true };
 // undefined, so a removed prop is indistinguishable from an absent one. Only
 // props with a knowable neutral value are listed, which is why the docs say to
 // pass a value rather than to omit the prop.
-const RESET = { hidden: false, text: "", scroll: true, clickable: true };
+const RESET = { hidden: false, text: "", scroll: true, clickable: true, knob: true };
 
 const NOT_A_PROP = { key: true, ref: true, children: true };
 
