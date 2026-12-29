@@ -14,7 +14,7 @@
 // what a finger on the dial or a real long press does.
 
 import { readFileSync } from "node:fs";
-import { makeLv, makeFs } from "../../tools/lv-mock.mjs";
+import { makeLv, makeFs, makeSys } from "../../tools/lv-mock.mjs";
 
 const SRC = readFileSync(new URL("./focus.js", import.meta.url), "utf8");
 
@@ -48,13 +48,12 @@ const STEP_MS = 10;
 
 // Starts the app. `files` seeds the memory fs and `fsOver` replaces methods of
 // it, which is how a test takes storage away or makes one call fail.
-async function boot({ files = {}, fsOver = {} } = {}) {
+async function boot({ files = {}, storage = () => {} } = {}) {
   const env = makeLv();
-  // The panel the app was laid out for, which is not the mock's default.
-  env.lv.size = () => ({ w: 320, h: 172 });
 
   const dirs = Object.keys(files).some(p => p.startsWith("/focus/")) ? { "/focus": [] } : {};
-  const fs = { ...makeFs(files, dirs), ...fsOver };
+  const fs = makeFs(files, dirs);
+  storage(fs);
 
   const lines = [], errors = [];
   const con = {
@@ -62,15 +61,8 @@ async function boot({ files = {}, fsOver = {} } = {}) {
     error: (...a) => errors.push(a.map(String).join(" ")),
   };
 
-  let now = 100000;
   const levels = [];
-  const sys = {
-    uptime: () => now,
-    backlight: n => { levels.push(n); },
-    heap: () => ({ internal: 1, psram: 1 }),
-    fps: () => 30, battery: () => null, info: () => ({}),
-    launch: () => true, pin: () => true, unpin: () => true, pinned: () => null,
-  };
+  const sys = makeSys({ uptime: env.uptime, battery: () => null, backlight: n => { levels.push(n); } });
 
   new Function("lv", "fs", "sys", "console", SRC)(env.lv, fs, sys, con);
   await settle();
@@ -80,29 +72,14 @@ async function boot({ files = {}, fsOver = {} } = {}) {
     return out;
   };
 
-  // The mock's own tick() fires every live timer at once whatever its period,
-  // which would make a 600 ms debounce indistinguishable from no debounce.
-  // This steps the clock 10 ms at a time and fires each timer when its own
-  // period has passed, counted from when it was first seen.
-  const due = new WeakMap();
-  const run = async ms => {
-    for (let t = 0; t < ms; t += STEP_MS) {
-      now += STEP_MS;
-      for (const timer of [...env.timers]) {
-        if (timer.stopped) continue;
-        if (!due.has(timer)) due.set(timer, now - STEP_MS + timer.ms);
-        if (now >= due.get(timer)) { due.set(timer, due.get(timer) + timer.ms); timer.fn(); }
-      }
-      await settle();
-    }
-  };
+  const run = env.advance;
 
   return {
     env, fs, lines, errors, levels, find, run,
     hook: globalThis.__focus,
     // Moves the clock with no timer firing: a finger held down, or a UI task
     // that stalled.
-    wait: ms => { now += ms; },
+    wait: env.wait,
     // One whole focus block and its break. A timer fires up to one period after
     // the moment it is due, hence the margin on each.
     block: async (focusMs, breakMs) => {
@@ -124,10 +101,7 @@ const tests = [];
 const it = (name, fn) => tests.push([name, fn]);
 
 it("with no storage it starts on defaults, runs a block, and says what it could not save", async () => {
-  const b = await boot({ fsOver: {
-    available: () => false, read: () => null, write: () => false, append: () => false,
-    exists: () => false, remove: () => false, mkdir: () => false, isDir: () => false, list: () => null,
-  } });
+  const b = await boot({ storage: fs => fs.unmount() });
   const d = b.hook.dump();
   eq([d.settings.focusMs, d.settings.breakMs, d.storage], [1500000, 300000, false], "defaults");
 
@@ -144,7 +118,7 @@ it("with no storage it starts on defaults, runs a block, and says what it could 
 });
 
 it("a write that returns false is reported, not thrown", async () => {
-  const b = await boot({ fsOver: { write: () => false, append: () => false, mkdir: () => false } });
+  const b = await boot({ storage: fs => { fs.fail("write"); fs.fail("append"); fs.fail("mkdir"); } });
   b.hook.do("set", { dim: true });
   await b.run(1000);
   ok(b.lines.some(l => l.includes("settings not saved")), "says not saved");
@@ -152,9 +126,7 @@ it("a write that returns false is reported, not thrown", async () => {
 });
 
 it("a read that throws at start is survived with defaults", async () => {
-  const b = await boot({ fsOver: {
-    read: () => { throw new TypeError("no filesystem mounted for that path"); },
-  } });
+  const b = await boot({ storage: fs => fs.fail("read", { error: new TypeError("boom") }) });
   ok(b.hook, "the app is up");
   eq(b.hook.dump().settings.focusMs, 1500000, "default focus length");
   eq(b.errors, [], "errors");
@@ -393,11 +365,7 @@ it("a damaged log loads what it can and is repaired", async () => {
 });
 
 it("a log too large to read is removed, and the app starts empty", async () => {
-  const files = { [LOG]: entry(1) };
-  const real = makeFs(files, { "/focus": [] });
-  const b = await boot({ files, fsOver: {
-    read: p => { if (p === LOG) throw new RangeError("file too large"); return real.read(p); },
-  } });
+  const b = await boot({ files: { [LOG]: entry(1).repeat(10000) } });
   eq(b.hook.dump().logLength, 0, "no rows");
   ok(!(LOG in b.fs.files), "the unreadable file is gone, so appends do not grow it further");
   ok(b.lines.some(l => l.includes("is unreadable")), "and it says so");
@@ -422,7 +390,7 @@ it("clearing removes the file, keeps the counters, and falls back when remove() 
   ok(!(LOG in a.fs.files), "the file is gone");
   eq([a.hook.dump().logLength, a.hook.dump().seq, a.hook.dump().blocks], [0, 2, 2], "rows cleared, counters kept");
 
-  const b = await boot({ files: { [LOG]: entry(1) }, fsOver: { remove: () => false } });
+  const b = await boot({ files: { [LOG]: entry(1) }, storage: fs => fs.fail("remove") });
   b.hook.do("clearLog");
   eq(b.fs.files[LOG], "", "the file is emptied instead");
   eq(b.hook.dump().logLength, 0, "rows cleared");
@@ -499,8 +467,7 @@ it("the idle ring is a dial, and geom() follows the ring through a start and a s
 
   const dial = b.find("arc")[0];
   eq([dial.props.value, dial.props.range], [25, [1, 60]], "the dial shows the focus length");
-  dial.props.value = 22;
-  b.env.fire(dial, "change");
+  b.env.change(dial, 22);
   await settle();
   eq(b.hook.dump().time, "22:00", "dragging it sets whole minutes");
   eq(parts().length, 6, "ring and digits measured while idle");
