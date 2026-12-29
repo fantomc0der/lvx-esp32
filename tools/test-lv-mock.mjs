@@ -7,7 +7,8 @@
 // `change`, how storage fails) are pinned down here.
 
 import { readFileSync } from "node:fs";
-import { makeLv, makeFs, makeSys, makeWifi } from "./lv-mock.mjs";
+import { makeLv, makeFs, makeSys, makeWifi, MADE_OF_PARTS } from "./lv-mock.mjs";
+import { deriveModel } from "./widget-methods.mjs";
 
 let passed = 0;
 const failures = [];
@@ -47,6 +48,46 @@ function runVitals(options) {
     env.lv, makeSys({ uptime: env.uptime }), makeWifi(), { log() {}, error: console.error });
   return { ...env, one: match => find(env.screen, match)[0] };
 }
+
+// ---------------------------------------------------------------- misuse
+
+it("target() takes a textarea or null, and only on a keyboard", () => {
+  const { lv } = makeLv();
+  const s = lv.screen();
+  const kb = lv.keyboard(s), ta = lv.textarea(s), gone = lv.textarea(s);
+  gone.delete();
+  const needs = "target() needs an lv.textarea, or null to detach";
+  eq(kb.target(ta) === kb, true, "a textarea");
+  eq(kb.target(null) === kb, true, "null");
+  throws(() => kb.target(lv.label(s)), TypeError, needs);
+  throws(() => kb.target(), TypeError, needs);
+  throws(() => kb.target(undefined), TypeError, "LvWidget object expected");
+  throws(() => kb.target({ tag: "textarea" }), TypeError, "LvWidget object expected");
+  throws(() => kb.target(gone), TypeError, "widget has been deleted");
+  throws(() => ta.target(ta), TypeError, "target() only works on lv.keyboard widgets");
+  kb.delete();
+  throws(() => kb.target(ta), TypeError, "widget has been deleted");
+});
+
+it("clean() refuses the widgets the firmware does and empties the rest", () => {
+  const c = readFileSync("firmware/lvgl-js-bindings/src/bindings_lv.cpp", "utf8");
+  const refused = [...deriveModel(c).refusedByMethod.get("clean")].sort();
+  eq([...MADE_OF_PARTS].sort(), refused, "the mock's list");
+  const { lv } = makeLv();
+  const box = lv.obj(lv.screen());
+  for (const tag of refused)
+    throws(() => lv[tag](box).clean(), TypeError, "clean() would delete the parts this widget is made of");
+  eq(box.clean().kids.length, 0, "children left");
+});
+
+it("a set() with a value raises change once every prop is in", () => {
+  const { lv } = makeLv();
+  const ta = lv.textarea(lv.screen());
+  const seen = [];
+  ta.on("change", w => seen.push([w.props.value, w.props.pad]));
+  ta.set({ value: "x", pad: 3 });
+  eq(seen, [["x", 3]]);
+});
 
 // ---------------------------------------------------------------- the panel
 

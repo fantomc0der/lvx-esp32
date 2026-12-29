@@ -194,7 +194,7 @@ for (const file of SCRIPTS.flatMap(d => [...scripts(d)])) {
   for (const p of findWrongKindCalls(text, widgets)) {
     console.error(
       `${file}:${p.line}  ${p.receiver} is an lv.${p.tag}, and .${p.method}() ` +
-      `only works on ${p.allowed.map(k => `lv.${k}`).join(" or ")}`);
+      (p.allowed ? `only works on ${p.allowed.map(k => `lv.${k}`).join(" or ")}` : "refuses that kind"));
     problems++;
   }
 

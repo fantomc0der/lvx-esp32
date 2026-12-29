@@ -171,7 +171,27 @@ static void widget_set_text(lv_obj_t *obj, const char *text) {
   }
 }
 
-static void widget_set_value(lv_obj_t *obj, JSContext *ctx, JSValueConst v) {
+// No binding adds or removes a callback on a widget a script already holds, except
+// the one .on() may add first of all: see EventHub in jsvm_core.cpp. So everything
+// a textarea or a keyboard needs is put on it by js_lv_make().
+static lv_obj_t *g_muted = nullptr;  // the textarea whose text is being set
+
+static void mute_event_cb(lv_event_t *e) {
+  if (lv_event_get_current_target(e) == g_muted) lv_event_stop_processing(e);
+}
+
+// Sets the text without raising "change". LVGL raises it before it has finished
+// with the widget, once per character when there is a maxLength, and a handler
+// may delete the widget.
+static void textarea_set_text_muted(lv_obj_t *obj, const char *text) {
+  g_muted = obj;
+  lv_textarea_set_text(obj, text);
+  g_muted = nullptr;
+}
+
+// Sets *changed when the caller owes the widget a "change". Raising it has to be
+// the last thing the caller does with the widget, since a handler may delete it.
+static void widget_set_value(lv_obj_t *obj, JSContext *ctx, JSValueConst v, bool *changed) {
   if (lv_obj_check_type(obj, &lv_slider_class)) {
     int32_t n = 0; JS_ToInt32(ctx, &n, v);
     lv_slider_set_value(obj, n, LV_ANIM_OFF);
@@ -202,7 +222,7 @@ static void widget_set_value(lv_obj_t *obj, JSContext *ctx, JSValueConst v) {
     // A text field's "value" is its text, which is what a script wants back
     // from .value() after the user has typed.
     const char *s = JS_ToCString(ctx, v);
-    if (s) { lv_textarea_set_text(obj, s); JS_FreeCString(ctx, s); }
+    if (s) { textarea_set_text_muted(obj, s); JS_FreeCString(ctx, s); *changed = true; }
   }
 }
 
@@ -215,6 +235,7 @@ static void apply_props(JSContext *ctx, lv_obj_t *obj, JSValueConst props) {
 
   JSValue v;
   int32_t n;
+  bool changed = false;
 
   auto get = [&](const char *k) { return JS_GetPropertyStr(ctx, props, k); };
   auto has = [&](JSValueConst val) { return !JS_IsUndefined(val) && !JS_IsNull(val); };
@@ -299,7 +320,7 @@ static void apply_props(JSContext *ctx, lv_obj_t *obj, JSValueConst props) {
   JS_FreeValue(ctx, v);
 
   v = get("value");
-  if (has(v)) widget_set_value(obj, ctx, v);
+  if (has(v)) widget_set_value(obj, ctx, v, &changed);
   JS_FreeValue(ctx, v);
 
   v = get("pad");
@@ -449,7 +470,7 @@ static void apply_props(JSContext *ctx, lv_obj_t *obj, JSValueConst props) {
         free(opts);
 
         JSValue sel = get("value");
-        if (has(sel)) widget_set_value(obj, ctx, sel);
+        if (has(sel)) widget_set_value(obj, ctx, sel, &changed);
         JS_FreeValue(ctx, sel);
       }
     }
@@ -505,6 +526,8 @@ static void apply_props(JSContext *ctx, lv_obj_t *obj, JSValueConst props) {
     if (has(v)) { JS_ToInt32(ctx, &n, v); lv_textarea_set_max_length(obj, n); }
     JS_FreeValue(ctx, v);
   }
+
+  if (changed) lv_obj_send_event(obj, LV_EVENT_VALUE_CHANGED, nullptr);
 }
 
 // ---------------------------------------------------------------- widget methods
@@ -555,7 +578,9 @@ static JSValue js_widget_value(JSContext *ctx, JSValueConst this_val, int argc, 
   lv_obj_t *obj = jsvm_arg_widget(ctx, this_val);
   if (!obj) return JS_EXCEPTION;
   if (argc >= 1) {
-    widget_set_value(obj, ctx, argv[0]);
+    bool changed = false;
+    widget_set_value(obj, ctx, argv[0], &changed);
+    if (changed) lv_obj_send_event(obj, LV_EVENT_VALUE_CHANGED, nullptr);
     return JS_DupValue(ctx, this_val);
   }
   if (lv_obj_check_type(obj, &lv_slider_class)) return JS_NewInt32(ctx, lv_slider_get_value(obj));
@@ -617,25 +642,78 @@ static JSValue js_widget_push(JSContext *ctx, JSValueConst this_val, int argc, J
   return JS_DupValue(ctx, this_val);
 }
 
-// keyboard.target(textarea) — routes typing into that field. LVGL wires the
-// key handling, so a script never sees individual keystrokes.
+// The keyboard keeps a bare pointer to its textarea that LVGL never clears, and
+// types through it on every key. So every textarea, when it is deleted, detaches
+// the keyboards that point at it. Those are found in a list of all the keyboards
+// there are, linked through their user_data, which a keyboard leaves when it goes.
+static lv_obj_t *g_keyboards = nullptr;
+
+static lv_obj_t *next_keyboard(lv_obj_t *kb) { return static_cast<lv_obj_t *>(lv_obj_get_user_data(kb)); }
+
+static void textarea_deleted_cb(lv_event_t *e) {
+  for (lv_obj_t *kb = g_keyboards; kb; kb = next_keyboard(kb))
+    if (lv_keyboard_get_textarea(kb) == lv_event_get_current_target(e)) lv_keyboard_set_textarea(kb, nullptr);
+}
+
+static void keyboard_deleted_cb(lv_event_t *e) {
+  lv_obj_t *gone = static_cast<lv_obj_t *>(lv_event_get_current_target(e));
+  if (g_keyboards == gone) {
+    g_keyboards = next_keyboard(gone);
+    return;
+  }
+  for (lv_obj_t *kb = g_keyboards; kb; kb = next_keyboard(kb))
+    if (next_keyboard(kb) == gone) lv_obj_set_user_data(kb, next_keyboard(gone));
+}
+
+// Stands in for lv_keyboard_def_event_cb on every keyboard. On the enter key that
+// one types the newline and then goes back to the keyboard for its textarea, and
+// typing raises "change", whose handler may have deleted either or detached them.
+// So the newline is typed here, as the last thing done. In a one-line field enter
+// types nothing, and every other key ends with the event it raises or stops at
+// one that deleted its target. LVGL takes a key labelled "Enter" the same way, so
+// a binding that lets a script set the map has to handle that one here too.
+static void keyboard_key_cb(lv_event_t *e) {
+  lv_obj_t *kb = static_cast<lv_obj_t *>(lv_event_get_current_target(e));
+  lv_obj_t *ta = lv_keyboard_get_textarea(kb);
+  const char *text = lv_keyboard_get_button_text(kb, lv_keyboard_get_selected_button(kb));
+  if (ta && text && strcmp(text, LV_SYMBOL_NEW_LINE) == 0 && !lv_textarea_get_one_line(ta))
+    lv_textarea_add_char(ta, '\n');
+  else
+    lv_keyboard_def_event_cb(e);
+}
+
+// keyboard.target(textarea) — routes typing into that field, or nowhere for
+// null. LVGL wires the key handling, so a script never sees individual
+// keystrokes.
 static JSValue js_widget_target(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
   lv_obj_t *obj = jsvm_arg_widget(ctx, this_val);
   if (!obj) return JS_EXCEPTION;
   if (!lv_obj_check_type(obj, &lv_keyboard_class))
     return JS_ThrowTypeError(ctx, "target() only works on lv.keyboard widgets");
-  if (argc < 1) return JS_ThrowTypeError(ctx, "target(textarea) needs a widget");
-  lv_obj_t *ta = jsvm_arg_widget(ctx, argv[0]);
-  if (!ta) return JS_EXCEPTION;
+  static const char *const kNeeds = "target() needs an lv.textarea, or null to detach";
+  if (argc < 1) return JS_ThrowTypeError(ctx, "%s", kNeeds);
+  lv_obj_t *ta = nullptr;
+  if (!JS_IsNull(argv[0])) {
+    ta = jsvm_arg_widget(ctx, argv[0]);
+    if (!ta) return JS_EXCEPTION;
+    if (!lv_obj_check_type(ta, &lv_textarea_class)) return JS_ThrowTypeError(ctx, "%s", kNeeds);
+  }
   lv_keyboard_set_textarea(obj, ta);
   return JS_DupValue(ctx, this_val);
 }
 
 // widget.clean() — delete all children (their event bindings are released by
-// the LV_EVENT_DELETE hooks)
+// the LV_EVENT_DELETE hooks).
+//
+// Refuses the kinds LVGL builds out of ordinary children, which would go with the
+// rest: a roller's and a textarea's label, a tabview's bar and pages. LVGL goes on
+// using those, through a NULL or a freed pointer.
 static JSValue js_widget_clean(JSContext *ctx, JSValueConst this_val, int, JSValueConst *) {
   lv_obj_t *obj = jsvm_arg_widget(ctx, this_val);
   if (!obj) return JS_EXCEPTION;
+  if (lv_obj_check_type(obj, &lv_roller_class) || lv_obj_check_type(obj, &lv_tabview_class) ||
+      lv_obj_check_type(obj, &lv_textarea_class))
+    return JS_ThrowTypeError(ctx, "clean() would delete the parts this widget is made of");
   lv_obj_clean(obj);
   return JS_DupValue(ctx, this_val);
 }
@@ -646,7 +724,8 @@ static JSValue js_widget_clean(JSContext *ctx, JSValueConst this_val, int, JSVal
 // diffing layer needs when one item leaves a list and its siblings stay. Same
 // hazard as `.clean()`: deleting the widget LVGL is currently dispatching an
 // event to is not safe, so defer it a tick (or let the UI runtime's batched
-// render do it, which already runs outside dispatch).
+// render do it, which already runs outside dispatch). A textarea and a keyboard
+// are the exception: see keyboard_key_cb().
 //
 // Refuses the active screen: nothing in a script owns that, and deleting it
 // leaves LVGL with no screen to draw.
@@ -720,6 +799,23 @@ static JSValue js_lv_make(JSContext *ctx, JSValueConst, int argc, JSValueConst *
     case W_LED:      obj = lv_led_create(parent); break;
   }
   if (!obj) return JS_ThrowInternalError(ctx, "widget create failed");
+  if (magic == W_TEXTAREA) {
+    // Ahead of any handler, since it works by stopping the event there.
+    lv_obj_add_event_cb(obj, mute_event_cb, LV_EVENT_VALUE_CHANGED, nullptr);
+    lv_obj_add_event_cb(obj, textarea_deleted_cb, LV_EVENT_DELETE, nullptr);
+  }
+  if (magic == W_KEYBOARD) {
+    lv_obj_remove_event_cb(obj, lv_keyboard_def_event_cb);
+    lv_obj_add_event_cb(obj, keyboard_key_cb, LV_EVENT_VALUE_CHANGED, nullptr);
+    lv_obj_add_event_cb(obj, keyboard_deleted_cb, LV_EVENT_DELETE, nullptr);
+    lv_obj_set_user_data(obj, g_keyboards);
+    g_keyboards = obj;
+    // A key press runs the field's handlers from inside the keyboard's own event.
+    if (!jsvm_prepare_events(obj)) {
+      lv_obj_delete(obj);
+      return JS_ThrowOutOfMemory(ctx);
+    }
+  }
   if (argc >= 2) apply_props(ctx, obj, argv[1]);
 
   if (magic == W_CHART) {

@@ -5,14 +5,17 @@
 //
 //   * Every JSValue stored on the C side is JS_DupValue'd at store time and
 //     freed exactly once, at a well-defined release point.
-//   * Event bindings are released by an LV_EVENT_DELETE hook on their widget,
-//     so deleting a widget can never leave a callback pointing at freed JS.
+//   * Event bindings are released on their widget's LV_EVENT_DELETE, so deleting
+//     a widget can never leave a callback pointing at freed JS.
+//   * LVGL gets one callback per widget, however many handlers a script adds. A
+//     handler may add another and then delete the widget, and LVGL cannot take an
+//     lv_obj_add_event_cb() from a widget's own handler followed by that.
 //   * A trampoline holds its own reference to everything it passes into JS for
 //     the duration of the call: JS_Call only borrows, and a callback is allowed
 //     to destroy the binding that invoked it (stop its own timer, clean away
 //     its own widget). Never hand a stored JSValue straight to JS_Call.
-//   * Every binding also sits in a global intrusive list; jsvm_stop() walks
-//     whatever the DELETE hooks didn't reach (bindings on the screen object,
+//   * Every widget with bindings also sits in a global intrusive list;
+//     jsvm_stop() walks whatever LV_EVENT_DELETE didn't reach (the screen object,
 //     which lv_obj_clean() does not delete) before freeing the context.
 //   * Widget wrappers hold a bare lv_obj_t* and no finalizer: LVGL owns the
 //     widget tree, so a wrapper is a weak reference. jsvm_arg_widget()
@@ -146,21 +149,41 @@ lv_obj_t *jsvm_arg_widget(JSContext *ctx, JSValueConst v) {
 struct EventBinding {
   JSValue fn;      // duped
   JSValue widget;  // duped wrapper, passed as the callback's argument
-  lv_obj_t *obj;
-  EventBinding *prev, *next;
+  lv_event_code_t code;
+  EventBinding *next;
 };
-static EventBinding *g_events = nullptr;  // doubly-linked registry
 
-static void event_unlink_and_free(EventBinding *b) {
-  if (b->prev) b->prev->next = b->next; else g_events = b->next;
-  if (b->next) b->next->prev = b->prev;
-  JS_FreeValue(jsvm_ctx, b->fn);
-  JS_FreeValue(jsvm_ctx, b->widget);
-  free(b);
+// One widget's handlers, in the order they were added, behind the single LVGL
+// callback registered for it.
+//
+// lv_event_send() copies the header of the widget's callback array before it calls
+// anything, and frees the array through that copy if the widget was deleted
+// meanwhile. An lv_obj_add_event_cb() on the widget in between can reallocate the
+// array and leave the copy dangling, so .on() must not reach LVGL's array once the
+// widget can be mid-dispatch: it appends here instead.
+struct EventHub {
+  lv_obj_t *obj;
+  EventBinding *first, *last;
+  int running;   // trampoline calls on the stack for this widget
+  bool deleted;  // the widget went during one of them, which then frees the hub
+  EventHub *prev, *next;
+};
+static EventHub *g_hubs = nullptr;  // doubly-linked registry
+
+static void hub_release(EventHub *hub) {
+  if (hub->prev) hub->prev->next = hub->next; else g_hubs = hub->next;
+  if (hub->next) hub->next->prev = hub->prev;
+  while (EventBinding *b = hub->first) {
+    hub->first = b->next;
+    JS_FreeValue(jsvm_ctx, b->fn);
+    JS_FreeValue(jsvm_ctx, b->widget);
+    free(b);
+  }
+  hub->deleted = true;
+  if (hub->running == 0) free(hub);
 }
 
-static void event_trampoline(lv_event_t *e) {
-  EventBinding *b = static_cast<EventBinding *>(lv_event_get_user_data(e));
+static void call_handler(const EventBinding *b) {
   // A handler may destroy the very widget it is attached to (any ancestor's
   // .clean(), including lv.screen().clean()), which fires LV_EVENT_DELETE and
   // frees this binding mid-call. Hold both values ourselves for the duration.
@@ -188,24 +211,59 @@ static void event_trampoline(lv_event_t *e) {
   JS_FreeValue(jsvm_ctx, widget);
 }
 
-static void event_delete_cb(lv_event_t *e) {
-  event_unlink_and_free(static_cast<EventBinding *>(lv_event_get_user_data(e)));
+static void event_trampoline(lv_event_t *e) {
+  EventHub *hub = static_cast<EventHub *>(lv_event_get_user_data(e));
+  const lv_event_code_t code = lv_event_get_code(e);
+  if (code == LV_EVENT_DELETE) {
+    hub_release(hub);
+    return;
+  }
+
+  // A handler added by one of these waits for the next event. The bindings are
+  // freed only with the widget, so `b` is good until the hub says otherwise.
+  const EventBinding *const last = hub->last;
+  hub->running++;
+  for (const EventBinding *b = hub->first; b; b = b->next) {
+    if (b->code == code) call_handler(b);
+    if (hub->deleted || b == last) break;
+  }
+  if (--hub->running == 0 && hub->deleted) free(hub);
+}
+
+static EventHub *find_hub(lv_obj_t *obj) {
+  for (uint32_t i = 0; i < lv_obj_get_event_count(obj); i++) {
+    lv_event_dsc_t *dsc = lv_obj_get_event_dsc(obj, i);
+    if (lv_event_dsc_get_cb(dsc) == event_trampoline)
+      return static_cast<EventHub *>(lv_event_dsc_get_user_data(dsc));
+  }
+  return nullptr;
+}
+
+bool jsvm_prepare_events(lv_obj_t *obj) {
+  if (find_hub(obj)) return true;
+  EventHub *hub = static_cast<EventHub *>(calloc(1, sizeof(EventHub)));
+  if (!hub) return false;
+  hub->obj = obj;
+  hub->next = g_hubs;
+  if (g_hubs) g_hubs->prev = hub;
+  g_hubs = hub;
+  lv_obj_add_event_cb(obj, event_trampoline, LV_EVENT_ALL, hub);
+  return true;
 }
 
 bool jsvm_bind_event(JSContext *ctx, lv_obj_t *obj, lv_event_code_t code,
                      JSValueConst fn, JSValueConst widget) {
+  if (!jsvm_prepare_events(obj)) return false;
   EventBinding *b = static_cast<EventBinding *>(malloc(sizeof(EventBinding)));
   if (!b) return false;
   b->fn = JS_DupValue(ctx, fn);
   b->widget = JS_DupValue(ctx, widget);
-  b->obj = obj;
-  b->prev = nullptr;
-  b->next = g_events;
-  if (g_events) g_events->prev = b;
-  g_events = b;
+  b->code = code;
+  b->next = nullptr;
 
-  lv_obj_add_event_cb(obj, event_trampoline, code, b);
-  lv_obj_add_event_cb(obj, event_delete_cb, LV_EVENT_DELETE, b);
+  EventHub *hub = find_hub(obj);
+  if (hub->last) hub->last->next = b; else hub->first = b;
+  hub->last = b;
   return true;
 }
 
@@ -401,11 +459,9 @@ void jsvm_stop() {
 
   // Whatever remains was bound to the screen object itself, which
   // lv_obj_clean() does not delete. Detach and release it explicitly.
-  while (g_events) {
-    EventBinding *b = g_events;
-    lv_obj_remove_event_cb_with_user_data(b->obj, event_trampoline, b);
-    lv_obj_remove_event_cb_with_user_data(b->obj, event_delete_cb, b);
-    event_unlink_and_free(b);
+  while (g_hubs) {
+    lv_obj_remove_event_cb_with_user_data(g_hubs->obj, event_trampoline, g_hubs);
+    hub_release(g_hubs);
   }
 
   JS_FreeContext(jsvm_ctx);

@@ -12,6 +12,8 @@
 //   * A handle to a deleted widget throws, the way jsvm_arg_widget() does with
 //     lv_obj_is_valid(). A runtime bug that writes through a stale handle fails
 //     here instead of corrupting the heap on the panel.
+//   * A method called on the wrong kind of widget, or target() given anything
+//     but a textarea or null, throws the TypeError the board does.
 //   * .set() ignores undefined and null, so "the prop was removed" and "the
 //     prop was never there" are indistinguishable — the reason the runtime
 //     carries a RESET table.
@@ -181,6 +183,9 @@ function dumpTree(node, indent) {
 // What LVGL puts in a new widget (LV_WIDGETS_HAS_DEFAULT_VALUE in lv_conf.h).
 const PLACEHOLDER = { label: "Text", checkbox: "Check box" };
 
+// The widgets LVGL builds out of children, which js_widget_clean() refuses.
+export const MADE_OF_PARTS = ["roller", "tabview", "textarea"];
+
 // The widgets a person can change by touch, or by typing.
 const TOUCHABLE = ["slider", "switch", "arc", "checkbox", "roller", "dropdown", "textarea"];
 
@@ -196,6 +201,7 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
   // still one call, and it is exactly the thing the diff exists to avoid.
   const patches = [];
   let nextId = 1;
+  const widgets = new WeakSet();   // every handle made here, to tell one from any other object
 
   const die = () => { throw new TypeError("widget has been deleted"); };
 
@@ -212,19 +218,23 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
       pushed: [],     // every value a chart was given, including any scrolled off
     };
 
+    widgets.add(w);
+
     const live = () => { if (w.dead) die(); return w; };
 
     w.set = p => {
       live();
       stats.sets++;
+      let changed = false;
       if (w.born) patches.push({ tag: w.tag, keys: Object.keys(p).sort() });
       for (const k in p) {
         // The C layer's `has()` check: undefined and null mean "not given".
         if (p[k] === undefined || p[k] === null) continue;
         w.props[k] = p[k];
-        if (k === "value") valueSet(w);
+        if (k === "value") changed = true;
         if (k === "text" && (tag === "button" || tag === "row")) ensureLabel(w, p[k]);
       }
+      if (changed) valueSet(w);
       return w;
     };
 
@@ -261,11 +271,24 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
       w.pushed.push(n | 0);   // the C layer takes an int32
       return w;
     };
-    w.target = () => { live(); return w; };
+    w.target = (...args) => {
+      live();
+      if (tag !== "keyboard") throw new TypeError("target() only works on lv.keyboard widgets");
+      const needs = "target() needs an lv.textarea, or null to detach";
+      if (args.length < 1) throw new TypeError(needs);
+      const [ta] = args;
+      if (ta === null) return w;
+      if (!widgets.has(ta)) throw new TypeError("LvWidget object expected");
+      if (ta.dead) die();
+      if (ta.tag !== "textarea") throw new TypeError(needs);
+      return w;
+    };
     w.bounds = () => { live(); return { x: 0, y: 0, ...size, ...(w.rect ?? bounds(w)) }; };
 
     w.clean = () => {
       live();
+      if (MADE_OF_PARTS.includes(tag))
+        throw new TypeError("clean() would delete the parts this widget is made of");
       for (const k of [...w.kids]) destroy(k);
       w.kids = [];
       return w;
@@ -328,7 +351,8 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
     try { raise(w, event); } finally { touch = outer; }
   }
 
-  // lv_textarea_set_text() sends LV_EVENT_VALUE_CHANGED. No other setter does.
+  // Setting a textarea's text raises one `change`, after every other prop in the
+  // same .set() is applied. No other setter raises it.
   function valueSet(w) {
     if (w.tag === "textarea") raise(w, "change");
   }

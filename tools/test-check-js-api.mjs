@@ -57,13 +57,17 @@ const only = m => [...(model.classesOfMethod.get(m) ?? [])].sort();
 eq(only("push"), ["chart"], "push() is chart-only");
 eq(only("add"), ["list"], "add() is list-only");
 eq(only("addTab"), ["tabview"], "addTab() is tabview-only");
-eq(only("target"), ["keyboard"], "target() is keyboard-only");
+eq(only("target"), ["keyboard"], "target() is keyboard-only, its textarea guard being on the argument");
 
 // The methods that work on anything must not pick up a restriction, or every
 // script using them starts failing.
 for (const m of ["set", "on", "value", "clean", "delete", "index", "bounds"]) {
   ok(!model.classesOfMethod.has(m), `${m}() is not restricted to a kind`);
 }
+
+// clean() names the kinds it refuses instead.
+eq([...model.refusedByMethod].map(([m, c]) => [m, [...c].sort()]), [["clean", ["roller", "tabview", "textarea"]]],
+   "clean() is the one method that refuses kinds");
 
 // The failure mode that matters most: a table this stops recognising must stop
 // the tool, not empty out. An empty table accepts every script, so the check
@@ -80,6 +84,32 @@ throws("", "nothing to read at all");
 throws(cSource.replace("kMakers[]", "kWidgets[]"), "the maker table renamed");
 throws(cSource.replaceAll("wproto", "widgetProto"), "the prototype renamed");
 throws(cSource.replaceAll("lv_obj_check_type", "lv_obj_is_kind"), "the guards renamed");
+throws(cSource.replace("lv_obj_check_type(obj, &lv_tabview_class) ||", "isMadeOfParts(obj) ||"),
+       "a refusal that is only partly a class check");
+
+// A guard written into js_widget_index, which has none, in the shapes one could take.
+const INDEX = /(JSValue js_widget_index\(JSContext[^{]*\{)/;
+const guarded = code => cSource.replace(INDEX, (_, head) => `${head}\n  ${code}\n`);
+const refusedBy = code => [...(deriveModel(guarded(code)).refusedByMethod.get("index") ?? [])].sort();
+const THROW = 'return JS_ThrowTypeError(ctx, "no");';
+eq(refusedBy(`if (lv_obj_check_type(w, &lv_arc_class)) ${THROW}`), ["arc"], "a refusal on another receiver name");
+eq(refusedBy(`if (lv_obj_check_type(obj, &lv_arc_class)) { ${THROW} }`), ["arc"], "a braced refusal");
+eq(refusedBy('if (lv_obj_check_type(obj, &lv_arc_class)) return JS_ThrowRangeError(ctx, "no");'), ["arc"],
+   "a refusal with another error");
+eq(refusedBy(`if (lv_obj_check_type(obj, &lv_arc_class)) ${THROW}
+  if (lv_obj_check_type(obj, &lv_led_class)) ${THROW}`), ["arc", "led"], "two refusals in one method");
+eq(refusedBy(`lv_obj_t *other = jsvm_arg_widget(ctx, argv[0]);
+  if (lv_obj_check_type(other, &lv_arc_class)) ${THROW}`), [], "a refusal of an argument");
+for (const [cond, what] of [
+  ["lv_obj_has_class(obj, &lv_arc_class)", "a refusal by lv_obj_has_class"],
+  ["lv_obj_check_type(obj, &lv_arc_class) && argc > 0", "a refusal with a second condition"],
+  ["argc > 0 || lv_obj_check_type(obj, &lv_arc_class)", "a refusal joined to something else"],
+  ["!lv_obj_check_type(obj, &lv_arc_class) && !lv_obj_check_type(obj, &lv_led_class)", "a guard taking two kinds"],
+  ["lv_obj_check_type(obj, &lv_arc_class) || lv_obj_check_type(other, &lv_led_class)", "a refusal over two widgets"],
+]) throws(guarded(`if (${cond}) ${THROW}`), what);
+throws(`${cSource}\nstatic JSValue refuse(JSContext *ctx, lv_obj_t *obj) {
+  if (lv_obj_check_type(obj, &lv_arc_class)) ${THROW}\n}`, "a refusal in a helper");
+throws(cSource.replace(/if \(lv_obj_check_type\(obj, &lv_roller_class\) \|\| lv_obj_check_type\(obj, &lv_tabview_class\)[^;]*;/, ""), "no refusal at all");
 
 // ---------------------------------------------------------------- the scan
 
@@ -98,6 +128,11 @@ flags(`const l = lv.label(s, {});\nl.push(3);`, ["l.push"], "through a local");
 flags(`const l = lv.label(s, {});\nl.add("x");`, ["l.add"], "add() on a non-list");
 flags(`const o = lv.obj(s, {});\no.addTab("t");`, ["o.addTab"], "addTab() on a non-tabview");
 flags(`const b = lv.button(s, {});\nb.target(t);`, ["b.target"], "target() on a non-keyboard");
+
+for (const tag of ["roller", "tabview", "textarea"])
+  flags(`const w = lv.${tag}(s, {});\nw.clean();`, ["w.clean"], `clean() on a ${tag}`);
+quiet(`const o = lv.obj(s, {});\no.clean();\nlv.list(s, {}).clean();`, "clean() on a container");
+quiet(`const w = lv.roller(s, {});\nw.clean();   // check-js-api: wrong kind on purpose`, "a refused clean() on purpose");
 
 // .set() and .on() hand the widget back, so the kind survives them.
 flags(`lv.label(p, {}).set({w: 4}).push(3)`, ["lv.label().push"], "through a chained set()");
