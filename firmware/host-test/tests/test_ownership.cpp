@@ -1026,9 +1026,7 @@ void clean_is_refused_where_the_children_are_the_widget() {
     jsvm_repl_line(k.refused ? "attempt(() => w.clean())" : "attempt(() => { lv.label(w, {}); w.clean(); })");
     check_js((name + (k.refused ? " is refused" : " is allowed")).c_str(), "got",
              k.refused ? "TypeError: clean() would delete the parts this widget is made of" : "allowed");
-    // And it can still be drawn. Not a refused one: LVGL's roller shifts a negative
-    // number while drawing, which the sanitizer stops at.
-    if (!k.refused) host_tick(50);
+    host_tick(50);  // and it can still be drawn
     jsvm_stop();
     host_settle();
   }
@@ -1384,12 +1382,7 @@ void an_open_dropdown_survives_the_component_runtime() {
 
 // A roller's label has a copy of its own, so there is nothing here to dangle, but it
 // is replaced under a finger and under the animation that follows one.
-//
-// Nothing is drawn meanwhile: LVGL's roller shifts a negative number while drawing
-// one that is off its row, which the sanitizer stops at.
 void a_rollers_options_may_change_while_it_moves() {
-  lv_display_t *disp = lv_display_get_default();
-  lv_display_enable_invalidation(disp, false);
   for (const char *infinite : {"false", "true"}) {
     for (const char *options : {"['a', 'b']", "['a']", "['e', 'd', 'c', 'b', 'a']"}) {
       for (bool held : {true, false}) {
@@ -1427,7 +1420,6 @@ void a_rollers_options_may_change_while_it_moves() {
       }
     }
   }
-  lv_display_enable_invalidation(disp, true);
 }
 
 // The rest of what a script hands a widget to show, replaced between two frames.
@@ -1452,6 +1444,306 @@ void what_a_widget_shows_may_be_replaced() {
     draw_a_frame();
     check_printed((std::string("replaced: drawn after ") + n).c_str(), mark, "done", "1");
   }
+  jsvm_stop();
+  host_settle();
+}
+
+// ---- handlers that delete their own widget ------------------------------------------
+
+// LVGL's own handler for a widget is still running around every event it raises, and
+// some of it goes on using the widget. So each event of each kind is fired by the
+// finger that causes it, and its handler deletes the widget by every route there is.
+
+lv_obj_t *nth_child(std::initializer_list<int32_t> path) {
+  lv_obj_t *o = lv_screen_active();
+  for (int32_t i : path) o = lv_obj_get_child(o, i);
+  return o;
+}
+
+struct Gesture { const char *name; void (*make)(Finger &, lv_obj_t *); };
+
+// Starts on the widget, to the other side of its middle where there is room for that.
+void drag_across(lv_obj_t *obj, int32_t dx, int32_t dy) {
+  lv_obj_update_layout(obj);
+  const lv_area_t a = obj->coords;
+  Finger::at = {LV_CLAMP(a.x1 + 3, (a.x1 + a.x2) / 2 - 3 * dx, a.x2 - 3),
+                LV_CLAMP(a.y1 + 3, (a.y1 + a.y2) / 2 - 3 * dy, a.y2 - 3)};
+  Finger::down = true;
+  host_tick(40);
+  for (int i = 0; i < 6; i++) {
+    Finger::at.x += dx;
+    Finger::at.y += dy;
+    host_tick(20);
+  }
+  Finger::down = false;
+  host_tick(600);
+}
+
+// Each does nothing once what it was going to touch has gone.
+bool still_there(lv_obj_t *obj) { return lv_obj_is_valid(obj); }
+
+lv_obj_t *widget_or_null(const lv_obj_class_t *cls, lv_obj_t *obj) {
+  return still_there(obj) && lv_obj_check_type(obj, cls) ? obj : nullptr;
+}
+
+void open_and_tap(Finger &f, lv_obj_t *obj, int32_t (*y)(lv_obj_t *dd)) {
+  lv_obj_t *dd = widget_or_null(&lv_dropdown_class, obj);
+  if (!dd) return;
+  f.tap_middle(dd, 50);
+  if (!still_there(dd) || !lv_dropdown_is_open(dd)) return;
+  f.tap(lv_dropdown_get_list(dd)->coords.x1 + 10, y(dd), 50);
+}
+
+const Gesture kGestures[] = {
+    {"tap", [](Finger &f, lv_obj_t *w) { f.tap_middle(w, 50); }},
+    {"hold", [](Finger &f, lv_obj_t *w) { f.tap_middle(w, 600); }},
+    {"drag right", [](Finger &, lv_obj_t *w) { drag_across(w, 12, 0); }},
+    {"drag left", [](Finger &, lv_obj_t *w) { drag_across(w, -12, 0); }},
+    {"fling up", [](Finger &, lv_obj_t *w) { drag_across(w, 0, -8); }},
+    {"tap twice", [](Finger &f, lv_obj_t *w) {
+      f.tap_middle(w, 50);
+      if (still_there(w)) f.tap_middle(w, 50);
+    }},
+    {"tap, then elsewhere", [](Finger &f, lv_obj_t *w) {
+      f.tap_middle(w, 50);
+      f.tap(315, 5, 50);
+    }},
+    {"open, pick another row", [](Finger &f, lv_obj_t *w) {
+      open_and_tap(f, w, [](lv_obj_t *dd) { return row_y(dd, another_row(dd)); });
+    }},
+    {"open, pick the same row", [](Finger &f, lv_obj_t *w) {
+      open_and_tap(f, w, [](lv_obj_t *dd) { return row_y(dd, lv_dropdown_get_selected(dd)); });
+    }},
+    {"tap the second tab", [](Finger &f, lv_obj_t *w) {
+      // The page a script holds is in the tabview's content, and the bar beside that.
+      if (!widget_or_null(&lv_tabview_class, w)) return;
+      f.tap_middle(lv_tabview_get_tab_button(w, 1), 50);
+    }},
+    {"swipe to the next tab", [](Finger &, lv_obj_t *w) {
+      if (widget_or_null(&lv_tabview_class, w)) drag_across(lv_tabview_get_content(w), -30, 0);
+    }},
+    {"key q", [](Finger &f, lv_obj_t *w) { if (widget_or_null(&lv_keyboard_class, w)) f.tap_key(w, "q", 50); }},
+    {"key tick", [](Finger &f, lv_obj_t *w) { if (widget_or_null(&lv_keyboard_class, w)) f.tap_key(w, LV_SYMBOL_OK, 50); }},
+    {"key keyboard", [](Finger &f, lv_obj_t *w) { if (widget_or_null(&lv_keyboard_class, w)) f.tap_key(w, LV_SYMBOL_KEYBOARD, 50); }},
+    {"typed q", [](Finger &f, lv_obj_t *w) {
+      if (widget_or_null(&lv_textarea_class, w)) f.tap_key(nth_child({0, 1}), "q", 50);
+    }},
+    {"typed tick", [](Finger &f, lv_obj_t *w) {
+      if (widget_or_null(&lv_textarea_class, w)) f.tap_key(nth_child({0, 1}), LV_SYMBOL_OK, 50);
+    }},
+    {"typed keyboard", [](Finger &f, lv_obj_t *w) {
+      if (widget_or_null(&lv_textarea_class, w)) f.tap_key(nth_child({0, 1}), LV_SYMBOL_KEYBOARD, 50);
+    }},
+};
+
+const char *const kEventNames[] = {"click", "change", "pressing", "press", "longpress", "ready", "cancel"};
+
+// What each kind is made as, and which events a finger can raise on it. An event
+// missing from the list is one that none of the gestures raises.
+struct Handled { const char *tag, *make, *fires; };
+const char *const kTouchOnly = "click pressing press longpress";
+const Handled kHandled[] = {
+    {"obj", "lv.obj(box, { w: 200, h: 80 })", kTouchOnly},
+    {"button", "lv.button(box, { w: 200, h: 80 })", kTouchOnly},
+    {"label", "lv.label(box, { w: 200, h: 80, clickable: true })", kTouchOnly},
+    {"slider", "lv.slider(box, { w: 200, h: 30, value: 30 })", "click change pressing press longpress"},
+    {"switch", "lv.switch(box, { w: 100, h: 50 })", "click change pressing press longpress"},
+    {"arc", "lv.arc(box, { w: 110, h: 110, value: 30 })", "click change pressing press longpress"},
+    {"list", "lv.list(box, { w: 200, h: 80 })", kTouchOnly},
+    {"chart", "lv.chart(box, { w: 200, h: 80 })", "click change pressing press longpress"},
+    {"tabview", "lv.tabview(box, { w: 300, h: 110 })", "change"},
+    {"textarea", "lv.textarea(box, { w: 200, h: 40, value: 'ab' })", "click change pressing press longpress ready cancel"},
+    {"keyboard", "lv.keyboard(box, { w: '100%', h: 110 })", "click change pressing press longpress ready cancel"},
+    {"bar", "lv.bar(box, { w: 200, h: 80, clickable: true })", kTouchOnly},
+    {"checkbox", "lv.checkbox(box, { text: 'pick me' })", "click change pressing press longpress"},
+    {"roller", "lv.roller(box, { options: ['a', 'b', 'c', 'd'], value: 1 })", "click change pressing press longpress"},
+    {"dropdown", "lv.dropdown(box, { w: 120, options: ['a', 'b', 'c', 'd'], value: 1 })", "click change pressing press longpress ready cancel"},
+    {"spinner", "lv.spinner(box, { w: 80, h: 80, clickable: true })", "click change pressing press longpress"},
+    {"led", "lv.led(box, { w: 80, h: 80, clickable: true })", kTouchOnly},
+    {"list row", "lv.list(box, { w: 200, h: 80 }).add('row')", kTouchOnly},
+    {"tab page", "tabs(lv.tabview(box, { w: 300, h: 110 }))", kTouchOnly},
+};
+
+const char *const kDeletions[] = {
+    "w.delete()", "box.delete()", "box.clean()", "outer.delete()", "outer.clean()",
+    "lv.screen().clean()", "lv.screen().clean(); lv.slider(lv.button(lv.screen(), { w: 200, h: 90 }), { w: 100 })",
+    "sys.launch('/next.js')",
+};
+
+// Makes w, runs `handlers` to give it some, and then the gesture on it.
+bool gesture_case(const Handled &k, const Gesture &g, bool jsx, const std::string &handlers) {
+  static const std::string ui = read_file(UI_RUNTIME_PATH);
+  // The runtime makes what lv[tag](box, props) would, from the same props.
+  std::string made = std::string("globalThis.w = ") + k.make + ";";
+  if (jsx) {
+    const size_t open = made.find('{');
+    made = std::string("const ref = x => { if (x) globalThis.w = x; };\nglobalThis.root = UI.render(UI.h('") + k.tag +
+           "', Object.assign(" + made.substr(open, made.rfind(')') - open) + ", { ref })), box);";
+  }
+  if (!run_script(((jsx ? ui : std::string()) + R"JS(
+    const tabs = tv => { const page = tv.addTab("one"); tv.addTab("two"); return page; };
+    globalThis.outer = lv.obj(lv.screen(), { w: "100%", h: "100%", pad: 0, border: 0, scroll: false });
+    globalThis.box = lv.obj(outer, { w: "100%", h: "100%", pad: 0, border: 0 });
+    )JS" + made + R"JS(
+    lv.obj(box, { y: 400 });   // so that the box scrolls, which takes a press away from w
+    const tag = ")JS" + k.tag + R"JS(";
+    if (tag === "tabview") tabs(w);
+    if (tag === "textarea") lv.keyboard(outer, { w: "100%", h: 110, align: "bottom-mid" }).target(w);
+    if (tag === "keyboard") w.target(lv.textarea(outer, { hidden: true }));
+  )JS" + handlers).c_str())) return false;
+
+  lv_obj_t *w = nth_child({0, 0, 0});
+  if (strcmp(k.tag, "list row") == 0) w = lv_obj_get_child(w, 0);
+  if (strcmp(k.tag, "tab page") == 0) w = lv_obj_get_child(lv_tabview_get_content(w), 0);
+  Finger finger;
+  draw_a_frame();
+  fill_event_list(w);
+  g.make(finger, w);
+  draw_a_frame();
+  return true;
+}
+
+void end_gesture_case(const std::string &name) {
+  jsvm_stop();
+  host_settle();
+  check_eq((name + ", nothing left").c_str(), lv_obj_get_child_count(lv_screen_active()), 0);
+}
+
+// The events of kEventNames that the gesture raises when nothing is deleted.
+std::string events_raised(const Handled &k, const Gesture &g) {
+  const std::string name = std::string("deleting handler: ") + k.tag + " by " + g.name;
+  std::string names;
+  for (const char *event : kEventNames) names += std::string("'") + event + "',";
+  check((name + ", script evaluates").c_str(),
+        gesture_case(k, g, false, "globalThis.heard = {}; for (const e of [" + names + "]) w.on(e, () => { heard[e] = 1; });"));
+  const size_t mark = host_serial_mark();
+  jsvm_repl_line("console.log('heard= ' + Object.keys(heard).join(' ') + ' ')");
+  const std::string said = host_serial_since(mark);
+  end_gesture_case(name);
+  return said.substr(said.find("heard=") + 6);
+}
+
+// Its handler for `event` does `action`, the first time it runs.
+void deleting_handler_case(const Handled &k, const char *event, const Gesture &g, const char *action, bool jsx) {
+  const std::string name = std::string("deleting handler: ") + k.tag + " " + event + " by " + g.name + ", " + action;
+  const std::string on = std::string("w.on('") + event + "', ";
+  check((name + ", script evaluates").c_str(), gesture_case(k, g, jsx, R"JS(
+    globalThis.end = "did not run";
+    let ran = 0;
+    )JS" + on + R"JS(() => {
+      if (ran++) return;
+      )JS" + action + R"JS(;
+      try { w.index(); end = "kept"; } catch (e) { end = e.message; }
+    });
+    )JS" + on + R"JS(() => { if (end !== "kept") end = "another handler ran afterwards"; });
+  )JS"));
+  check_js(name.c_str(), "end", strstr(action, "launch") ? "kept" : "widget has been deleted");
+  jsvm_take_pending_launch();
+  end_gesture_case(name);
+}
+
+void any_handler_may_delete_its_own_widget() {
+  std::string kinds, handled;
+  for (auto &k : kKinds) if (strcmp(k.tag, "screen") != 0) kinds += k.tag + std::string(",");
+  for (auto &k : kHandled) handled += k.tag + std::string(",");
+  check("deleting handler: every kind is in kHandled", kinds == handled);
+
+  for (auto &k : kHandled) {
+    bool jsx = false;
+    for (const char *tag : {"obj", "button", "slider", "textarea", "keyboard", "roller", "dropdown"})
+      jsx = jsx || strcmp(tag, k.tag) == 0;
+    std::string raised[std::size(kGestures)];
+    for (size_t i = 0; i < std::size(kGestures); i++) raised[i] = events_raised(k, kGestures[i]);
+
+    std::string fires;
+    for (const char *event : kEventNames) {
+      bool fired = false;
+      for (size_t i = 0; i < std::size(kGestures); i++) {
+        if (raised[i].find(std::string(" ") + event + " ") == std::string::npos) continue;
+        fired = true;
+        for (const char *action : kDeletions) deleting_handler_case(k, event, kGestures[i], action, false);
+        if (jsx) deleting_handler_case(k, event, kGestures[i], "root.unmount()", true);
+      }
+      if (fired) fires += (fires.empty() ? "" : " ") + std::string(event);
+    }
+    check((std::string("deleting handler: ") + k.tag + " raises " + k.fires + ", and did " + fires).c_str(), fires == k.fires);
+  }
+}
+
+// The layer raises these events itself, so a script must hear what LVGL raised: each
+// once, in the same order, with the value already set and the finger's position.
+void raised_again_events_are_heard_as_lvgl_raised_them() {
+  check("raised again: script evaluates", run_script(R"JS(
+    globalThis.heard = [];
+    globalThis.where = true;
+    const s = lv.screen();
+    const d = lv.dropdown(s, { w: 120, options: ["a", "b", "c", "d"], value: 1 });
+    const l = lv.slider(s, { y: 150, w: 200, h: 30, value: 30 });
+    for (const w of [d, l])
+      for (const e of ["press", "ready", "cancel", "change", "click"])
+        w.on(e, (_, x, y) => { heard.push(e + w.value()); where = where && x > 0 && y > 0; });
+    globalThis.take = () => heard.splice(0).join();
+  )JS"));
+  lv_obj_t *dd = on_screen(&lv_dropdown_class), *slider = on_screen(&lv_slider_class);
+  Finger finger;
+  auto pick = [&](uint32_t row) { finger.tap(lv_dropdown_get_list(dd)->coords.x1 + 10, row_y(dd, row), 50); };
+  finger.tap_middle(dd, 50);
+  check_js("raised again: opening", "take()", "press1,ready1,click1");
+  pick(2);
+  check_js("raised again: picking a row", "take()", "cancel2,change2");
+  finger.tap_middle(dd, 50);
+  pick(2);
+  check_js("raised again: picking the same row", "take()", "press2,ready2,click2,cancel2,change2");
+  finger.tap_middle(dd, 50);
+  finger.tap_middle(dd, 50);
+  check_js("raised again: closing with a second tap", "take()", "press2,ready2,click2,press2,cancel2,click2");
+  finger.tap_middle(dd, 50);
+  finger.tap(315, 5, 50);
+  check_js("raised again: closing with a tap elsewhere", "take()", "press2,ready2,click2,cancel2");
+  finger.tap_middle(slider, 50);
+  const std::string value = std::to_string(lv_slider_get_value(slider));
+  check("raised again: the tap moved the slider", value != "30");
+  check_js("raised again: tapping a slider", "take()", ("press30,change" + value + ",click" + value).c_str());
+
+  // While it is dragged, not only at the end.
+  Finger::at = {slider->coords.x1 + 20, (slider->coords.y1 + slider->coords.y2) / 2};
+  Finger::down = true;
+  host_tick(50);
+  for (int i = 0; i < 5; i++) { Finger::at.x += 20; host_tick(40); }
+  check_js("raised again: a slider follows the finger", "heard.filter(e => e.startsWith('change')).length > 3", "true");
+  Finger::down = false;
+  host_tick(50);
+  check_js("raised again: with the finger's position", "where", "true");
+
+  // No finger on this board does the rest, but a port with a keypad or an encoder can.
+  jsvm_repl_line("take()");
+  Finger::at.x = slider->coords.x1 + 20;
+  Finger::down = true;
+  host_tick(50);
+  lv_indev_wait_release(finger.indev);
+  Finger::down = false;
+  host_tick(50);
+  check_js("raised again: a slider that loses the press", "take().replace(/[0-9]/g, '')", "press,change");
+  uint32_t key = LV_KEY_RIGHT;
+  lv_obj_send_event(slider, LV_EVENT_KEY, &key);
+  check_js("raised again: a slider and a key", "take().replace(/[0-9]/g, '')", "change");
+  int32_t turn = 1;
+  lv_obj_send_event(slider, LV_EVENT_ROTARY, &turn);
+  check_js("raised again: a slider and an encoder", "take().replace(/[0-9]/g, '')", "change");
+  key = LV_KEY_DOWN;
+  lv_obj_send_event(dd, LV_EVENT_KEY, &key);
+  check_js("raised again: a dropdown opened by a key", "take()", "ready2");
+  lv_obj_send_event(dd, LV_EVENT_LEAVE, nullptr);
+  check_js("raised again: and closed by leaving it", "take()", "cancel2");
+  lv_obj_send_event(dd, LV_EVENT_KEY, &key);
+  lv_indev_t *encoder = lv_indev_create();
+  lv_indev_set_type(encoder, LV_INDEV_TYPE_ENCODER);
+  lv_indev_set_read_cb(encoder, [](lv_indev_t *, lv_indev_data_t *) {
+    lv_obj_send_event(on_screen(&lv_dropdown_class), LV_EVENT_FOCUSED, nullptr);
+  });
+  lv_indev_read(encoder);
+  lv_indev_delete(encoder);
+  check_js("raised again: or by an encoder that moves on to it", "take()", "ready2,cancel2");
   jsvm_stop();
   host_settle();
 }
@@ -1499,6 +1791,8 @@ int main() {
   an_open_dropdown_survives_the_component_runtime();
   a_rollers_options_may_change_while_it_moves();
   what_a_widget_shows_may_be_replaced();
+  any_handler_may_delete_its_own_widget();
+  raised_again_events_are_heard_as_lvgl_raised_them();
 
   const int rc = report("test_ownership");
   host_lvgl_end();

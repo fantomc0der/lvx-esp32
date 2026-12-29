@@ -397,11 +397,52 @@ static void widget_set_text(lv_obj_t *obj, const char *text) {
 
 // No binding adds or removes a callback on a widget a script already holds, except
 // the one .on() may add first of all: see EventHub in jsvm_core.cpp. So everything
-// a textarea, a dropdown or a keyboard needs is put on it by js_lv_make().
+// a textarea, a keyboard, a dropdown or a slider needs is put on it by js_lv_make().
 static lv_obj_t *g_muted = nullptr;  // the textarea being set, or the dropdown being refitted
 
 static void mute_event_cb(lv_event_t *e) {
   if (lv_event_get_current_target(e) == g_muted) lv_event_stop_processing(e);
+}
+
+// LVGL goes on using a dropdown after raising its "ready" and "cancel", and a slider
+// after the "change" of a release, without asking whether a handler has deleted it.
+// So those are taken off LVGL here and raised again from the event that LVGL was
+// handling at the time. A widget's callbacks run after LVGL's own handler for it, so
+// by then LVGL is done. For a row that is picked it is the "change" that follows the
+// "cancel", which LVGL does check. The one that waits is kept in user_data.
+static void postpone_event_cb(lv_event_t *e) {
+  static char again;  // its address marks an event as raised here
+  if (lv_event_get_param(e) == &again) return;
+
+  lv_obj_t *obj = static_cast<lv_obj_t *>(lv_event_get_current_target(e));
+  const lv_event_code_t code = lv_event_get_code(e);
+  const bool too_early = lv_obj_check_type(obj, &lv_dropdown_class)
+                             ? code == LV_EVENT_READY || code == LV_EVENT_CANCEL
+                             : code == LV_EVENT_VALUE_CHANGED;
+  if (too_early) {
+    if (obj != g_muted) lv_obj_set_user_data(obj, reinterpret_cast<void *>(static_cast<uintptr_t>(code)));
+    lv_event_stop_processing(e);
+    return;
+  }
+
+  switch (code) {
+    case LV_EVENT_PRESSING:
+    case LV_EVENT_PRESS_LOST:
+    case LV_EVENT_RELEASED:
+    case LV_EVENT_FOCUSED:
+    case LV_EVENT_DEFOCUSED:
+    case LV_EVENT_LEAVE:
+    case LV_EVENT_KEY:
+    case LV_EVENT_ROTARY:
+    case LV_EVENT_VALUE_CHANGED:
+      break;
+    default:  // LVGL may still be in the middle: it raises others while it opens a list
+      return;
+  }
+  const uintptr_t waiting = reinterpret_cast<uintptr_t>(lv_obj_get_user_data(obj));
+  if (!waiting) return;
+  lv_obj_set_user_data(obj, nullptr);
+  lv_obj_send_event(obj, static_cast<lv_event_code_t>(waiting), &again);  // may delete obj
 }
 
 // Sets the text without raising "change". LVGL raises it before it has finished
@@ -456,7 +497,7 @@ static void widget_set_value(lv_obj_t *obj, const WidgetValue &v, bool *changed)
 // called on an open one. It scrolls to the selected row, which would take the list
 // out from under a finger at every refresh, so unless the selection moved the list
 // goes back to where it was. It also raises "ready", which is muted because nothing
-// has opened, and a handler setting the options would come back here without end.
+// has opened.
 static void dropdown_set_options(lv_obj_t *obj, const char *options, const WidgetValue &value,
                                  bool *changed) {
   // Any value has been applied to these already, and LVGL would select the first row.
@@ -836,11 +877,10 @@ static JSValue js_widget_clean(JSContext *ctx, JSValueConst this_val, int, JSVal
 // widget.delete() — delete this one widget and its subtree.
 //
 // `.clean()` empties a container; this removes a single child, which is what a
-// diffing layer needs when one item leaves a list and its siblings stay. Same
-// hazard as `.clean()`: deleting the widget LVGL is currently dispatching an
-// event to is not safe, so defer it a tick (or let the UI runtime's batched
-// render do it, which already runs outside dispatch). A textarea and a keyboard
-// are the exception: see keyboard_key_cb().
+// diffing layer needs when one item leaves a list and its siblings stay. A
+// handler may do either to its own widget or to what holds it. Where LVGL would go
+// on using the widget afterwards, postpone_event_cb(), keyboard_key_cb() and
+// widget_set_text() keep the event away from it until it is done.
 //
 // Refuses the active screen: nothing in a script owns that, and deleting it
 // leaves LVGL with no screen to draw.
@@ -941,7 +981,8 @@ static JSValue js_lv_make(JSContext *ctx, JSValueConst, int argc, JSValueConst *
     lv_obj_add_event_cb(obj, mute_event_cb, LV_EVENT_VALUE_CHANGED, nullptr);
     lv_obj_add_event_cb(obj, textarea_deleted_cb, LV_EVENT_DELETE, nullptr);
   }
-  if (magic == W_DROPDOWN) lv_obj_add_event_cb(obj, mute_event_cb, LV_EVENT_READY, nullptr);
+  if (magic == W_DROPDOWN || magic == W_SLIDER)  // ahead of any handler too, for the same reason
+    lv_obj_add_event_cb(obj, postpone_event_cb, LV_EVENT_ALL, nullptr);
   if (magic == W_KEYBOARD) {
     lv_obj_remove_event_cb(obj, lv_keyboard_def_event_cb);
     lv_obj_add_event_cb(obj, keyboard_key_cb, LV_EVENT_VALUE_CHANGED, nullptr);

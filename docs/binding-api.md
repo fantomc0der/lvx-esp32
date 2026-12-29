@@ -199,9 +199,9 @@ A dropdown's options may be set while the user has its list open, by a timer or 
 - `.add(text)` — lists only; returns the row's button handle, whose text `.set({ text })` changes
 - `.addTab(name)` — tabviews only; returns the tab's content container
 - `.push(n)` — charts only; appends to the series, shifting left when full
-- `.target(textarea)` — keyboards only; types into that field from now on. `null` detaches the keyboard, so its keys type nowhere. Anything else throws a `TypeError`, `undefined` and a missing argument included. Deleting the field detaches the keyboard by itself. Any handler of the field or the keyboard may delete either one, or what contains them, on the spot
+- `.target(textarea)` — keyboards only; types into that field from now on. `null` detaches the keyboard, so its keys type nowhere. Anything else throws a `TypeError`, `undefined` and a missing argument included. Deleting the field detaches the keyboard by itself, and a handler of either one may delete the other as well as its own
 - `.clean()` — deletes all children (their callbacks are released via the DELETE hooks). Throws a `TypeError` on a textarea, a roller and a tabview, which LVGL builds out of children they cannot do without. The other fourteen kinds, list rows and tab pages allow it
-- `.delete()` — deletes this one widget and its subtree, leaving its siblings alone. Same hazard as `.clean()`: deleting the widget LVGL is currently dispatching an event to is not safe, so defer it a tick (a textarea and a keyboard are the exception, see `.target()`). Throws on the screen itself
+- `.delete()` — deletes this one widget and its subtree, leaving its siblings alone. Any handler may delete its own widget, or anything that contains it, on the spot, with this or with `.clean()`: the rest of the handler still runs, the widget's other handlers do not, and every handle to what was deleted throws from then on. Throws on the screen itself
 - `.index()` / `.index(n)` — read or set this widget's position among its parent's children. Moving an existing widget is how a reordered list keeps the widgets it already had. A negative `n` counts from the end. With `count` children, any `n >= count` or `n < -count` does nothing. Two moves mean more than the order of drawing and layout: a button's or a row's `text` goes to the first label inside it, so a label of yours moved ahead of the caption takes over the next `.set({ text })`, and a tab page moved among its tabview's pages is shown by the tab whose place it took, since the tabs stay where they are
 - `.bounds()` — `{ x, y, w, h }` of the content area in screen coordinates; combine with the `x, y` from a pointer event to place children under a finger
 
@@ -292,11 +292,10 @@ Over serial, `pin [path]` and `unpin` do the same thing, with one difference wor
 
 A pin that names a missing or broken script costs you the appliance behaviour, not the board: the load fails, and the firmware falls back to the launcher exactly as it does for any other app. A pin that no `/apps` row accounts for still gets a row of its own there, marked `(missing)` when the file is genuinely gone, because a pin you cannot see is a pin you cannot release without a serial cable.
 
-One thing to know when building multi-screen apps: rebuilding the screen from inside a click handler deletes the widget LVGL is currently dispatching to. Defer it by a tick instead:
+A multi-screen app can rebuild the screen from inside a click handler. That deletes the button whose handler is running, which is safe:
 
 ```js
-const next = fn => { const t = lv.timer(20, () => { t.stop(); fn(); }); };
-button.on("click", () => next(showOtherScreen));
+button.on("click", () => { lv.screen().clean(); showOtherScreen(); });
 ```
 
 ## console
@@ -309,7 +308,7 @@ This is the correctness core of the binding layer; the invariants, in script-aut
 
 - Every callback you pass to `.on()` or `lv.timer()` is retained by the C side (`JS_DupValue`) and released exactly once. Event callbacks are released by an `LV_EVENT_DELETE` hook on their widget, timer callbacks when `.stop()` is called or the app is torn down.
 - A callback that throws is reported over serial (message + stack) and the app keeps running; exceptions never unwind into C.
-- A callback may destroy what invoked it. Stopping your own timer (`const t = lv.timer(200, () => t.stop())`, the one-shot idiom) and calling `.clean()` on a container that holds the widget you are handling are both safe: the binding layer holds its own references for the duration of the call.
+- A callback may destroy what invoked it. Stopping your own timer (`const t = lv.timer(200, () => t.stop())`, the one-shot idiom) and deleting the widget you are handling, or a container that holds it, are both safe: the binding layer holds its own references for the duration of the call.
 - Widget handles are weak: LVGL owns the widget tree, JS holds bare pointers. A handle kept across a `.clean()` of its container refers to a deleted widget, and using it throws `TypeError: widget has been deleted` rather than corrupting anything. Reloads are not a concern either way, since teardown destroys every handle along with the context.
 - Arguments are read and converted in full before a call does anything, because a getter, a `toString()` or a `valueOf()` on what you pass is your own code running inside the call. If it throws, or a value cannot be converted at all (a `Symbol`, or a `BigInt` where a number is wanted), the call throws the same error and has changed nothing: `.set()` leaves the widget as it was and `lv.<widget>(parent, props)` makes none. If it deletes the widget the call is for, the call throws `widget has been deleted`. `console.log()` is the exception, and leaves out an argument it cannot convert.
 - Teardown order on reload is fixed: JS timers → `lv_obj_clean(screen)` (fires the DELETE hooks) → screen-level bindings → context → runtime. Scripts don't clean up after themselves; there is nothing they need to (or can) do at teardown.

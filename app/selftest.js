@@ -524,6 +524,17 @@ check("a change handler may delete the field being set", () => {
   return changes === 1 && threw(() => ta.value());
 });
 
+check("a change handler may delete what holds the field being set", () =>
+  [b => b.delete(), b => b.clean()].every(remove => {
+    const box = lv.obj(scr, { hidden: true });
+    const ta = lv.textarea(box, { maxLength: 9 });
+    let end = "";
+    ta.on("change", () => { remove(box); end = threw(() => ta.value()) ? "gone" : "there"; });
+    ta.value("hello");
+    if (!threw(() => box.index())) box.delete();
+    return end === "gone";
+  }));
+
 // Only a crash fails this one's second half: LVGL frees the field through a copy
 // of its callback list, which a callback added in between can move.
 check("a handler may add handlers and delete its widget", () => {
