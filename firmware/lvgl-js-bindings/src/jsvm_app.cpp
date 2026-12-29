@@ -312,18 +312,43 @@ static void pollSerialRepl() {
   // rather than here: what matters is that the line never reaches the REPL or
   // the file, and that whoever sent it is told.
   static bool line_lost = false;
+  // Set when the receive buffer filled, meaning the driver dropped bytes at an
+  // unknown point, possibly a newline. A newline is then no proof of a line
+  // boundary, so input is discarded until the sender pauses.
+  static bool overflowed = false;
+  static uint32_t last_discard = 0;
+  constexpr uint32_t kResyncQuietMs = 50;
   // Caps so a hostile/broken sender can't grow these Strings until the
   // internal heap dies: REPL lines beyond 4 KB are refused, uploads beyond
   // 256 KB abort the transfer. Both Strings live in internal RAM, so an upload
   // fails on allocation well before the 256 KB cap on this board; the cap is
   // the backstop, the allocation check below is the real limit.
-  constexpr size_t kMaxLine = 4 * 1024;
   constexpr size_t kMaxUpload = 256 * 1024;
-  while (Serial.available()) {
+  if (overflowed && !Serial.available() && millis() - last_discard >= kResyncQuietMs) {
+    overflowed = false;
+  }
+  while (const int waiting = Serial.available()) {
+    if (waiting < 0) break;  // the port has no buffer at all
+    if (waiting >= static_cast<int>(kJsvmSerialRxBytes) && !overflowed) {
+      overflowed = true;
+      line = "";
+      line_lost = false;
+      if (uploading) {
+        uploading = false;
+        upload = "";
+        Serial.println("[app] upload aborted: serial input arrived faster than it could be read");
+      } else {
+        Serial.println("[app] input ignored: too long, or arrived faster than it could be read");
+      }
+    }
     const char ch = static_cast<char>(Serial.read());
+    if (overflowed) {
+      last_discard = millis();
+      continue;
+    }
     if (ch == '\r') continue;
     if (ch != '\n') {
-      if (line.length() >= kMaxLine || !line.concat(ch)) line_lost = true;
+      if (line.length() >= kJsvmMaxSerialLine || !line.concat(ch)) line_lost = true;
       continue;
     }
     // A partial line is not a line. Dropping the tail and carrying on used to

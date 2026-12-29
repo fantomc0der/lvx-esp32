@@ -8,7 +8,7 @@ Answering "would this run on anything other than this board?" The short answer i
 |---|---|---|
 | `lvgl-js-bindings/src/` | 2621 | **0%** — knows LVGL, QuickJS and the Arduino ESP32 core. No pins, no panel, no resolution. The `sys` and `wifi` modules compile out via `-DJSVM_WITH_SYS=0` / `-DJSVM_WITH_WIFI=0`, and the supervisor (`jsvm_app.cpp`, 442 lines) is optional. |
 | `quickjs-ng/src/` | vendored | **0%** — plain C, unmodified upstream, copied in by `tools/vendor-quickjs.ps1`. |
-| `boards/<name>/<name>.ino` | 189 | **~95%** — display construction, pin use, SD_MMC wiring, the three host hooks, and a config struct. Almost nothing here is reusable, which is the point: everything that was got moved. |
+| `boards/<name>/<name>.ino` | 193 | **~95%** — display construction, pin use, SD_MMC wiring, the three host hooks, and a config struct. Almost nothing here is reusable, which is the point: everything that was got moved. |
 | `boards/<name>/` hardware headers | — | **Mostly 100%** — this is the board, by definition. Broken down file by file [below](#inside-the-hardware-headers). |
 | `app/app.js` and `app/apps/` | 571 | **~85%** — geometry is derived from `lv.size()`, percentages and alignment rather than written for 320×172, so the apps fill a different panel instead of sitting in a corner of it. The residual 15% is the pixel constants that are tuned to font metrics (a header's height, the gap between two lines), and they are load-bearing: a panel small enough to crowd them still needs a look. |
 
@@ -65,6 +65,15 @@ void     jsvm_host_backlight(uint8_t pct); // 0-100, already clamped
 float    jsvm_host_battery();              // volts, or NAN for "unavailable"
 ```
 
+The sketch also owns `Serial`, and has to size its receive buffer before opening it:
+
+```cpp
+Serial.setRxBufferSize(kJsvmSerialRxBytes);  // from js_bindings.h, before begin()
+Serial.begin(115200);
+```
+
+This is required on any board that uses the supervisor's serial protocol, and nothing fails at build time without it. The core's default is 256 bytes, the USB CDC driver drops whatever does not fit with no error, and the supervisor recognises an overflow by the buffer holding exactly this many bytes. A sketch that skips the call silently corrupts every serial line of 256 bytes or more. It costs 4 KB of internal RAM.
+
 Return `0` and `NAN` for anything a board lacks, and the corresponding script calls degrade to zero and `null` rather than failing.
 
 Everything in the other direction, the parts about *running* scripts, is a struct:
@@ -82,7 +91,7 @@ jsvm_app_service();               // in loop(), after lv_timer_handler()
 
 One rule about that struct: everything in it is borrowed. `jsvm_app_begin()` copies the struct and keeps it forever, but not what the pointers point at, so the two paths have to be literals or other storage that outlives the call — a `String`'s `c_str()` dangles the moment the `String` does, and the supervisor reads through those pointers on every service pass.
 
-So a whole board sketch is: bring LVGL up however the hardware requires, implement three hooks, fill in that struct, and call two functions. This board's is 189 lines, and roughly 70 of them are the display stack.
+So a whole board sketch is: bring LVGL up however the hardware requires, implement three hooks, fill in that struct, and call two functions. This board's is 193 lines, and roughly 70 of them are the display stack.
 
 The supervisor is opt-in. A product that wants its own boot rules, no corner button, or a different serial protocol skips `jsvm_app_begin()` entirely and drives `jsvm_start()`, `jsvm_stop()` and `jsvm_pump()` itself; that is the interface the supervisor is written against, with no privileged access.
 

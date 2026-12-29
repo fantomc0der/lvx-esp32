@@ -77,6 +77,8 @@ For a board that loads scripts off storage, the library also provides a supervis
 
 ```cpp
 void setup() {
+  Serial.setRxBufferSize(kJsvmSerialRxBytes);  // before begin(), or long serial lines are lost
+  Serial.begin(115200);
   // ... display init, then mount your filesystems ...
   JsvmAppConfig cfg;
   cfg.sd = &SD_MMC;                 // either may be null
@@ -94,7 +96,7 @@ void loop() {
 }
 ```
 
-It is opt-in, and it has no privileged access: it is written against exactly the interface shown above it. Skip `jsvm_app_begin()` and you keep the low-level path. [`../boards/waveshare-s3-touch-147/`](../boards/waveshare-s3-touch-147/README.md) is a complete worked example, and 189 lines because of this split.
+It is opt-in, and it has no privileged access: it is written against exactly the interface shown above it. Skip `jsvm_app_begin()` and you keep the low-level path. [`../boards/waveshare-s3-touch-147/`](../boards/waveshare-s3-touch-147/README.md) is a complete worked example, and 193 lines because of this split.
 
 ## The rule that matters
 

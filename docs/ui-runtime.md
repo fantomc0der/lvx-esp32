@@ -117,7 +117,7 @@ node tools/build-app.mjs tasks       # just one
 node tools/build-app.mjs --check     # fail if a committed output is stale (CI runs this)
 ```
 
-The output is one self-contained file: the app wrapped in a function, then the runtime, then the call. That ordering exists for line numbers. The runtime is a couple of hundred lines even with its comments stripped, and it cannot be one line, because the host truncates a serial line past 4 KB (`kMaxLine` in `jsvm_app.cpp`). Putting it first would push every line of the app down by that much, and a stack trace off the board would point nowhere useful. This way the offset is a constant three lines, and [`tools/jsx.mjs`](../tools/jsx.mjs) puts each newline back where the source had it, so `/apps/tasks.js:118` is line 115 of `tasks.jsx`.
+The output is one self-contained file: the app wrapped in a function, then the runtime, then the call. That ordering exists for line numbers. The runtime is a couple of hundred lines even with its comments stripped, and it cannot be one line, because the host refuses a serial line past 4 KB (`kJsvmMaxSerialLine` in `js_bindings.h`). Putting it first would push every line of the app down by that much, and a stack trace off the board would point nowhere useful. This way the offset is a constant three lines, and [`tools/jsx.mjs`](../tools/jsx.mjs) puts each newline back where the source had it, so `/apps/tasks.js:118` is line 115 of `tasks.jsx`.
 
 Two consequences worth knowing. `app/apps/*.js` is generated and committed, so editing one directly is work you will lose. And a built app's top-level names live inside a function, so the serial REPL can no longer reach into an app's variables the way it can with a hand-written script.
 
