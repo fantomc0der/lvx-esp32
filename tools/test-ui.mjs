@@ -712,7 +712,9 @@ it("a component that sets state forever is stopped, not left spinning", async ()
   const realError = console.error;
   console.error = (...a) => errors.push(a.join(" "));
   try {
+    let renders = 0;
     function Runaway() {
+      if (++renders > 1000) throw new Error("the guard never fired");
       const [n, setN] = useState(0);
       useEffect(() => { setN(n + 1); });
       return h("label", { text: String(n) });
@@ -1240,6 +1242,445 @@ it("update() passes a throw to its caller and still runs the effects of what ren
   eq(alive(stats), 0, "widgets alive after unmount()");
   eq(log, ["up", "down"], "effects after unmount()");
 });
+
+// ---------------------------------------------------------------- runaways
+
+// The runtime's LIMIT: how often one component may render for state it sets
+// itself, or one tree be redrawn from inside a render or an effect, before a
+// quiet point. State set by something else gets twice that.
+const LIMIT = 50;
+
+// A runaway that is not stopped never gives control back, so every loop below
+// goes through a fuse: it ends the loop by throwing, long after the guard should
+// have, and the test fails on the count or on what was reported.
+function fuse(max = 1000) {
+  const f = () => { if (++f.count > max) throw new Error("the test's fuse blew"); };
+  f.count = 0;
+  return f;
+}
+
+const runaways = errors => errors.filter(e => e.includes("runaway"));
+
+// Each way a component can go on setting state for ever. `loop.on` turns it off
+// again, and `loop.set` writes the state from outside. All mount as <Loop>.
+const SPINNERS = {
+  "its render body": ({ h, useState }, loop) => function Loop() {
+    loop.fuse();
+    const [n, set] = useState(0);
+    loop.set = set;
+    if (loop.on) set(n + 1);
+    return h("label", { text: "n" + n });
+  },
+  "an effect": ({ h, useState, useEffect }, loop) => function Loop() {
+    loop.fuse();
+    const [n, set] = useState(0);
+    loop.set = set;
+    useEffect(() => { if (loop.on) set(n + 1); });
+    return h("label", { text: "n" + n });
+  },
+  "an effect cleanup": ({ h, useState, useEffect }, loop) => function Loop() {
+    loop.fuse();
+    const [n, set] = useState(0);
+    loop.set = set;
+    useEffect(() => {
+      if (loop.on && n === 0) set(1);
+      return () => { if (loop.on) set(v => v + 1); };
+    });
+    return h("label", { text: "n" + n });
+  },
+  "a function ref": ({ h, useState }, loop) => function Loop() {
+    loop.fuse();
+    const [n, set] = useState(0);
+    loop.set = set;
+    return h("label", { text: "n" + n, ref: w => { if (w && loop.on) set(n + 1); } });
+  },
+  "a change event its own render raises": ({ h, useState }, loop) => function Loop() {
+    loop.fuse();
+    const [n, set] = useState(0);
+    loop.set = set;
+    const area = loop.area || (loop.area = { current: null });
+    if (loop.on && area.current) area.current.value("v" + loop.fuse.count);
+    return h("obj", null, h("label", { text: "n" + n }),
+             h("textarea", { ref: area, onChange: () => { if (loop.on) set(v => v + 1); } }));
+  },
+};
+
+for (const [how, make] of Object.entries(SPINNERS)) {
+  it(`state set for ever from ${how} is stopped, and works again afterwards`, () => reporting(async errors => {
+    const { ui, dump } = fresh();
+    const { h, render } = ui;
+    const loop = { on: true, fuse: fuse() };
+    render(h(make(ui, loop)));
+    if (how.startsWith("a change")) loop.set(0.5);
+    await settle();
+    eq(loop.fuse.count, 1 + LIMIT, "the mount and then the limit");
+    eq(errors, [`[ui] runaway render: <Loop> stopped after ${LIMIT} renders in a row, its state set by <Loop>`],
+       "what was reported");
+
+    loop.on = false;
+    loop.set(-1);
+    await settle();
+    ok(dump().includes('"n-1"'), "a later write renders");
+    eq(errors.length, 1, "and is not reported");
+
+    loop.on = true;
+    loop.set(0);
+    await settle();
+    eq(errors.length, 2, "a second runaway is stopped too");
+    eq(loop.fuse.count, 1 + LIMIT + 1 + LIMIT, "after as many renders as the first");
+  }));
+}
+
+for (const bFirst of [true, false]) it(`a component a runaway writes to ${bFirst ? "before" : "after"} itself shows the last write, and later ones`, () => reporting(async errors => {
+  const { ui, dump } = fresh();
+  const { h, render, useState, useEffect } = ui;
+  const blow = fuse();
+  let setB, on = true;
+  function A() {
+    blow();
+    const [n, set] = useState(0);
+    useEffect(() => { if (on) { if (bFirst) setB(n + 1); set(n + 1); if (!bFirst) setB(n + 1); } });
+    return h("label", { text: "a" + n });
+  }
+  function B() { const [n, set] = useState(0); setB = set; return h("label", { text: "b" + n }); }
+  render([h(B), h(A)]);
+  await settle();
+  eq(runaways(errors).length, 1, "reports");
+  ok(errors[0].includes("<A> stopped"), "and it names A");
+  eq(dump(), `label "b${LIMIT + 1}"\nlabel "a${LIMIT}"\n`, "B has the last write, A its last render");
+  on = false;
+  setB(5);
+  await settle();
+  eq(dump(), `label "b5"\nlabel "a${LIMIT}"\n`, "B still answers");
+}));
+
+it("a setter called for ever by another component's render names both", () => reporting(async errors => {
+  const { ui } = fresh();
+  const { h, render, useState } = ui;
+  const blow = fuse();
+  function Child({ n, set }) { blow(); set(n + 1); return h("label", { text: "c" + n }); }
+  function Parent() { const [n, set] = useState(0); return h(Child, { n, set }); }
+  render(h(Parent));
+  await settle();
+  eq(blow.count, 1 + 2 * LIMIT, "renders");
+  eq(errors, [`[ui] runaway render: <Parent> stopped after ${2 * LIMIT} renders in a row, its state set by <Child>`]);
+}));
+
+it("a write from no render or effect is reported without a culprit", () => reporting(async errors => {
+  const { ui } = fresh();
+  const { h, render, useState, useEffect } = ui;
+  const blow = fuse();
+  // Ping and Pong set each other's state, and each writes to B from a promise,
+  // so B renders twice as often as either and is the first to be stopped.
+  const sets = {};
+  let k = 0;
+  function Player({ me, other }) {
+    blow();
+    sets[me] = useState(0)[1];
+    useEffect(() => { Promise.resolve().then(() => sets.b(++k)); sets[other](++k); });
+    return null;
+  }
+  function B() { const [n, set] = useState(0); sets.b = set; return h("label", { text: "b" + n }); }
+  render([h(B), h(Player, { me: "ping", other: "pong" }), h(Player, { me: "pong", other: "ping" })]);
+  await settle();
+  ok(blow.count <= 2 + 4 * LIMIT, "renders: " + blow.count);
+  ok(errors.includes(`[ui] runaway render: <B> stopped after ${2 * LIMIT} renders in a row`), errors.join("\n"));
+}));
+
+it("a stopped component stays stopped and is reported once, however often it is written", () => reporting(async errors => {
+  const { ui } = fresh();
+  const { h, render, useState, useEffect } = ui;
+  const blow = fuse();
+  let setA;
+  function A() { blow(); const [n, set] = useState(0); setA = set; set(n + 1); return null; }
+  // Goes on for longer than A, writing A's state each time.
+  function B() {
+    const [n, set] = useState(0);
+    useEffect(() => { setA(-n); if (n < 20) set(n + 1); });
+    return null;
+  }
+  render([h(A), h(B)]);
+  await settle();
+  eq(blow.count, 1 + LIMIT, "renders");
+  eq(runaways(errors).length, 1, "reports");
+}));
+
+it("a write is put down to whoever made it, after others have had a turn", () => reporting(async errors => {
+  const { ui } = fresh();
+  const { h, render, useState, useEffect } = ui;
+  const blow = fuse();
+  const side = render(null, fresh().lv.screen());
+  function Child() { return null; }
+  function ByRef() {
+    blow();
+    const [n, set] = useState(0);
+    return [h(Child), h("label", { ref: w => { if (w) set(n + 1); } })];
+  }
+  // Few enough nested updates for that limit not to be the one that fires, and
+  // at the end, where it matters who made the write.
+  function ByEffect() {
+    blow();
+    const [n, set] = useState(0);
+    useEffect(() => { if (n > LIMIT - 5) side.update(h(Child)); set(n + 1); });
+    return null;
+  }
+  render(h(ByRef));
+  await settle();
+  render(h(ByEffect));
+  await settle();
+  eq(errors, ["ByRef", "ByEffect"].map(c =>
+    `[ui] runaway render: <${c}> stopped after ${LIMIT} renders in a row, its state set by <${c}>`));
+}));
+
+it("a component without a name is reported as anonymous", () => reporting(async errors => {
+  const { ui } = fresh();
+  const { h, render, useState } = ui;
+  const blow = fuse();
+  render(h((() => () => { blow(); const [n, set] = useState(0); set(n + 1); return null; })()));
+  await settle();
+  ok(errors[0].includes("<anonymous> stopped"), errors[0]);
+}));
+
+it("the effects of a stopped component end with its last render", () => reporting(async errors => {
+  const { ui } = fresh();
+  const { h, render, useState, useEffect } = ui;
+  const blow = fuse();
+  const seen = [];
+  function A() {
+    blow();
+    const [n, set] = useState(0);
+    useEffect(() => { seen.push("up" + n); return () => seen.push("down" + n); }, [n]);
+    set(n + 1);
+    return null;
+  }
+  const tree = render(h(A));
+  await settle();
+  eq(runaways(errors).length, 1, "reports");
+  eq(seen[seen.length - 1], "up" + LIMIT, "the last effect");
+  tree.unmount();
+  eq(seen[seen.length - 1], "down" + LIMIT, "and its cleanup");
+  eq(seen.filter(s => s.startsWith("up")).length, seen.filter(s => s.startsWith("down")).length, "ups and downs");
+}));
+
+it("state that settles within the limit is left alone", () => reporting(async errors => {
+  const { ui, dump } = fresh();
+  const { h, render, useState, useEffect } = ui;
+  let setN;
+  // State derived from a prop in the body, and an effect cascade as long as the
+  // limit allows.
+  function Derived({ n }) {
+    const [last, setLast] = useState(-1);
+    const [turns, setTurns] = useState(0);
+    if (last !== n) { setLast(n); setTurns(turns + 1); }
+    return h("label", { text: `n${n} turns${turns}` });
+  }
+  function Cascade() {
+    const [n, set] = useState(0);
+    useEffect(() => { if (n < LIMIT) set(n + 1); }, [n]);
+    return h("label", { text: "c" + n });
+  }
+  function App() {
+    const [n, set] = useState(0);
+    setN = set;
+    return [h(Derived, { n }), h(Cascade)];
+  }
+  render(h(App));
+  await settle();
+  eq(dump(), `label "n0 turns1"\nlabel "c${LIMIT}"\n`);
+  setN(1);
+  await settle();
+  eq(dump(), `label "n1 turns2"\nlabel "c${LIMIT}"\n`);
+  eq(errors, [], "errors");
+}));
+
+it("many components settling at once are not a runaway", () => reporting(async errors => {
+  const { ui, dump } = fresh();
+  const { h, render, useState } = ui;
+  function Row() { const [n, set] = useState(0); if (n < 2) set(n + 1); return h("label", { text: "r" + n }); }
+  render(Array.from({ length: LIMIT * 2 }, () => h(Row)));
+  await settle();
+  eq(dump(), 'label "r2"\n'.repeat(LIMIT * 2));
+  eq(errors, [], "errors");
+}));
+
+it("a child of a runaway parent is not blamed for it", () => reporting(async errors => {
+  const { ui } = fresh();
+  const { h, render, useState, useEffect } = ui;
+  const blow = fuse();
+  // A new child every time, each setting its own state once, as measuring does.
+  function Child() { const [n, set] = useState(0); useEffect(() => { set(1); }, []); return h("label", { text: "c" + n }); }
+  function Parent() {
+    blow();
+    const [n, set] = useState(0);
+    useEffect(() => { set(n + 1); });
+    return h(Child, { key: n });
+  }
+  render(h(Parent));
+  await settle();
+  eq(runaways(errors).length, 1, "reports");
+  ok(errors[0].includes("<Parent> stopped"), errors[0]);
+}));
+
+it("separate updates do not add up to a runaway", () => reporting(async errors => {
+  const { ui, dump } = fresh();
+  const { h, render, useState, useEffect } = ui;
+  let setN;
+  const side = render(h("label", { text: "side" }), fresh().lv.screen());
+  function App({ m }) {
+    const [n, set] = useState(0);
+    setN = set;
+    useEffect(() => { side.update(h("label", { text: "side" + n })); });
+    return h("label", { text: `n${n} m${m}` });
+  }
+  const tree = render(h(App, { m: 0 }));
+  for (let i = 1; i <= LIMIT * 2; i++) { setN(i); await settle(); }
+  // No flush comes between these.
+  for (let i = 1; i <= LIMIT * 2; i++) tree.update(h(App, { m: i }));
+  eq(dump(), `label "n${LIMIT * 2} m${LIMIT * 2}"\n`);
+  eq(errors, [], "errors");
+}));
+
+it("a tree that grows a level per state write is stopped", () => reporting(async errors => {
+  const { ui } = fresh();
+  const { h, render, useState, useEffect } = ui;
+  const blow = fuse();
+  function Node() {
+    blow();
+    const [open, set] = useState(false);
+    useEffect(() => { set(true); }, []);
+    return open ? h(Node) : null;
+  }
+  render(h(Node));
+  await settle();
+  // Each node renders twice, except the one that was stopped.
+  eq(blow.count, 2 * LIMIT + 1, "renders");
+  eq(runaways(errors).length, 1, "reports");
+}));
+
+it("depth reached in one round does not count against the next", () => reporting(async errors => {
+  const { ui, dump } = fresh();
+  const { h, render, useState, useEffect } = ui;
+  const tall = LIMIT - 10;
+  const log = [];
+  function Leaf() { const [n, set] = useState(0); if (n < 20) set(n + 1); return h("label", { text: "leaf" + n }); }
+  // Grows to `tall` and settles. The last node takes a leaf when one is given,
+  // and then renders a while for state of its own.
+  let give;
+  function Bottom({ leaf }) { return leaf ? h(Leaf) : null; }
+  function Node({ at }) {
+    const [open, set] = useState(false);
+    const [leaf, setLeaf] = useState(false);
+    const [n, setN] = useState(0);
+    if (leaf && n < 20) { setN(n + 1); log.push(n); }
+    useEffect(() => { if (at < tall) set(true); else give = setLeaf; }, []);
+    return at < tall ? (open ? h(Node, { at: at + 1 }) : null) : h(Bottom, { leaf });
+  }
+  render(h(Node, { at: 0 }));
+  await settle();
+  give(true);
+  await settle();
+  eq(dump(), 'label "leaf20"\n');
+  eq(log.length, 20, "renders of the node above it");
+  eq(errors, [], "errors");
+}));
+
+// A tree redrawn from inside itself, which is recursion rather than a queue.
+const REDRAWS = {
+  "an effect calling .update()": ({ h, useEffect }, again) =>
+    function Loop() { useEffect(() => { again(); }); return null; },
+  "a render body calling .update()": (_, again) => function Loop() { again(); return null; },
+};
+
+for (const [how, make] of Object.entries(REDRAWS)) {
+  it(`${how} for ever is stopped, and works again afterwards`, () => reporting(async errors => {
+    const { ui, dump } = fresh();
+    const { h, render } = ui;
+    const blow = fuse(200);
+    let tree, on = true;
+    const Loop = make(ui, () => { if (tree && on) { blow(); tree.update(h(Loop)); } });
+    tree = render(h("label", { text: "before" }));
+    try { tree.update(h(Loop)); } catch (e) { errors.push(String(e)); }
+    eq(blow.count, LIMIT + 1, "calls");
+    eq(runaways(errors).length, 1, "reports");
+    ok(errors[0].includes(`runaway render: <Loop> called render() or .update() after ${LIMIT} in a row`), errors[0]);
+    on = false;
+    tree.update([h(Loop), h("label", { text: "after" })]);
+    eq(dump(), 'label "after"\n');
+  }));
+}
+
+it("an effect that renders a new tree for ever is stopped", () => reporting(async errors => {
+  const { ui, dump } = fresh();
+  const { h, render, useEffect } = ui;
+  const blow = fuse(200);
+  function Loop() { useEffect(() => { blow(); render(h(Loop)); }); return h("label", { text: "loop" }); }
+  render(h(Loop));
+  eq(blow.count, LIMIT + 1, "calls");
+  eq(runaways(errors).length, 1, "reports");
+  eq(dump(), 'label "loop"\n', "the last tree is still up");
+}));
+
+it("a ref on the root's own child redrawing the tree for ever is stopped", () => reporting(async errors => {
+  const { ui } = fresh();
+  const { h, render } = ui;
+  const blow = fuse(200);
+  let tree;
+  const again = () => h("label", { ref: () => { blow(); if (tree) tree.update(again()); } });
+  tree = render(h("obj", null));
+  tree.update(again());
+  ok(blow.count <= 2 * (LIMIT + 1), "calls: " + blow.count);
+  ok(runaways(errors).some(e => e.includes("the root called")), errors[0]);
+}));
+
+it("effects asked for by a nested update run after the effect that made it", () => {
+  const { ui, dump } = fresh();
+  const { h, render, useEffect } = ui;
+  const log = [];
+  let tree;
+  function Inner({ n }) {
+    useEffect(() => { log.push("in" + n); return () => log.push("out" + n); });
+    return h("label", { text: "i" + n });
+  }
+  function Outer({ n }) {
+    useEffect(() => {
+      log.push("start");
+      if (n === 1) tree.update([h(Outer, { n: 2 }), h(Inner, { n: 2 })]);
+      log.push("end" + dump().trim());
+    }, [n]);
+    return null;
+  }
+  tree = render([h(Outer, { n: 0 }), h(Inner, { n: 0 })]);
+  log.length = 0;
+  tree.update([h(Outer, { n: 1 }), h(Inner, { n: 1 })]);
+  eq(log, ["start", 'endlabel "i2"', "out0", "in1", "out1", "in2", "start", 'endlabel "i2"']);
+});
+
+it("a first render that throws still runs the effects of a tree it updated", () => {
+  const { ui } = fresh();
+  const { h, render, useEffect } = ui;
+  const log = [];
+  const other = render(null, fresh().lv.screen());
+  function Late() { useEffect(() => { log.push("ran"); }); return null; }
+  function Bad() { other.update(h(Late)); throw new Error("nope"); }
+  let threw = false;
+  try { render(h(Bad)); } catch (e) { threw = true; }
+  ok(threw, "the throw reached the caller");
+  eq(log, ["ran"]);
+});
+
+it("an effect whose report throws does not leave the runtime stuck", () => reporting(async () => {
+  const { ui } = fresh();
+  const { h, render, useEffect } = ui;
+  const log = [];
+  const report = console.error;
+  console.error = () => { throw new Error("no console"); };
+  function Bad() { useEffect(() => { throw new Error("nope"); }); return null; }
+  function Good() { useEffect(() => { log.push("ran"); }); return null; }
+  try { render(h(Bad)); } catch (e) { /* the report's own exception */ }
+  console.error = report;
+  render(h(Good));
+  eq(log, ["ran"]);
+}));
 
 // ---------------------------------------------------------------- end to end
 

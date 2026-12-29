@@ -1,6 +1,6 @@
 # The component runtime
 
-An optional way to write apps: describe the screen as a function of state, and let a reconciler work out which widgets to touch. It is JSX and a small set of React's hooks, implemented in [`app/lib/ui.js`](../app/lib/ui.js) — about 470 lines of plain JavaScript, not counting comments, over the same `lv` bindings a hand-written script uses.
+An optional way to write apps: describe the screen as a function of state, and let a reconciler work out which widgets to touch. It is JSX and a small set of React's hooks, implemented in [`app/lib/ui.js`](../app/lib/ui.js) — about 520 lines of plain JavaScript, not counting comments, over the same `lv` bindings a hand-written script uses.
 
 Nothing in the firmware knows it exists. It is not a second API; it is a library that calls the first one. An app can use it, ignore it, or mix the two.
 
@@ -49,7 +49,7 @@ node tools/build-app.mjs counter     # app/src/counter.jsx -> app/apps/counter.j
 
 ## What it costs
 
-About 13 KB of source bundled into every app that uses it, and a build step. Renders happen one frame later than an imperative `.set()` would, which is invisible at UI rates and is the price of the batching above. And there is now a generated file in the tree: `app/apps/*.js` built from `app/src/*.jsx`, committed because it is what the card holds.
+About 14 KB of source bundled into every app that uses it, and a build step. Renders happen one frame later than an imperative `.set()` would, which is invisible at UI rates and is the price of the batching above. And there is now a generated file in the tree: `app/apps/*.js` built from `app/src/*.jsx`, committed because it is what the card holds.
 
 It is not free of the panel, either. Fonts do not scale, the corner button still occupies the bottom-right 40 pixels, and `lv.size()` is still how you find out how tall the display is. Everything in [binding-api.md's layout guidance](binding-api.md#writing-for-more-than-one-screen) applies unchanged; components change how a layout is expressed, not what a layout has to reckon with.
 
@@ -117,7 +117,7 @@ node tools/build-app.mjs tasks       # just one
 node tools/build-app.mjs --check     # fail if a committed output is stale (CI runs this)
 ```
 
-The output is one self-contained file: the app wrapped in a function, then the runtime, then the call. That ordering exists for line numbers. The runtime is over eighty lines even with its comments stripped and its short lines joined, and it cannot be one line, because the host refuses a serial line past 4 KB (`kJsvmMaxSerialLine` in `js_bindings.h`). Putting it first would push every line of the app down by that much, and a stack trace off the board would point nowhere useful. This way the offset is a constant three lines, and [`tools/jsx.mjs`](../tools/jsx.mjs) puts each newline back where the source had it, so `/apps/tasks.js:118` is line 115 of `tasks.jsx`.
+The output is one self-contained file: the app wrapped in a function, then the runtime, then the call. That ordering exists for line numbers. The runtime is about ninety lines even with its comments stripped and its short lines joined, and it cannot be one line, because the host refuses a serial line past 4 KB (`kJsvmMaxSerialLine` in `js_bindings.h`). Putting it first would push every line of the app down by that much, and a stack trace off the board would point nowhere useful. This way the offset is a constant three lines, and [`tools/jsx.mjs`](../tools/jsx.mjs) puts each newline back where the source had it, so `/apps/tasks.js:118` is line 115 of `tasks.jsx`.
 
 Two consequences worth knowing. `app/apps/*.js` is generated and committed, so editing one directly is work you will lose. And a built app's top-level names live inside a function, so the serial REPL can no longer reach into an app's variables the way it can with a hand-written script.
 
@@ -138,6 +138,20 @@ The exception stops the render it happened in and is reported once, naming the c
 What stays on screen is always a tree the next render can work from. A component that throws while re-rendering keeps the widgets it last rendered. One that throws while mounting leaves nothing: whatever it had already built is deleted, its refs are cleared and its effects never run. If it was replacing another child, that child is already gone (its cleanups run and its refs cleared, once), so the slot stays empty until the parent renders again and tries afresh. Siblings before the throw are up to date. Siblings after it wait for that next render too: the ones that were staying keep what they last showed, and the ones that were being added or replaced are missing until then. The effects of a component whose render did not finish wait for one that does. `useInterval` is the exception: a running timer takes the callback from every render, including one that throws, so that it always sees the current state.
 
 An effect, a cleanup or a function ref that throws is reported on its own and stops nothing: the component stays mounted.
+
+### When state never settles
+
+The host drains the promise queue until it is empty, so a component that sets state on every render would hold it there with the panel frozen. The runtime stops such a component. It counts in rounds: a round is all the work between two moments with nothing left to render, so an ordinary state write is one short round.
+
+- **What is bounded.** In one round a component renders at most 50 times for state it keeps setting itself, whether from its body, an effect, an effect cleanup, a function ref or an event its own render raises. State set by something else (a child, another component's effect, a promise) gets 100, because a component that a runaway keeps writing to renders as often as the runaway does and has to outlast it. Renders passed down by a parent do not count. A component that mounts another copy of itself each time it sets its state is stopped 50 levels down. A tree takes at most 50 `render()` or `.update()` calls made from inside a render, a ref or an effect.
+- **What is reported.** One line per stopped component per round, naming it and whoever set its state: `[ui] runaway render: <Parent> stopped after 100 renders in a row, its state set by <Child>`. A `render()` or `.update()` past its limit throws an error that names the calling component instead.
+- **What is left.** The stopped component keeps the widgets and effects of its last render. Its state keeps the last value written, which is therefore newer than what it shows, and the next write that changes it, or the next render of its parent, brings it up to date. Everything else that was queued renders normally, and every count starts again with the next round.
+
+Calling a setter during render is fine as long as it settles, which is how state is derived from a prop: `if (last !== id) { setLast(id); setPage(0); }`. React allows the same for a component's own state, and after 25 such renders it throws, which unmounts the tree unless an error boundary catches it. (It treats setting another component's state during render as an error, and only warns, in development, about a `useEffect` that never settles.) Here all of those are allowed, one count covers them, and a stopped component stays on screen. React also throws away the output of a render that set its own state and runs the effects of the last one only; here each render reaches the widgets and its effects run, though all before the next frame is drawn.
+
+Effects asked for by a `render()` or `.update()` call made inside a render or an effect run after that render or effect has finished, not before the call returns.
+
+Three loops are out of reach. One that goes through a promise of the app's own (`useEffect(() => { Promise.resolve().then(() => setN(n + 1)); })`) leaves the runtime with nothing to do between renders, so each turn is a new round; the host still never gets past the queue. Repeat on `useInterval` instead. A loop inside a single call, such as `while (true)`, never comes back to the runtime at all. And a component that mounts two or more copies of itself on every state write doubles at each level, so it runs out of memory long before it is 50 deep.
 
 ### Limits
 
@@ -175,7 +189,7 @@ This does not replace [`app/selftest.js`](../app/selftest.js), which is still th
 
 ## When not to use it
 
-A screen built once and never updated gains nothing from a reconciler, and pays 13 KB and a build step for it. [`app/selftest.js`](../app/selftest.js) is that shape, and stays imperative for a second reason: it is the test of the binding surface, so putting a layer between it and the bindings would weaken exactly what it checks.
+A screen built once and never updated gains nothing from a reconciler, and pays 14 KB and a build step for it. [`app/selftest.js`](../app/selftest.js) is that shape, and stays imperative for a second reason: it is the test of the binding surface, so putting a layer between it and the bindings would weaken exactly what it checks.
 
 Parts of an app can opt out too, and two do. The touch dot in the dashboard follows a finger, which through the reconciler would mean a render per pointer move to move one widget; it uses a `ref` and two `.set()` calls instead. The chart is fed with `chart.push(n)`, because appending a sample is not a change to the tree. Both sit inside components that are otherwise declarative, which is the intended way to use the escape hatch rather than an admission against it.
 

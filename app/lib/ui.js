@@ -182,11 +182,50 @@ function sameDeps(a, b) {
 const dirty = [];
 const effectQueue = [];
 let scheduled = false;
-let chain = 0;   // consecutive flushes; a runaway would otherwise hang the board
+
+// The runaway guard. jsvm_pump() drains jobs until there are none, so state that
+// never settles would otherwise spin there with the panel frozen. A round is
+// the work between two quiet points (nothing dirty, no flush to come). In one
+// round a component is rendered at most LIMIT times for state it keeps setting
+// itself, and a tree takes at most LIMIT render() or .update() calls from inside
+// other renders and effects. Renders passed down by a parent are not counted:
+// the parent's own were.
+//
+// State set by something else gets twice that. A component that a runaway keeps
+// writing to renders as often as the runaway does, and has to outlast it to end
+// up showing the last write and not be taken for the culprit.
+//
+// A tree that grows by one level per state write never renders the same instance
+// twice, so an instance also starts out with the number of such writes it took
+// to get to it (`depth`).
+const LIMIT = 50;
+let round = 0;
+let acting = null;   // whose render, ref or effect is running, or the root
+
+// The guard's fields, for an instance made by whatever is acting now.
+function counters() {
+  const inRound = acting && acting.round === round;
+  return { round, renders: 0, by: null, stopped: false,
+           depth: inRound ? acting.depth + (acting.renders ? 1 : 0) : 0 };
+}
+
+function overLimit(inst, limit) {
+  if (inst.round !== round) {
+    inst.round = round;
+    inst.depth = inst.renders = 0;
+    inst.stopped = false;
+  }
+  return inst.depth + ++inst.renders > limit;
+}
+
+function nameOf(fn) {
+  return fn ? "<" + (fn.name || "anonymous") + ">" : "the root";
+}
 
 function invalidate(inst) {
   if (inst.gone || inst.dirty) return;
   inst.dirty = true;
+  inst.by = acting;
   dirty.push(inst);
   schedule();
 }
@@ -203,33 +242,52 @@ function schedule() {
 
 function flush() {
   scheduled = false;
-  // jsvm_pump() drains jobs until there are none, so a component that sets
-  // state every render would spin there forever with the panel frozen. Give up
-  // instead, and say which component to go and look at.
-  if (++chain > 40) {
-    chain = 0;
-    dirty.length = 0;
-    effectQueue.length = 0;
-    console.error("[ui] runaway render: a component sets state on every render, stopping");
-    return;
-  }
-
   while (dirty.length) {
     const inst = dirty.shift();
     if (!inst.dirty || inst.gone) continue;   // a parent may have patched it already
     inst.dirty = false;
+    // Only this component is skipped, and only until the round ends. Whatever
+    // else is queued still renders, and with this one out of it the loop ends.
+    const by = inst.by;
+    const limit = by === inst ? LIMIT : 2 * LIMIT;
+    const over = overLimit(inst, limit);
+    if (inst.stopped) continue;
+    if (over) {
+      inst.stopped = true;
+      console.error("[ui] runaway render: " + nameOf(inst.fn) + " stopped after " + limit +
+                    " renders in a row" + (by ? ", its state set by " + nameOf(by.fn) : ""));
+      continue;
+    }
     try {
       renderComponent(inst);
     } catch (e) {
-      console.error("[ui] <" + (inst.fn.name || "anonymous") + "> failed to render:", e);
+      console.error("[ui] " + nameOf(inst.fn) + " failed to render:", e);
     }
   }
-  runEffects();
+  leave(null);
+}
 
-  // Reaching a quiet point is what resets the runaway counter, so a legitimate
-  // cascade (effect sets state, which renders, which schedules another effect)
-  // costs nothing as long as it terminates.
-  if (!scheduled) chain = 0;
+// render() and .update() go between these two. Called from inside a render or an
+// effect they are nested, and then the outermost work runs the effects: running
+// them here would recurse once per call instead of looping.
+function enter(root) {
+  const outer = acting;
+  if (outer && overLimit(root, LIMIT))
+    throw new Error("runaway render: " + nameOf(outer.fn) +
+                    " called render() or .update() after " + LIMIT + " in a row");
+  acting = root;
+  return outer;
+}
+
+function leave(outer) {
+  acting = outer;
+  if (outer) return;
+  try {
+    runEffects();
+  } finally {
+    acting = null;
+    if (!scheduled) round++;
+  }
 }
 
 // Effects run once the widgets exist, so an effect can read .bounds() or hand a
@@ -239,6 +297,7 @@ function runEffects() {
     const inst = effectQueue.shift();
     const pending = inst.pending;
     inst.pending = [];
+    acting = inst;
     for (let i = 0; i < pending.length; i += 3) {
       if (inst.gone) break;
       const s = pending[i], fn = pending[i + 1];
@@ -300,7 +359,7 @@ function mount(vnode, box, owner) {
   if (typeof vnode.type === "function") {
     const inst = { kind: "comp", vnode, fn: vnode.type, key: vnode.key, hooks: [],
                    pending: [], kids: [], box, owner, dirty: false, mounted: false,
-                   gone: false };
+                   gone: false, ...counters() };
     try {
       renderComponent(inst);
     } catch (e) {
@@ -371,6 +430,8 @@ function mountKids(into, kids, box, owner) {
 // same case.
 function renderComponent(inst) {
   const asked = inst.pending.length;
+  const outer = acting;
+  acting = inst;
   try {
     const prevInst = current, prevHook = hookAt;
     current = inst;
@@ -393,6 +454,7 @@ function renderComponent(inst) {
     forgetEffects(inst, asked);
     throw e;
   }
+  acting = outer;   // after a throw, leave() does this
   if (inst.pending.length) effectQueue.push(inst);
 }
 
@@ -699,21 +761,26 @@ function collect(inst, out, box) {
 // destroys the VM anyway.
 function render(tree, parent) {
   const box = parent || lv.screen();
-  box.clean();
   const root = { kind: "frag", key: null, vnode: null, kids: [], box, owner: null,
-                 gone: false };
+                 gone: false, ...counters() };
   root.owner = root;   // the root owns its own box, so reorder() has a start point
+  const outer = enter(root);
   try {
+    box.clean();
     mountKids(root, flatten(tree), box, root);
+    reorder(root, box);
   } catch (e) {
     for (const k of root.kids) unmount(k);
     throw e;
+  } finally {
+    leave(outer);
   }
-  reorder(root, box);
-  runEffects();
   return {
     // A child that did render gets its effects even if a later one throws.
-    update(next) { try { diffKids(root, flatten(next)); } finally { runEffects(); } },
+    update(next) {
+      const outer = enter(root);
+      try { diffKids(root, flatten(next)); } finally { leave(outer); }
+    },
     unmount() { for (const k of root.kids) unmount(k); root.kids = []; },
   };
 }
