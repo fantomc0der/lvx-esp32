@@ -387,8 +387,30 @@ it("a handler that writes the value back is not called again", () => {
     const heard = [];
     w.on("change", () => { heard.push(w.value()); w.value(1).set({ value: 2 }); });
     change(w, 7);
-    eq([heard, w.value()], [[7], 2], tag);
+    eq([heard.map(Number), Number(w.value())], [[7], 2], tag);
   }
+});
+
+it("value() returns what the board does, whatever was written", () => {
+  const { lv } = makeLv();
+  const values = (tag, props, ...written) => {
+    const w = lv[tag](lv.screen(), props);
+    return [w.value(), ...written.map(v => w.value(v).value()), ...written.map(v => w.set({ value: v }).value())];
+  };
+  for (const tag of ["switch", "checkbox"]) eq(values(tag, {}, 1, 0), [false, true, false, true, false], tag);
+  eq(values("textarea", {}, 5), ["", "5", "5"], "textarea");
+  for (const tag of ["slider", "bar", "arc"]) {
+    eq(values(tag, {}, 4.7, 150, -3), [0, 4, 100, 0, 4, 100, 0], tag);
+    eq(values(tag, { range: [10, 5] }, 7, 20, 1), [5, 7, 10, 5, 7, 10, 5], `${tag}, in a range`);
+    const w = lv[tag](lv.screen(), { value: 80 });
+    eq([w.set({ range: [0, 50] }).value(), w.set({ range: [0, 100] }).value()], [50, 50],
+       `${tag}: a range cuts the value for good`);
+    eq(w.set({ value: 150, range: [0, 200] }).value(), 150, `${tag}: a range goes before the value beside it`);
+  }
+  eq(lv.slider(lv.screen()).value(150).set({ range: [0, 200] }).value(), 100, "a value is cut when it is written");
+  eq(["slider", "textarea", "switch", "roller"].map(t => lv[t](lv.screen(), { value: 1 }).value(undefined).value()),
+     [0, "undefined", false, 0], "undefined, which is not the same as no argument");
+  eq(values("obj", {}, 5)[1], undefined, "a widget without a value");
 });
 
 it("a picker keeps the option it has selected when it is given others", () => {

@@ -1,6 +1,6 @@
 # The component runtime
 
-An optional way to write apps: describe the screen as a function of state, and let a reconciler work out which widgets to touch. It is JSX and a small set of React's hooks, implemented in [`app/lib/ui.js`](../app/lib/ui.js) — about 520 lines of plain JavaScript, not counting comments, over the same `lv` bindings a hand-written script uses.
+An optional way to write apps: describe the screen as a function of state, and let a reconciler work out which widgets to touch. It is JSX and a small set of React's hooks, implemented in [`app/lib/ui.js`](../app/lib/ui.js) — about 560 lines of plain JavaScript, not counting comments, over the same `lv` bindings a hand-written script uses.
 
 Nothing in the firmware knows it exists. It is not a second API; it is a library that calls the first one. An app can use it, ignore it, or mix the two.
 
@@ -49,13 +49,13 @@ node tools/build-app.mjs counter     # app/src/counter.jsx -> app/apps/counter.j
 
 ## What it costs
 
-About 14 KB of source bundled into every app that uses it, and a build step. Renders happen one frame later than an imperative `.set()` would, which is invisible at UI rates and is the price of the batching above. And there is now a generated file in the tree: `app/apps/*.js` built from `app/src/*.jsx`, committed because it is what the card holds.
+About 16 KB of source bundled into every app that uses it, and a build step. Renders happen one frame later than an imperative `.set()` would, which is invisible at UI rates and is the price of the batching above. And there is now a generated file in the tree: `app/apps/*.js` built from `app/src/*.jsx`, committed because it is what the card holds.
 
 It is not free of the panel, either. Fonts do not scale, the corner button still occupies the bottom-right 40 pixels, and `lv.size()` is still how you find out how tall the display is. Everything in [binding-api.md's layout guidance](binding-api.md#writing-for-more-than-one-screen) applies unchanged; components change how a layout is expressed, not what a layout has to reckon with.
 
 ## Elements
 
-Tag names are the `lv` maker names, so there is no second vocabulary and nothing to keep in sync: `<slider>` is `lv.slider()`, and every prop in [binding-api.md's props table](binding-api.md#props) works exactly as it does there. An attribute that is neither one of those, an event prop, `key`, `ref` nor `children` fails `tools/check-js-api.mjs`, and so does a prop that does nothing on that tag (`<label points={8} />`). It reads the `.jsx` itself, skips what a `{...spread}` carries and the props of your own components, and on `<row>` and `<tab>` checks only that the prop exists.
+Tag names are the `lv` maker names, so there is no second vocabulary and nothing to keep in sync: `<slider>` is `lv.slider()`, and every prop in [binding-api.md's props table](binding-api.md#props) works exactly as it does there. An attribute that is neither one of those, an event prop, `key`, `ref`, `children` nor, on an input, [`defaultValue`](#controlled-inputs) fails `tools/check-js-api.mjs`, and so does a prop that does nothing on that tag (`<label points={8} />`). It reads the `.jsx` itself, skips what a `{...spread}` carries and the props of your own components, and on `<row>` and `<tab>` checks only that the prop exists.
 
 | Tag | |
 |---|---|
@@ -95,13 +95,35 @@ Adding a tag is a firmware change, not a runtime one: a tag is only a name for a
 
 Passing a fresh arrow function on every render is free and expected. The runtime registers one trampoline per widget per event and swaps the function it reads, so there is never a second `.on()` and never a stale closure.
 
+### Controlled inputs
+
+**An input that has a `value` prop goes back to it after every change a person makes; one that does not keeps what the person did.** That is React's rule, and it covers the seven inputs: `<slider>`, `<switch>`, `<arc>`, `<checkbox>`, `<roller>`, `<dropdown>` and `<textarea>`.
+
+```jsx
+<switch value={dim} onChange={e => setDim(e.value)} />                          // shows dim
+<slider defaultValue={80} onChange={e => sys.backlight(e.value)} />             // starts at 80, then is the person's
+```
+
+- **With `value`, store what `onChange` reports, or the change is undone.** That holds for a handler that declines it, stores what the state already was or throws, and for an input with no `onChange`, which is therefore read-only. A handler that stores something else shows that instead.
+- **`defaultValue` is where an input without a `value` starts.** It is read when the widget is made and never again. With neither, the input starts where LVGL puts it. A `value` of `null` or `undefined` is no `value`.
+- **When `value` goes away** between renders the input stays where it is and is free from then on. When it appears, it applies at once.
+- **Store in the handler itself, or in an effect of the render it causes.** A value that is stored later, after an `await` or from a callback, arrives when the change has already been undone. The input then moves twice.
+
+The change is undone as soon as the handler returns if it set no state, which is before LVGL draws, so a declined slider does not move at all. If it did set state, the render comes first and the input is put back after it, so a frame may show the finger's value before the rendered one.
+
+Only a widget that shows something else than its prop is written to, and that matters for a `<textarea>`: writing its text sends the cursor to the end. Typing in the middle of a field whose handler stores the text leaves the cursor alone. A handler that changes the text, to upper case or to a shorter one, does move it to the end, and so does one that declines the key.
+
+A slider or an arc raises `change` at every step of a drag, and one that is put back raises it again for as long as the finger is down, even at rest, because it is not where the finger is. An arc also turns only a few degrees at a time from where it stands, so a handler that rounds to steps larger than that holds it in place: store the value as it comes and round what is made of it. A slider jumps to the finger and can be rounded.
+
+A change that is stored costs a `.value()` call where there would be a write. One that is undone costs a `.value()` call and a write.
+
+A new `range` or new `options` can move the value by themselves, so the runtime sends `value` along with either, on a `<bar>` too. A `value` outside the range or past the last option shows as the nearest there is, while the prop goes on saying what it said.
+
 ### Options of a picker
 
-A `<roller>` or `<dropdown>` with a `value` prop ends on that row whenever its `options` change: the runtime sends `value` along with them, even if it is the same as before. The prop is a row number, so if the options are reordered, or something is inserted above the one selected, the app has to work out the new `value` in the same render. A row past the end of a shorter list shows as the last one, while the prop goes on saying what it said.
+The same rule decides what a `<roller>` or `<dropdown>` has selected when its `options` change. With a `value` prop it is that row, even if the prop is the same as before. The prop is a row number, so if the options are reordered, or something is inserted above the one selected, the app has to work out the new `value` in the same render.
 
-Without a `value` prop only the options are sent, and the firmware [keeps the option that is selected](binding-api.md#what-a-picker-has-selected), by its text.
-
-A pick does not change the prop. Until `options` or `value` changes, the picker shows what the user picked, and when `options` do change it goes back to the prop. So store what `onChange` reports, or leave `value` out.
+Without one only the options are sent, and the firmware [keeps the option that is selected](binding-api.md#what-a-picker-has-selected), by its text.
 
 ### key and ref
 
@@ -144,7 +166,7 @@ node tools/build-app.mjs tasks       # just one
 node tools/build-app.mjs --check     # fail if a committed output is stale (CI runs this)
 ```
 
-The output is one self-contained file: the app wrapped in a function, then the runtime, then the call. That ordering exists for line numbers. The runtime is about ninety lines even with its comments stripped and its short lines joined, and it cannot be one line, because the host refuses a serial line past 4 KB (`kJsvmMaxSerialLine` in `js_bindings.h`). Putting it first would push every line of the app down by that much, and a stack trace off the board would point nowhere useful. This way the offset is a constant three lines, and [`tools/jsx.mjs`](../tools/jsx.mjs) puts each newline back where the source had it, so `/apps/tasks.js:118` is line 115 of `tasks.jsx`.
+The output is one self-contained file: the app wrapped in a function, then the runtime, then the call. That ordering exists for line numbers. The runtime is about a hundred lines even with its comments stripped and its short lines joined, and it cannot be one line, because the host refuses a serial line past 4 KB (`kJsvmMaxSerialLine` in `js_bindings.h`). Putting it first would push every line of the app down by that much, and a stack trace off the board would point nowhere useful. This way the offset is a constant three lines, and [`tools/jsx.mjs`](../tools/jsx.mjs) puts each newline back where the source had it, so `/apps/tasks.js:118` is line 115 of `tasks.jsx`.
 
 Two consequences worth knowing. `app/apps/*.js` is generated and committed, so editing one directly is work you will lose. And a built app's top-level names live inside a function, so the serial REPL can no longer reach into an app's variables the way it can with a hand-written script.
 
@@ -184,7 +206,7 @@ Three loops are out of reach. One that goes through a promise of the app's own (
 
 Three limits are real and worth reading before you hit them:
 
-**A prop that disappears usually keeps its last value.** `.set()` ignores `undefined`, so "removed" and "never there" are indistinguishable at the binding layer. The runtime carries a small table of props whose neutral value is knowable (`hidden`, `text`, `scroll`, `clickable`, and an arc's `knob`) and resets those; everything else stays. Pass a value rather than omitting the prop: `bg={active ? BLUE : GREY}`, not `{...(active && { bg: BLUE })}`.
+**A prop that disappears usually keeps its last value.** `.set()` ignores `undefined`, so "removed" and "never there" are indistinguishable at the binding layer. The runtime carries a small table of props whose neutral value is knowable (`hidden`, `text`, `scroll`, `clickable`, and an arc's `knob`) and resets those; everything else stays, `value` included ([what that means for an input](#controlled-inputs)). Pass a value rather than omitting the prop: `bg={active ? BLUE : GREY}`, not `{...(active && { bg: BLUE })}`.
 
 **Tabviews are rebuilt when their tabs change.** LVGL has no remove-tab or rename-tab, so a different set of `<tab>` names replaces the whole `<tabview>`. Tab *contents* update in place as normal. Keep the tab set static and this never comes up.
 
@@ -192,7 +214,7 @@ Three limits are real and worth reading before you hit them:
 
 ## Testing without a board
 
-The reconciler is pure bookkeeping over `lv` calls, so a fake `lv` proves the bookkeeping. [`tools/lv-mock.mjs`](../tools/lv-mock.mjs) is that fake, and it mirrors the C layer where the behaviour is load-bearing: a handle to a deleted widget throws the way `jsvm_arg_widget()` does, `.set()` ignores `undefined`, a button or list row given `text` puts it in the first label inside it or grows one, a label or checkbox given none shows LVGL's placeholder, a roller, a textarea and a tabview refuse a widget made inside them, a picker given new options keeps the option it has selected, and nothing done from code raises `change`.
+The reconciler is pure bookkeeping over `lv` calls, so a fake `lv` proves the bookkeeping. [`tools/lv-mock.mjs`](../tools/lv-mock.mjs) is that fake, and it mirrors the C layer where the behaviour is load-bearing: a handle to a deleted widget throws the way `jsvm_arg_widget()` does, `.set()` ignores `undefined`, a button or list row given `text` puts it in the first label inside it or grows one, a label or checkbox given none shows LVGL's placeholder, a roller, a textarea and a tabview refuse a widget made inside them, a picker given new options keeps the option it has selected, `.value()` returns a number held to the range, a boolean or a string whatever was written, and nothing done from code raises `change`.
 
 ```powershell
 node tools/test-jsx.mjs     # the transform
@@ -217,7 +239,7 @@ This does not replace [`app/selftest.js`](../app/selftest.js), which is still th
 
 ## When not to use it
 
-A screen built once and never updated gains nothing from a reconciler, and pays 14 KB and a build step for it. [`app/selftest.js`](../app/selftest.js) is that shape, and stays imperative for a second reason: it is the test of the binding surface, so putting a layer between it and the bindings would weaken exactly what it checks.
+A screen built once and never updated gains nothing from a reconciler, and pays 16 KB and a build step for it. [`app/selftest.js`](../app/selftest.js) is that shape, and stays imperative for a second reason: it is the test of the binding surface, so putting a layer between it and the bindings would weaken exactly what it checks.
 
 Parts of an app can opt out too, and two do. The touch dot in the dashboard follows a finger, which through the reconciler would mean a render per pointer move to move one widget; it uses a `ref` and two `.set()` calls instead. The chart is fed with `chart.push(n)`, because appending a sample is not a change to the tree. Both sit inside components that are otherwise declarative, which is the intended way to use the escape hatch rather than an admission against it.
 

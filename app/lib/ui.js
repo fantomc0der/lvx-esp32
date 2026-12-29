@@ -67,7 +67,13 @@ const CREATE_ONLY = { seriesColor: true, name: true };
 // pass a value rather than to omit the prop.
 const RESET = { hidden: false, text: "", scroll: true, clickable: true, knob: true };
 
-const NOT_A_PROP = { key: true, ref: true, children: true };
+// The tags a person changes the value of. With a `value` prop one is controlled: it
+// goes back to the prop after every change. `defaultValue` is what it starts at
+// without one, and is never looked at again.
+const INPUT = { slider: true, switch: true, arc: true, checkbox: true, roller: true,
+                dropdown: true, textarea: true };
+
+const NOT_A_PROP = { key: true, ref: true, children: true, defaultValue: true };
 
 function h(type, props, ...kids) {
   const p = {};
@@ -276,6 +282,8 @@ function flush() {
     }
   }
   leave(null);
+  // An effect may have stored what the handler did not, and renders next.
+  if (!scheduled) putBack();
 }
 
 // render() and .update() go between these two. Called from inside a render or an
@@ -388,13 +396,14 @@ function mountHost(vnode, box, owner) {
   const props = vnode.props;
   const inst = { kind: "host", vnode, key: vnode.key, tag, box, owner,
                  kids: [], handlers: {}, bound: {}, ref: null, autoLabel: false,
-                 gone: false };
+                 gone: false, touched: false };
 
   const create = {};
   for (const k in props) {
     if (NOT_A_PROP[k] || EVENTS[k]) continue;
     create[k] = props[k];
   }
+  if (INPUT[tag] && create.value == null) create.value = props.defaultValue;
   const text = textOf(vnode);
   if (text !== null) create.text = text;
   else if (PLACEHOLDER[tag]) create.text = RESET.text;
@@ -524,22 +533,64 @@ function clearRef(ref, w) {
 // removed. It reads the handler back through the instance at dispatch time, so
 // a fresh arrow function every render costs nothing and there is no need for an
 // .off() binding: the C layer goes on holding the same closure for the widget's
-// life, and releases it with the widget.
+// life, and releases it with the widget. A controlled input has one for "change"
+// without a handler too, because it has to be put back all the same.
 function bindEvents(inst, props) {
   for (const prop in EVENTS) {
-    if (typeof props[prop] !== "function") continue;
-    inst.handlers[prop] = props[prop];
-    if (inst.bound[prop]) continue;
     const name = EVENTS[prop];
-    inst.w.on(name, (w, x, y) => {
+    if (typeof props[prop] === "function") inst.handlers[prop] = props[prop];
+    else if (name !== "change" || !controlled(inst)) continue;
+    if (inst.bound[prop]) continue;
+    inst.w.on(name, name === "change" ? (w, x, y) => changed(inst, w, x, y) : (w, x, y) => {
       const fn = inst.handlers[prop];
-      if (!fn) return;
-      const e = { target: w, type: name, x, y };
-      if (name === "change") e.value = w.value();
-      fn(e);
+      if (fn) fn({ target: w, type: name, x, y });
     });
     inst.bound[prop] = true;
   }
+}
+
+// A person changed the widget. If the handler asked for no render, a controlled one
+// is put back before LVGL draws it. Otherwise flush() does it, after the render, so
+// that text the handler stored is not written over and then written again.
+function changed(inst, w, x, y) {
+  inst.touched = true;
+  touched.push(inst);
+  try {
+    const fn = inst.handlers.onChange;
+    if (fn) fn({ target: w, type: "change", x, y, value: w.value() });
+  } finally {
+    if (!scheduled) putBack();
+  }
+}
+
+// ---------------------------------------------------------------- controlled inputs
+
+// The widgets a person has changed and putBack() has yet to look at. One whose
+// `touched` is false again has been seen to by diffProps().
+const touched = [];
+
+function controlled(inst) { return INPUT[inst.tag] && inst.vnode.props.value != null; }
+
+// Writes nothing to a widget that already shows its prop, because a write is not
+// free: a textarea's cursor jumps to the end, and a roller stops turning.
+function putBack() {
+  while (touched.length) {
+    const inst = touched.pop();
+    if (!inst.touched || inst.gone || !controlled(inst)) continue;
+    const v = inst.vnode.props.value;
+    try {
+      if (!shows(inst.w, v)) inst.w.value(v);
+    } catch (e) {   // the app deleted the widget itself
+      console.error("[ui] <" + inst.tag + "> could not be put back:", e);
+    }
+  }
+}
+
+// Is this the widget's value? The prop is converted the way the C layer would, so
+// that value={5} on a textarea is the text "5".
+function shows(w, v) {
+  const at = w.value();
+  return at === (typeof at === "number" ? v | 0 : typeof at === "boolean" ? !!v : String(v));
 }
 
 function updateEvents(inst, props) {
@@ -574,7 +625,13 @@ function diffProps(inst, oldVnode, newVnode) {
 
   for (const k in newProps) {
     if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k] || k === "text") continue;
-    if (!eq(newProps[k], oldProps[k])) { patchProps[k] = newProps[k]; any = true; }
+    if (eq(newProps[k], oldProps[k])) continue;
+    if (k === "value" && INPUT[inst.tag]) {
+      inst.touched = false;
+      if (shows(inst.w, newProps.value)) continue;   // the usual case: a person put it there
+    }
+    patchProps[k] = newProps[k];
+    any = true;
   }
   for (const k in oldProps) {
     if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k] || k === "text") continue;
@@ -585,7 +642,9 @@ function diffProps(inst, oldVnode, newVnode) {
 
   // A picker given only new options looks for the option it has selected, which may
   // have moved to another row. The prop names a row, so it goes along and decides.
-  if (patchProps.options != null && newProps.value !== undefined) patchProps.value = newProps.value;
+  // A new range goes with the value for a like reason: the last one may have cut it.
+  if ((patchProps.options != null || patchProps.range != null) && newProps.value !== undefined)
+    patchProps.value = newProps.value;
 
   const oldText = textOf(oldVnode), newText = textOf(newVnode);
   if (newText !== null && newText !== oldText) { patchProps.text = newText; any = true; }

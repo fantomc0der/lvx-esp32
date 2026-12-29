@@ -246,7 +246,12 @@ export function deriveJsxModel(uiSource, props, model) {
     if (!m) throw new Error(`${name} is gone — the prop check can no longer see the runtime's own names`);
     return [...m[1].matchAll(/(\w+)\s*:\s*(?:"(\w+)")?/g)].map(e => [e[1], e[2]]);
   };
-  const anywhere = [...table("NOT_A_PROP"), ...table("EVENTS")].map(([name]) => name);
+  const anywhere = [...table("NOT_A_PROP"), ...table("EVENTS")].map(([name]) => name)
+    .filter(name => name !== "defaultValue");
+
+  // The one name of the runtime's own that only some tags take: the inputs.
+  const inputs = new Set(table("INPUT").map(([tag]) => model.classOfTag.get(tag)));
+  const all = new Map([...props.all, ["defaultValue", inputs]]);
 
   // owner.w.addTab(String(props.name || "")) — the prop a parent-made element
   // hands its parent, on the element whose parent has that method.
@@ -260,7 +265,7 @@ export function deriveJsxModel(uiSource, props, model) {
   for (const [tag] of parentMade)
     if (!made.has(tag)) throw new Error(`cannot see which prop <${tag}> hands its parent`);
 
-  return { props, classOfTag: model.classOfTag, refusedParents: model.refusedParents, anywhere, made,
+  return { props: { ...props, all }, classOfTag: model.classOfTag, refusedParents: model.refusedParents, anywhere, made,
            parentOf: new Map(parentMade) };
 }
 

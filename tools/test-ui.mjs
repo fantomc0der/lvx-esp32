@@ -227,7 +227,7 @@ it("an options array is compared by contents, not identity", async () => {
 
 it("a picker given new options ends on the row its value prop says", async () => {
   for (const tag of ["roller", "dropdown"]) {
-    const { ui, patches, screen, change } = fresh();
+    const { ui, patches, screen } = fresh();
     const { h, render } = ui;
     const old = ["a", "b", "c"];
     const root = render(h(tag, { options: old, value: 1 }));
@@ -238,8 +238,8 @@ it("a picker given new options ends on the row its value prop says", async () =>
     eq(patches, [{ tag, keys: ["options", "value"] }], `${tag}: both went in one call`);
     eq(update({ options: ["x"], value: 1 }), 0, `${tag}: a shorter list holds it to the last row`);
     eq(update({ options: old, value: 1 }), 1, `${tag}: and a longer one brings it back`);
-    change(w, 2);
-    eq(update({ options: old.slice(), value: 1 }), 2, `${tag}: equal options leave what a person picked`);
+    w.value(2);
+    eq(update({ options: old.slice(), value: 1 }), 2, `${tag}: equal options send nothing`);
     eq(patches, [], `${tag}: nothing went`);
     eq(update({ options: null, value: 1 }), 2, `${tag}: so do none`);
     eq(patches, [{ tag, keys: ["options"] }], `${tag}: with no value along`);
@@ -320,14 +320,14 @@ it("a change event carries the widget's value", () => {
 });
 
 it("a render that writes the value back does not call onChange", async () => {
-  for (const [tag, typed, shown] of [["slider", 41, 40], ["roller", 2, 1], ["dropdown", 2, 1], ["arc", 41, 40],
-                                     ["switch", true, 1], ["checkbox", true, 1], ["textarea", "ab", "AB"]]) {
+  for (const [tag, first, typed, shown] of [["slider", 0, 41, 40], ["roller", 0, 2, 1], ["dropdown", 0, 2, 1],
+                                            ["arc", 0, 41, 40], ["textarea", "", "ab", "AB"]]) {
     const { ui, patches, screen, change } = fresh();
     const { h, render, useState } = ui;
     const heard = [];
     let write;
     function App() {
-      const [v, set] = useState(0);
+      const [v, set] = useState(first);
       write = set;
       return h(tag, { value: v, onChange: e => { heard.push(e.value); set(shown); } });
     }
@@ -337,9 +337,9 @@ it("a render that writes the value back does not call onChange", async () => {
     change(w, typed);
     await settle();
     eq([w.value(), patches], [shown, [{ tag, keys: ["value"] }]], `${tag}: the render wrote it`);
-    write(0);
+    write(first);
     await settle();
-    eq([w.value(), patches.length], [0, 2], `${tag}: and again, for a write from outside`);
+    eq([w.value(), patches.length], [first, 2], `${tag}: and again, for a write from outside`);
     eq(heard, [typed], `${tag}: only the person was heard`);
   }
 });
@@ -2127,6 +2127,256 @@ it("an effect whose report throws does not leave the runtime stuck", () => repor
   render(h(Good));
   eq(log, ["ran"]);
 }));
+
+// ---------------------------------------------------------------- controlled inputs
+
+// Per input: where it starts, what a person changes it to, and a third value for a
+// handler to store instead.
+const INPUTS = {
+  slider: [10, 40, 25], arc: [10, 40, 25], switch: [false, true, false], checkbox: [false, true, false],
+  roller: [0, 2, 1], dropdown: [0, 2, 1], textarea: ["a", "ab", "AB"],
+};
+
+// Mounts <tag>, with the calls it gets from then on in `calls`: "read", and "write"
+// for a value however it is sent. `props` is asked on every render with the state.
+function mountInput(tag, props) {
+  const env = fresh();
+  const { h, render, useState } = env.ui;
+  const it = { ...env, calls: [], renders: 0 };
+  render(h(function Input() {
+    const [v, set] = useState(INPUTS[tag][0]);
+    it.set = set;
+    it.renders++;
+    return h(tag, { options: ["x", "y", "z"], ...props(v, set) });
+  }));
+  const w = it.w = env.screen.kids[0];
+  const { value, set } = w;
+  w.value = (...v) => { it.calls.push(v.length ? "write" : "read"); return value(...v); };
+  w.set = p => { if (p.value !== undefined) it.calls.push("write"); return set(p); };
+  it.shown = () => value();
+  it.by = async v => { it.calls.length = 0; env.change(w, v); await settle(); return it.shown(); };
+  it.writes = () => it.calls.filter(c => c === "write").length;
+  return it;
+}
+
+// What a handler does with a change, then what a controlled input shows after it and
+// how many times it is written. `other` is the value no person chose.
+const HANDLERS = {
+  "none": [undefined, "first", 1],
+  "sets nothing": [() => () => {}, "first", 1],
+  "sets what the state is": [(set, first) => () => set(first), "first", 1],
+  "stores the value": [set => e => set(e.value), "typed", 0],
+  "stores another": [(set, first, other) => () => set(other), "other", 1],
+  "sets two, the last of them the value": [(set, first, other) => e => { set(other); set(e.value); }, "typed", 0],
+  "sets two, the last of them the state": [(set, first, other) => () => { set(other); set(first); }, "first", 1],
+  "throws": [() => () => { throw new Error("nope"); }, "first", 1],
+  "stores the value and throws": [set => e => { set(e.value); throw new Error("nope"); }, "typed", 0],
+};
+
+it("a controlled input shows its prop after a change, and any other what a person did", async () => {
+  for (const tag in INPUTS) {
+    const [first, typed, other] = INPUTS[tag];
+    for (const [does, [handler, shows, writes]] of Object.entries(HANDLERS)) {
+      for (const from of ["value", "defaultValue"]) {
+        const name = `${tag}, ${from}, a handler that ${does}`;
+        const it = mountInput(tag, (v, set) =>
+          ({ [from]: from === "value" ? v : first, onChange: handler && handler(set, first, other) }));
+        eq(it.shown(), first, `${name}: at first`);
+        // The mock raises `change` in the test, which is where a throw ends up.
+        try { await it.by(typed); } catch (e) { ok(does.includes("throws"), `${name}: threw ${e}`); }
+        await settle();
+        const want = from === "defaultValue" ? [typed, 0] : [{ first, typed, other }[shows], writes];
+        eq([it.shown(), it.writes()], want, `${name}: shown and written`);
+      }
+    }
+  }
+});
+
+it("a declined change is undone before the handler's caller goes on", () => {
+  // LVGL draws the next frame before the promise queue is drained.
+  const it = mountInput("slider", v => ({ value: v, onChange: () => {} }));
+  it.change(it.w, 40);
+  eq(it.shown(), 10, "with no promise run yet");
+});
+
+it("a change that is stored is not undone and done again", async () => {
+  for (const via of ["the handler", "an effect"]) {
+    const { ui, screen, change } = fresh();
+    const { h, render, useState, useEffect } = ui;
+    render(h(function Field() {
+      const [text, setText] = useState("a");
+      const [draft, setDraft] = useState("a");
+      useEffect(() => setText(draft), [draft]);
+      return h("textarea", { value: text, onChange: e => (via === "the handler" ? setText : setDraft)(e.value) });
+    }));
+    const w = screen.kids[0], { value, set } = w;
+    const written = [];
+    w.value = (...v) => { written.push(...v); return value(...v); };
+    w.set = p => { written.push(p.value); return set(p); };
+    change(w, "ab");
+    await settle();
+    eq([value(), written], ["ab", []], `by ${via}: the cursor is left where it was`);
+  }
+});
+
+it("a drag costs a controlled input one read a step more than a free one", async () => {
+  const drag = async props => {
+    const it = mountInput("slider", props);
+    const counts = { read: 0, write: 0 };
+    for (let v = 11; v <= 60; v++) {
+      await it.by(v);
+      for (const c of it.calls) counts[c]++;
+    }
+    return { ...counts, renders: it.renders - 1 };
+  };
+  eq(await drag((v, set) => ({ defaultValue: 10, onChange: () => {} })), { read: 50, write: 0, renders: 0 }, "free");
+  eq(await drag((v, set) => ({ value: v, onChange: e => set(e.value) })), { read: 100, write: 0, renders: 50 }, "stored");
+  eq(await drag((v, set) => ({ value: v, onChange: () => {} })), { read: 100, write: 50, renders: 0 }, "declined");
+});
+
+it("a free input asks for nothing after a change, and a declined one for no promise", async () => {
+  const real = Promise.resolve;
+  let asked = 0;
+  const count = async (props, v) => {
+    const it = mountInput("slider", props);
+    asked = 0;
+    Promise.resolve = (...a) => { asked++; return real.apply(Promise, a); };
+    try { it.change(it.w, v); } finally { Promise.resolve = real; }
+    await settle();
+    return asked;
+  };
+  eq(await count(() => ({ defaultValue: 10, onChange: () => {} }), 40), 0, "free");
+  eq(await count(v => ({ value: v, onChange: () => {} }), 40), 0, "declined");
+  eq(await count((v, set) => ({ value: v, onChange: e => set(e.value) }), 40), 1, "stored: the render's own");
+});
+
+it("an input that goes away in its own handler is left alone", async () => {
+  await reporting(async errors => {
+    for (const how of ["state", "update"]) {
+      const { ui, screen, change, dump } = fresh();
+      const { h, render, useState } = ui;
+      let root;
+      function App() {
+        const [on, setOn] = useState(true);
+        const gone = () => (how === "state" ? setOn(false) : root.update(null));
+        return on ? h("slider", { value: 1, onChange: gone }) : null;
+      }
+      root = render(h(App));
+      change(screen.kids[0], 9);
+      await settle();
+      eq([dump(), errors], ["", []], `by ${how}`);
+    }
+  });
+});
+
+it("a widget the app deleted itself is reported, and the next one is still put back", async () => {
+  await reporting(async errors => {
+    const { ui, screen, change } = fresh();
+    const { h, render, useState } = ui;
+    render(h(function App() {
+      const [n, setN] = useState(0);
+      return [h("slider", { value: 1, onChange: () => setN(n + 1) }),
+              h("slider", { value: 2, onChange: e => { setN(n + 1); e.target.delete(); } })];
+    }));
+    const [a, b] = screen.kids;
+    change(a, 9);
+    change(b, 9);
+    await settle();
+    eq([a.value(), errors], [1, ["[ui] <slider> could not be put back: TypeError: widget has been deleted"]]);
+  });
+});
+
+it("a render that throws leaves the input on the prop it last rendered", async () => {
+  await reporting(async errors => {
+    const it = mountInput("slider", (v, set) => {
+      if (v === 40) throw new Error("not 40");
+      return { value: v, onChange: e => set(e.value) };
+    });
+    eq(await it.by(40), 10, "back where it was");
+    eq(errors, ["[ui] <Input> failed to render: Error: not 40"]);
+    eq(await it.by(41), 41, "and the next one is stored");
+  });
+});
+
+it("value can come and go between renders", async () => {
+  for (const tag in INPUTS) {
+    const [first, typed] = INPUTS[tag];
+    const { ui, screen, change, stats } = fresh();
+    const { h, render } = ui;
+    const props = p => h(tag, { options: ["x", "y", "z"], ...p });
+    const root = render(props({ defaultValue: first }));
+    const w = screen.kids[0];
+    eq(stats.handlers, 0, `${tag}: a free one without a handler has nothing to listen for`);
+    change(w, typed);
+    eq(w.value(), typed, `${tag}: free`);
+    root.update(props({ defaultValue: first }));
+    eq(w.value(), typed, `${tag}: a render leaves it alone`);
+    root.update(props({ value: first }));
+    eq(w.value(), first, `${tag}: the prop applies when it appears`);
+    change(w, typed);
+    eq(w.value(), first, `${tag}: and holds, though it had no handler to begin with`);
+    for (const none of [{ defaultValue: typed }, { value: null }, { value: undefined }]) {
+      root.update(props({ value: first }));
+      root.update(props(none));
+      eq(w.value(), first, `${tag}: it stays there when the prop goes, whatever defaultValue is`);
+      change(w, typed);
+      eq(w.value(), typed, `${tag}: and is free again`);
+    }
+    eq(stats.handlers, 1, `${tag}: listened to once`);
+  }
+});
+
+it("a value that goes in the handler's own render sets the input free", async () => {
+  const { ui, screen, change } = fresh();
+  const { h, render, useState } = ui;
+  render(h(function App() {
+    const [held, setHeld] = useState(true);
+    return h("slider", { value: held ? 10 : undefined, onChange: () => setHeld(false) });
+  }));
+  change(screen.kids[0], 40);
+  await settle();
+  eq(screen.kids[0].value(), 40);
+});
+
+it("value decides over defaultValue, and defaultValue does nothing on other tags", () => {
+  const { ui, screen, stats } = fresh();
+  const { h, render } = ui;
+  render([h("slider", { value: 3, defaultValue: 7 }), h("slider", { value: null, defaultValue: 7 }),
+          h("bar", { defaultValue: 7 }), h("bar", { value: 7 }), h("led", { value: true })]);
+  eq(screen.kids.map(w => w.value()), [3, 7, 0, 7, true]);
+  ok(screen.kids.every(w => !("defaultValue" in w.props)), "it is not sent to the board");
+  eq(stats.handlers, 1, "only the controlled input is listened to");
+});
+
+it("a prop is compared as the board would convert it", async () => {
+  for (const [tag, value] of [["textarea", 5], ["slider", 40.7], ["switch", 1], ["checkbox", "yes"], ["roller", "2"]]) {
+    const it = mountInput(tag, () => ({ value }));
+    await it.by(it.shown());
+    eq(it.calls, ["read"], `${tag}: ${JSON.stringify(value)} is what it shows`);
+  }
+});
+
+it("a bar, which nobody can change, is written without a look at it", async () => {
+  const { ui, screen } = fresh();
+  const root = ui.render(ui.h("bar", { value: 1 }));
+  screen.kids[0].value = () => { throw new Error("read"); };
+  root.update(ui.h("bar", { value: 2 }));
+  eq(screen.kids[0].props.value, 2);
+});
+
+it("a new range does not leave an input or a bar off its prop", () => {
+  for (const tag of ["slider", "arc", "bar"]) {
+    const { ui, screen, patches } = fresh();
+    const { h, render } = ui;
+    const props = hi => h(tag, { range: [0, hi], value: 80 });
+    const root = render(props(100));
+    const at = hi => { root.update(props(hi)); return screen.kids[0].value(); };
+    eq([at(50), at(100)], [50, 80], tag);
+    patches.length = 0;
+    at(100);
+    eq(patches, [], `${tag}: an equal range sends nothing`);
+  }
+});
 
 // ---------------------------------------------------------------- end to end
 

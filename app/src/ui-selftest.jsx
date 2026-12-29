@@ -114,6 +114,76 @@ function Pickers() {
   );
 }
 
+// No script can raise a "change", so a finger is played here: the widget is given the
+// value, and then the listener the runtime put on it is called, as LVGL would.
+const START = { slider: 10, arc: 10, switch: false, checkbox: false, roller: 0, dropdown: 0, textarea: "a" };
+const MOVED = { slider: 40, arc: 40, switch: true, checkbox: true, roller: 2, dropdown: 2, textarea: "ab" };
+const INPUTS = Object.keys(START);
+const listeners = new Map();   // widget -> its "change" listener
+const inputs = {};             // "<kind> <tag>" -> widget
+let writes = 0;
+
+for (const tag of INPUTS) {
+  const make = lv[tag];
+  lv[tag] = (parent, props) => {
+    const w = make(parent, props);
+    const on = w.on;
+    w.on = (event, fn) => {
+      if (event === "change") listeners.set(w, fn);
+      return on.call(w, event, fn);
+    };
+    return w;
+  };
+}
+
+function move(kind, tag, v) {
+  const w = inputs[kind + " " + tag];
+  w.value(v);
+  listeners.get(w)?.(w);
+}
+
+// How many times the runtime writes to the widget from here on.
+function countWrites(w) {
+  const { value, set } = w;
+  w.value = (...v) => { writes += v.length; return value.apply(w, v); };
+  w.set = props => { writes++; return set.call(w, props); };
+}
+
+const everyInput = (kind, at) => INPUTS.every(tag => inputs[kind + " " + tag].value() === at[tag]);
+
+function Input({ tag, kind }) {
+  const [v, set] = useState(START[tag]);
+  const props = kind === "free" ? { defaultValue: MOVED[tag] }
+    : { value: v, onChange: e => { if (kind === "storing") set(e.value); } };
+  return h(tag, { ref: w => { if (w) inputs[kind + " " + tag] = w; }, options: ["a", "b", "c"], ...props });
+}
+
+const ranged = {};
+let setTop;
+
+function Ranged() {
+  const [top, setT] = useState(100);
+  setTop = setT;
+  const hold = name => w => { if (w) ranged[name] = w; };
+  return (
+    <>
+      <slider ref={hold("slider")} range={[0, top]} value={80} />
+      <arc ref={hold("arc")} range={[0, top]} value={80} />
+      <bar ref={hold("bar")} range={[0, top]} value={80} />
+    </>
+  );
+}
+
+function Inputs() {
+  return (
+    <obj w={1} h={1} hidden border={0} pad={0} scroll={false}>
+      {["declining", "storing", "free"].map(kind =>
+        INPUTS.map(tag => <Input key={kind + " " + tag} kind={kind} tag={tag} />))}
+      <Ranged />
+    </obj>
+  );
+}
+
 function Probe() {
   const [rows, setR] = useState(["a", "b", "c"]);
   const [label, setL] = useState("first");
@@ -129,6 +199,7 @@ function Probe() {
       {ticking && <Ticker />}
       <EveryWidget />
       <Pickers />
+      <Inputs />
     </obj>
   );
 }
@@ -162,6 +233,31 @@ async function run() {
     pickers.rollerProp.value() === 1 && pickers.dropdownProp.value() === 1);
   check("and one without a value prop on the option it had", () =>
     pickers.roller.value() === 3 && pickers.dropdown.value() === 3);
+
+  for (const tag of INPUTS) move("declining", tag, MOVED[tag]);
+  check("a change that is declined is undone at once", () => everyInput("declining", START));
+
+  for (const tag of INPUTS) {
+    move("storing", tag, MOVED[tag]);
+    countWrites(inputs["storing " + tag]);
+  }
+  await frame();
+  check("one that is stored stays, and is not written again", () =>
+    everyInput("storing", MOVED) && (writes === 0 || `${writes} writes`));
+
+  check("defaultValue is where an input starts, and not where it is held", () => {
+    if (!everyInput("free", MOVED)) return "another start";
+    for (const tag of INPUTS) move("free", tag, START[tag]);
+    return everyInput("free", START);
+  });
+
+  setTop(50);
+  await frame();
+  const cut = [ranged.slider.value(), ranged.arc.value(), ranged.bar.value()].join();
+  setTop(100);
+  await frame();
+  check("a value that a range cut is back when the range is", () =>
+    cut === "50,50,50" && ranged.slider.value() === 80 && ranged.arc.value() === 80 && ranged.bar.value() === 80);
 
   // A state write must not render immediately: that is the whole reason a
   // click handler is allowed to replace the screen.
