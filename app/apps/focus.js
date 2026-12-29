@@ -45,7 +45,19 @@ const SCREENS = ["timer", "log", "settings"];
 // way over serial.
 const ICON = { timer: "\uF04B", log: "\uF00B", settings: "\uF013" };
 
-// ---------------------------------------------------------------- the store
+// ---------------------------------------------------------------- settings
+
+const DIR = "/focus";
+const SETTINGS = DIR + "/settings.json";
+
+// What the two pickers offer, in minutes. The store keeps lengths in
+// milliseconds, so __focus.do("set", { focusMs: 10000 }) can ask for a block
+// short enough to test with; a length that is not on these lists is never
+// written to storage.
+const FOCUS_MIN = [15, 20, 25, 30, 45, 50];
+const BREAK_MIN = [3, 5, 10];
+const FOCUS_OPTIONS = FOCUS_MIN.map(m => m + " min");
+const BREAK_OPTIONS = BREAK_MIN.map(m => m + " min");
 
 const DEFAULTS = {
   focusMs: 25 * 60000,
@@ -55,6 +67,90 @@ const DEFAULTS = {
   brightness: 80,
 };
 
+const MIN_BRIGHTNESS = 5;
+const clampBrightness = n => Math.min(100, Math.max(MIN_BRIGHTNESS, Math.round(n)));
+
+// Anything wrong with the file, from no storage to a value of the wrong type,
+// costs that one setting its stored value and nothing else.
+function readSettings() {
+  const cfg = { ...DEFAULTS };
+  if (!fs.available()) return cfg;
+  let file = null;
+  try {
+    const raw = fs.read(SETTINGS);
+    file = raw ? JSON.parse(raw) : null;
+  } catch (e) {
+    console.log("focus: " + SETTINGS + " is unreadable, using defaults (" + e + ")");
+  }
+  if (!file || typeof file !== "object" || Array.isArray(file)) return cfg;
+  if (FOCUS_MIN.includes(file.focusMin)) cfg.focusMs = file.focusMin * 60000;
+  if (BREAK_MIN.includes(file.breakMin)) cfg.breakMs = file.breakMin * 60000;
+  if (typeof file.autoBreak === "boolean") cfg.autoBreak = file.autoBreak;
+  if (typeof file.dim === "boolean") cfg.dim = file.dim;
+  if (Number.isFinite(file.brightness)) cfg.brightness = clampBrightness(file.brightness);
+  return cfg;
+}
+
+// The file's shape: lengths in minutes, and only ones the pickers offer. A
+// test length leaves the last real choice in place.
+function toFile(cfg, prev) {
+  const f = cfg.focusMs / 60000, b = cfg.breakMs / 60000;
+  return {
+    focusMin: FOCUS_MIN.includes(f) ? f : prev.focusMin,
+    breakMin: BREAK_MIN.includes(b) ? b : prev.breakMin,
+    autoBreak: cfg.autoBreak,
+    dim: cfg.dim,
+    brightness: cfg.brightness,
+  };
+}
+
+const boot = readSettings();
+let stored = toFile(boot, {});
+
+function writeSettings() {
+  stored = toFile(state.cfg, stored);
+  let ok = false;
+  try {
+    if (fs.available()) {
+      if (!fs.isDir(DIR)) fs.mkdir(DIR);
+      ok = fs.write(SETTINGS, JSON.stringify(stored));
+    }
+  } catch (e) {
+    console.log("focus: writing " + SETTINGS + " threw (" + e + ")");
+  }
+  console.log("focus: settings " + (ok ? "saved " : "not saved ") + JSON.stringify(stored));
+}
+
+// A slider reports every step of a drag and nothing says when the finger
+// lifts, so the write waits for the changes to stop instead of following them.
+const SAVE_MS = 600;
+let saveTimer = null;
+
+function saveSoon() {
+  if (saveTimer) saveTimer.stop();
+  saveTimer = lv.timer(SAVE_MS, () => {
+    saveTimer.stop();
+    saveTimer = null;
+    writeSettings();
+  });
+}
+
+// What the last render put on the time label and the last level handed to
+// sys.backlight(), neither of which can be read back from the board.
+const drawn = { time: "", backlight: null };
+
+// Dimmed only while a focus block is actually counting, so a pause, a break or
+// the end of the block brings the panel back without anyone asking.
+function light(s) {
+  const dimmed = s.cfg.dim && s.phase === "focus" && s.running;
+  const level = dimmed ? Math.max(MIN_BRIGHTNESS, Math.round(s.cfg.brightness * 0.3)) : s.cfg.brightness;
+  if (level === drawn.backlight) return;
+  sys.backlight(level);
+  drawn.backlight = level;
+}
+
+// ---------------------------------------------------------------- the store
+
 // While a block runs, `endAt` (in sys.uptime() milliseconds) is the truth and
 // `left` is stale; while it is paused or idle, `left` is the truth. Nothing
 // counts ticks, so a late timer costs a late repaint and never a wrong time.
@@ -63,10 +159,10 @@ let state = {
   phase: "idle",
   running: false,
   endAt: 0,
-  left: DEFAULTS.focusMs,
-  total: DEFAULTS.focusMs,
+  left: boot.focusMs,
+  total: boot.focusMs,
   done: 0,
-  cfg: { ...DEFAULTS },
+  cfg: boot,
 };
 
 let listener = null;
@@ -86,9 +182,7 @@ function mergeSettings(cfg, arg) {
   for (const k of ["autoBreak", "dim"]) {
     if (typeof arg[k] === "boolean") next[k] = arg[k];
   }
-  if (Number.isFinite(arg.brightness)) {
-    next.brightness = Math.min(100, Math.max(5, Math.round(arg.brightness)));
-  }
+  if (Number.isFinite(arg.brightness)) next.brightness = clampBrightness(arg.brightness);
   return Object.keys(next).some(k => next[k] !== cfg[k]) ? next : cfg;
 }
 
@@ -143,16 +237,20 @@ const brief = (s, now) =>
   s.phase + (s.phase !== "idle" && !s.running ? "/paused" : "") +
   " left=" + leftAt(s, now) + " done=" + s.done + " screen=" + s.screen;
 
-function dispatch(type, arg) {
+// `quiet` is for the brightness slider, which would otherwise print a line for
+// every step of a drag; the settings write that follows reports where it ended.
+function dispatch(type, arg, quiet) {
   const now = sys.uptime();
   const prev = state;
   const next = reduce(prev, type, arg, now);
   if (next === prev) {
-    console.log("focus: " + type + " ignored, still " + brief(prev, now));
+    if (!quiet) console.log("focus: " + type + " ignored, still " + brief(prev, now));
     return false;
   }
   state = next;
-  console.log("focus: " + type + " " + brief(prev, now) + " -> " + brief(next, now));
+  if (!quiet) console.log("focus: " + type + " " + brief(prev, now) + " -> " + brief(next, now));
+  light(next);
+  if (next.cfg !== prev.cfg) saveSoon();
   if (listener) listener(next);
   return true;
 }
@@ -164,13 +262,10 @@ function dispatch(type, arg) {
 // every render.
 const seen = {};
 const mark = {};
-for (const name of ["body", "ring", "time", "button", ...SCREENS.map(n => "nav_" + n)]) {
+for (const name of ["body", "ring", "time", "button", "roller", "dropdown", "checkbox", "switch",
+                    "slider", ...SCREENS.map(n => "nav_" + n)]) {
   mark[name] = w => { seen[name] = w; };
 }
-
-// What the last render put on the time label and the last level handed to
-// sys.backlight(), neither of which can be read back from the board.
-const drawn = { time: "", backlight: null };
 
 globalThis.__focus = {
   dump() {
@@ -187,6 +282,9 @@ globalThis.__focus = {
       goal: GOAL,
       logLength: 0,
       settings: { ...state.cfg },
+      stored: { ...stored },
+      savePending: saveTimer !== null,
+      storage: fs.available(),
       uptime: now,
     };
   },
@@ -285,12 +383,51 @@ text: s.done + " block(s) finished since this app started."}))
   );
 }
 
+// Which option a picker shows for a length. A test length is on neither list,
+// so the picker sits on the nearest one and the caption says what is really set.
+function nearest(list, minutes) {
+  let best = 0;
+  for (let i = 1; i < list.length; i++) {
+    if (Math.abs(list[i] - minutes) < Math.abs(list[best] - minutes)) best = i;
+  }
+  return best;
+}
+
+const caption = (name, list, ms) => (list.includes(ms / 60000) ? name : name + " " + mmss(ms));
+
+// Every handler stores what the widget reports, unconditionally: the runtime
+// sends `value` only when the prop changes, so a change that was declined here
+// would leave the widget showing something the store does not hold.
 function SettingsScreen({ s }) {
+  const cfg = s.cfg;
+  const RIGHT = 104;
   return (
     h(Box, {ref: mark.body, w: BODY_W, h: S.h, align: "top-left", x: NAV_W},
-h("label", {align: "top-left", x: 8, y: 8, font: 20, color: INK, text: "Settings"}),
-h("label", {align: "top-left", x: 8, y: 40, w: BODY_W - 16, font: 14, color: DIM,
-text: "Focus " + mmss(s.cfg.focusMs) + ", break " + mmss(s.cfg.breakMs) + "."}))
+h("label", {align: "top-left", x: 8, y: 6, font: 14, color: DIM,
+text: caption("Focus", FOCUS_MIN, cfg.focusMs)}),
+h("roller", {ref: mark.roller, w: 84, h: 94, align: "top-left", x: 8, y: 26,
+options: FOCUS_OPTIONS, value: nearest(FOCUS_MIN, cfg.focusMs / 60000),
+onChange: e => dispatch("set", { focusMs: FOCUS_MIN[e.value] * 60000 })}),
+
+h("label", {align: "top-left", x: RIGHT, y: 12, font: 14, color: DIM,
+text: caption("Break", BREAK_MIN, cfg.breakMs)}),
+h("dropdown", {ref: mark.dropdown, w: 96, h: 34, align: "top-right", x: -8, y: 4,
+options: BREAK_OPTIONS, value: nearest(BREAK_MIN, cfg.breakMs / 60000),
+onChange: e => dispatch("set", { breakMs: BREAK_MIN[e.value] * 60000 })}),
+
+h("checkbox", {ref: mark.checkbox, align: "top-left", x: RIGHT, y: 50, font: 14, color: INK,
+text: "Auto-start break", value: cfg.autoBreak,
+onChange: e => dispatch("set", { autoBreak: e.value })}),
+
+h("switch", {ref: mark.switch, w: 44, h: 24, align: "top-left", x: RIGHT, y: 86,
+value: cfg.dim, onChange: e => dispatch("set", { dim: e.value })}),
+h("label", {align: "top-left", x: RIGHT + 52, y: 90, font: 14, color: INK, text: "Dim in focus"}),
+
+h("label", {align: "top-left", x: 8, y: 126, font: 14, color: DIM,
+text: "Brightness " + cfg.brightness + "%"}),
+h("slider", {ref: mark.slider, w: BODY_W - CORNER - 36, h: 10, align: "bottom-left", x: 16, y: -12,
+range: [MIN_BRIGHTNESS, 100], value: cfg.brightness,
+onChange: e => dispatch("set", { brightness: e.value }, true)}))
 
   );
 }
@@ -327,6 +464,7 @@ s.screen === "settings" && h(SettingsScreen, {s: s}))
 }
 
 lv.screen().set({ bg: BG });
+light(state);
 render(h(App, {}));
 
 console.log("focus: up, " + brief(state, sys.uptime()));
