@@ -149,6 +149,11 @@ function saveSoon() {
 // sys.backlight(), neither of which can be read back from the board.
 const drawn = { time: "", backlight: null };
 
+// The last press on the main button, as the handlers saw it: how many
+// "pressing" events arrived, how long it lasted, and what ended the block if
+// anything did. A finger is the only thing that can produce these.
+let lastPress = null;
+
 function backlight(level) {
   if (level === drawn.backlight) return;
   sys.backlight(level);
@@ -460,6 +465,7 @@ globalThis.__focus = {
       time: drawn.time,
       backlight: drawn.backlight,
       pulsing: pulseTimer !== null,
+      lastPress,
       totalMs: state.total,
       blocks: state.done,
       goal: GOAL,
@@ -542,25 +548,42 @@ function TimerScreen({ s, left }) {
   // Holding the button abandons the block, and that must not be reachable by a
   // slow tap. "pressing" repeats for as long as the finger is down, so the hold
   // is timed from the press rather than taken from LVGL's 400 ms long press,
-  // which here only changes the hint. LVGL still sends a click when the finger
-  // lifts, so a hold that did abandon has to claim it; `held` is cleared as
-  // each press starts, so a press that slid away cannot swallow the next tap.
-  const press = useRef({ at: 0, held: false });
+  // which normally only changes the hint. LVGL still sends a click when the
+  // finger lifts, so a hold that did abandon has to claim it; the record is
+  // made afresh as each press starts, so a press that slid away cannot swallow
+  // the next tap.
+  const press = useRef({ at: 0, held: false, seen: 0, by: null });
   const [arming, setArming] = useState(false);
 
+  const abandon = (p, by) => {
+    p.held = dispatch("abandon");
+    if (p.held) p.by = by;
+    setArming(false);
+  };
   const onPress = () => {
-    press.current = { at: sys.uptime(), held: false };
+    press.current = { at: sys.uptime(), held: false, seen: 0, by: null };
     setArming(false);
   };
   const onPressing = () => {
     const p = press.current;
+    p.seen++;
     if (p.held || state.phase === "idle" || sys.uptime() - p.at < HOLD_MS) return;
-    p.held = dispatch("abandon");
-    setArming(false);
+    abandon(p, "hold");
+  };
+  const onLongPress = () => {
+    const p = press.current;
+    if (p.held || state.phase === "idle") return;
+    // The timed hold is built on "pressing" repeating. If it has not been, the
+    // hold could never complete and there would be no way to abandon at all,
+    // so LVGL's own long press does the job instead.
+    if (p.seen < 3) abandon(p, "longpress");
+    else setArming(true);
   };
   const onClick = () => {
+    const p = press.current;
+    lastPress = { pressing: p.seen, ms: sys.uptime() - p.at, abandonedBy: p.by };
     setArming(false);
-    if (!press.current.held) dispatch("toggle");
+    if (!p.held) dispatch("toggle");
   };
 
   const idle = s.phase === "idle";
@@ -589,8 +612,8 @@ function TimerScreen({ s, left }) {
         <button ref={mark.button} w={COL_W} h={36} align="bottom-left"
                 bg={ACTIVE} color={INK} font={16}
                 text={idle ? "Start" : s.running ? "Pause" : s.waiting ? "Start break" : "Resume"}
-                onPress={onPress} onPressing={onPressing} onClick={onClick}
-                onLongPress={() => setArming(state.phase !== "idle" && !press.current.held)} />
+                onPress={onPress} onPressing={onPressing} onLongPress={onLongPress}
+                onClick={onClick} />
       </Box>
     </Box>
   );
@@ -645,7 +668,7 @@ function LogScreen({ s }) {
         </list>
       ) : (
         <label key="empty" align="top-left" x={8} y={44} w={BODY_W - CORNER - 16} font={14} color={DIM}
-               text="Nothing here yet. Start a block on the timer screen and it is listed here when it ends." />
+               text="No entries. Start a block on the timer screen and it is listed here when it ends." />
       )}
     </Box>
   );
