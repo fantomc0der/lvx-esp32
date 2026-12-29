@@ -2101,6 +2101,33 @@ it("a tree that grows through new roots is stopped", () => reporting(async error
   eq(runaways(errors).length, 1, "reports");
 }));
 
+it("an effect that takes its component down is the last of it to run", () => {
+  const { ui, dump } = fresh();
+  const { h, render, useEffect } = ui;
+  const log = [];
+  let tree = null;
+  function Kid() {
+    useEffect(() => { log.push("first"); tree.update(null); }, []);
+    useEffect(() => { log.push("second"); }, []);
+    return h("label", { text: "kid" });
+  }
+  tree = render(null);
+  tree.update(h(Kid));
+  eq(log, ["first"]);
+  eq(dump(), "");
+});
+
+it("a reorder leaves alone what is inside the widgets that it moves", () => {
+  const { ui, stats, dump } = fresh();
+  const { h, render } = ui;
+  const box = key => h("obj", { key }, h("label", { text: key + 1 }), h("label", { text: key + 2 }));
+  const tree = render(["a", "b"].map(box));
+  const { moves } = stats;
+  tree.update(["b", "a"].map(box));
+  eq(stats.moves - moves, 1, "moves");
+  eq(dump().match(/"\w+"/g), ['"b1"', '"b2"', '"a1"', '"a2"']);
+});
+
 it("a component written to along with its parent renders once", async () => {
   const { ui, dump } = fresh();
   const { h, render, useState } = ui;

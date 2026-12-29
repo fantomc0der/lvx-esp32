@@ -358,7 +358,7 @@ function runEffects() {
     inst.pending = [];
     acting = inst;
     for (let i = 0; i < pending.length; i += 3) {
-      if (inst.gone) break;
+      if (inst.gone) break;   // taken down since it rendered, or by its last effect
       const s = pending[i], fn = pending[i + 1];
       if (s.cleanup) { safely(s.cleanup, "effect cleanup"); s.cleanup = null; }
       const r = safely(fn, "effect");
@@ -567,7 +567,6 @@ function unmount(top) {
       for (const s of inst.hooks) {
         if (s && s.cleanup) { safely(s.cleanup, "effect cleanup"); s.cleanup = null; }
       }
-      inst.pending.length = 0;
     }
     for (let i = inst.kids.length - 1; i >= 0; i--) todo.push(inst.kids[i], false);
   }
@@ -821,7 +820,7 @@ function diffKids(ownerInst, newKids) {
     }
   } finally {
     // Skipped where LVGL owns the order.
-    if (structural && owner && !FIXED_ORDER[owner.tag]) reorder(owner, box);
+    if (structural && owner && !FIXED_ORDER[owner.tag]) reorder(owner);
   }
 }
 
@@ -896,21 +895,22 @@ function typeOf(vnode) { return isText(vnode) ? "label" : vnode.type; }
 // it should have. Cheap at the widget counts a 172x320 panel holds, and it is
 // what makes a keyed reorder a move instead of a rebuild.
 //
-// It assumes every child of `box` came from this tree, which render() arranges
-// by emptying the root before it mounts anything.
-function reorder(owner, box) {
-  const widgets = collect(owner, box);
+// It assumes every child of the owner's box came from this tree, which render()
+// arranges by emptying the root before it mounts anything.
+function reorder(owner) {
+  const widgets = collect(owner);
   for (let i = 0; i < widgets.length; i++) {
     if (widgets[i].index() !== i) widgets[i].index(i);
   }
 }
 
-// Keeps a list for the reason unmount() does.
-function collect(owner, box) {
+// The widgets in the owner's own box: a component's are, and what is inside another
+// widget is not. Keeps a list for the reason unmount() does.
+function collect(owner) {
   const out = [], todo = [];
   for (let at = owner; at; at = todo.pop()) {
     if (at !== owner && at.kind === "host") {
-      if (at.box === box) out.push(at.w);
+      out.push(at.w);
     } else {
       for (let i = at.kids.length - 1; i >= 0; i--) todo.push(at.kids[i]);
     }
@@ -936,7 +936,7 @@ function render(tree, parent) {
   try {
     box.clean();
     for (const k of flatten(tree)) root.kids.push(mount(k, box, root));
-    reorder(root, box);
+    reorder(root);
   } catch (e) {
     for (const k of root.kids) unmount(k);
     throw e;
