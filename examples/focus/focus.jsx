@@ -1,7 +1,7 @@
 // focus.jsx: a work/break interval timer for the desk.
 //
 //   node tools/build-app.mjs focus
-//   .\push.ps1 app\apps\focus.js
+//   .\push.ps1 examples\focus\focus.js
 //
 // Three peer screens (timer, log, settings) share one block in progress, so the
 // countdown keeps running whichever of them is showing. That is why the state

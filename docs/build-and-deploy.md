@@ -47,7 +47,7 @@ node tools/build-app.mjs tasks         # app\src\tasks.jsx -> app\apps\tasks.js
 .\push.ps1 app\apps\tasks.js
 ```
 
-The destination mirrors the repo layout under `app\`, because that layout *is* the card layout.
+The destination mirrors the repo layout under `app\`, because that layout *is* the card layout. An [example](../examples/README.md) lives outside `app\`, and its built script defaults to `/apps/<name>.js`, so the launcher lists it.
 
 It exists because both ways this route goes wrong leave a file that still parses, so the board reloads without complaint and the damage only shows on the panel: the encoding trap under [Serial commands & the REPL](#serial-commands--the-repl) below, and pacing — the host reads serial one character at a time from `loop()`, so a file pushed as fast as the port accepts it loses bursts out of the middle. `push.ps1` forces UTF-8, paces the lines, and then reads the file back off the board and compares a position-sensitive checksum against the local copy, so a mangled push fails loudly. Raise `-LineDelayMs` if a mismatch ever repeats.
 

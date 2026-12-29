@@ -6,11 +6,13 @@
 #
 #   .\push.ps1 app\apps\weather.js      # -> /apps/weather.js on the board
 #   .\push.ps1 app\app.js               # -> /app.js (the launcher)
+#   .\push.ps1 examples\focus\focus.js # -> /apps/focus.js, where the launcher lists it
 #   .\push.ps1 app\selftest.js -Dest /app.js   # run the selftest in place of the launcher
 #   .\push.ps1 app\apps\clock.js -Port COM7
 #
 # The destination mirrors the repo layout under app\, because that layout is
-# the card layout. Anything outside app\ needs an explicit -Dest.
+# the card layout. An example's built .js goes to /apps under its own name.
+# Anything else needs an explicit -Dest.
 #
 # Two things this exists to get right, both of which produce a file that still
 # parses and therefore fails silently on the panel:
@@ -41,10 +43,14 @@ if (-not $Dest) {
     # Mirror the path under app\ onto the card: app\apps\x.js -> /apps/x.js
     $full = $Local.Path
     $root = (Resolve-Path $AppRoot).Path
-    if (-not $full.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) {
-        throw "$Path is outside $AppRoot, so there is no implied destination. Pass -Dest /apps/whatever.js."
+    $examples = (Join-Path $PSScriptRoot 'examples') + [System.IO.Path]::DirectorySeparatorChar
+    if ($full.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) {
+        $Dest = '/' + $full.Substring($root.Length).TrimStart('\', '/').Replace('\', '/')
+    } elseif ($full.StartsWith($examples, [StringComparison]::OrdinalIgnoreCase) -and $full -like '*.js') {
+        $Dest = '/apps/' + (Split-Path $full -Leaf)
+    } else {
+        throw "$Path is neither under $AppRoot nor an example's built .js, so there is no implied destination. Pass -Dest /apps/whatever.js."
     }
-    $Dest = '/' + $full.Substring($root.Length).TrimStart('\', '/').Replace('\', '/')
 }
 
 function Find-Port {

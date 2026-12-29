@@ -35,7 +35,7 @@ node tools/build-app.mjs counter     # app/src/counter.jsx -> app/apps/counter.j
 .\push.ps1 app\apps\counter.js
 ```
 
-[`app/src/tasks.jsx`](../app/src/tasks.jsx) is the worked example, and deliberately covers what a counter does not: a keyed list that reorders on every toggle, storage as an effect, and a panel that replaces the screen from inside a click handler.
+[`app/src/tasks.jsx`](../app/src/tasks.jsx) is the worked example, and deliberately covers what a counter does not: a keyed list that reorders on every toggle, storage as an effect, and a panel that replaces the screen from inside a click handler. For several screens sharing one piece of state, read [Focus](../examples/focus/README.md), one of the [examples](../examples/README.md) that are built with this layer but do not ship on the card.
 
 ## What it buys
 
@@ -112,7 +112,7 @@ There is no `useContext`, no `useReducer`, no class components, no error boundar
 The board parses plain ES2023, so JSX has to be gone before a script is pushed. [`tools/build-app.mjs`](../tools/build-app.mjs) does the transform and the bundling, with no dependencies — CI here runs `node --check` and a couple of scripts, and adding an npm tree to keep that working was not worth it.
 
 ```powershell
-node tools/build-app.mjs             # every app/src/*.jsx
+node tools/build-app.mjs             # every app/src/*.jsx and examples/<name>/<name>.jsx
 node tools/build-app.mjs tasks       # just one
 node tools/build-app.mjs --check     # fail if a committed output is stale (CI runs this)
 ```
@@ -158,7 +158,7 @@ A screen built once and never updated gains nothing from a reconciler, and pays 
 
 Parts of an app can opt out too, and two do. The touch dot in the dashboard follows a finger, which through the reconciler would mean a render per pointer move to move one widget; it uses a `ref` and two `.set()` calls instead. The chart is fed with `chart.push(n)`, because appending a sample is not a change to the tree. Both sit inside components that are otherwise declarative, which is the intended way to use the escape hatch rather than an admission against it.
 
-The imperative API is not deprecated, is not going anywhere, and remains what [`binding-api.md`](binding-api.md) documents. Every app shipped in `app/apps/` except [`focus`](../app/src/focus.jsx) is a port (that one was written in JSX from the start, and is the example to read for several screens sharing one piece of state), and each port's pre-port original is frozen in [`tools/fixtures/`](../tools/fixtures/) — worth reading beside the `.jsx` if you want to judge the trade for yourself, since the parity test guarantees they are the same screen.
+The imperative API is not deprecated, is not going anywhere, and remains what [`binding-api.md`](binding-api.md) documents. Every app shipped in `app/apps/` is now a port, but each one's pre-port original is frozen in [`tools/fixtures/`](../tools/fixtures/) — worth reading beside the `.jsx` if you want to judge the trade for yourself, since the parity test guarantees they are the same screen.
 
 ### What a port actually changed
 

@@ -33,7 +33,7 @@ jobs:
 
       - name: Syntax-check every script
         run: |
-          for f in $(find app -name '*.js'); do
+          for f in $(find app examples -name '*.js'); do
             node --check "$f" || exit 1
             echo "ok  $f"
           done
@@ -65,17 +65,17 @@ jobs:
         run: node tools/test-parity.mjs
 
       # app/apps/*.js is generated from app/src/*.jsx and committed, because it
-      # is what the card holds. A source edit without a rebuild would otherwise
+      # is what the card holds, and each example's .js likewise from the .jsx
+      # beside it. A source edit without a rebuild would otherwise
       # ship the old app.
       - name: Check the built apps match their sources
         run: node tools/build-app.mjs --check
 
-      # focus.jsx was written in JSX from the start, so there is no pre-port
-      # original to compare it against. It has tests of its own instead: the
-      # built file run against the fake `lv`, with a clock the test steps and an
-      # fs that can be made to fail.
-      - name: Test the Focus app
-        run: node tools/test-focus.mjs
+      # An example carries its own tests, since it has no pre-port original to
+      # compare against. Matching by name means a new example's test runs here
+      # as soon as it exists.
+      - name: Test the examples
+        run: node --test "examples/*/*.test.mjs"
 
       - name: Check relative links in docs
         run: |

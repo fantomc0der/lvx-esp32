@@ -18,6 +18,10 @@ Apps can be written two ways. Directly against the bindings, which is what [`doc
 
 Both remain supported. The pre-port version of each app is frozen in [`tools/fixtures/`](tools/fixtures/) as the baseline a parity test compares against, so the imperative style stays readable side by side with what replaced it.
 
+### [`examples/`](examples/README.md) — more apps built with the project
+
+Apps that show what the platform can do but are not part of what ships on the card. Each has its own folder with its source, its built script and a README; push one with `.\push.ps1 examples\<name>\<name>.js` and the launcher lists it. The first is [Focus](examples/focus/README.md), an offline work/break timer.
+
 ## Docs
 
 [`docs/`](docs/README.md) is indexed by topic. Starting points: [`docs/architecture.md`](docs/architecture.md) for the shape of things, [`docs/binding-api.md`](docs/binding-api.md) if you are writing an app, [`docs/runtime-architecture.md`](docs/runtime-architecture.md) if you are changing the runtime, and [`docs/hardware/README.md`](docs/hardware/README.md) for the board.
@@ -44,10 +48,9 @@ What you can delete, and which CI check reads each file:
 | `app/lib/ui.js` | The JSX runtime, bundled into each built app | While any `src/*.jsx` remains, which includes the launcher and Wi-Fi app. | `build-app.mjs --check`, `test-ui.mjs` |
 | `app/apps/{vitals,weather}.js` and their `src/*.jsx` | Demos | No. | `test-parity.mjs` (`vitals`, `weather`, `weather/offline`, `weather/failed`) |
 | `app/apps/tasks.js` and `src/tasks.jsx` | Demo | No. | `test-ui.mjs` (its end-to-end cases) |
-| `app/apps/focus.js` and `src/focus.jsx` | Demo: an offline work/break timer, and the one app written in JSX from scratch rather than ported | No. | `test-focus.mjs`; `build-app.mjs --check`, if only one of the pair goes |
 | `app/ui-selftest.js` and `src/ui-selftest.jsx` | On-board test of the JSX runtime | Only if you change the runtime. | `build-app.mjs --check`, if only one of the pair goes |
 | `app/selftest.js`, `app/engine-probe.js` | On-board tests of the bindings and the engine | Only if you change the firmware. | Nothing beyond the syntax and binding checks every script gets |
 
-So deleting or replacing a file means changing the check that reads it in the same commit, or CI fails: drop its entries from [`tools/test-parity.mjs`](tools/test-parity.mjs) along with the fixture they compare against in `tools/fixtures/`, drop its cases from [`tools/test-ui.mjs`](tools/test-ui.mjs), delete [`tools/test-focus.mjs`](tools/test-focus.mjs) and its CI step along with the Focus app, and delete a `src/*.jsx` together with its built output.
+So deleting or replacing a file means changing the check that reads it in the same commit, or CI fails: drop its entries from [`tools/test-parity.mjs`](tools/test-parity.mjs) along with the fixture they compare against in `tools/fixtures/`, drop its cases from [`tools/test-ui.mjs`](tools/test-ui.mjs), and delete a `src/*.jsx` together with its built output. Nothing in the table depends on [`examples/`](examples/README.md): delete one folder or all of it, along with the links to it in the docs, which CI checks.
 
 Deleting from the repo also does not delete from a board. `rm /apps/weather.js` over serial removes the copy on the card; a copy pushed while no card was fitted lives on flash, where the firmware still falls back to it, and `rm flash:/apps/weather.js` removes that one.

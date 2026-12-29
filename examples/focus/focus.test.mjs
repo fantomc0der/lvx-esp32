@@ -1,8 +1,8 @@
-// test-focus.mjs: the Focus app's own tests, run on the PC.
+// focus.test.mjs: the Focus app's own tests, run on the PC.
 //
-//   node tools/test-focus.mjs
+//   node examples/focus/focus.test.mjs
 //
-// It evaluates app/apps/focus.js, the built file the card holds, exactly as the
+// It evaluates focus.js beside it, the built file that gets pushed, exactly as the
 // board would, against the fake `lv` in lv-mock.mjs, a clock the test steps by
 // hand, and an fs that can be told to fail. So it covers the cases a board
 // makes awkward or impossible to stage: no storage, a write that is refused, a
@@ -14,9 +14,9 @@
 // what a finger on the dial or a real long press does.
 
 import { readFileSync } from "node:fs";
-import { makeLv, makeFs } from "./lv-mock.mjs";
+import { makeLv, makeFs } from "../../tools/lv-mock.mjs";
 
-const SRC = readFileSync("app/apps/focus.js", "utf8");
+const SRC = readFileSync(new URL("./focus.js", import.meta.url), "utf8");
 
 let passed = 0, failed = 0;
 const failures = [];

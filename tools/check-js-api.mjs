@@ -6,7 +6,7 @@
 // so a typo or a binding removed from C fails the build instead of failing
 // on the device.
 //
-//   node tools/check-js-api.mjs [directory of scripts, default app/]
+//   node tools/check-js-api.mjs [directory of scripts, default app/ and examples/]
 //
 // Two checks, both derived from the C rather than restated here. Namespaced
 // calls (lv.x, sys.x, fs.x, wifi.x, fetch) are checked against the names the
@@ -19,14 +19,14 @@
 // layer ignores an unknown prop by design, so `<label points={8} />` does
 // nothing rather than failing, and nothing here notices.
 
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { deriveModel, findWrongKindCalls } from "./widget-methods.mjs";
 
 const SRC = "firmware/lvgl-js-bindings/src";
-// The scripts that ship, unless a directory is named — which is how the tests
-// point it at a script that is supposed to fail.
-const SCRIPTS = process.argv[2] ?? "app";
+// The scripts that ship and the examples, unless a directory is named — which is
+// how the tests point it at a script that is supposed to fail.
+const SCRIPTS = process.argv[2] ? [process.argv[2]] : ["app", ...(existsSync("examples") ? ["examples"] : [])];
 
 const cFiles = readdirSync(SRC)
   .filter(f => f.endsWith(".cpp"))
@@ -122,7 +122,7 @@ try {
   // No runtime in the tree is fine; it is an app-layer library, not firmware.
 }
 
-for (const file of scripts(SCRIPTS)) {
+for (const file of SCRIPTS.flatMap(d => [...scripts(d)])) {
   const text = readFileSync(file, "utf8");
 
   for (const m of text.matchAll(/\b(lv|sys|fs|wifi)\.(\w+)\s*\(/g)) {
