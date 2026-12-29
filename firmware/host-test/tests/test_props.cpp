@@ -66,6 +66,17 @@ void options_and_value_in_one_call() {
                   console.log('kept=' + seen);
                 )JS",
                 "kept=2,0,2,0");
+
+  // An empty choice is still one, wherever it stands, or the ones after it move up.
+  expect_output("props: empty options keep their places",
+                R"JS(
+                  const seen = [];
+                  for (const tag of ["dropdown", "roller"])
+                    for (const options of [["", "a", "b"], ["", "", "b"], ["a", "", "b"], ["a", "b", ""]])
+                      seen.push(lv[tag](lv.screen(), { options, value: 2 }).value(), lv[tag](lv.screen(), { options, value: 9 }).value());
+                  console.log('places=' + seen.join(""));
+                )JS",
+                "places=2222222222222222");
 }
 
 // Any truthy value turns these on, not only a number other than zero.

@@ -91,7 +91,8 @@ const build = kind => {
   box = lv.obj(lv.screen(), { w: 200, h: 150 });
   w = kind && lv[kind](box, { w: 50, h: 50 });
 };
-const state = () => JSON.stringify([w.bounds(), w.value()]);
+// Everything a method can change. inspect() is the C++ below.
+const state = () => JSON.stringify([w.bounds(), w.value(), inspect(w)]);
 
 // `runs` is false for a value that must not be converted, and "fails" for one that
 // cannot be, where the script runs from Error.prepareStackTrace().
@@ -156,23 +157,28 @@ for (const kind of KINDS) {
   }
 }
 
-// The methods that convert an argument: [kind, name, call, a good value].
+// The methods that convert an argument: [kind, name, call, a good value, whether the
+// widget shows that the call was done].
+let clicks;
 const METHODS = [
-  ...VALUED.map(kind => [kind, "value", v => w.value(v), 1]),
-  ["obj", "on", v => w.on(v, () => {}), "click"],
-  ["list", "add", v => w.add(v), "row"],
-  ["tabview", "addTab", v => w.addTab(v), "tab"],
-  ["chart", "push", v => w.push(v), 1],
-  ["obj", "index", v => w.index(v), 0],
+  ...VALUED.map(kind => [kind, "value", v => w.value(v), 1, () => String(w.value()) === "1"]),
+  ["obj", "on", v => w.on(v, () => clicks++), "click", () => { clicks = 0; click(w); return clicks === 1; }],
+  ["list", "add", v => w.add(v), "row", () => inspect(w).lastText === "row"],
+  ["tabview", "addTab", v => w.addTab(v), "tab", () => inspect(w).lastText === "tab"],
+  ["chart", "push", v => w.push(v), 7, () => inspect(w).points === "7"],
+  ["obj", "index", v => w.index(v), 1, () => w.index() === 1],
 ];
-for (const [kind, name, call, good] of METHODS) {
+for (const [kind, name, call, good, done] of METHODS) {
   for (const [form, value, runs] of [["conversion", () => hostile(good), true],
                                      ["failed conversion", () => Symbol("no"), "fails"]]) {
     for (const action of ACTIONS) {
       let before;
-      add(`${kind}.${name}, ${form}`, runs, action, () => { build(kind); before = state(); },
-          () => call(value()), came =>
-            came !== "ok" && action.end !== "gone" && state() !== before && "the widget changed");
+      add(`${kind}.${name}, ${form}`, runs, action,
+          () => { build(kind); lv.obj(box, {}); before = state(); },   // the second is for index() to pass
+          () => call(value()), came => {
+        if (came === "ok") return (state() === before || !done()) && "the call was not done";
+        if (action.end !== "gone") return state() !== before && "the widget changed";
+      });
     }
   }
 }
@@ -232,6 +238,45 @@ console.log(`cases=${cases.length}`);
 console.log(`missed=${missed}`);
 )JS";
 
+// ---- what a script cannot see of a widget -----------------------------------
+
+// The text of the last label anywhere in obj, and how many widgets there are.
+void walk(lv_obj_t *obj, int *count, std::string *last) {
+  for (uint32_t i = 0; i < lv_obj_get_child_count(obj); i++) {
+    lv_obj_t *child = lv_obj_get_child(obj, i);
+    ++*count;
+    if (lv_obj_check_type(child, &lv_label_class)) *last = lv_label_get_text(child);
+    walk(child, count, last);
+  }
+}
+
+JSValue js_inspect(JSContext *ctx, JSValueConst, int, JSValueConst *argv) {
+  lv_obj_t *obj = jsvm_arg_widget(ctx, argv[0]);
+  if (!obj) return JS_EXCEPTION;
+  int inside = 0;
+  std::string last, points;
+  walk(obj, &inside, &last);
+  if (lv_obj_check_type(obj, &lv_chart_class)) {
+    const int32_t *y = lv_chart_get_series_y_array(obj, lv_chart_get_series_next(obj, nullptr));
+    for (uint32_t i = 0; i < lv_chart_get_point_count(obj); i++)
+      if (y[i] != LV_CHART_POINT_NONE) points += (points.empty() ? "" : ",") + std::to_string(y[i]);
+  }
+  JSValue o = JS_NewObject(ctx);
+  JS_SetPropertyStr(ctx, o, "index", JS_NewInt32(ctx, lv_obj_get_index(obj)));
+  JS_SetPropertyStr(ctx, o, "handlers", JS_NewInt32(ctx, lv_obj_get_event_count(obj)));
+  JS_SetPropertyStr(ctx, o, "inside", JS_NewInt32(ctx, inside));
+  JS_SetPropertyStr(ctx, o, "lastText", JS_NewString(ctx, last.c_str()));
+  JS_SetPropertyStr(ctx, o, "points", JS_NewString(ctx, points.c_str()));
+  return o;
+}
+
+JSValue js_click(JSContext *ctx, JSValueConst, int, JSValueConst *argv) {
+  lv_obj_t *obj = jsvm_arg_widget(ctx, argv[0]);
+  if (!obj) return JS_EXCEPTION;
+  lv_obj_send_event(obj, LV_EVENT_CLICKED, nullptr);
+  return JS_UNDEFINED;
+}
+
 std::string printed_since(size_t mark, const char *key) {
   const std::string got = host_serial_since(mark);
   const std::string want = std::string(key) + "=";
@@ -261,6 +306,10 @@ void the_matrix() {
   // the generator needs more stack than a script gets there.
   run_script("");
   JS_SetMaxStackSize(JS_GetRuntime(jsvm_ctx), 256 * 1024);
+  JSValue global = JS_GetGlobalObject(jsvm_ctx);
+  JS_SetPropertyStr(jsvm_ctx, global, "inspect", JS_NewCFunction(jsvm_ctx, js_inspect, "inspect", 1));
+  JS_SetPropertyStr(jsvm_ctx, global, "click", JS_NewCFunction(jsvm_ctx, js_click, "click", 1));
+  JS_FreeValue(jsvm_ctx, global);
   jsvm_repl_line(kMatrix);
   const int count = atoi(printed_since(mark, "cases").c_str());
   // Every prop once, and those that differ by kind on each kind.
@@ -339,6 +388,27 @@ void a_file_removed_while_it_is_written() {
   )JS", "got=true new");
 }
 
+// The class that holds converted text for a binding lets go of it when read again.
+void text_read_twice() {
+  const size_t base = host_heap_live_bytes();
+  run_script("");
+  {
+    JSValue one = JS_NewString(jsvm_ctx, "one"), two = JS_NewString(jsvm_ctx, "two");
+    JsvmText text;
+    check("reentrancy: text is read", text.read(jsvm_ctx, one) && text.read(jsvm_ctx, two));
+    check("reentrancy: text read again is the second", strcmp(text.c_str(), "two") == 0);
+    JSValue symbol = JS_NewSymbol(jsvm_ctx, "no", false);
+    check("reentrancy: text that cannot be read is none", !text.read(jsvm_ctx, symbol) && !text.c_str());
+    JS_FreeValue(jsvm_ctx, JS_GetException(jsvm_ctx));
+    JS_FreeValue(jsvm_ctx, symbol);
+    JS_FreeValue(jsvm_ctx, one);
+    JS_FreeValue(jsvm_ctx, two);
+  }
+  jsvm_stop();
+  host_settle();
+  check_eq("reentrancy: text read again leaks nothing", host_heap_live_bytes(), base);
+}
+
 // Making an object for a script runs a setter that script put on Object.prototype.
 void a_setter_on_the_prototype() {
   expect_output("reentrancy: .bounds() whose result deletes the widget", R"JS(
@@ -363,6 +433,7 @@ int main() {
   a_timer_period_that_runs_script();
   a_file_removed_while_it_is_written();
   a_setter_on_the_prototype();
+  text_read_twice();
 
   host_lvgl_end();
   return report("test_reentrancy");

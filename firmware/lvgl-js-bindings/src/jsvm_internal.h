@@ -71,8 +71,10 @@ class JsvmText {
   JsvmText &operator=(const JsvmText &) = delete;
   ~JsvmText() { if (s_) JS_FreeCString(ctx_, s_); }
 
-  // Once for each object. False with an exception pending if it cannot be converted.
+  // False with an exception pending if it cannot be converted. Text from an earlier
+  // call is let go either way.
   bool read(JSContext *ctx, JSValueConst v) {
+    if (s_) JS_FreeCString(ctx_, s_);
     ctx_ = ctx;
     s_ = JS_ToCString(ctx, v);
     return s_ != nullptr;

@@ -75,6 +75,22 @@ void a_url_that_throws_or_disconnects() {
   finish();
 }
 
+// test_reentrancy does this for the other modules. A function added to this one has
+// to be named here, which is the moment to give it a case if it converts anything.
+void every_function_is_known() {
+  expect_output("wifi: every function has a case or converts nothing", R"JS(
+    const COVERED = ["save"], CONVERTS_NOTHING = ["status", "scan", "connect", "forget"];
+    const names = Object.getOwnPropertyNames(wifi);
+    console.log("missed=" + names.filter(n => !COVERED.includes(n) && !CONVERTS_NOTHING.includes(n)));
+  )JS", "missed=");
+  // The engine makes its own globals first, so the firmware's are the ones from there on.
+  expect_output("wifi: fetch is the only global function", R"JS(
+    const all = Object.getOwnPropertyNames(globalThis);
+    const first = Math.min(...["console", "lv", "sys", "fs", "wifi", "fetch"].map(n => all.indexOf(n)));
+    console.log("globals=" + all.slice(first).sort());
+  )JS", "globals=console,fetch,fs,lv,sys,wifi");
+}
+
 String stored(const char *key) {
   Preferences p;
   p.begin("jsvm-wifi", true);
@@ -109,6 +125,7 @@ int main() {
   a_fetch_from_the_url_of_another();
   a_url_that_throws_or_disconnects();
   saving_is_all_or_nothing();
+  every_function_is_known();
 
   host_lvgl_end();
   return report("test_wifi");

@@ -93,14 +93,14 @@ struct OptionText {
       s = grown;
       room_ = room;
     }
-    if (used_) s[used_++] = '\n';
+    if (count_++) s[used_++] = '\n';
     memcpy(s + used_, item, n + 1);
     used_ += n;
     return true;
   }
 
  private:
-  size_t used_ = 0, room_ = 0;
+  size_t used_ = 0, room_ = 0, count_ = 0;
 };
 
 // What `value` was given as, in the one of these that the widget's kind takes.
