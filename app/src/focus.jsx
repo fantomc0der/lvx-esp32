@@ -52,12 +52,16 @@ const ICON = { timer: "\uF04B", log: "\uF00B", settings: "\uF013" };
 const DIR = "/focus";
 const SETTINGS = DIR + "/settings.json";
 
-// What the two pickers offer, in minutes. The store keeps lengths in
-// milliseconds, so __focus.do("set", { focusMs: 10000 }) can ask for a block
-// short enough to test with; a length that is not on these lists is never
-// written to storage.
+// What the two pickers offer, in minutes, and the range the ring on the timer
+// screen can dial a focus block to. The store keeps lengths in milliseconds,
+// so __focus.do("set", { focusMs: 10000 }) can ask for a block short enough to
+// test with; a length the screen could not have produced is never written to
+// storage.
 const FOCUS_MIN = [15, 20, 25, 30, 45, 50];
 const BREAK_MIN = [3, 5, 10];
+const DIAL_MIN = 1;
+const DIAL_MAX = 60;
+const dialable = m => Number.isInteger(m) && m >= DIAL_MIN && m <= DIAL_MAX;
 const FOCUS_OPTIONS = FOCUS_MIN.map(m => m + " min");
 const BREAK_OPTIONS = BREAK_MIN.map(m => m + " min");
 
@@ -88,7 +92,7 @@ function readSettings() {
     console.log("focus: " + SETTINGS + " is unreadable, using defaults (" + e + ")");
   }
   if (!file || typeof file !== "object" || Array.isArray(file)) return cfg;
-  if (FOCUS_MIN.includes(file.focusMin)) cfg.focusMs = file.focusMin * 60000;
+  if (dialable(file.focusMin)) cfg.focusMs = file.focusMin * 60000;
   if (BREAK_MIN.includes(file.breakMin)) cfg.breakMs = file.breakMin * 60000;
   if (typeof file.autoBreak === "boolean") cfg.autoBreak = file.autoBreak;
   if (typeof file.dim === "boolean") cfg.dim = file.dim;
@@ -96,12 +100,12 @@ function readSettings() {
   return cfg;
 }
 
-// The file's shape: lengths in minutes, and only ones the pickers offer. A
+// The file's shape: lengths in minutes, and only ones the screen offers. A
 // test length leaves the last real choice in place.
 function toFile(cfg, prev) {
   const f = cfg.focusMs / 60000, b = cfg.breakMs / 60000;
   return {
-    focusMin: FOCUS_MIN.includes(f) ? f : prev.focusMin,
+    focusMin: dialable(f) ? f : prev.focusMin,
     breakMin: BREAK_MIN.includes(b) ? b : prev.breakMin,
     autoBreak: cfg.autoBreak,
     dim: cfg.dim,
@@ -592,11 +596,24 @@ function TimerScreen({ s, left }) {
 
   return (
     <Box ref={mark.body} w={BODY_W} h={S.h} align="top-left" x={NAV_W}>
-      <arc ref={mark.ring} w={RING} h={RING} align="left-mid" x={4}
-           range={[0, 1000]} rotation={270} angles={[0, 360]} knob={false}
-           value={Math.round((left * 1000) / s.total)}>
-        <Clock text={drawn.time} />
-      </arc>
+      {idle ? (
+        // While nothing is running the ring is a dial: one turn is an hour, and
+        // dragging the knob sets the focus length in whole minutes. `knob={false}`
+        // cannot be undone on a live widget, so the dial and the progress ring
+        // are two arcs, told apart by key, and starting a block swaps them.
+        <arc key="dial" ref={mark.ring} w={RING} h={RING} align="left-mid" x={6}
+             range={[DIAL_MIN, DIAL_MAX]} rotation={270} angles={[0, 360]}
+             value={Math.min(DIAL_MAX, Math.max(DIAL_MIN, Math.round(s.cfg.focusMs / 60000)))}
+             onChange={e => dispatch("set", { focusMs: e.value * 60000 }, true)}>
+          <Clock text={drawn.time} />
+        </arc>
+      ) : (
+        <arc key="ring" ref={mark.ring} w={RING} h={RING} align="left-mid" x={6}
+             range={[0, 1000]} rotation={270} angles={[0, 360]} knob={false}
+             value={Math.round((left * 1000) / s.total)}>
+          <Clock text={drawn.time} />
+        </arc>
+      )}
 
       <Box w={COL_W} h={S.h - CORNER} align="top-right" x={-6}>
         <led w={14} h={14} align="top-left" x={2} y={11}
@@ -608,7 +625,7 @@ function TimerScreen({ s, left }) {
         <bar ref={mark.bar} w={COL_W - 4} h={8} align="top-left" x={2} y={58}
              range={[0, GOAL]} value={inSet} />
         <label align="top-left" x={2} y={72} font={14} color={DIM}
-               text={arming ? "Keep holding" : "Hold to stop"} hidden={idle} />
+               text={idle ? "Drag the ring" : arming ? "Keep holding" : "Hold to stop"} />
         <button ref={mark.button} w={COL_W} h={36} align="bottom-left"
                 bg={ACTIVE} color={INK} font={16}
                 text={idle ? "Start" : s.running ? "Pause" : s.waiting ? "Start break" : "Resume"}
