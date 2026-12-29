@@ -30,6 +30,9 @@ const COL_W = BODY_W - RING - 18;
 
 const GOAL = 4;
 const TICK_MS = 100;
+// How long the button has to be held to abandon a block. LVGL's own long press
+// is 400 ms, which a slow, firm tap can reach.
+const HOLD_MS = 1000;
 
 const BG = "#0B1622";
 const INK = "#F0F4F8";
@@ -292,7 +295,8 @@ function persistEntry(e) {
 function removeLog() {
   let ok = false;
   try {
-    if (fs.available()) ok = !fs.exists(LOG) || fs.remove(LOG);
+    // An empty file reads back as no entries, so it will do if remove() will not.
+    if (fs.available()) ok = !fs.exists(LOG) || fs.remove(LOG) || fs.write(LOG, "");
   } catch (err) {
     console.log("focus: removing " + LOG + " threw (" + err + ")");
   }
@@ -533,10 +537,29 @@ function Clock({ text }) {
 }
 
 function TimerScreen({ s, left }) {
-  // LVGL sends a click when the finger lifts after a long press, so the
-  // abandon gesture has to claim it. Cleared as each press starts, so a press
-  // that slid off the button cannot swallow the next tap.
-  const held = useRef(false);
+  // Holding the button abandons the block, and that must not be reachable by a
+  // slow tap. "pressing" repeats for as long as the finger is down, so the hold
+  // is timed from the press rather than taken from LVGL's 400 ms long press,
+  // which here only changes the hint. LVGL still sends a click when the finger
+  // lifts, so a hold that did abandon has to claim it; `held` is cleared as
+  // each press starts, so a press that slid away cannot swallow the next tap.
+  const press = useRef({ at: 0, held: false });
+  const [arming, setArming] = useState(false);
+
+  const onPress = () => {
+    press.current = { at: sys.uptime(), held: false };
+    setArming(false);
+  };
+  const onPressing = () => {
+    const p = press.current;
+    if (p.held || state.phase === "idle" || sys.uptime() - p.at < HOLD_MS) return;
+    p.held = dispatch("abandon");
+    setArming(false);
+  };
+  const onClick = () => {
+    setArming(false);
+    if (!press.current.held) dispatch("toggle");
+  };
 
   const idle = s.phase === "idle";
   const paused = !idle && !s.running && !s.waiting;
@@ -556,17 +579,16 @@ color: PHASE_COLOR[s.phase], value: s.running}),
 h("label", {align: "top-left", x: 24, y: 8, font: 16, color: idle ? INK : PHASE_COLOR[s.phase],
 text: paused ? "Paused" : PHASE_NAME[s.phase]}),
 h("label", {align: "top-left", x: 2, y: 36, font: 14, color: DIM,
-text: "Block " + inSet + " of " + GOAL}),
+text: inSet + " of " + GOAL + " done"}),
 h("bar", {ref: mark.bar, w: COL_W - 4, h: 8, align: "top-left", x: 2, y: 58,
 range: [0, GOAL], value: inSet}),
 h("label", {align: "top-left", x: 2, y: 72, font: 14, color: DIM,
-text: "Hold to stop", hidden: idle}),
+text: arming ? "Keep holding" : "Hold to stop", hidden: idle}),
 h("button", {ref: mark.button, w: COL_W, h: 36, align: "bottom-left",
 bg: ACTIVE, color: INK, font: 16,
 text: idle ? "Start" : s.running ? "Pause" : s.waiting ? "Start break" : "Resume",
-onPress: () => { held.current = false; },
-onLongPress: () => { held.current = true; dispatch("abandon"); },
-onClick: () => { if (!held.current) dispatch("toggle"); }}))
+onPress: onPress, onPressing: onPressing, onClick: onClick,
+onLongPress: () => setArming(state.phase !== "idle" && !press.current.held)}))
 )
 
   );
