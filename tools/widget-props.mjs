@@ -13,7 +13,7 @@
 // any test, or a test this cannot read, makes the key valid everywhere: a
 // missed report costs less than a false one.
 
-import { tokenize, isPunc, isName, matchGroup, walkWidgetCalls } from "./widget-methods.mjs";
+import { tokenize, isPunc, isName, matchGroup, splitOn, walkWidgetCalls } from "./widget-methods.mjs";
 import { transformJsx } from "./jsx.mjs";
 
 // ---------------------------------------------------------------- from the C
@@ -35,24 +35,6 @@ function cFunction(cSource, name) {
     return { type: type.replace(/\s/g, ""), name: param };
   });
   return { returns: m[1], params, tokens: tokens.slice(0, close + 1) };
-}
-
-// Splits tokens[from, to) on an operator at nesting depth zero.
-function splitOn(tokens, from, to, op) {
-  const parts = [];
-  let start = from;
-  for (let k = from; k < to; k++) {
-    if (isPunc(tokens[k], "(") || isPunc(tokens[k], "[") || isPunc(tokens[k], "{")) {
-      const close = matchGroup(tokens, k);
-      if (close === -1) break;
-      k = close;
-    } else if (isPunc(tokens[k], op)) {
-      parts.push([start, k]);
-      start = k + 1;
-    }
-  }
-  parts.push([start, to]);
-  return parts;
 }
 
 // The classes a condition proves the widget to be when it holds, or null.

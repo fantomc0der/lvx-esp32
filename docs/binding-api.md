@@ -1,6 +1,6 @@
 # Binding API
 
-The JavaScript surface exposed by the [`lvgl-js-bindings`](../firmware/lvgl-js-bindings/README.md) library. Deliberately curated, not exhaustive: 17 widget makers plus around 30 module functions, covering the 20% of LVGL that delivers 80% of a small-panel UI. Everything runs on one FreeRTOS task (the same one that runs `lv_timer_handler`), so there is no locking anywhere and callbacks never race the renderer.
+The JavaScript surface exposed by the [`lvgl-js-bindings`](../firmware/lvgl-js-bindings/README.md) library. Deliberately curated, not exhaustive: 17 widget makers plus around 30 module functions and [a table of icons](#symbols), covering the 20% of LVGL that delivers 80% of a small-panel UI. Everything runs on one FreeRTOS task (the same one that runs `lv_timer_handler`), so there is no locking anywhere and callbacks never race the renderer.
 
 This page is the whole API, and everything below is what the firmware provides. There is also an optional layer above it: [`ui-runtime.md`](ui-runtime.md) describes a JSX component model with hooks, written in JavaScript on top of these same calls and bundled into apps that ask for it. It changes how a layout is expressed, not what is available — every prop and every method here means the same thing under it.
 
@@ -48,7 +48,7 @@ Accepted at creation and via `.set(props)`. Unknown keys are ignored (scripts sh
 | `x`, `y` | offsets with `align`, absolute position without |
 | `text` | labels, buttons and checkboxes |
 | `bg`, `color` | background / text color: `"#RRGGBB"` string or `0xRRGGBB` number |
-| `font` | `14`, `16`, `20`, `28`, or `40` (the compiled-in montserrat sizes) |
+| `font` | `14`, `16`, `20`, `28`, or `40` (the compiled-in montserrat sizes). All five draw the same characters: printable ASCII, `°`, `•` and [the icons in `lv.symbol`](#symbols), and nothing else |
 | `range` | `[min, max]` for slider/bar/arc, Y axis for chart |
 | `value` | number for slider/bar/arc, boolean for switch/checkbox/led, selected index for roller/dropdown, text for textarea |
 | `options` | roller and dropdown: an array of strings (or one `"\n"`-separated string) |
@@ -64,6 +64,86 @@ Accepted at creation and via `.set(props)`. Unknown keys are ignored (scripts sh
 | `points`, `divs` | chart only: point count, `[hDiv, vDiv]` grid lines |
 | `seriesColor` | chart only, **at creation only**: the line color. Ignored by `.set()`, since the series is created with the widget. |
 | `bar` | tabview only: tab-bar height in pixels |
+
+### Symbols
+
+The compiled fonts cover much less than Unicode. Text can show printable ASCII (U+0020 to U+007E), `°` (U+00B0), `•` (U+2022) and the 60 FontAwesome icons LVGL ships, at every size. There are no accented letters, no `·`, `×`, `…` or `—`, no curly quotes, no no-break space and no emoji. A character the font lacks is drawn as an empty box, and nothing reports it on the board. Text that arrives at run time (a network name, a `fetch()` body) can bring one in, so replace what you cannot draw before showing it.
+
+`lv.symbol` holds the icons, plus the bullet, as one-character strings that go anywhere text does and take the label's `font` and `color`:
+
+```js
+lv.button(lv.screen(), { text: lv.symbol.play + "  Start", align: "center" });
+```
+
+Each name is LVGL's own `LV_SYMBOL_*` name in lower case with its underscores kept, so `LV_SYMBOL_SD_CARD` is `lv.symbol.sd_card`. `LV_SYMBOL_DUMMY` is left out, because no font draws it.
+
+| Name | Character |
+|---|---|
+| `bullet` | `U+2022` |
+| `audio` | `U+F001` |
+| `video` | `U+F008` |
+| `list` | `U+F00B` |
+| `ok` | `U+F00C` |
+| `close` | `U+F00D` |
+| `power` | `U+F011` |
+| `settings` | `U+F013` |
+| `home` | `U+F015` |
+| `download` | `U+F019` |
+| `drive` | `U+F01C` |
+| `refresh` | `U+F021` |
+| `mute` | `U+F026` |
+| `volume_mid` | `U+F027` |
+| `volume_max` | `U+F028` |
+| `image` | `U+F03E` |
+| `tint` | `U+F043` |
+| `prev` | `U+F048` |
+| `play` | `U+F04B` |
+| `pause` | `U+F04C` |
+| `stop` | `U+F04D` |
+| `next` | `U+F051` |
+| `eject` | `U+F052` |
+| `left` | `U+F053` |
+| `right` | `U+F054` |
+| `plus` | `U+F067` |
+| `minus` | `U+F068` |
+| `eye_open` | `U+F06E` |
+| `eye_close` | `U+F070` |
+| `warning` | `U+F071` |
+| `shuffle` | `U+F074` |
+| `up` | `U+F077` |
+| `down` | `U+F078` |
+| `loop` | `U+F079` |
+| `directory` | `U+F07B` |
+| `upload` | `U+F093` |
+| `call` | `U+F095` |
+| `cut` | `U+F0C4` |
+| `copy` | `U+F0C5` |
+| `save` | `U+F0C7` |
+| `bars` | `U+F0C9` |
+| `envelope` | `U+F0E0` |
+| `charge` | `U+F0E7` |
+| `paste` | `U+F0EA` |
+| `bell` | `U+F0F3` |
+| `keyboard` | `U+F11C` |
+| `gps` | `U+F124` |
+| `file` | `U+F15B` |
+| `wifi` | `U+F1EB` |
+| `battery_full` | `U+F240` |
+| `battery_3` | `U+F241` |
+| `battery_2` | `U+F242` |
+| `battery_1` | `U+F243` |
+| `battery_empty` | `U+F244` |
+| `usb` | `U+F287` |
+| `bluetooth` | `U+F293` |
+| `trash` | `U+F2ED` |
+| `edit` | `U+F304` |
+| `backspace` | `U+F55A` |
+| `sd_card` | `U+F7C2` |
+| `new_line` | `U+F8A2` |
+
+Firmware built before `lv.symbol` existed has the same icons in its fonts but not the table, and `lv.symbol.ok` throws a `TypeError` there. A script that has to run on it can write the character itself: `const OK = lv.symbol?.ok ?? "\uF00C"`.
+
+[`tools/check-js-api.mjs`](../tools/check-js-api.mjs) fails on a name that is not in the table. It also looks for characters the fonts lack in string literals, escapes included. One that is certainly a widget's text is an error: a `text`, `placeholder` or `options` value given to a maker, to a JSX element or to `.set()` on a widget it can follow, a `<tab>`'s `name`, an element's text children, and the argument of `.add()` and `.addTab()`. Anywhere else it is a warning, because a constant may end up in a label or may never leave the script. What `console.log()` and `console.error()` are given is not checked, and text that arrives at run time cannot be. A line that means it opts out with a `// check-js-api: undrawable character on purpose` comment.
 
 ### Writing for more than one screen
 

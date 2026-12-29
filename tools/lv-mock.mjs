@@ -26,6 +26,8 @@
 // is, and an exception in a callback reaches the test instead of being reported
 // and swallowed the way the board does it.
 
+import { SYMBOLS } from "./font-glyphs.mjs";
+
 // What the board returns from each call when storage refuses it.
 const REFUSED = { read: null, list: null, write: false, append: false,
                   exists: false, remove: false, mkdir: false, isDir: false };
@@ -409,6 +411,8 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
       timersChanged = true;
       return t;
     },
+    symbol: Object.fromEntries(
+      Object.entries(SYMBOLS).map(([name, code]) => [name, String.fromCodePoint(code)])),
   };
   for (const tag of ["obj", "button", "label", "slider", "switch", "arc", "list",
                      "chart", "tabview", "textarea", "keyboard", "bar", "checkbox",

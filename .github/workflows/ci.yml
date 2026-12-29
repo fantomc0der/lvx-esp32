@@ -40,8 +40,8 @@ jobs:
 
       # Catches the failures that would otherwise only show up on the device:
       # a script calling a binding the C layer does not register, or calling a
-      # widget method on a kind of widget that does not have it, or a prop that
-      # does nothing on the widget it is given to.
+      # widget method on a kind of widget that does not have it, a prop that does
+      # nothing on the widget it is given to, or text the fonts cannot draw.
       - name: Check scripts against the binding surface
         run: node tools/check-js-api.mjs
 
@@ -139,6 +139,11 @@ jobs:
           arduino-cli core install esp32:esp32@3.3.11
           arduino-cli lib install "lvgl@9.5.0"
           arduino-cli lib install "GFX Library for Arduino@1.6.7"
+
+      # The scripts job checks text against a table of what the fonts can draw.
+      # This is the job that has LVGL, so this is where the table is checked.
+      - name: Check the glyph table against LVGL
+        run: node tools/test-font-glyphs.mjs "$(arduino-cli config get directories.user)/libraries/lvgl"
 
       # Both vendored libraries live in firmware/ rather than in the libraries
       # directory, so they are passed explicitly. Looping over the boards means
