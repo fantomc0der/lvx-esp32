@@ -369,7 +369,7 @@ function unmount(inst) {
   }
   for (const k of inst.kids) unmount(k);
   if (inst.kind === "host") {
-    setRef(inst.vnode.props.ref, null);
+    clearRef(inst.vnode.props.ref, inst.w);
     // Deleting the widget fires LV_EVENT_DELETE, which is what releases the
     // event trampolines the C layer holds for it. Its child widgets go with it,
     // so the walk above is only for their refs and effect cleanups.
@@ -381,6 +381,15 @@ function setRef(ref, value) {
   if (!ref) return;
   if (typeof ref === "function") safely(() => ref(value), "ref");
   else ref.current = value;
+}
+
+// An object ref is cleared only while it still points at the widget letting go
+// of it, so one that has already been passed to another widget keeps it. A
+// function ref cannot be asked what it holds and is always told.
+function clearRef(ref, w) {
+  if (!ref) return;
+  if (typeof ref === "function") safely(() => ref(null), "ref");
+  else if (ref.current === w) ref.current = null;
 }
 
 // ---------------------------------------------------------------- events
@@ -501,7 +510,7 @@ function patch(inst, vnode) {
   diffProps(inst, oldVnode, vnode);
   updateEvents(inst, vnode.props);
   if (oldVnode.props.ref !== vnode.props.ref) {
-    setRef(oldVnode.props.ref, null);
+    clearRef(oldVnode.props.ref, inst.w);
     setRef(vnode.props.ref, inst.w);
   }
   if (textOf(vnode) === null) diffKids(inst, vnode.kids);
@@ -567,14 +576,28 @@ function diffKids(ownerInst, newKids) {
       }
       if (o && !reused.has(o) && compatible(o, v)) {
         reused.add(o);
-        next.push(patch(o, v));
+        next.push(o);
       } else {
-        next.push(mount(v, box, owner));
-        structural = true;
+        next.push(null);
       }
     }
+    // Every match is settled before anything is touched, so that what is going
+    // away goes first, as it does in positional mode. A ref passed from a
+    // removed child to its replacement is then cleared before it is set.
     for (const o of old) {
       if (!reused.has(o)) { unmount(o); structural = true; }
+    }
+    // The owner lists only what is still alive while the rest is worked out: a
+    // component patched below may reorder this owner's widgets from its own
+    // diff, and a throw below must not leave a deleted child behind.
+    ownerInst.kids = old.filter(o => reused.has(o));
+    for (let i = 0; i < next.length; i++) {
+      if (next[i]) {
+        patch(next[i], newKids[i]);
+      } else {
+        next[i] = mount(newKids[i], box, owner);
+        structural = true;
+      }
     }
     if (!structural) {
       for (let i = 0; i < next.length; i++) {
@@ -610,6 +633,9 @@ function reorder(owner, box) {
 
 function collect(inst, out, box) {
   for (const k of inst.kids) {
+    // A child unmounted by a diff that is still running stays listed until that
+    // diff ends, and its widget is already deleted.
+    if (k.gone) continue;
     if (k.kind === "host") {
       if (k.box === box) out.push(k.w);
     } else {
