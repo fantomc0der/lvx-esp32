@@ -10,7 +10,8 @@
 //
 //   __focus.dump()            a snapshot of the state, for JSON.stringify
 //   __focus.do(action, arg)   start, pause, resume, toggle, abandon,
-//                             screen <name>, set <settings>
+//                             screen <name>, set <settings>, clearLog
+//   __focus.log()             the log entries held in memory, oldest first
 //   __focus.geom()            where the widgets actually ended up
 //
 // Every transition prints one "focus: ..." line over serial.
@@ -31,6 +32,7 @@ const BG = "#0B1622";
 const INK = "#F0F4F8";
 const DIM = "#64798C";
 const RAISED = "#22303E";
+const CARD = "#101E2C";
 const ACTIVE = "#1D3A57";
 
 const PHASE_COLOR = { idle: DIM, focus: "#FF7043", break: "#4CAF50" };
@@ -63,6 +65,9 @@ const DEFAULTS = {
   dim: false,
   brightness: 80,
 };
+
+// The time label is mm:ss, so a block stops short of a third minute digit.
+const MAX_BLOCK_MS = 99 * 60000 + 59000;
 
 const MIN_BRIGHTNESS = 5;
 const clampBrightness = n => Math.min(100, Math.max(MIN_BRIGHTNESS, Math.round(n)));
@@ -104,12 +109,17 @@ function toFile(cfg, prev) {
 const boot = readSettings();
 let stored = toFile(boot, {});
 
+// write() and append() do not create a missing directory; they return false.
+function ensureDir() {
+  if (!fs.isDir(DIR)) fs.mkdir(DIR);
+}
+
 function writeSettings() {
   stored = toFile(state.cfg, stored);
   let ok = false;
   try {
     if (fs.available()) {
-      if (!fs.isDir(DIR)) fs.mkdir(DIR);
+      ensureDir();
       ok = fs.write(SETTINGS, JSON.stringify(stored));
     }
   } catch (e) {
@@ -146,6 +156,119 @@ function light(s) {
   drawn.backlight = level;
 }
 
+// ---------------------------------------------------------------- the log
+
+// One JSON line per block that ended: {"n":12,"kind":"focus","ms":1500000}.
+// `n` numbers every entry for the life of the card and is the row's key, so it
+// lives in its own file and survives the log being cleared. There is no clock
+// to date an entry with, which is why a number is all a row carries.
+const LOG = DIR + "/log.jsonl";
+const COUNT = DIR + "/count.json";
+const LOG_CAP = 30;
+
+// How many lines the file holds. append() is the only way to grow a file and
+// nothing can trim one, so once it reaches twice the cap it is written out
+// again from the entries in memory.
+let logLines = 0;
+
+const validEntry = e =>
+  e && typeof e === "object" && Number.isInteger(e.n) && e.n > 0 &&
+  (e.kind === "focus" || e.kind === "abandoned") && Number.isFinite(e.ms) && e.ms >= 0;
+
+const wholeNumber = v => (Number.isInteger(v) && v >= 0 ? v : 0);
+
+function readLog() {
+  const out = { log: [], seq: 0, done: 0, repair: false };
+  if (!fs.available()) return out;
+
+  let raw = null;
+  try {
+    raw = fs.read(LOG);
+    if (raw === null && fs.exists(LOG)) throw new Error("it exists but cannot be read");
+  } catch (e) {
+    // Past the read cap a file can never be read again, and appending to it
+    // would only make it longer.
+    console.log("focus: " + LOG + " is unreadable (" + e + "), starting a new one");
+    try { fs.remove(LOG); } catch (e2) { console.log("focus: and it could not be removed (" + e2 + ")"); }
+    raw = null;
+  }
+
+  if (raw) {
+    const entries = [];
+    for (const line of raw.split("\n")) {
+      if (!line.trim()) continue;
+      logLines++;
+      let e = null;
+      try { e = JSON.parse(line); } catch (err) { e = null; }
+      if (validEntry(e)) entries.push({ n: e.n, kind: e.kind, ms: e.ms });
+      else out.repair = true;
+    }
+    // The last line for a number wins, so keys stay unique whatever the file holds.
+    const taken = {};
+    for (let i = entries.length - 1; i >= 0 && out.log.length < LOG_CAP; i--) {
+      if (taken[entries[i].n]) { out.repair = true; continue; }
+      taken[entries[i].n] = true;
+      out.log.unshift(entries[i]);
+    }
+    // A torn last line would swallow the next append, and an overlong file is
+    // work on every start.
+    if (!raw.endsWith("\n") || logLines > LOG_CAP * 2) out.repair = true;
+  }
+
+  let count = null;
+  try {
+    const text = fs.read(COUNT);
+    count = text ? JSON.parse(text) : null;
+  } catch (e) {
+    console.log("focus: " + COUNT + " is unreadable (" + e + ")");
+  }
+  const counted = count && typeof count === "object" && !Array.isArray(count);
+  out.seq = counted ? wholeNumber(count.seq) : 0;
+  for (const e of out.log) if (e.n > out.seq) out.seq = e.n;
+  out.done = counted && Number.isInteger(count.done) && count.done >= 0
+    ? count.done
+    : out.log.filter(e => e.kind === "focus").length;
+  return out;
+}
+
+function rewriteLog() {
+  const ok = fs.write(LOG, state.log.map(e => JSON.stringify(e) + "\n").join(""));
+  if (ok) logLines = state.log.length;
+  return ok;
+}
+
+function persistEntry(e) {
+  let ok = false;
+  try {
+    if (fs.available()) {
+      ensureDir();
+      if (logLines >= LOG_CAP * 2) {
+        ok = rewriteLog();
+      } else {
+        ok = fs.append(LOG, JSON.stringify(e) + "\n");
+        if (ok) logLines++;
+      }
+      fs.write(COUNT, JSON.stringify({ seq: state.seq, done: state.done }));
+    }
+  } catch (err) {
+    console.log("focus: writing " + LOG + " threw (" + err + ")");
+  }
+  console.log("focus: log " + (ok ? "appended " : "not written ") + JSON.stringify(e));
+}
+
+function removeLog() {
+  let ok = false;
+  try {
+    if (fs.available()) ok = !fs.exists(LOG) || fs.remove(LOG);
+  } catch (err) {
+    console.log("focus: removing " + LOG + " threw (" + err + ")");
+  }
+  if (ok) logLines = 0;
+  console.log("focus: log " + (ok ? "file removed" : "file not removed"));
+}
+
+const bootLog = readLog();
+
 // ---------------------------------------------------------------- the store
 
 // While a block runs, `endAt` (in sys.uptime() milliseconds) is the truth and
@@ -158,7 +281,9 @@ let state = {
   endAt: 0,
   left: boot.focusMs,
   total: boot.focusMs,
-  done: 0,
+  done: bootLog.done,
+  seq: bootLog.seq,
+  log: bootLog.log,
   cfg: boot,
 };
 
@@ -170,11 +295,15 @@ const toIdle = s => ({
   ...s, phase: "idle", running: false, endAt: 0, left: s.cfg.focusMs, total: s.cfg.focusMs,
 });
 
+const withEntry = (s, kind, ms) => ({
+  ...s, seq: s.seq + 1, log: [...s.log, { n: s.seq + 1, kind, ms }].slice(-LOG_CAP),
+});
+
 function mergeSettings(cfg, arg) {
   if (!arg || typeof arg !== "object") return cfg;
   const next = { ...cfg };
   for (const k of ["focusMs", "breakMs"]) {
-    if (Number.isFinite(arg[k]) && arg[k] >= 1000) next[k] = Math.round(arg[k]);
+    if (Number.isFinite(arg[k]) && arg[k] >= 1000 && arg[k] <= MAX_BLOCK_MS) next[k] = Math.round(arg[k]);
   }
   for (const k of ["autoBreak", "dim"]) {
     if (typeof arg[k] === "boolean") next[k] = arg[k];
@@ -208,17 +337,23 @@ function reduce(s, type, arg, now) {
       return { ...s, running: true, endAt: now + s.left };
 
     case "abandon":
-      return s.phase === "idle" ? s : toIdle(s);
+      if (s.phase === "idle") return s;
+      // Only focus time is worth a row; walking away from a break is not news.
+      return toIdle(s.phase === "focus" ? withEntry(s, "abandoned", s.total - leftAt(s, now)) : s);
 
     case "expire":
       if (!s.running || now < s.endAt) return s;
       if (s.phase === "focus") {
         return {
-          ...s, phase: "break", done: s.done + 1, running: s.cfg.autoBreak,
+          ...withEntry(s, "focus", s.total), phase: "break", done: s.done + 1,
+          running: s.cfg.autoBreak,
           total: s.cfg.breakMs, left: s.cfg.breakMs, endAt: now + s.cfg.breakMs,
         };
       }
       return toIdle(s);
+
+    case "clearLog":
+      return s.log.length ? { ...s, log: [] } : s;
 
     case "set": {
       const cfg = mergeSettings(s.cfg, arg);
@@ -248,6 +383,8 @@ function dispatch(type, arg, quiet) {
   if (!quiet) console.log("focus: " + type + " " + brief(prev, now) + " -> " + brief(next, now));
   light(next);
   if (next.cfg !== prev.cfg) saveSoon();
+  if (next.seq !== prev.seq) persistEntry(next.log[next.log.length - 1]);
+  if (type === "clearLog") removeLog();
   if (listener) listener(next);
   return true;
 }
@@ -260,7 +397,7 @@ function dispatch(type, arg, quiet) {
 const seen = {};
 const mark = {};
 for (const name of ["body", "ring", "time", "button", "roller", "dropdown", "checkbox", "switch",
-                    "slider", ...SCREENS.map(n => "nav_" + n)]) {
+                    "slider", "list", "clear", ...SCREENS.map(n => "nav_" + n)]) {
   mark[name] = w => { seen[name] = w; };
 }
 
@@ -277,7 +414,9 @@ globalThis.__focus = {
       totalMs: state.total,
       blocks: state.done,
       goal: GOAL,
-      logLength: 0,
+      logLength: state.log.length,
+      logFileLines: logLines,
+      seq: state.seq,
       settings: { ...state.cfg },
       stored: { ...stored },
       savePending: saveTimer !== null,
@@ -288,6 +427,9 @@ globalThis.__focus = {
   do(action, arg) {
     dispatch(action, arg);
     return this.dump();
+  },
+  log() {
+    return state.log.map(e => ({ ...e }));
   },
   // bounds() is each widget's content area in screen coordinates, so a button
   // reports the box inside its padding rather than its outline.
@@ -370,12 +512,57 @@ function TimerScreen({ s, left }) {
   );
 }
 
+function Confirm({ count, onYes, onNo }) {
+  return (
+    <obj w={200} h="content" align="center" x={-14} bg={CARD} border={1} borderColor="#2A4258"
+         radius={10} pad={12} flex="column" flexAlign={["center", "center"]} scroll={false}>
+      <label w="100%" font={16} color={INK}
+             text={"Clear " + count + (count === 1 ? " entry?" : " entries?")} />
+      <Box w="100%" h="content" bg={CARD} flex="row" flexAlign={["evenly", "center"]}>
+        <button w={72} h={34} bg="#7A2E2E" color={INK} text="Clear" onClick={onYes} />
+        <button w={72} h={34} bg={RAISED} color={INK} text="Keep" onClick={onNo} />
+      </Box>
+    </obj>
+  );
+}
+
+const rowText = e => "#" + e.n + "  " + (e.kind === "focus" ? "focus" : "abandoned") + "  " + mmss(e.ms);
+
 function LogScreen({ s }) {
+  const [asking, setAsking] = useState(false);
+  const rows = useMemo(() => [...s.log].reverse(), [s.log]);
+  const confirming = asking && rows.length > 0;
+
+  // The button and the three things that can fill the body come and go, so
+  // each carries a key: without one they are matched by position, and the list
+  // would be torn down and rebuilt whenever the button beside it appeared.
   return (
     <Box ref={mark.body} w={BODY_W} h={S.h} align="top-left" x={NAV_W}>
-      <label align="top-left" x={8} y={8} font={20} color={INK} text="Log" />
-      <label align="top-left" x={8} y={40} w={BODY_W - 16} font={14} color={DIM}
-             text={s.done + " block(s) finished since this app started."} />
+      <label align="top-left" x={8} y={6} font={20} color={INK} text="Log" />
+      <label align="top-left" x={56} y={11} font={14} color={DIM}
+             text={s.done + (s.done === 1 ? " block done" : " blocks done")} />
+
+      {rows.length > 0 && !confirming && (
+        <button key="clear" ref={mark.clear} w={60} h={26} align="top-right" x={-8} y={4}
+                bg={RAISED} color={INK} font={14} text="Clear" onClick={() => setAsking(true)} />
+      )}
+
+      {confirming ? (
+        <Confirm key="confirm" count={rows.length}
+                 onYes={() => { dispatch("clearLog"); setAsking(false); }}
+                 onNo={() => setAsking(false)} />
+      ) : rows.length > 0 ? (
+        // Stops short of the corner button rather than running a row under it.
+        <list key="list" ref={mark.list} w={BODY_W - CORNER - 8} h={S.h - 40}
+              align="bottom-left" x={6} y={-4} bg={CARD} border={0} radius={8}>
+          {rows.map(e => (
+            <row key={e.n} text={rowText(e)} color={e.kind === "focus" ? INK : DIM} />
+          ))}
+        </list>
+      ) : (
+        <label key="empty" align="top-left" x={8} y={44} w={BODY_W - CORNER - 16} font={14} color={DIM}
+               text="Nothing here yet. Start a block on the timer screen and it is listed here when it ends." />
+      )}
     </Box>
   );
 }
@@ -462,6 +649,14 @@ function App() {
 
 lv.screen().set({ bg: BG });
 light(state);
+if (bootLog.repair) {
+  try {
+    ensureDir();
+    console.log("focus: log file rewritten with " + state.log.length + " entries: " + rewriteLog());
+  } catch (e) {
+    console.log("focus: rewriting " + LOG + " threw (" + e + ")");
+  }
+}
 render(<App />);
 
 console.log("focus: up, " + brief(state, sys.uptime()));
