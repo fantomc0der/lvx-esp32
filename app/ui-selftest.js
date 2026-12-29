@@ -59,7 +59,7 @@ const frame = () => new Promise(done => {
 // has to be reachable from the checks below.
 const box = { current: null };
 
-let setRows, setLabel, setTicking;
+let setRows, setLabel, setTicking, setChoices;
 
 const rowRefs = {};
 const kept = {};
@@ -99,6 +99,24 @@ h("led", {ref: keep("led"), w: 8, h: 8, color: "#4CAF50", value: true}))
   );
 }
 
+// Only the options change, so that what decides is the value prop in the first pair
+// and the option selected in the second.
+const pickers = {};
+
+function Pickers() {
+  const [choices, setC] = useState(["a", "b", "c"]);
+  setChoices = setC;
+  const hold = name => w => { if (w) pickers[name] = w; };
+  return (
+    h("obj", {w: 1, h: 1, hidden: true, border: 0, pad: 0, scroll: false},
+h("roller", {ref: hold("rollerProp"), options: choices, value: 1, infinite: true}),
+h("dropdown", {ref: hold("dropdownProp"), options: choices, value: 1}),
+h("roller", {ref: hold("roller"), options: choices, infinite: true}),
+h("dropdown", {ref: hold("dropdown"), options: choices}))
+
+  );
+}
+
 function Probe() {
   const [rows, setR] = useState(["a", "b", "c"]);
   const [label, setL] = useState("first");
@@ -112,7 +130,8 @@ function Probe() {
 h("label", {ref: w => { if (w) kept.head = w; }, text: label, font: 16, color: "#7FC4FF"}),
 rows.map(id => h(Row, {key: id, id: id, text: "row " + id})),
 ticking && h(Ticker, {}),
-h(EveryWidget, {}))
+h(EveryWidget, {}),
+h(Pickers, {}))
 
   );
 }
@@ -136,6 +155,16 @@ async function run() {
     tags.bar.value() === 150 && tags.checkbox.value() === true &&
     tags.roller.value() === 2 && tags.dropdown.value() === 1 &&
     tags.led.value() === true);
+
+  // Set from outside the runtime, as a person's pick would be.
+  pickers.roller.value(1);
+  pickers.dropdown.value(1);
+  setChoices(["x", "y", "a", "b"]);
+  await frame();
+  check("new options leave a picker on the row its value prop says", () =>
+    pickers.rollerProp.value() === 1 && pickers.dropdownProp.value() === 1);
+  check("and one without a value prop on the option it had", () =>
+    pickers.roller.value() === 3 && pickers.dropdown.value() === 3);
 
   // A state write must not render immediately: that is the whole reason a
   // click handler is allowed to replace the screen.
@@ -267,9 +296,9 @@ if (vnode.props.text !== undefined) return String(vnode.props.text); if (!vnode.
 function diffProps(inst, oldVnode, newVnode) { const oldProps = oldVnode.props, newProps = newVnode.props; const patchProps = {}; let any = false; for (const k in newProps) {
 if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k] || k === "text") continue; if (!eq(newProps[k], oldProps[k])) { patchProps[k] = newProps[k]; any = true; } }
 for (const k in oldProps) { if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k] || k === "text") continue; if (k in newProps || !(k in RESET)) continue; patchProps[k] = RESET[k];
-any = true; } const oldText = textOf(oldVnode), newText = textOf(newVnode); if (newText !== null && newText !== oldText) { patchProps.text = newText; any = true; }
-else if (newText === null && oldText !== null) { patchProps.text = RESET.text; any = true; } if (any) inst.w.set(patchProps); } function eq(a, b) {
-if (Object.is(a, b)) return true; if (Array.isArray(a) && Array.isArray(b)) { if (a.length !== b.length) return false;
+any = true; } if (patchProps.options != null && newProps.value !== undefined) patchProps.value = newProps.value; const oldText = textOf(oldVnode), newText = textOf(newVnode);
+if (newText !== null && newText !== oldText) { patchProps.text = newText; any = true; } else if (newText === null && oldText !== null) { patchProps.text = RESET.text; any = true; }
+if (any) inst.w.set(patchProps); } function eq(a, b) { if (Object.is(a, b)) return true; if (Array.isArray(a) && Array.isArray(b)) { if (a.length !== b.length) return false;
 for (let i = 0; i < a.length; i++) if (!Object.is(a[i], b[i])) return false; return true; } return false; } function compatible(inst, vnode) {
 if (isText(vnode)) return inst.kind === "host" && inst.autoLabel; if (vnode.key !== inst.key) return false;
 if (typeof vnode.type === "function") return inst.kind === "comp" && inst.fn === vnode.type; if (inst.kind !== "host" || inst.tag !== vnode.type || inst.autoLabel) return false;

@@ -93,6 +93,14 @@ Adding a tag is a firmware change, not a runtime one: a tag is only a name for a
 
 Passing a fresh arrow function on every render is free and expected. The runtime registers one trampoline per widget per event and swaps the function it reads, so there is never a second `.on()` and never a stale closure.
 
+### Options of a picker
+
+A `<roller>` or `<dropdown>` with a `value` prop ends on that row whenever its `options` change: the runtime sends `value` along with them, even if it is the same as before. The prop is a row number, so if the options are reordered, or something is inserted above the one selected, the app has to work out the new `value` in the same render. A row past the end of a shorter list shows as the last one, while the prop goes on saying what it said.
+
+Without a `value` prop only the options are sent, and the firmware [keeps the option that is selected](binding-api.md#what-a-picker-has-selected), by its text.
+
+A pick does not change the prop. Until `options` or `value` changes, the picker shows what the user picked, and when `options` do change it goes back to the prop. So store what `onChange` reports, or leave `value` out.
+
 ### key and ref
 
 `key` identifies a child across renders. Without one, children are matched by position, which is right for a fixed layout and wrong for a list that reorders. With one, a child that moves takes its widget with it.
@@ -182,7 +190,7 @@ Three limits are real and worth reading before you hit them:
 
 ## Testing without a board
 
-The reconciler is pure bookkeeping over `lv` calls, so a fake `lv` proves the bookkeeping. [`tools/lv-mock.mjs`](../tools/lv-mock.mjs) is that fake, and it mirrors the C layer where the behaviour is load-bearing: a handle to a deleted widget throws the way `jsvm_arg_widget()` does, `.set()` ignores `undefined`, a button or list row given `text` puts it in the first label inside it or grows one, a label or checkbox given none shows LVGL's placeholder, a roller, a textarea and a tabview refuse a widget made inside them, and `.value(n)` from code raises `change` on a textarea and on nothing else.
+The reconciler is pure bookkeeping over `lv` calls, so a fake `lv` proves the bookkeeping. [`tools/lv-mock.mjs`](../tools/lv-mock.mjs) is that fake, and it mirrors the C layer where the behaviour is load-bearing: a handle to a deleted widget throws the way `jsvm_arg_widget()` does, `.set()` ignores `undefined`, a button or list row given `text` puts it in the first label inside it or grows one, a label or checkbox given none shows LVGL's placeholder, a roller, a textarea and a tabview refuse a widget made inside them, a picker given new options keeps the option it has selected, and `.value(n)` from code raises `change` on a textarea and on nothing else.
 
 ```powershell
 node tools/test-jsx.mjs     # the transform

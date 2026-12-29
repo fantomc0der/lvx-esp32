@@ -53,8 +53,8 @@ Accepted at creation and via `.set(props)`. Unknown keys are ignored (scripts sh
 | `font` | `14`, `16`, `20`, `28`, or `40` (the compiled-in montserrat sizes). All five draw the same characters: printable ASCII, `°`, `•` and [the icons in `lv.symbol`](#symbols), and nothing else |
 | `range` | `[min, max]` for slider/bar/arc, Y axis for chart |
 | `value` | number for slider/bar/arc, boolean for switch/checkbox/led, selected index for roller/dropdown, text for textarea |
-| `options` | roller and dropdown: an array of strings (or one `"\n"`-separated string) |
-| `visibleRows`, `infinite` | roller only: how many rows show, and whether it wraps around |
+| `options` | roller and dropdown: an array of strings (or one `"\n"`-separated string). New ones [keep the option that is selected](#what-a-picker-has-selected) |
+| `visibleRows`, `infinite` | roller only: how many rows show, and whether it wraps around. Each can be set alone, and new `options` leave both [as they are](#what-a-picker-has-selected) |
 | `brightness` | led only: how bright it is while it is on, 0–255, and a number outside that is held to it. 255 until set |
 | `duration`, `sweep` | spinner only: milliseconds per turn, and the arc's length in degrees |
 | `pad`, `radius` | style shorthands, pixels |
@@ -183,13 +183,29 @@ Two things that stay in pixels no matter what:
 
 `selftest.js` deliberately keeps fixed sizes throughout: its geometry is test fixtures with expected values, not a layout.
 
-### One ordering rule, for the pickers
+### What a picker has selected
 
-`options` and `value` in the same call work as you would expect — `lv.roller(p, { options: ["a", "b", "c"], value: 2 })` selects `"c"`. That is not free: props are applied in a fixed order and `value` comes before `options`, so the selection is applied a second time once the list exists. Without that, LVGL would clamp a selection made against an empty list to zero. Worth knowing only because it is the one place where a prop is not simply written once.
+`lv.roller` and `lv.dropdown` share these rules. Once a picker is at rest, `.value()` is the row it shows. Nothing here raises a `"change"`, which on a picker only a person's pick does.
 
-New `options` without a `value` select the first one, on both pickers, and raise no `"change"`. So an app that refreshes a list passes the `value` to keep. A dropdown given exactly the options it already has keeps its selection.
+**With a `value`, the value decides.** `options` and `value` in the same call work as you would expect: `lv.roller(p, { options: ["a", "b", "c"], value: 2 })` selects `"c"`, whatever order they are written in, and so does a `.set()` with both. A value past the end selects the last option and a negative one the first, in every mode and through `.value(n)` too.
 
-A dropdown's options may be set while the user has its list open, by a timer or a `fetch()` for instance. The list stays open, shows the new options, and is resized and placed to fit them. It also stays where the user scrolled it, unless the selected index changed, in which case it scrolls to that. A finger that is on the list at that moment picks whatever row is under it when it lifts. Hiding a dropdown, or what contains it, does not close its list, which LVGL keeps on the screen itself; deleting either one takes the list along.
+**With new `options` alone, the option that was selected stays selected.** It is found by its text, so a list of networks or files can be refreshed without losing the user's place in it:
+
+| The option that was selected is | Selected afterwards |
+|---|---|
+| on the same row of the new list | that row, even if the same text is on others too |
+| on another row | that row, or the first of them if there are several |
+| not in the new list | the row number that was selected, or the last row if the list is now shorter |
+
+An empty list is the exception. It has one row, with nothing in it, and `.value()` is `0`. The next options start at the first one, so an app that empties a list while it loads another has to pass the `value` to go back to. A picker that is made with options starts at the first one as well. Pass a `value` with the options whenever the row matters more than the text.
+
+**`infinite` is remembered.** It may be set at any time, with options or without, and stays until it is set again. Changing it keeps the selection. `visibleRows` is likewise independent of the options.
+
+Options and a mode that are the same as before change nothing when no `value` comes with them, so such a refresh does not disturb a roller that is being turned or still moving. A roller that is being turned when they do change goes back to its selected row.
+
+On firmware older than these rules, `options` without a `value` select the first one and turn `infinite` off unless it is in the same call, `infinite` alone does nothing, and an infinite roller takes a `value` past the end for a row further round. Passing `value` and `infinite` with every change of `options` works on both.
+
+A dropdown's options may be set while the user has its list open, by a timer or a `fetch()` for instance. The list stays open, shows the new options, and is resized and placed to fit them. It also stays where the user scrolled it, unless a `value` in the same call selects another row, in which case it scrolls to that. A finger that is on the list at that moment picks whatever row is under it when it lifts. Hiding a dropdown, or what contains it, does not close its list, which LVGL keeps on the screen itself; deleting either one takes the list along.
 
 ### An LED's value and brightness
 
