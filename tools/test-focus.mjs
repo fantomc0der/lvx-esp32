@@ -44,6 +44,7 @@ const LOG = "/focus/log.jsonl";
 const COUNT = "/focus/count.json";
 const SETTINGS = "/focus/settings.json";
 const TICK_MS = 100;
+const STEP_MS = 10;
 
 // Starts the app. `files` seeds the memory fs and `fsOver` replaces methods of
 // it, which is how a test takes storage away or makes one call fail.
@@ -79,16 +80,36 @@ async function boot({ files = {}, fsOver = {} } = {}) {
     return out;
   };
 
+  // The mock's own tick() fires every live timer at once whatever its period,
+  // which would make a 600 ms debounce indistinguishable from no debounce.
+  // This steps the clock 10 ms at a time and fires each timer when its own
+  // period has passed, counted from when it was first seen.
+  const due = new WeakMap();
+  const run = async ms => {
+    for (let t = 0; t < ms; t += STEP_MS) {
+      now += STEP_MS;
+      for (const timer of [...env.timers]) {
+        if (timer.stopped) continue;
+        if (!due.has(timer)) due.set(timer, now - STEP_MS + timer.ms);
+        if (now >= due.get(timer)) { due.set(timer, due.get(timer) + timer.ms); timer.fn(); }
+      }
+      await settle();
+    }
+  };
+
   return {
-    env, fs, lines, errors, levels, find,
+    env, fs, lines, errors, levels, find, run,
     hook: globalThis.__focus,
-    // The mock fires every live timer on each tick whatever its period, so a
-    // step is one tick of the app's own 100 ms timer.
-    run: async ms => {
-      for (let t = 0; t < ms; t += TICK_MS) { now += TICK_MS; env.tick(); await settle(); }
-    },
-    // Moves the clock without firing anything, for timing a press.
+    // Moves the clock with no timer firing: a finger held down, or a UI task
+    // that stalled.
     wait: ms => { now += ms; },
+    // One whole focus block and its break. A timer fires up to one period after
+    // the moment it is due, hence the margin on each.
+    block: async (focusMs, breakMs) => {
+      globalThis.__focus.do("start");
+      await run(focusMs + 2 * TICK_MS);
+      await run(breakMs + 2 * TICK_MS);
+    },
     // The main button on the timer screen: the only one in the right-hand column.
     button: () => find("button").find(b => b.handlers.pressing),
     tickTimers: () => [...env.timers].filter(t => !t.stopped && t.ms === TICK_MS).length,
@@ -116,8 +137,7 @@ it("with no storage it starts on defaults, runs a block, and says what it could 
   ok(b.lines.some(l => l.includes("settings not saved")), "and is reported as not saved");
 
   b.hook.do("set", { focusMs: 2000, breakMs: 1000 });
-  b.hook.do("start");
-  await b.run(2300);
+  await b.block(2000, 1000);
   eq(b.hook.dump().blocks, 1, "the block completed");
   ok(b.lines.some(l => l.includes("log not written")), "its entry is reported as not written");
   eq(b.errors, [], "errors");
@@ -161,6 +181,24 @@ it("a test length the screen cannot produce is never written", async () => {
   ok(b.fs.files[SETTINGS].includes('"focusMin":45,"breakMin":10'), "the file keeps the last real choice");
 });
 
+it("a burst of changes is written once, 600 ms after the last of them", async () => {
+  const b = await boot();
+  let writes = 0;
+  const write = b.fs.write;
+  b.fs.write = (...args) => { writes++; return write(...args); };
+
+  // A slider drag: five steps 100 ms apart.
+  for (const v of [30, 35, 40, 45, 50]) { b.hook.do("set", { brightness: v }); await b.run(100); }
+  eq(writes, 0, "writes during the burst");
+  await b.run(400);
+  eq(writes, 0, "writes 500 ms after the last change");
+  await b.run(300);
+  eq(writes, 1, "writes 800 ms after the last change");
+  await b.run(3000);
+  eq(writes, 1, "writes after that");
+  ok(b.fs.files[SETTINGS].includes('"brightness":50'), "and it wrote where the drag ended");
+});
+
 it("set rejects lengths over 99:59 and accepts 99:59", async () => {
   const b = await boot();
   b.hook.do("set", { focusMs: 1e12 });
@@ -184,42 +222,114 @@ it("one tick timer while a block runs, none while it is paused", async () => {
   eq(counts.join(""), "01".repeat(10), "timers alive after each pause and each resume");
 });
 
-it("time comes from the clock, and a pause holds it across screens", async () => {
+it("time comes from the clock, not from counting ticks", async () => {
   const b = await boot();
   b.hook.do("set", { focusMs: 10000, breakMs: 4000 });
   b.hook.do("start");
+  await b.run(200);
+
+  // Three seconds pass with no tick at all, then one tick. A countdown that
+  // took 100 ms off per tick would be three seconds behind here.
+  b.wait(3000);
+  await b.run(100);
+  eq([b.hook.dump().remainingMs, b.hook.dump().time], [6700, "00:07"], "after the stall");
+
+  b.wait(60000);
+  await b.run(100);
+  eq([b.hook.dump().phase, b.hook.dump().blocks], ["break", 1], "a long stall ends the block once");
+  eq(b.lines.filter(l => l.includes("expire focus")).length, 1, "expire transitions logged");
+});
+
+it("a pause holds the time across screens", async () => {
+  const b = await boot();
+  b.hook.do("set", { focusMs: 10000 });
+  b.hook.do("start");
   await b.run(3200);
-  eq(b.hook.dump().time, "00:07", "3.2 s into a 10 s block");
   b.hook.do("pause");
+  const held = b.hook.dump().remainingMs;
+  eq(held, 6800, "paused 3.2 s in");
   b.hook.do("screen", "log");
   await b.run(5000);
   b.hook.do("screen", "timer");
   await settle();
-  eq(b.hook.dump().remainingMs, 6800, "nothing ran down while paused");
+  eq(b.hook.dump().remainingMs, held, "nothing ran down while paused");
+});
+
+it("actions that are illegal in the current state change nothing", async () => {
+  const b = await boot();
+  const snap = () => {
+    const d = b.hook.dump();
+    return [d.phase, d.running, d.waiting, d.remainingMs, d.blocks, d.screen].join(",");
+  };
+
+  const idle = snap();
+  for (const action of ["pause", "resume", "abandon", "expire", "nonsense", undefined]) b.hook.do(action);
+  b.hook.do("screen", "nowhere");
+  eq(snap(), idle, "while idle");
+
+  b.hook.do("set", { focusMs: 60000 });
+  b.hook.do("start");
+  const running = snap();
+  b.hook.do("start");
+  b.hook.do("resume");
+  b.hook.do("expire");
+  eq(snap(), running, "while running");
+  eq(b.errors, [], "errors");
 });
 
 it("a finished block becomes a break, then idle, with one log line and three flashes", async () => {
-  const b = await boot({ files: { [SETTINGS]: '{"dim":true,"brightness":60}' } });
-  b.hook.do("set", { focusMs: 2000, breakMs: 1000 });
-  b.hook.do("start");
-  eq(b.levels, [60, 18], "dimmed while the block counts");
+  const b = await boot({ files: { [SETTINGS]: '{"brightness":60}' } });
+  b.hook.do("set", { focusMs: 2000, breakMs: 3000 });
   b.levels.length = 0;
-  await b.run(2000);
+  b.hook.do("start");
+  await b.run(2200);
   eq(b.hook.dump().phase, "break", "phase after the focus block");
   eq(b.fs.files[LOG], entry(1, "focus", 2000), "the log file");
   eq(b.fs.files[COUNT], '{"seq":1,"done":1}', "the counters");
-  await b.run(2000);
-  eq(b.hook.dump().phase, "idle", "phase after the break");
-  await b.run(1000);
-  eq(b.levels.slice(0, 7), [100, 5, 100, 5, 100, 5, 60], "the first pulse ends at the chosen brightness");
-  eq([b.hook.dump().pulsing, b.hook.dump().backlight], [false, 60], "and so does the second");
+
+  // Six steps 180 ms apart, then back to what the settings ask for.
+  await b.run(1200);
+  eq(b.levels, [100, 5, 100, 5, 100, 5, 60], "the pulse, ending at the chosen brightness");
+  eq(b.hook.dump().pulsing, false, "the pulse is over");
+
+  await b.run(2000 + 1200);
+  eq([b.hook.dump().phase, b.hook.dump().pulsing, b.hook.dump().backlight], ["idle", false, 60],
+     "after the break and its pulse");
+});
+
+it("the panel is dimmed only while a focus block is counting", async () => {
+  const b = await boot({ files: { [SETTINGS]: '{"dim":true,"brightness":60}' } });
+  b.hook.do("set", { focusMs: 60000 });
+  b.hook.do("start");
+  b.hook.do("pause");
+  b.hook.do("resume");
+  b.hook.do("abandon");
+  eq(b.levels, [60, 18, 60, 18, 60], "at launch, start, pause, resume, abandon");
+});
+
+it("an abandoned focus block is logged with its elapsed time; an abandoned break is not", async () => {
+  const b = await boot();
+  b.hook.do("set", { focusMs: 60000, breakMs: 60000 });
+  b.hook.do("start");
+  await b.run(1500);
+  b.hook.do("abandon");
+  eq(b.fs.files[LOG], entry(1, "abandoned", 1500), "the abandoned block");
+
+  b.hook.do("set", { focusMs: 1000 });
+  b.hook.do("start");
+  await b.run(1200);
+  eq(b.hook.dump().phase, "break", "a finished block went to its break");
+  await b.run(500);
+  b.hook.do("abandon");
+  eq(b.fs.files[LOG], entry(1, "abandoned", 1500) + entry(2, "focus", 1000), "abandoning the break added no line");
+  eq([b.hook.dump().phase, b.hook.dump().blocks], ["idle", 1], "and did not count as a block");
 });
 
 it("with auto-start off the break waits, and takes a changed length until it begins", async () => {
   const b = await boot({ files: { [SETTINGS]: '{"autoBreak":false}' } });
   b.hook.do("set", { focusMs: 2000, breakMs: 5000 });
   b.hook.do("start");
-  await b.run(2000);
+  await b.run(2200);
   const d = b.hook.dump();
   eq([d.phase, d.running, d.waiting, d.time], ["break", false, true, "00:05"], "waiting break");
   b.hook.do("set", { breakMs: 600000 });
@@ -240,7 +350,7 @@ it("a new log row is added to the list and the old rows are kept", async () => {
   b.hook.do("set", { focusMs: 2000, breakMs: 1000 });
   b.hook.do("start");
   const deleted = b.env.stats.deleted;
-  await b.run(2300);
+  await b.run(2200);
 
   eq(b.find("list")[0].id, list.id, "the list widget survived");
   eq(list.kids.slice(1).map(r => r.id), before, "the old rows are the same widgets, below the new one");
@@ -258,7 +368,7 @@ it("the log is capped at 30 rows and the file is rewritten at 60 lines", async (
 
   const b = await boot({ files: { [LOG]: lines(59) } });
   b.hook.do("set", { focusMs: 1000, breakMs: 1000 });
-  for (let i = 0; i < 2; i++) { b.hook.do("start"); await b.run(1000); await b.run(1000); }
+  for (let i = 0; i < 2; i++) await b.block(1000, 1000);
   eq(b.hook.dump().logFileLines, 30, "the append past 60 rewrote the file from memory");
   eq(b.fs.files[LOG].split("\n").length - 1, 30, "lines actually in the file");
 });
@@ -291,7 +401,7 @@ it("a count past 2^53 in storage does not stop numbering", async () => {
   } });
   eq([b.hook.dump().seq, b.hook.dump().blocks], [2, 1], "fell back to what the log holds");
   b.hook.do("set", { focusMs: 1000, breakMs: 1000 });
-  for (let i = 0; i < 2; i++) { b.hook.do("start"); await b.run(1000); await b.run(1000); }
+  for (let i = 0; i < 2; i++) await b.block(1000, 1000);
   eq(b.hook.log().map(e => e.n), [2, 3, 4], "entries are numbered on");
   eq(b.fs.files[COUNT], '{"seq":4,"done":3}', "and written");
 });
@@ -331,6 +441,31 @@ it("a one-second hold abandons and claims the click; a shorter press is a tap", 
 
   fire("press"); fire("click");
   eq(b.hook.dump().phase, "focus", "the next tap starts normally");
+});
+
+it("a hold whose lift never reports a click cannot swallow the next tap", async () => {
+  const b = await boot();
+  b.hook.do("set", { focusMs: 60000 });
+  b.hook.do("start");
+  await b.run(200);
+  const fire = (event, n = 1) => { for (let i = 0; i < n; i++) b.env.fire(b.button(), event); };
+
+  // The finger slides away after the abandon, so no click arrives for it.
+  fire("press"); fire("pressing", 5); b.wait(1100); fire("pressing");
+  eq(b.hook.dump().phase, "idle", "abandoned");
+
+  fire("press"); fire("click");
+  eq(b.hook.dump().phase, "focus", "a fresh press and its click start a block");
+});
+
+it("holding Start while idle is a slow tap: it starts on lift", async () => {
+  const b = await boot();
+  const fire = (event, n = 1) => { for (let i = 0; i < n; i++) b.env.fire(b.button(), event); };
+  fire("press"); fire("pressing", 5); b.wait(1500); fire("longpress"); fire("pressing");
+  eq(b.hook.dump().phase, "idle", "nothing happens while it is held");
+  fire("click");
+  eq(b.hook.dump().phase, "focus", "the lift starts the block");
+  ok(!b.lines.some(l => l.includes("ignored")), "and no action was attempted and refused meanwhile");
 });
 
 it("if pressing does not repeat, the long press abandons instead", async () => {
