@@ -183,6 +183,9 @@ function dumpTree(node, indent) {
 // What LVGL puts in a new widget (LV_WIDGETS_HAS_DEFAULT_VALUE in lv_conf.h).
 const PLACEHOLDER = { label: "Text", checkbox: "Check box" };
 
+// The widgets LVGL builds out of children, which js_widget_clean() refuses.
+export const MADE_OF_PARTS = ["roller", "tabview", "textarea"];
+
 // The widgets a person can change by touch, or by typing.
 const TOUCHABLE = ["slider", "switch", "arc", "checkbox", "roller", "dropdown", "textarea"];
 
@@ -222,14 +225,16 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
     w.set = p => {
       live();
       stats.sets++;
+      let changed = false;
       if (w.born) patches.push({ tag: w.tag, keys: Object.keys(p).sort() });
       for (const k in p) {
         // The C layer's `has()` check: undefined and null mean "not given".
         if (p[k] === undefined || p[k] === null) continue;
         w.props[k] = p[k];
-        if (k === "value") valueSet(w);
+        if (k === "value") changed = true;
         if (k === "text" && (tag === "button" || tag === "row")) ensureLabel(w, p[k]);
       }
+      if (changed) valueSet(w);
       return w;
     };
 
@@ -282,7 +287,8 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
 
     w.clean = () => {
       live();
-      if (tag === "textarea") throw new TypeError("clean() would delete the textarea's own text");
+      if (MADE_OF_PARTS.includes(tag))
+        throw new TypeError("clean() would delete the parts this widget is made of");
       for (const k of [...w.kids]) destroy(k);
       w.kids = [];
       return w;
@@ -345,7 +351,8 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
     try { raise(w, event); } finally { touch = outer; }
   }
 
-  // lv_textarea_set_text() sends LV_EVENT_VALUE_CHANGED. No other setter does.
+  // Setting a textarea's text raises one `change`, after every other prop in the
+  // same .set() is applied. No other setter raises it.
   function valueSet(w) {
     if (w.tag === "textarea") raise(w, "change");
   }

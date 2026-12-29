@@ -48,7 +48,7 @@ The feasibility estimates made before any code was written, against what it actu
 | JS heap | 256 KB – 1 MB, in PSRAM | **~80 KB at rest**; a 20k-object stress peaked at 3.26 MB and was fully reclaimed by GC |
 | Task stack | 16–32 KB | 32 KB `loopTask`, with the VM capped at 20 KB so it hits its own guard first |
 | CPU | "fine at UI event rates" | `1+1` in 1.1 ms; the whole 4-tab UI builds in 74 ms; rendering is untouched |
-| Whole firmware | not estimated | 1.79 MB at v1, 56% of the 3 MB app partition; 1.94 MB (64%) now, having since gained `fs`, `fetch`, text input, and the app model |
+| Whole firmware | not estimated | 1.79 MB at v1, 56% of the 3 MB app partition; 1.97 MB (65%) now, having since gained `fs`, `fetch`, text input, and the app model |
 
 Every estimate was conservative, which is the desirable direction. The engine landed about 14% under the low end of the flash estimate, and roughly 46% under the high end.
 

@@ -262,10 +262,23 @@ export function deriveModel(cSource) {
     if (owner) (classesOfFn.get(owner) ?? classesOfFn.set(owner, new Set()).get(owner)).add(m[2]);
   }
 
+  // The opposite restriction: `if (lv_obj_check_type(obj, &lv_a_class) || ...)
+  // return JS_ThrowTypeError(...)` names the classes a method refuses.
+  const one = String.raw`lv_obj_check_type\(\s*obj,\s*&lv_\w+_class\)`;
+  const refusal = new RegExp(String.raw`if\s*\((${one}(?:\s*\|\|\s*${one})*)\)\s*return\s+JS_ThrowTypeError`, "g");
+  const refusedByFn = new Map();
+  for (const m of cSource.matchAll(refusal)) {
+    const owner = starts.findLast(([at]) => at < m.index)?.[1];
+    refusedByFn.set(owner, new Set([...m[1].matchAll(/&lv_(\w+)_class/g)].map(c => c[1])));
+  }
+
   const classesOfMethod = new Map();
+  const refusedByMethod = new Map();
   for (const [method, fn] of fnOfMethod) {
     const classes = classesOfFn.get(fn);
     if (classes) classesOfMethod.set(method, classes);
+    const refused = refusedByFn.get(fn);
+    if (refused) refusedByMethod.set(method, refused);
   }
 
   if (classOfTag.size === 0)
@@ -280,7 +293,7 @@ export function deriveModel(cSource) {
   const tagOfClass = new Map();
   for (const [tag, cls] of classOfTag) tagOfClass.set(cls, tag);
 
-  return { classOfTag, classesOfMethod, tagOfClass };
+  return { classOfTag, classesOfMethod, refusedByMethod, tagOfClass };
 }
 
 // ---------------------------------------------------------------- the scripts
@@ -463,22 +476,25 @@ export function walkWidgetCalls(tokens, classOfTag, { onMaker, onMethod }) {
 }
 
 // Reports { line, receiver, method, tag, allowed } for every call this scan is
-// certain about and the firmware would refuse.
+// certain about and the firmware would refuse. `allowed` is null for a method that
+// names the kinds it refuses rather than the ones it takes.
 export function findWrongKindCalls(src, model) {
-  const { classOfTag, classesOfMethod, tagOfClass } = model;
+  const { classOfTag, classesOfMethod, refusedByMethod, tagOfClass } = model;
   const { tokens, skipLines } = tokenize(src);
   const problems = [];
 
   walkWidgetCalls(tokens, classOfTag, {
     onMethod(tag, receiver, method) {
+      const cls = classOfTag.get(tag);
       const allowed = classesOfMethod.get(method.v);
-      if (!allowed || allowed.has(classOfTag.get(tag)) || skipLines.has(method.line)) return;
+      const refused = refusedByMethod.get(method.v)?.has(cls) || (allowed && !allowed.has(cls));
+      if (!refused || skipLines.has(method.line)) return;
       problems.push({
         line: method.line,
         receiver,
         method: method.v,
         tag,
-        allowed: [...allowed].map(cls => tagOfClass.get(cls) ?? cls),
+        allowed: allowed ? [...allowed].map(cls => tagOfClass.get(cls) ?? cls) : null,
       });
     },
   });

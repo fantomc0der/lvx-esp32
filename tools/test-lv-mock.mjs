@@ -7,7 +7,8 @@
 // `change`, how storage fails) are pinned down here.
 
 import { readFileSync } from "node:fs";
-import { makeLv, makeFs, makeSys, makeWifi } from "./lv-mock.mjs";
+import { makeLv, makeFs, makeSys, makeWifi, MADE_OF_PARTS } from "./lv-mock.mjs";
+import { deriveModel } from "./widget-methods.mjs";
 
 let passed = 0;
 const failures = [];
@@ -68,11 +69,24 @@ it("target() takes a textarea or null, and only on a keyboard", () => {
   throws(() => kb.target(ta), TypeError, "widget has been deleted");
 });
 
-it("clean() refuses a textarea and empties anything else", () => {
+it("clean() refuses the widgets the firmware does and empties the rest", () => {
+  const c = readFileSync("firmware/lvgl-js-bindings/src/bindings_lv.cpp", "utf8");
+  const refused = [...deriveModel(c).refusedByMethod.get("clean")].sort();
+  eq([...MADE_OF_PARTS].sort(), refused, "the mock's list");
   const { lv } = makeLv();
-  const box = lv.obj(lv.screen()), ta = lv.textarea(box);
-  throws(() => ta.clean(), TypeError, "clean() would delete the textarea's own text");
+  const box = lv.obj(lv.screen());
+  for (const tag of refused)
+    throws(() => lv[tag](box).clean(), TypeError, "clean() would delete the parts this widget is made of");
   eq(box.clean().kids.length, 0, "children left");
+});
+
+it("a set() with a value raises change once every prop is in", () => {
+  const { lv } = makeLv();
+  const ta = lv.textarea(lv.screen());
+  const seen = [];
+  ta.on("change", w => seen.push([w.props.value, w.props.pad]));
+  ta.set({ value: "x", pad: 3 });
+  eq(seen, [["x", 3]]);
 });
 
 // ---------------------------------------------------------------- the panel

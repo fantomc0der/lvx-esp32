@@ -65,6 +65,10 @@ for (const m of ["set", "on", "value", "clean", "delete", "index", "bounds"]) {
   ok(!model.classesOfMethod.has(m), `${m}() is not restricted to a kind`);
 }
 
+// clean() names the kinds it refuses instead.
+eq([...model.refusedByMethod].map(([m, c]) => [m, [...c].sort()]), [["clean", ["roller", "tabview", "textarea"]]],
+   "clean() is the one method that refuses kinds");
+
 // The failure mode that matters most: a table this stops recognising must stop
 // the tool, not empty out. An empty table accepts every script, so the check
 // would go quiet at exactly the moment the C stopped matching its assumptions.
@@ -98,6 +102,11 @@ flags(`const l = lv.label(s, {});\nl.push(3);`, ["l.push"], "through a local");
 flags(`const l = lv.label(s, {});\nl.add("x");`, ["l.add"], "add() on a non-list");
 flags(`const o = lv.obj(s, {});\no.addTab("t");`, ["o.addTab"], "addTab() on a non-tabview");
 flags(`const b = lv.button(s, {});\nb.target(t);`, ["b.target"], "target() on a non-keyboard");
+
+for (const tag of ["roller", "tabview", "textarea"])
+  flags(`const w = lv.${tag}(s, {});\nw.clean();`, ["w.clean"], `clean() on a ${tag}`);
+quiet(`const o = lv.obj(s, {});\no.clean();\nlv.list(s, {}).clean();`, "clean() on a container");
+quiet(`const w = lv.roller(s, {});\nw.clean();   // check-js-api: wrong kind on purpose`, "a refused clean() on purpose");
 
 // .set() and .on() hand the widget back, so the kind survives them.
 flags(`lv.label(p, {}).set({w: 4}).push(3)`, ["lv.label().push"], "through a chained set()");

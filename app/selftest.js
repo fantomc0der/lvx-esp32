@@ -295,11 +295,33 @@ check("a keyboard outlives its textarea", () => {
   return threw(() => kb.target(null));
 });
 
+// These three are built out of children, and stop the panel if they lose them.
 check("clean() refuses a textarea", () => {
   const ta = lv.textarea(scr, { w: 80, h: 30, hidden: true });
-  const refused = threw(() => ta.clean());
+  const refused = threw(() => ta.clean());                    // check-js-api: wrong kind on purpose
   ta.value("kept");
   return refused && ta.value() === "kept";
+});
+
+check("clean() refuses a roller", () => {
+  const roller = lv.roller(scr, { options: ["a", "b"], hidden: true });
+  const refused = threw(() => roller.clean());                // check-js-api: wrong kind on purpose
+  roller.set({ options: ["c", "d"], value: 1 });
+  return refused && roller.value() === 1;
+});
+
+check("clean() refuses a tabview", () => {
+  const tabs = lv.tabview(scr, { w: 80, h: 60, hidden: true });
+  const refused = threw(() => tabs.clean());                  // check-js-api: wrong kind on purpose
+  return refused && typeof tabs.addTab("x").bounds().w === "number";
+});
+
+check("a change handler may delete the field being set", () => {
+  const ta = lv.textarea(scr, { maxLength: 9, hidden: true });
+  let changes = 0;
+  ta.on("change", w => { changes++; w.delete(); });
+  ta.set({ value: "hello", pad: 3 });
+  return changes === 1 && threw(() => ta.value());
 });
 
 check("target() rejects a non-keyboard", () => threw(() => panel.target(panel)));  // check-js-api: wrong kind on purpose

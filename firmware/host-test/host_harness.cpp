@@ -77,13 +77,12 @@ void host_lvgl_begin() {
   lv_display_set_buffers(g_display, g_draw_buf.data(), nullptr, g_draw_buf.size(),
                          LV_DISPLAY_RENDER_MODE_PARTIAL);
 
-  // No input device is registered, and that is a real limit rather than an
-  // oversight: without one lv_indev_active() is always null, so the event
-  // trampoline's fn(widget, x, y) branch cannot be reached from here. Its
-  // fn(widget) branch can — lv_obj_send_event() takes it, which is how
-  // test_ownership covers the trampoline's dup pair. Synthesizing touch for the
-  // other branch is possible (lv_indev_create with a read_cb) but would be
-  // inventing coordinates the panel never produced. See docs/host-test.md.
+  // No input device is registered: without one lv_indev_active() is always null,
+  // so the event trampoline takes its fn(widget) branch, which is how
+  // test_ownership covers the trampoline's dup pair with lv_obj_send_event(). Its
+  // key-press cases create a pointer of their own and delete it again. The
+  // coordinates it taps are ones the panel never produced, so nothing asserts on
+  // them. See docs/host-test.md.
 }
 
 void host_lvgl_end() {

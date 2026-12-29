@@ -172,9 +172,18 @@ The check is affordable because of what `lv_obj_is_valid()` does: it walks the s
 Validating handles protects what a script passes in, not what LVGL has already stored. LVGL 9.5 has two such pointers this layer can reach and LVGL itself never clears:
 
 - **A keyboard's textarea.** `lv_keyboard_set_textarea()` stores it, and every key press and the next `lv_keyboard_set_textarea()` go through it. `.target()` therefore puts an `LV_EVENT_DELETE` hook on the textarea that detaches the keyboard, with the keyboard as its `user_data`, so two keyboards on one field each have their own. The hook comes off when the keyboard is given another target, and by a hook on the keyboard itself when the keyboard is deleted first. LVGL frees both hooks with the widgets they sit on and neither holds a `JSValue`, so teardown needs no step for them.
-- **A textarea's label.** The label that draws the text is an ordinary child, so `lv_obj_clean()` on the textarea would delete it and leave the textarea using it. `.clean()` refuses a textarea instead.
+- **A textarea's label.** The label that draws the text is an ordinary child, so `lv_obj_clean()` on the textarea would delete it and leave the textarea using it. `.clean()` refuses a textarea instead. It refuses a roller and a tabview too: LVGL looks up their label, bar and pages by child index rather than by pointer, so losing those is a NULL assert, which halts the board, rather than a dangling pointer.
 
 A dropdown and its list also point at each other, but LVGL clears that pair itself: the list's destructor nulls the dropdown's pointer and the dropdown's deletes the list. A binding that hands one widget to another has to answer the same question: who clears the pointer when the widget it names is deleted first.
+
+### Handlers that delete what LVGL is working on
+
+LVGL mostly covers this itself. Deleting an object marks every event in flight on it, `lv_obj_send_event()` then returns `LV_RESULT_INVALID`, and the button matrix, the pointer device and the keyboard's handler stop there. Two places go back to the widget regardless, and both raise `"change"` on a textarea:
+
+- **The enter key.** `lv_keyboard_def_event_cb()` types the newline and then reads the keyboard's textarea again, with either possibly gone. `keyboard_key_cb()` replaces it on every keyboard, types that newline itself as its last act, and passes every other key on.
+- **Setting a textarea's text.** With a `maxLength`, `lv_textarea_set_text()` adds one character at a time and raises the event after each, and `apply_props()` has more props to apply after it. The event is muted while LVGL sets the text, and the binding raises one of its own as the last thing it does with the widget.
+
+A handler that calls `sys.launch()` needs nothing here, since that only records a name.
 
 ## Teardown, and why the order is what it is
 
@@ -252,7 +261,7 @@ There is no event loop in the usual sense. Two mechanisms cover what scripts nee
 
 | Region | Contents |
 |---|---|
-| Flash (3 MB app partition) | firmware, 1.94 MB (64%), of which the QuickJS engine is ~429 KB |
+| Flash (3 MB app partition) | firmware, 1.97 MB (65%), of which the QuickJS engine is ~429 KB |
 | Flash (9.9 MB FATFS) | `app.js` when deployed to internal storage |
 | Internal SRAM | two LVGL draw buffers, 13,440 bytes each, which **must** be internal and DMA-capable because SPI DMA cannot reach PSRAM; the LVGL object tree and styles; the WiFi stack; ~350 bytes of QuickJS bookkeeping |
 | PSRAM | the entire JS heap, ~80 KB at rest, via the custom `JSMallocFunctions`; the `app.js` source buffer while loading |
@@ -276,6 +285,6 @@ The allocator has one non-negotiable rule, learned by crashing: `js_malloc_usabl
 
 ## Deliberate limitations
 
-One script file per app, no module system and no `import`; `sys.launch()` switches whole apps rather than composing them. Five font sizes, whichever montserrat faces `lv_conf.h` compiles in, because each one costs flash. No widget deletion beyond `.clean()`. No `setTimeout`; `lv.timer` fills that role. One `fetch` in flight at a time.
+One script file per app, no module system and no `import`; `sys.launch()` switches whole apps rather than composing them. Five font sizes, whichever montserrat faces `lv_conf.h` compiles in, because each one costs flash. No `setTimeout`; `lv.timer` fills that role. One `fetch` in flight at a time.
 
 The surface is 17 widget makers and around 30 module functions, held there because every addition is a permanent maintenance and correctness obligation, and the [stated risk](design-rationale.md) was scope creep rather than scarcity. Two of the original limitations have since been spent deliberately rather than eroded: `fs` exists because an app that cannot keep a config or cache a response has to be rewritten to change a setting, and `textarea`/`keyboard` exist because Wi-Fi setup needs a password typed on the panel with nothing else attached. Each was a case where the missing binding pushed the work onto every app author instead of paying for it once.
