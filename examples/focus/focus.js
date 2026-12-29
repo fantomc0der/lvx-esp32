@@ -618,7 +618,7 @@ h(Clock, {text: drawn.time}))
 
 h(Box, {w: COL_W, h: S.h - CORNER, align: "top-right", x: -6},
 h("led", {w: 14, h: 14, align: "top-left", x: 2, y: 11,
-color: PHASE_COLOR[s.phase], value: s.running}),
+color: PHASE_COLOR[s.phase], value: true, brightness: s.running ? 255 : 80}),
 h("label", {align: "top-left", x: 24, y: 8, font: 16, color: idle ? INK : PHASE_COLOR[s.phase],
 text: paused ? "Paused" : PHASE_NAME[s.phase]}),
 h("label", {align: "top-left", x: 2, y: 36, font: 14, color: DIM,
