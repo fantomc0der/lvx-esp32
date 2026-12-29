@@ -45,10 +45,8 @@ const PHASE_COLOR = { idle: DIM, focus: "#FF7043", break: "#4CAF50" };
 const PHASE_NAME = { idle: "Ready", focus: "Focus", break: "Break" };
 
 const SCREENS = ["timer", "log", "settings"];
-// FontAwesome glyphs that LVGL compiles into its Montserrat fonts (play, list,
-// gear). Escapes rather than the characters, so the file stays ASCII on its
-// way over serial.
-const ICON = { timer: "\uF04B", log: "\uF00B", settings: "\uF013" };
+// Icons the firmware's fonts carry, by name.
+const ICON = { timer: lv.symbol.play, log: lv.symbol.list, settings: lv.symbol.settings };
 
 // ---------------------------------------------------------------- settings
 
