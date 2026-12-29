@@ -66,19 +66,20 @@ const dialable = m => Number.isInteger(m) && m >= DIAL_MIN && m <= DIAL_MAX;
 const FOCUS_OPTIONS = FOCUS_MIN.map(m => m + " min");
 const BREAK_OPTIONS = BREAK_MIN.map(m => m + " min");
 
+const MIN_BRIGHTNESS = 5;
+const clampBrightness = n => Math.min(100, Math.max(MIN_BRIGHTNESS, Math.round(n)));
+
+// Until a brightness is chosen, the app keeps the level the board started it at.
 const DEFAULTS = {
   focusMs: 25 * 60000,
   breakMs: 5 * 60000,
   autoBreak: true,
   dim: false,
-  brightness: 80,
+  brightness: clampBrightness(sys.backlight()),
 };
 
 // The time label is mm:ss, so a block stops short of a third minute digit.
 const MAX_BLOCK_MS = 99 * 60000 + 59000;
-
-const MIN_BRIGHTNESS = 5;
-const clampBrightness = n => Math.min(100, Math.max(MIN_BRIGHTNESS, Math.round(n)));
 
 // Anything wrong with the file, from no storage to a value of the wrong type,
 // costs that one setting its stored value and nothing else.
@@ -150,9 +151,9 @@ function saveSoon() {
   });
 }
 
-// What the last render put on the time label and the last level handed to
-// sys.backlight(), neither of which can be read back from the board.
-const drawn = { time: "", backlight: null };
+// What the last render put on the time label, which cannot be read back from
+// the board.
+const drawn = { time: "" };
 
 // The last press on the main button, as the handlers saw it: how many
 // "pressing" events arrived, how long it lasted, and what ended the block if
@@ -160,9 +161,7 @@ const drawn = { time: "", backlight: null };
 let lastPress = null;
 
 function backlight(level) {
-  if (level === drawn.backlight) return;
-  sys.backlight(level);
-  drawn.backlight = level;
+  if (level !== sys.backlight()) sys.backlight(level);
 }
 
 // Dimmed only while a focus block is actually counting, so a pause, a break or
@@ -175,8 +174,8 @@ function light(s) {
 }
 
 // The board has no speaker, so the end of a block is three flashes of the
-// backlight. Nothing reads the level back, so the way out is not "restore what
-// was there" but light(), which works it out again from the settings.
+// backlight. The way out is not "restore what was there" but light(), which
+// works the level out again from the settings, since they may have changed.
 const PULSE_MS = 180;
 const PULSE_STEPS = 6;
 let pulseTimer = null;
@@ -193,7 +192,7 @@ function pulse() {
     pulseTimer.stop();
     pulseTimer = null;
     light(state);
-    console.log("focus: pulse over, backlight " + drawn.backlight);
+    console.log("focus: pulse over, backlight " + sys.backlight());
   };
   pulseTimer = lv.timer(PULSE_MS, beat);
   beat();
@@ -468,7 +467,7 @@ globalThis.__focus = {
       waiting: state.waiting,
       remainingMs: leftAt(state, now),
       time: drawn.time,
-      backlight: drawn.backlight,
+      backlight: sys.backlight(),
       pulsing: pulseTimer !== null,
       lastPress,
       totalMs: state.total,

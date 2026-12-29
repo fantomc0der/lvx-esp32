@@ -62,7 +62,14 @@ async function boot({ files = {}, storage = () => {} } = {}) {
   };
 
   const levels = [];
-  const sys = makeSys({ uptime: env.uptime, battery: () => null, backlight: n => { levels.push(n); } });
+  const board = makeSys({ uptime: env.uptime, battery: () => null });
+  const sys = {
+    ...board,
+    backlight: (...args) => {
+      if (args.length) levels.push(args[0]);
+      return board.backlight(...args);
+    },
+  };
 
   new Function("lv", "fs", "sys", "console", SRC)(env.lv, fs, sys, con);
   await settle();
@@ -267,6 +274,16 @@ it("a finished block becomes a break, then idle, with one log line and three fla
   await b.run(2000 + 1200);
   eq([b.hook.dump().phase, b.hook.dump().pulsing, b.hook.dump().backlight], ["idle", false, 60],
      "after the break and its pulse");
+});
+
+it("the board's own level is left alone until a setting asks for another", async () => {
+  const b = await boot();
+  eq([b.levels, b.hook.dump().backlight, b.hook.dump().settings.brightness], [[], 80, 80],
+     "nothing written at launch, and the default brightness is the level the board starts at");
+  b.hook.do("set", { brightness: 80 });
+  eq(b.levels, [], "nor for a level it already has");
+  b.hook.do("set", { brightness: 40 });
+  eq([b.levels, b.hook.dump().backlight], [[40], 40], "one write for a new one");
 });
 
 it("the panel is dimmed only while a focus block is counting", async () => {
