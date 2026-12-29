@@ -146,14 +146,44 @@ function saveSoon() {
 // sys.backlight(), neither of which can be read back from the board.
 const drawn = { time: "", backlight: null };
 
-// Dimmed only while a focus block is actually counting, so a pause, a break or
-// the end of the block brings the panel back without anyone asking.
-function light(s) {
-  const dimmed = s.cfg.dim && s.phase === "focus" && s.running;
-  const level = dimmed ? Math.max(MIN_BRIGHTNESS, Math.round(s.cfg.brightness * 0.3)) : s.cfg.brightness;
+function backlight(level) {
   if (level === drawn.backlight) return;
   sys.backlight(level);
   drawn.backlight = level;
+}
+
+// Dimmed only while a focus block is actually counting, so a pause, a break or
+// the end of the block brings the panel back without anyone asking.
+function light(s) {
+  // The pulse owns the backlight until it finishes, and finishes by calling this.
+  if (pulseTimer) return;
+  const dimmed = s.cfg.dim && s.phase === "focus" && s.running;
+  backlight(dimmed ? Math.max(MIN_BRIGHTNESS, Math.round(s.cfg.brightness * 0.3)) : s.cfg.brightness);
+}
+
+// The board has no speaker, so the end of a block is three flashes of the
+// backlight. Nothing reads the level back, so the way out is not "restore what
+// was there" but light(), which works it out again from the settings.
+const PULSE_MS = 180;
+const PULSE_STEPS = 6;
+let pulseTimer = null;
+
+function pulse() {
+  if (pulseTimer) pulseTimer.stop();
+  let step = 0;
+  const beat = () => {
+    if (step < PULSE_STEPS) {
+      backlight(step % 2 ? MIN_BRIGHTNESS : 100);
+      step++;
+      return;
+    }
+    pulseTimer.stop();
+    pulseTimer = null;
+    light(state);
+    console.log("focus: pulse over, backlight " + drawn.backlight);
+  };
+  pulseTimer = lv.timer(PULSE_MS, beat);
+  beat();
 }
 
 // ---------------------------------------------------------------- the log
@@ -278,6 +308,9 @@ let state = {
   screen: "timer",
   phase: "idle",
   running: false,
+  // A break that has not begun: with auto-start off it sits at its full length
+  // until tapped, which is not the same thing as a break that was paused.
+  waiting: false,
   endAt: 0,
   left: boot.focusMs,
   total: boot.focusMs,
@@ -292,7 +325,8 @@ let listener = null;
 const leftAt = (s, now) => (s.running ? Math.max(0, s.endAt - now) : s.left);
 
 const toIdle = s => ({
-  ...s, phase: "idle", running: false, endAt: 0, left: s.cfg.focusMs, total: s.cfg.focusMs,
+  ...s, phase: "idle", running: false, waiting: false, endAt: 0,
+  left: s.cfg.focusMs, total: s.cfg.focusMs,
 });
 
 const withEntry = (s, kind, ms) => ({
@@ -334,7 +368,7 @@ function reduce(s, type, arg, now) {
 
     case "resume":
       if (s.running || s.phase === "idle") return s;
-      return { ...s, running: true, endAt: now + s.left };
+      return { ...s, running: true, waiting: false, endAt: now + s.left };
 
     case "abandon":
       if (s.phase === "idle") return s;
@@ -346,7 +380,7 @@ function reduce(s, type, arg, now) {
       if (s.phase === "focus") {
         return {
           ...withEntry(s, "focus", s.total), phase: "break", done: s.done + 1,
-          running: s.cfg.autoBreak,
+          running: s.cfg.autoBreak, waiting: !s.cfg.autoBreak,
           total: s.cfg.breakMs, left: s.cfg.breakMs, endAt: now + s.cfg.breakMs,
         };
       }
@@ -366,7 +400,7 @@ function reduce(s, type, arg, now) {
 }
 
 const brief = (s, now) =>
-  s.phase + (s.phase !== "idle" && !s.running ? "/paused" : "") +
+  s.phase + (s.waiting ? "/waiting" : s.phase !== "idle" && !s.running ? "/paused" : "") +
   " left=" + leftAt(s, now) + " done=" + s.done + " screen=" + s.screen;
 
 // `quiet` is for the brightness slider, which would otherwise print a line for
@@ -381,6 +415,7 @@ function dispatch(type, arg, quiet) {
   }
   state = next;
   if (!quiet) console.log("focus: " + type + " " + brief(prev, now) + " -> " + brief(next, now));
+  if (type === "expire") pulse();
   light(next);
   if (next.cfg !== prev.cfg) saveSoon();
   if (next.seq !== prev.seq) persistEntry(next.log[next.log.length - 1]);
@@ -396,8 +431,8 @@ function dispatch(type, arg, quiet) {
 // every render.
 const seen = {};
 const mark = {};
-for (const name of ["body", "ring", "time", "button", "roller", "dropdown", "checkbox", "switch",
-                    "slider", "list", "clear", ...SCREENS.map(n => "nav_" + n)]) {
+for (const name of ["body", "ring", "d0", "d1", "d2", "d3", "d4", "bar", "button", "roller", "dropdown",
+                    "checkbox", "switch", "slider", "list", "clear", ...SCREENS.map(n => "nav_" + n)]) {
   mark[name] = w => { seen[name] = w; };
 }
 
@@ -408,9 +443,11 @@ globalThis.__focus = {
       screen: state.screen,
       phase: state.phase,
       running: state.running,
+      waiting: state.waiting,
       remainingMs: leftAt(state, now),
       time: drawn.time,
       backlight: drawn.backlight,
+      pulsing: pulseTimer !== null,
       totalMs: state.total,
       blocks: state.done,
       goal: GOAL,
@@ -474,6 +511,21 @@ function Nav({ screen }) {
   );
 }
 
+// Montserrat's digits are not all one width (a 1 is about half a 0 at this
+// size), so one centred label would shift sideways every second. Each
+// character gets a label of its own, centred on a fixed offset from the middle
+// of the ring: the pitch is the widest digit, and the colon sits between.
+const DIGIT_W = 27;
+const COLON_W = 9;
+const CLOCK_X = [-(COLON_W / 2 + DIGIT_W * 1.5), -(COLON_W / 2 + DIGIT_W / 2), 0,
+                 COLON_W / 2 + DIGIT_W / 2, COLON_W / 2 + DIGIT_W * 1.5].map(Math.round);
+
+function Clock({ text }) {
+  return CLOCK_X.map((x, i) => (
+    <label key={i} ref={mark["d" + i]} align="center" x={x} font={40} color={INK} text={text[i]} />
+  ));
+}
+
 function TimerScreen({ s, left }) {
   // LVGL sends a click when the finger lifts after a long press, so the
   // abandon gesture has to claim it. Cleared as each press starts, so a press
@@ -481,7 +533,7 @@ function TimerScreen({ s, left }) {
   const held = useRef(false);
 
   const idle = s.phase === "idle";
-  const paused = !idle && !s.running;
+  const paused = !idle && !s.running && !s.waiting;
   const inSet = s.done ? ((s.done - 1) % GOAL) + 1 : 0;
 
   return (
@@ -489,21 +541,23 @@ function TimerScreen({ s, left }) {
       <arc ref={mark.ring} w={RING} h={RING} align="left-mid" x={4}
            range={[0, 1000]} rotation={270} angles={[0, 360]} knob={false}
            value={Math.round((left * 1000) / s.total)}>
-        <label ref={mark.time} align="center" font={40} color={INK} text={drawn.time} />
+        <Clock text={drawn.time} />
       </arc>
 
       <Box w={COL_W} h={S.h - CORNER} align="top-right" x={-6}>
         <led w={14} h={14} align="top-left" x={2} y={11}
              color={PHASE_COLOR[s.phase]} value={s.running} />
-        <label align="top-left" x={24} y={8} font={16} color={INK}
+        <label align="top-left" x={24} y={8} font={16} color={idle ? INK : PHASE_COLOR[s.phase]}
                text={paused ? "Paused" : PHASE_NAME[s.phase]} />
-        <label align="top-left" x={2} y={38} font={14} color={DIM}
+        <label align="top-left" x={2} y={36} font={14} color={DIM}
                text={"Block " + inSet + " of " + GOAL} />
-        <label align="top-left" x={2} y={62} font={14} color={DIM}
+        <bar ref={mark.bar} w={COL_W - 4} h={8} align="top-left" x={2} y={58}
+             range={[0, GOAL]} value={inSet} />
+        <label align="top-left" x={2} y={72} font={14} color={DIM}
                text="Hold to stop" hidden={idle} />
-        <button ref={mark.button} w={COL_W} h={40} align="bottom-left"
+        <button ref={mark.button} w={COL_W} h={36} align="bottom-left"
                 bg={ACTIVE} color={INK} font={16}
-                text={idle ? "Start" : s.running ? "Pause" : "Resume"}
+                text={idle ? "Start" : s.running ? "Pause" : s.waiting ? "Start break" : "Resume"}
                 onPress={() => { held.current = false; }}
                 onLongPress={() => { held.current = true; dispatch("abandon"); }}
                 onClick={() => { if (!held.current) dispatch("toggle"); }} />
