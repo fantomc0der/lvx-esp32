@@ -32,7 +32,7 @@ static JSValue js_sys_battery(JSContext *ctx, JSValueConst, int, JSValueConst *)
 }
 
 static JSValue js_sys_uptime(JSContext *ctx, JSValueConst, int, JSValueConst *) {
-  return JS_NewUint32(ctx, millis());
+  return JS_NewInt64(ctx, jsvm_uptime_ms());
 }
 
 static JSValue js_sys_fps(JSContext *ctx, JSValueConst, int, JSValueConst *) {

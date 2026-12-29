@@ -481,7 +481,7 @@ check("sys.backlight still accepts 0 deliberately", () => {
 check("console.log accepts many args", () => { console.log("  (console ok)", 1, true); return true; });
 
 // ---------------------------------------------------------------- async
-let asyncPending = 3;
+let asyncPending = 4;
 const asyncDone = () => { if (--asyncPending === 0) summarize(); };
 
 // REGRESSION: the one-shot idiom. Stopping your own timer from inside its
@@ -503,6 +503,25 @@ const repeater = lv.timer(60, () => {
     check("repeating timer fired 3 times", () => ticks === 3);
     asyncDone();
   }
+});
+
+// uptime() has to be a clock a script can measure with: whole milliseconds that
+// agree with the timers. The far timer has a period too long for an int32_t, which
+// has to wait rather than fire at the floor.
+let farFired = 0;
+const far = lv.timer(30 * 86400000, () => { farFired++; });
+const t0 = sys.uptime();
+const clock = lv.timer(300, () => {
+  const t1 = sys.uptime();
+  clock.stop();
+  far.stop();
+  check("sys.uptime is a whole number", () => Number.isInteger(t0) && Number.isInteger(t1));
+  check("sys.uptime keeps time with lv.timer", () => {
+    const took = t1 - t0;
+    return (took >= 300 && took < 1000) || took;
+  });
+  check("a 30-day timer has not fired", () => farFired === 0);
+  asyncDone();
 });
 
 // Promises only resolve if the host pumps QuickJS's job queue.

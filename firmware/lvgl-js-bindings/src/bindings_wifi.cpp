@@ -49,7 +49,10 @@ static bool g_network_touched = false;
 // and we immediately ask again. The handler therefore only records what
 // happened; the timer, on the LVGL task, decides when to try again.
 static volatile uint8_t g_last_reason = 0;
-static uint32_t g_next_attempt = 0;
+// On the 64-bit clock because it can sit unread for as long as the link holds,
+// which may be weeks. In 32 bits a leftover deadline can read as still to come
+// after the clock wraps, and the board would then not retry until it passed.
+static int64_t g_next_attempt = 0;
 static uint8_t g_attempts = 0;
 static lv_timer_t *g_supervisor = nullptr;
 
@@ -119,7 +122,7 @@ static void supervise(lv_timer_t *) {
     g_attempts = 0;
     return;
   }
-  const uint32_t now = millis();
+  const int64_t now = jsvm_uptime_ms();
   if (now < g_next_attempt) return;
 
   const uint8_t shift = g_attempts < 5 ? g_attempts : 5;
@@ -149,7 +152,7 @@ static void start_connection(const char *ssid, const char *pass) {
   ensure_events();
   g_want_connection = true;
   g_attempts = 0;
-  g_next_attempt = millis() + 2000;  // let the initial begin() settle first
+  g_next_attempt = jsvm_uptime_ms() + 2000;  // let the initial begin() settle first
   WiFi.mode(WIFI_STA);
   WiFi.begin(ssid, pass);
   if (!g_supervisor) g_supervisor = lv_timer_create(supervise, 1000, nullptr);

@@ -190,6 +190,17 @@ it("a timer period has a 10 ms floor", async () => {
   eq([zero, none], [3, 3]);
 });
 
+it("a timer period is held to 2^31 - 1 ms, not wrapped", async () => {
+  const { lv, advance, timers } = makeLv();
+  const fired = [];
+  for (const ms of [30 * 86400000, 2 ** 32 + 20, Infinity]) lv.timer(ms, () => fired.push(ms));
+  lv.timer(20.9, () => {});
+  lv.timer(-(2 ** 32) + 50, () => {});
+  eq([...timers].map(t => t.ms), [2 ** 31 - 1, 2 ** 31 - 1, 2 ** 31 - 1, 20, 10]);
+  await advance(100);
+  eq(fired, []);
+});
+
 it("timers due together fire newest first, from either call", async () => {
   const { lv, advance, tick } = makeLv();
   let order = "";
@@ -290,6 +301,17 @@ it("sys.uptime() can follow the clock, and is frozen without it", async () => {
   eq(live.uptime(), frozen.uptime(), "both start in the same place");
   await advance(1500);
   eq(live.uptime() - frozen.uptime(), 1500);
+});
+
+it("the clock and its timers carry on past 2^32 ms", async () => {
+  const { lv, advance, wait, uptime } = makeLv();
+  const wrap = 2 ** 32, at = [];
+  wait(wrap - 250 - uptime());
+  const endAt = uptime() + 400;
+  lv.timer(100, () => at.push(uptime() - wrap));
+  await advance(500);
+  eq(at, [-150, -50, 50, 150, 250]);
+  eq([uptime(), endAt - uptime()], [wrap + 250, -100]);
 });
 
 it("an app's clock and its timers advance together", async () => {
