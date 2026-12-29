@@ -32,7 +32,7 @@ That list used to begin "no JSX, no React component model", and it no longer doe
 
 Everything that made lvgljs unportable is *where* its component model lives: in C, on top of txiki.js and libuv, reaching the screen through a Linux framebuffer, with `react-reconciler` from npm compiled in. The idea it implements — describe the screen as a function of state, diff, mutate the minimum — has no such requirements. It is an algorithm over a widget tree, and it runs fine in the JavaScript that is already here.
 
-So [`app/lib/ui.js`](../app/lib/ui.js) is that algorithm and nothing else: about 400 lines of plain JavaScript in the app layer, bundled into the apps that want it by a build step with no dependencies. The firmware gained two widget methods (`.delete()`, `.index()`, about twenty lines) that imperative scripts wanted anyway, and nothing else. Flash cost is zero, resting cost is zero, and an app that ignores it pays nothing.
+So [`app/lib/ui.js`](../app/lib/ui.js) is that algorithm and nothing else: about 470 lines of plain JavaScript (not counting comments) in the app layer, bundled into the apps that want it by a build step with no dependencies. The firmware gained two widget methods (`.delete()`, `.index()`, about twenty lines) that imperative scripts wanted anyway, and nothing else. Flash cost is zero, resting cost is zero, and an app that ignores it pays nothing.
 
 The claim the firmware makes is therefore narrower than it was, and still exactly true: **there is no JSX, no React and no virtual DOM in the firmware.** The full picture is in [`ui-runtime.md`](ui-runtime.md).
 
@@ -73,4 +73,4 @@ One risk was not predicted and should have been. QuickJS's pending-job queue is 
 
 Not an lvgljs port, not React, not npm. It is "MicroPython-style scripting, but JavaScript": the 20% of lvgljs that delivers 80% of the point, which is UI logic as editable data. It was built for this board and has only run on this board, but nothing above the sketch knows which panel it is drawing on. See [`portability.md`](portability.md) for what that does and doesn't buy.
 
-The component runtime does not change that sentence. It is React-*shaped*, not React: no reconciler from npm, no fibers, no scheduler, no context, no error boundaries, and about 400 lines against React's tens of thousands. It sits in the app layer, where a script can take it or leave it, precisely so this stays true of the firmware.
+The component runtime does not change that sentence. It is React-*shaped*, not React: no reconciler from npm, no fibers, no scheduler, no context, no error boundaries, and about 470 lines against React's tens of thousands. It sits in the app layer, where a script can take it or leave it, precisely so this stays true of the firmware.
