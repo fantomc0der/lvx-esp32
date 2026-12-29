@@ -31,7 +31,8 @@
 typedef uint8_t byte;
 typedef bool boolean;
 
-// Milliseconds since start. Monotonic, and also what drives lv_tick.
+// Milliseconds since start, wrapping to zero after 2^32 of them as the real one
+// does. Also what drives lv_tick. The count that does not wrap is esp_timer.h's.
 uint32_t millis();
 void delay(uint32_t ms);
 

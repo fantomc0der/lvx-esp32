@@ -8,7 +8,8 @@
 # Scope: JSVM_WITH_WIFI=0. The wifi module needs WiFi.h, HTTPClient.h and
 # NetworkClientSecure.h, which is the largest stub surface in the layer and the
 # least testable without a network; issue #16 scopes it out of the first pass.
-# sys and fs are compiled in, because their stubs are small and real.
+# sys and fs are compiled in, because their stubs are small and real. So is
+# wifi_retry.h, the module's retry schedule, which needs only the clock.
 
 cmake_minimum_required(VERSION 3.22)
 project(lvgl_js_bindings_host_test CXX C)
@@ -121,6 +122,10 @@ add_library(host_bindings STATIC
 # Not -Werror either: the binding layer targets a 32-bit machine, so a host warning
 # about width is information rather than grounds to fail a build.
 target_compile_options(host_bindings PRIVATE -Wall -Wextra -Wno-unused-parameter)
+# Not part of -fsanitize=undefined, and scripts hand the layer doubles: a NaN or an
+# out-of-range number cast to an int without a check gives whatever the CPU does,
+# which is not the same here as on the ESP32.
+target_compile_options(host_bindings PRIVATE -fsanitize=float-cast-overflow)
 target_include_directories(host_bindings PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}
   ${CMAKE_CURRENT_SOURCE_DIR}/stubs
@@ -134,7 +139,7 @@ enable_testing()
 
 # One binary per suite: a crash under ASan takes the process down, so separate
 # binaries mean one failing suite still lets the others report.
-foreach(suite test_ownership test_props test_reload test_modules)
+foreach(suite test_ownership test_props test_reload test_modules test_wifi_retry)
   add_executable(${suite} tests/${suite}.cpp)
   target_link_libraries(${suite} PRIVATE host_bindings)
   # The suites need the warning flags too: host_bindings sets them PRIVATE, so

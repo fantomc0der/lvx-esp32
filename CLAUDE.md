@@ -51,7 +51,7 @@ node tools/test-build-app.mjs            # the build's limit on output line leng
 node --test "examples/*/*.test.mjs"      # every example's own tests
 ```
 
-Plus the host build, which is the one place the C layer is *executed* off-hardware (`docs/host-test.md`). It compiles `jsvm_core.cpp`, `bindings_lv.cpp`, `bindings_sys.cpp` and `bindings_fs.cpp` against Arduino stubs and runs them under AddressSanitizer, with both historical use-after-frees as regression cases:
+Plus the host build, which is the one place the C layer is *executed* off-hardware (`docs/host-test.md`). It compiles `jsvm_core.cpp`, `bindings_lv.cpp`, `bindings_sys.cpp` and `bindings_fs.cpp` against Arduino stubs and runs them under AddressSanitizer, with both historical use-after-frees as regression cases. It also runs the Wi-Fi retry schedule (`wifi_retry.h`), the one part of the Wi-Fi module that needs no radio:
 
 ```
 cmake -S firmware/host-test -B firmware/host-test/.build -G Ninja
@@ -98,6 +98,8 @@ The bottom-right corner is one firmware-owned slot on `lv_layer_top()` holding a
 **JS binding surface** (`lv`, `sys`, `fs`, `wifi`, `fetch`, `console` — full reference in `docs/binding-api.md`): 17 widget makers plus ~30 module functions and the `lv.symbol` icon table, curated rather than a full binding. Key invariants when changing the binding layer (`firmware/lvgl-js-bindings/src`):
 - Callbacks passed to `.on()`/`lv.timer()` are retained with `JS_DupValue` and released exactly once, via an `LV_EVENT_DELETE` hook or `.stop()`.
 - Widget handles are weak pointers; using one after its container is `.clean()`'d throws a JS `TypeError` rather than corrupting memory.
+- A widget gets one LVGL event callback, and `.on()` appends to the layer's own handler list (`EventHub` in `jsvm_core.cpp`) rather than calling `lv_obj_add_event_cb()` again, because LVGL dispatches from a copy of the widget's callback array header, and adding a callback to a widget that may be mid-dispatch can reallocate the array and leave that copy dangling.
+- A time that is stored and compared later uses `jsvm_uptime_ms()` (64-bit, the clock behind `sys.uptime()`); `millis()` wraps every 49.7 days and is only for subtracting two readings.
 - Teardown order on reload is fixed: JS timers → `lv_obj_clean(screen)` → screen-level bindings → JS context → runtime.
 - `tools/check-js-api.mjs` derives the binding surface by scanning `JS_SetPropertyStr` calls in `lvgl-js-bindings/src/*.cpp` and the `kMakers[]` table — if you add a binding, it's picked up automatically as long as it goes through `JS_SetPropertyStr`; nothing needs updating in the checker itself.
 - It also checks widget methods against the widget's kind (`tools/widget-methods.mjs`), deriving that table the same way: `kMakers[]` plus `js_lv_make`'s switch give tag → LVGL class, and a method's `if (!lv_obj_check_type(...)) return JS_ThrowTypeError` guard gives method → the classes it accepts. So a method whose restriction changes in C changes here too. A receiver is only followed when the file settles its kind beyond doubt (every declaration a direct `lv.<tag>()`, never a parameter, never reassigned); anything else is left unchecked rather than guessed, and a line that means to call the wrong method — `app/selftest.js` proving the C guard throws — says so with `// check-js-api: wrong kind on purpose`.

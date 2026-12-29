@@ -130,6 +130,9 @@ export function makeFs(files = {}, dirs = {}) {
 // Where the clock stands when an app starts, in both makeSys() and makeLv().
 const BOOT_UPTIME = 125000;
 
+// The longest period lv.timer() takes. Anything over it is held to it.
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
 // `sys` and `wifi`, fixed so two runs are comparable. The readings are frozen
 // rather than live: a parity test between two versions of an app needs both to
 // see the same numbers, or every label differs for reasons that have nothing to
@@ -427,7 +430,7 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
     screen: () => screen,
     size: () => ({ w: size.w, h: size.h }),
     timer: (ms, fn) => {
-      const t = { ms: Math.max(10, ms | 0), fn, stopped: false, last: now };
+      const t = { ms: Math.max(10, Math.min(MAX_TIMER_MS, Math.trunc(ms) || 0)), fn, stopped: false, last: now };
       t.stop = () => {
         t.stopped = true;
         if (timers.delete(t)) timersChanged = true;
@@ -451,7 +454,8 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
     stats,
     patches,
     timers,
-    // Milliseconds since boot, on the clock advance() and wait() move.
+    // Milliseconds since boot, on the clock advance() and wait() move. Like the
+    // board's, it does not wrap at 2^32.
     uptime: () => now,
     // Let `ms` pass, firing each timer when it comes due, one due exactly at the
     // end included. Async, because the app's own promises run in between.

@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "esp_heap_caps.h"
+#include "esp_timer.h"
 #include "host_serial.h"
 
 // ---------------------------------------------------------------- Serial
@@ -196,10 +197,17 @@ size_t host_heap_live_blocks() { return g_live_blocks; }
 // A virtual clock, advanced explicitly by the tests. Real time would make the
 // timer tests either slow (sleeping for the interval) or flaky (racing it);
 // stepping the clock makes "this timer fired twice" exact and instant.
-static uint32_t g_millis = 0;
+//
+// Kept in microseconds and 64 bits, as the ESP32's is, with millis() cut down from
+// it the way the Arduino core does.
+static int64_t g_micros = 0;
 
-uint32_t millis() { return g_millis; }
+int64_t esp_timer_get_time() { return g_micros; }
 
-void delay(uint32_t ms) { g_millis += ms; }
+uint32_t millis() { return static_cast<uint32_t>(g_micros / 1000); }
 
-void host_clock_advance(uint32_t ms) { g_millis += ms; }
+void delay(uint32_t ms) { host_clock_advance(ms); }
+
+void host_clock_advance(uint32_t ms) { g_micros += static_cast<int64_t>(ms) * 1000; }
+
+void host_clock_set_us(int64_t us) { g_micros = us; }

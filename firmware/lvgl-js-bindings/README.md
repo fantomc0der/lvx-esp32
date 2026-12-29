@@ -32,7 +32,7 @@ Anything not in that list has to be added to the binding layer in C before a scr
 
 ## What's in src/
 
-`jsvm_core.cpp` is the VM: QuickJS lifecycle, the PSRAM allocator, JSValue ownership, and teardown order. `bindings_lv.cpp`, `bindings_sys.cpp`, `bindings_fs.cpp`, and `bindings_wifi.cpp` are one global each. `jsvm_app.cpp` is the optional supervisor described under [Using it](#using-it). `js_bindings.h` is the whole public surface; `jsvm_internal.h` is what the core shares with the modules.
+`jsvm_core.cpp` is the VM: QuickJS lifecycle, the PSRAM allocator, JSValue ownership, and teardown order. `bindings_lv.cpp`, `bindings_sys.cpp`, `bindings_fs.cpp`, and `bindings_wifi.cpp` are one global each; `wifi_retry.h` is the retry schedule the last of them follows. `jsvm_app.cpp` is the optional supervisor described under [Using it](#using-it). `js_bindings.h` is the whole public surface; `jsvm_internal.h` is what the core shares with the modules.
 
 The invariant that keeps them separable: a binding module never stores a `JSValue`. Callbacks are handed to the core, which owns their lifetime. If you add a module, follow that.
 
