@@ -48,9 +48,14 @@ lv_obj_t *jsvm_arg_widget(JSContext *ctx, JSValueConst v);
 // never stores a JSValue itself.
 
 // Registers fn for `code` on obj. `widget` is the wrapper handed back to the
-// callback. Released by the widget's LV_EVENT_DELETE hook, or at teardown.
+// callback. Released on the widget's LV_EVENT_DELETE, or at teardown.
 bool jsvm_bind_event(JSContext *ctx, lv_obj_t *obj, lv_event_code_t code,
                      JSValueConst fn, JSValueConst widget);
+
+// Adds the one LVGL callback that all of obj's handlers share, which the first
+// jsvm_bind_event() does otherwise. For a widget whose own event can run another
+// widget's handler: by then it is too late to add one (see EventHub).
+bool jsvm_prepare_events(lv_obj_t *obj);
 
 // Creates an LVGL timer driving fn. Returns a JS handle with .stop(), or an
 // exception. Released by .stop(), or at teardown.

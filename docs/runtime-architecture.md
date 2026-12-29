@@ -118,13 +118,14 @@ Wrapping is `wrap_widget()`: a new object of the widget class with the `lv_obj_t
 finger on glass
   └─ lv_touch_cb                 (indev read cb, polls AXS5106L over I2C)
       └─ LVGL hit-tests, sends LV_EVENT_CLICKED to the widget
-          └─ event_trampoline    (user_data = EventBinding*)
+          └─ event_trampoline    (user_data = EventHub*, one per widget)
+              ├─ find the bindings for this event
               ├─ lv_indev_active() non-null → read the point
               └─ JS_Call(binding->fn, [widget, x, y])
                   └─ script's handler runs
 ```
 
-`.on(name, fn)` allocates an `EventBinding` holding a duped reference to the function and to the widget wrapper, links it into a global list, and registers **two** LVGL callbacks against it: `event_trampoline` for the requested event, and `event_delete_cb` for `LV_EVENT_DELETE`. The second one is the ownership mechanism, described next.
+`.on(name, fn)` allocates an `EventBinding` holding a duped reference to the function and to the widget wrapper, and appends it to the widget's `EventHub`, which keeps the widget's handlers in the order they were added. The hub is what LVGL knows about: the first `.on()` registers **one** LVGL callback for it, `event_trampoline` for every event, and later ones register nothing. The trampoline runs the bindings that match, and on `LV_EVENT_DELETE` releases them all, which is the ownership mechanism described next. Why it is one callback and not one per handler is under [Handlers that delete what LVGL is working on](#handlers-that-delete-what-lvgl-is-working-on).
 
 Arguments are shaped by whether an input device is mid-dispatch. When `lv_indev_active()` returns a device, the handler receives `(widget, x, y)` in screen coordinates, which is what the Touch tab uses to put a dot under the finger, combined with `.bounds()` to convert into a container's content area. Otherwise it receives only `(widget)` — a `.value(n)` call raising `LV_EVENT_VALUE_CHANGED` from a timer, say. The test is the device and not the event, so the same `.value(n)` made *inside* a click handler produces a change event carrying the click's coordinates: `x, y` mean "where the finger is right now", which is the useful reading for placing something under it and the wrong one to read as "where this event happened".
 
@@ -138,7 +139,7 @@ This is the part to understand before changing anything, because it is where a m
 
 | Stored value | Acquired at | Released at |
 |---|---|---|
-| `EventBinding.fn`, `.widget` | `.on()`, duped | the widget's `LV_EVENT_DELETE` hook, or the `jsvm_stop()` sweep |
+| `EventBinding.fn`, `.widget` | `.on()`, duped | the widget's `LV_EVENT_DELETE`, or the `jsvm_stop()` sweep |
 | `TimerBinding.fn`, `.self` | `lv.timer()`, duped | `.stop()`, or `jsvm_stop()` |
 | `g_scan.cb` | `wifi.scan()`, duped | scan completion, released *before* the callback runs, or `js_teardown_wifi()` |
 | `g_fetch_resolve`, `g_fetch_reject` | `fetch()`, owned outright: `JS_NewPromiseCapability` hands back references rather than borrowing them, so there is nothing to dup | the settle in `fetch_poll_timer()`, released *before* settling, or `js_teardown_wifi()` |
@@ -157,7 +158,7 @@ A callback is allowed to destroy the binding that invoked it. `lv.timer(ms, () =
 
 Every trampoline therefore dups what it passes in, calls, then frees. `wifi_poll_timer()` shows the same shape for a different reason: it releases the scan slot before invoking the callback, so the callback may start a new scan, and holds the function alive across the call by hand.
 
-The intrusive lists (`g_events`, `g_timers`) exist because the DELETE hook does not cover everything. `lv_obj_clean(screen)` deletes the screen's *children*, so a binding attached to the screen object itself never receives `LV_EVENT_DELETE`. The lists let teardown find those stragglers.
+The intrusive lists (`g_hubs`, `g_timers`) exist because `LV_EVENT_DELETE` does not cover everything. `lv_obj_clean(screen)` deletes the screen's *children*, so a binding attached to the screen object itself never receives `LV_EVENT_DELETE`. The lists let teardown find those stragglers.
 
 ### Stale widget handles
 
@@ -171,7 +172,7 @@ The check is affordable because of what `lv_obj_is_valid()` does: it walks the s
 
 Validating handles protects what a script passes in, not what LVGL has already stored. LVGL 9.5 has two such pointers this layer can reach and LVGL itself never clears:
 
-- **A keyboard's textarea.** `lv_keyboard_set_textarea()` stores it, and every key press and the next `lv_keyboard_set_textarea()` go through it. `.target()` therefore puts an `LV_EVENT_DELETE` hook on the textarea that detaches the keyboard, with the keyboard as its `user_data`, so two keyboards on one field each have their own. The hook comes off when the keyboard is given another target, and by a hook on the keyboard itself when the keyboard is deleted first. LVGL frees both hooks with the widgets they sit on and neither holds a `JSValue`, so teardown needs no step for them.
+- **A keyboard's textarea.** `lv_keyboard_set_textarea()` stores it, and every key press and the next `lv_keyboard_set_textarea()` go through it. Every textarea therefore gets an `LV_EVENT_DELETE` hook when it is made, which detaches each keyboard that points at it. It finds them in a list of all keyboards, linked through their `user_data`, and a hook on each keyboard takes it off that list when it is deleted. LVGL frees both hooks with the widgets they sit on and neither holds a `JSValue`, so teardown needs no step for them.
 - **A textarea's label.** The label that draws the text is an ordinary child, so `lv_obj_clean()` on the textarea would delete it and leave the textarea using it. `.clean()` refuses a textarea instead. It refuses a roller and a tabview too: LVGL looks up their label, bar and pages by child index rather than by pointer, so losing those is a NULL assert, which halts the board, rather than a dangling pointer.
 
 A dropdown and its list also point at each other, but LVGL clears that pair itself: the list's destructor nulls the dropdown's pointer and the dropdown's deletes the list. A binding that hands one widget to another has to answer the same question: who clears the pointer when the widget it names is deleted first.
@@ -181,7 +182,9 @@ A dropdown and its list also point at each other, but LVGL clears that pair itse
 LVGL mostly covers this itself. Deleting an object marks every event in flight on it, `lv_obj_send_event()` then returns `LV_RESULT_INVALID`, and the button matrix, the pointer device and the keyboard's handler stop there. Two places go back to the widget regardless, and both raise `"change"` on a textarea:
 
 - **The enter key.** `lv_keyboard_def_event_cb()` types the newline and then reads the keyboard's textarea again, with either possibly gone. `keyboard_key_cb()` replaces it on every keyboard, types that newline itself as its last act, and passes every other key on.
-- **Setting a textarea's text.** With a `maxLength`, `lv_textarea_set_text()` adds one character at a time and raises the event after each, and `apply_props()` has more props to apply after it. The event is muted while LVGL sets the text, and the binding raises one of its own as the last thing it does with the widget.
+- **Setting a textarea's text.** With a `maxLength`, `lv_textarea_set_text()` adds one character at a time and raises the event after each, and `apply_props()` has more props to apply after it. A callback that every textarea has from the start mutes the event while LVGL sets the text, and the binding raises one of its own as the last thing it does with the widget.
+
+LVGL also has to survive a handler that **adds a callback and then deletes the widget**, and there it does not. `lv_event_send()` copies the header of the widget's callback array before it calls anything, and when the widget has been deleted meanwhile it frees the array through that copy. An `lv_obj_add_event_cb()` on the same widget in between can reallocate the array, after which the copy points at freed memory. So no binding adds or removes an LVGL callback on a widget that may be mid-dispatch. `.on()` appends to the `EventHub`, and what a textarea or a keyboard needs is registered by `js_lv_make()`. The first `.on()` on a widget still registers the hub, which is safe because a widget with no handler is not being dispatched to when a script runs. The one exception is a keyboard, whose key press runs the field's handlers, so `js_lv_make()` calls `jsvm_prepare_events()` on it.
 
 A handler that calls `sys.launch()` needs nothing here, since that only records a name.
 
@@ -191,7 +194,7 @@ A handler that calls `sys.launch()` needs nothing here, since that only records 
 
 1. **Release the WiFi scan, then delete every JS timer.** Both can re-enter the VM. Killing them first guarantees no callback fires into a half-dismantled world.
 2. **`lv_obj_clean(lv_screen_active())`, then reset the screen itself.** The clean deletes the widget tree, which fires `LV_EVENT_DELETE` on every widget carrying a binding, which releases those bindings *while the context is still alive*. Freeing the context before this point would mean calling `JS_FreeValue` against a dead context. What the clean does *not* touch is the screen object, and `lv.screen().set(...)` writes local styles and flags directly onto it, so a background colour or a disabled scroll would otherwise show through the next app wherever that app does not set the same property. `lv_obj_remove_style_all()` plus `lv_theme_apply()` and the three flags a script can flip put it back to what a freshly created screen has.
-3. **Sweep whatever remains in `g_events`.** These are bindings on the screen object itself. Their LVGL callbacks are detached explicitly with `lv_obj_remove_event_cb_with_user_data` before the struct is freed, so LVGL cannot later dispatch through a dangling `user_data`.
+3. **Sweep whatever remains in `g_hubs`.** That is the screen object's own hub, with its bindings. Its LVGL callback is detached explicitly with `lv_obj_remove_event_cb_with_user_data` before the struct is freed, so LVGL cannot later dispatch through a dangling `user_data`.
 4. **Free the context, then the runtime, then zero the class IDs.** The IDs come from a per-runtime counter, so zeroing them makes the next `JS_NewClassID` allocate fresh rather than reuse another runtime's numbering.
 
 Reload correctness was checked on hardware with five consecutive cycles: internal RAM was identical before and after, and PSRAM drifted 56 bytes total.

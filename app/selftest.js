@@ -334,6 +334,20 @@ check("a change handler may delete the field being set", () => {
   return changes === 1 && threw(() => ta.value());
 });
 
+// Only a crash fails this one's second half: LVGL frees the field through a copy
+// of its callback list, which a callback added in between can move.
+check("a handler may add handlers and delete its widget", () => {
+  const ta = lv.textarea(scr, { hidden: true });
+  let ran = 0;
+  ta.on("change", w => {
+    ran++;
+    for (let i = 0; i < 12; i++) w.on("change", () => { ran += 100; });
+    w.delete();
+  });
+  ta.value("x");
+  return ran === 1 && threw(() => ta.value());
+});
+
 check("target() rejects a non-keyboard", () => threw(() => panel.target(panel)));  // check-js-api: wrong kind on purpose
 
 // ---------------------------------------------------------------- fs

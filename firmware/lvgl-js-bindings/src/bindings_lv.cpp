@@ -171,16 +171,22 @@ static void widget_set_text(lv_obj_t *obj, const char *text) {
   }
 }
 
-static void mute_event_cb(lv_event_t *e) { lv_event_stop_processing(e); }
+// No binding adds or removes a callback on a widget a script already holds, except
+// the one .on() may add first of all: see EventHub in jsvm_core.cpp. So everything
+// a textarea or a keyboard needs is put on it by js_lv_make().
+static lv_obj_t *g_muted = nullptr;  // the textarea whose text is being set
+
+static void mute_event_cb(lv_event_t *e) {
+  if (lv_event_get_current_target(e) == g_muted) lv_event_stop_processing(e);
+}
 
 // Sets the text without raising "change". LVGL raises it before it has finished
 // with the widget, once per character when there is a maxLength, and a handler
 // may delete the widget.
 static void textarea_set_text_muted(lv_obj_t *obj, const char *text) {
-  lv_obj_add_event_cb(obj, mute_event_cb,
-                      static_cast<lv_event_code_t>(LV_EVENT_VALUE_CHANGED | LV_EVENT_PREPROCESS), nullptr);
+  g_muted = obj;
   lv_textarea_set_text(obj, text);
-  lv_obj_remove_event_cb(obj, mute_event_cb);
+  g_muted = nullptr;
 }
 
 // Sets *changed when the caller owes the widget a "change". Raising it has to be
@@ -637,20 +643,26 @@ static JSValue js_widget_push(JSContext *ctx, JSValueConst this_val, int argc, J
 }
 
 // The keyboard keeps a bare pointer to its textarea that LVGL never clears, and
-// types through it on every key. These two hooks keep it from dangling: one on
-// the textarea, there only while it is the target, and one on every keyboard,
-// which takes the first off when the keyboard goes before the textarea.
-static void target_deleted_cb(lv_event_t *e) {
-  lv_keyboard_set_textarea(static_cast<lv_obj_t *>(lv_event_get_user_data(e)), nullptr);
-}
+// types through it on every key. So every textarea, when it is deleted, detaches
+// the keyboards that point at it. Those are found in a list of all the keyboards
+// there are, linked through their user_data, which a keyboard leaves when it goes.
+static lv_obj_t *g_keyboards = nullptr;
 
-static void unhook_target(lv_obj_t *kb) {
-  lv_obj_t *ta = lv_keyboard_get_textarea(kb);
-  if (ta) lv_obj_remove_event_cb_with_user_data(ta, target_deleted_cb, kb);
+static lv_obj_t *next_keyboard(lv_obj_t *kb) { return static_cast<lv_obj_t *>(lv_obj_get_user_data(kb)); }
+
+static void textarea_deleted_cb(lv_event_t *e) {
+  for (lv_obj_t *kb = g_keyboards; kb; kb = next_keyboard(kb))
+    if (lv_keyboard_get_textarea(kb) == lv_event_get_current_target(e)) lv_keyboard_set_textarea(kb, nullptr);
 }
 
 static void keyboard_deleted_cb(lv_event_t *e) {
-  unhook_target(static_cast<lv_obj_t *>(lv_event_get_current_target(e)));
+  lv_obj_t *gone = static_cast<lv_obj_t *>(lv_event_get_current_target(e));
+  if (g_keyboards == gone) {
+    g_keyboards = next_keyboard(gone);
+    return;
+  }
+  for (lv_obj_t *kb = g_keyboards; kb; kb = next_keyboard(kb))
+    if (next_keyboard(kb) == gone) lv_obj_set_user_data(kb, next_keyboard(gone));
 }
 
 // Stands in for lv_keyboard_def_event_cb on every keyboard. On the enter key that
@@ -686,9 +698,7 @@ static JSValue js_widget_target(JSContext *ctx, JSValueConst this_val, int argc,
     if (!ta) return JS_EXCEPTION;
     if (!lv_obj_check_type(ta, &lv_textarea_class)) return JS_ThrowTypeError(ctx, "%s", kNeeds);
   }
-  unhook_target(obj);
   lv_keyboard_set_textarea(obj, ta);
-  if (ta) lv_obj_add_event_cb(ta, target_deleted_cb, LV_EVENT_DELETE, obj);
   return JS_DupValue(ctx, this_val);
 }
 
@@ -789,10 +799,22 @@ static JSValue js_lv_make(JSContext *ctx, JSValueConst, int argc, JSValueConst *
     case W_LED:      obj = lv_led_create(parent); break;
   }
   if (!obj) return JS_ThrowInternalError(ctx, "widget create failed");
+  if (magic == W_TEXTAREA) {
+    // Ahead of any handler, since it works by stopping the event there.
+    lv_obj_add_event_cb(obj, mute_event_cb, LV_EVENT_VALUE_CHANGED, nullptr);
+    lv_obj_add_event_cb(obj, textarea_deleted_cb, LV_EVENT_DELETE, nullptr);
+  }
   if (magic == W_KEYBOARD) {
     lv_obj_remove_event_cb(obj, lv_keyboard_def_event_cb);
     lv_obj_add_event_cb(obj, keyboard_key_cb, LV_EVENT_VALUE_CHANGED, nullptr);
     lv_obj_add_event_cb(obj, keyboard_deleted_cb, LV_EVENT_DELETE, nullptr);
+    lv_obj_set_user_data(obj, g_keyboards);
+    g_keyboards = obj;
+    // A key press runs the field's handlers from inside the keyboard's own event.
+    if (!jsvm_prepare_events(obj)) {
+      lv_obj_delete(obj);
+      return JS_ThrowOutOfMemory(ctx);
+    }
   }
   if (argc >= 2) apply_props(ctx, obj, argv[1]);
 
