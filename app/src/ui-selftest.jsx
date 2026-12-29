@@ -56,7 +56,7 @@ const frame = () => new Promise(done => {
 // has to be reachable from the checks below.
 const box = { current: null };
 
-let setRows, setLabel, setTicking;
+let setRows, setLabel, setTicking, setChoices;
 
 const rowRefs = {};
 const kept = {};
@@ -96,6 +96,24 @@ function EveryWidget() {
   );
 }
 
+// Only the options change, so that what decides is the value prop in the first pair
+// and the option selected in the second.
+const pickers = {};
+
+function Pickers() {
+  const [choices, setC] = useState(["a", "b", "c"]);
+  setChoices = setC;
+  const hold = name => w => { if (w) pickers[name] = w; };
+  return (
+    <obj w={1} h={1} hidden border={0} pad={0} scroll={false}>
+      <roller ref={hold("rollerProp")} options={choices} value={1} infinite />
+      <dropdown ref={hold("dropdownProp")} options={choices} value={1} />
+      <roller ref={hold("roller")} options={choices} infinite />
+      <dropdown ref={hold("dropdown")} options={choices} />
+    </obj>
+  );
+}
+
 function Probe() {
   const [rows, setR] = useState(["a", "b", "c"]);
   const [label, setL] = useState("first");
@@ -110,6 +128,7 @@ function Probe() {
       {rows.map(id => <Row key={id} id={id} text={"row " + id} />)}
       {ticking && <Ticker />}
       <EveryWidget />
+      <Pickers />
     </obj>
   );
 }
@@ -133,6 +152,16 @@ async function run() {
     tags.bar.value() === 150 && tags.checkbox.value() === true &&
     tags.roller.value() === 2 && tags.dropdown.value() === 1 &&
     tags.led.value() === true);
+
+  // Set from outside the runtime, as a person's pick would be.
+  pickers.roller.value(1);
+  pickers.dropdown.value(1);
+  setChoices(["x", "y", "a", "b"]);
+  await frame();
+  check("new options leave a picker on the row its value prop says", () =>
+    pickers.rollerProp.value() === 1 && pickers.dropdownProp.value() === 1);
+  check("and one without a value prop on the option it had", () =>
+    pickers.roller.value() === 3 && pickers.dropdown.value() === 3);
 
   // A state write must not render immediately: that is the whole reason a
   // click handler is allowed to replace the screen.

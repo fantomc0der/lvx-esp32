@@ -225,6 +225,41 @@ it("an options array is compared by contents, not identity", async () => {
   eq(patches, [{ tag: "roller", keys: ["value"] }], "only the selection was rewritten");
 });
 
+it("a picker given new options ends on the row its value prop says", async () => {
+  for (const tag of ["roller", "dropdown"]) {
+    const { ui, patches, screen, change } = fresh();
+    const { h, render } = ui;
+    const old = ["a", "b", "c"];
+    const root = render(h(tag, { options: old, value: 1 }));
+    const w = screen.kids[0];
+    const update = props => { patches.length = 0; root.update(h(tag, props)); return w.value(); };
+
+    eq(update({ options: ["x", "a", "b"], value: 1 }), 1, `${tag}: though "b" is further down now`);
+    eq(patches, [{ tag, keys: ["options", "value"] }], `${tag}: both went in one call`);
+    eq(update({ options: ["x"], value: 1 }), 0, `${tag}: a shorter list holds it to the last row`);
+    eq(update({ options: old, value: 1 }), 1, `${tag}: and a longer one brings it back`);
+    change(w, 2);
+    eq(update({ options: old.slice(), value: 1 }), 2, `${tag}: equal options leave what a person picked`);
+    eq(patches, [], `${tag}: nothing went`);
+    eq(update({ options: null, value: 1 }), 2, `${tag}: so do none`);
+    eq(patches, [{ tag, keys: ["options"] }], `${tag}: with no value along`);
+    eq(update({ options: ["c", "b", "a"], value: 1 }), 1, `${tag}: other options go back to the prop`);
+  }
+});
+
+it("a picker without a value prop keeps the option a person picked", async () => {
+  for (const tag of ["roller", "dropdown"]) {
+    const { ui, patches, screen, change } = fresh();
+    const { h, render } = ui;
+    const root = render(h(tag, { options: ["a", "b", "c"], infinite: true }));
+    change(screen.kids[0], 2);
+    patches.length = 0;
+    root.update(h(tag, { options: ["x", "c"], infinite: true }));
+    eq(patches, [{ tag, keys: ["options"] }], `${tag}: only the options went`);
+    eq(screen.kids[0].value(), 1, `${tag}: "c" is still selected`);
+  }
+});
+
 it("an led's value and brightness can change one at a time", async () => {
   const { ui, patches, screen, lamp } = fresh();
   const { h, render, useState } = ui;

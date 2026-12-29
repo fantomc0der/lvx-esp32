@@ -184,11 +184,41 @@ check("roller accepts a newline string too", () => {
 const dd = lv.dropdown(forms, { options: ["one", "two", "three"], value: 2 });
 check("dropdown takes options and a selection in one call", () => dd.value() === 2);
 check("dropdown selection round-trips", () => { dd.value(0); return dd.value() === 0; });
-check("dropdown keeps its selection when given the options it has, and not when given others", () => {
+check("dropdown keeps its selection when given the options it has", () => {
   dd.set({ options: ["one", "two", "three"], value: 1 }).set({ options: ["one", "two", "three"] });
-  const kept = dd.value();
-  dd.set({ options: ["one", "two", "four"] });
-  return kept === 1 && dd.value() === 0;
+  return dd.value() === 1;
+});
+
+// Whether a roller goes round cannot be read back, so what these see of `infinite` is
+// that the selection comes through it.
+for (const [kind, make] of [
+  ["dropdown", () => lv.dropdown(forms, { options: ["a", "b", "c"], value: 2 })],
+  ["roller", () => lv.roller(forms, { options: ["a", "b", "c"], value: 2 })],
+  ["infinite roller", () => lv.roller(forms, { options: ["a", "b", "c"], value: 2, infinite: true })],
+]) {
+  const after = (...sets) => {
+    const w = make();
+    for (const props of sets) w.set(props);
+    const row = w.value();
+    w.delete();
+    return row;
+  };
+  check(`${kind} keeps the option it has selected when given others`, () =>
+    after({ options: ["x", "y", "z", "c"] }) === 3 && after({ options: ["c", "c", "c"] }) === 2 &&
+    after({ options: ["x", "c", "y", "c"], value: 0 }) === 0);
+  check(`${kind} keeps the row when that option is gone, or the last there is`, () =>
+    after({ options: ["x", "y", "z"] }) === 2 && after({ options: ["x", "y"] }) === 1);
+  check(`${kind} starts again after an empty list`, () =>
+    after({ options: [] }) === 0 && after({ options: [] }, { options: ["a", ""] }) === 0);
+}
+check("new pickers start on the first option, whatever LVGL had in them", () =>
+  [lv.dropdown(forms, { options: ["none", "Option 1"] }), lv.roller(forms, { options: ["none", "Option 1"] })]
+    .every(w => { const row = w.value(); w.delete(); return row === 0; }));
+check("roller changes to infinite and back on the option it has selected", () => {
+  const r = lv.roller(forms, { options: ["a", "b", "c", "d"], value: 1 });
+  const rows = [r.set({ infinite: true }).value(), r.value(9).value(), r.set({ infinite: false }).value()];
+  r.delete();
+  return rows.join() === "1,3,3";
 });
 
 check("spinner creates and takes its timings", () => {

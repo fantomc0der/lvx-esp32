@@ -471,6 +471,18 @@ static void led_set(lv_obj_t *led, bool on, uint8_t brightness) {
   lv_led_set_brightness(led, on ? brightness : 0);
 }
 
+// LVGL takes an index past the end of an infinite roller's options for a row further
+// round it, so it is held to the last option here, which is what LVGL does with one
+// for a dropdown or any other roller.
+static void roller_select(lv_obj_t *obj, int32_t row) {
+  const int32_t last = static_cast<int32_t>(lv_roller_get_option_count(obj)) - 1;
+  lv_roller_set_selected(obj, row < 0 ? 0 : static_cast<uint32_t>(row > last ? last : row), LV_ANIM_OFF);
+}
+
+static void dropdown_select(lv_obj_t *obj, int32_t row) {
+  lv_dropdown_set_selected(obj, row < 0 ? 0 : static_cast<uint32_t>(row));
+}
+
 // Sets *changed when the caller owes the widget a "change". Raising it has to be
 // the last thing the caller does with the widget, since a handler may delete it.
 static void widget_set_value(lv_obj_t *obj, const WidgetValue &v, bool *changed) {
@@ -489,9 +501,9 @@ static void widget_set_value(lv_obj_t *obj, const WidgetValue &v, bool *changed)
     else lv_obj_remove_state(obj, LV_STATE_CHECKED);
   } else if (lv_obj_check_type(obj, &lv_roller_class)) {
     // The value of a picker is which option is picked, by index.
-    lv_roller_set_selected(obj, v.n < 0 ? 0 : static_cast<uint32_t>(v.n), LV_ANIM_OFF);
+    roller_select(obj, v.n);
   } else if (lv_obj_check_type(obj, &lv_dropdown_class)) {
-    lv_dropdown_set_selected(obj, v.n < 0 ? 0 : static_cast<uint32_t>(v.n));
+    dropdown_select(obj, v.n);
   } else if (lv_obj_check_type(obj, &lv_led_class)) {
     led_set(obj, v.on, led_brightness(obj));
   } else if (lv_obj_check_type(obj, &lv_textarea_class)) {
@@ -502,7 +514,61 @@ static void widget_set_value(lv_obj_t *obj, const WidgetValue &v, bool *changed)
   }
 }
 
-// Replaces a dropdown's options, and then its selection.
+// The start of a row of newline-separated options, or null if there are not that many.
+static const char *option_row(const char *options, uint32_t row) {
+  while (row--) {
+    options = strchr(options, '\n');
+    if (!options) return nullptr;
+    options++;
+  }
+  return options;
+}
+
+static bool same_option(const char *a, const char *b) {
+  const size_t n = strcspn(a, "\n");
+  return n == strcspn(b, "\n") && memcmp(a, b, n) == 0;
+}
+
+// The row to select when `now` replaces `old` and no value came with it: the option
+// that was selected, by its text, wherever it is. The same row goes first, so that
+// one of several alike stays put. If it is gone the row number stays, and may be past
+// the end. An empty list is one empty option to LVGL, which nobody picked.
+static int32_t row_to_keep(const char *old, uint32_t selected, const char *now) {
+  const int32_t row = static_cast<int32_t>(selected);
+  if (!*old) return row;
+  const char *picked = option_row(old, selected);
+  const char *there = option_row(now, selected);
+  if (there && same_option(there, picked)) return row;
+  int32_t i = 0;
+  for (const char *at = now; at; at = option_row(at, 1), i++)
+    if (same_option(at, picked)) return i;
+  return row;
+}
+
+// Replaces a roller's options, its mode or both, and then selects a row. LVGL takes
+// the two together and selects the first row, so what was not given is what the roller
+// has. It has both in the text of its label, where an infinite one repeats its options.
+// Without a change to either, a roller under a finger or still moving is left alone.
+static void roller_set_options(lv_obj_t *obj, const char *options, const Prop<bool> &infinite,
+                               const Prop<WidgetValue> &value) {
+  char *own = lv_label_get_text(lv_obj_get_child(obj, 0));
+  const char *repeat = option_row(own, lv_roller_get_option_count(obj));
+  const size_t length = repeat ? repeat - own - 1 : strlen(own);
+  const bool was_infinite = repeat != nullptr;
+  const bool now_infinite = infinite.given ? infinite.v : was_infinite;
+  const bool same = !options || (strlen(options) == length && memcmp(options, own, length) == 0);
+  if (same && now_infinite == was_infinite) return;
+
+  own[length] = '\0';
+  if (!options) options = own;  // LVGL allows a label to be given its own text
+  const int32_t row = value.given ? value.v.n : row_to_keep(own, lv_roller_get_selected(obj), options);
+  lv_roller_set_options(obj, options, now_infinite ? LV_ROLLER_MODE_INFINITE : LV_ROLLER_MODE_NORMAL);
+  // Even for row 0: LVGL leaves the roller standing at the old row, or moving there,
+  // when the new text is the size of the old.
+  roller_select(obj, row);
+}
+
+// Replaces a dropdown's options, and then selects a row.
 //
 // The list is a label on the screen that LVGL points at the dropdown's own copy of
 // the options when it opens, and leaves pointing there when it closes. Setting new
@@ -511,26 +577,27 @@ static void widget_set_value(lv_obj_t *obj, const WidgetValue &v, bool *changed)
 // An open list stays open, or one refreshed by a timer would keep snapping shut.
 // lv_dropdown_open() is what gives a list its text, size and place, and it can be
 // called on an open one. It scrolls to the selected row, which would take the list
-// out from under a finger at every refresh, so unless the selection moved the list
-// goes back to where it was. It also raises "ready", which is muted because nothing
-// has opened.
-static void dropdown_set_options(lv_obj_t *obj, const char *options, const WidgetValue &value,
-                                 bool *changed) {
-  // Any value has been applied to these already, and LVGL would select the first row.
-  if (strcmp(options, lv_dropdown_get_options(obj)) == 0) return;
+// out from under a finger at every refresh, so unless a value has moved the selection
+// the list goes back to where it was. It also raises "ready", which is muted because
+// nothing has opened.
+static void dropdown_set_options(lv_obj_t *obj, const char *options, const Prop<WidgetValue> &value) {
+  const char *old = lv_dropdown_get_options(obj);
+  if (strcmp(options, old) == 0) return;  // any value has been applied to these already
 
   lv_obj_t *list = lv_dropdown_get_list(obj);
   const int32_t scroll = lv_obj_get_scroll_y(list);
   const uint32_t selected = lv_dropdown_get_selected(obj);
+  const int32_t row = value.given ? value.v.n : row_to_keep(old, selected, options);
   lv_label_set_text_static(lv_obj_get_child(list, 0), "");
   lv_dropdown_set_options(obj, options);
-  widget_set_value(obj, value, changed);
+  dropdown_select(obj, row);
   if (!lv_dropdown_is_open(obj)) return;
 
   g_muted = obj;
   lv_dropdown_open(obj);
   g_muted = nullptr;
-  if (lv_dropdown_get_selected(obj) == selected) lv_obj_scroll_to_y(list, scroll, LV_ANIM_OFF);
+  if (!value.given || lv_dropdown_get_selected(obj) == selected)
+    lv_obj_scroll_to_y(list, scroll, LV_ANIM_OFF);
 }
 
 // ---------------------------------------------------------------- applying props
@@ -624,28 +691,17 @@ static void apply_props(lv_obj_t *obj, const Props &p) {
     if (p.bar.given) lv_tabview_set_tab_bar_size(obj, p.bar.v);
   }
 
-  // `options` is shared by the two pickers, and both want the same string.
-  //
-  // Order matters here in a way it does not for any other prop. `value` is
-  // applied near the top, before this block has given the widget anything to
-  // choose from, and LVGL clamps a selection made against an empty list to
-  // zero. So `value` is applied a second time below, once the options exist —
-  // otherwise `{options: [...], value: 2}` in a single call would always land on
-  // the first item. A `value` that was not given is 0, the item LVGL selects for new
-  // options anyway. A roller has to be told even so: LVGL leaves it standing at the
-  // old item, or moving there, when the new text is the size of the old.
+  // Order matters here in a way it does not for any other prop. `value` is applied
+  // near the top, to the options the picker already has, and LVGL holds it to those.
+  // So these two apply it a second time, once the new options exist. Otherwise
+  // `{options: [...], value: 2}` in a single call could land on an earlier row.
   if (lv_obj_check_type(obj, &lv_roller_class) || lv_obj_check_type(obj, &lv_dropdown_class)) {
     const bool roller = lv_obj_check_type(obj, &lv_roller_class);
-    if (p.options.given) {
-      if (roller) {
-        lv_roller_set_options(obj, p.options.v.s, p.infinite.v ? LV_ROLLER_MODE_INFINITE : LV_ROLLER_MODE_NORMAL);
-        widget_set_value(obj, p.value.v, &changed);
-      } else {
-        dropdown_set_options(obj, p.options.v.s, p.value.v, &changed);
-      }
-    }
     if (roller) {
+      if (p.options.given || p.infinite.given) roller_set_options(obj, p.options.v.s, p.infinite, p.value);
       if (p.visible_rows.given) lv_roller_set_visible_row_count(obj, p.visible_rows.v < 1 ? 1 : p.visible_rows.v);
+    } else if (p.options.given) {
+      dropdown_set_options(obj, p.options.v.s, p.value);
     }
   }
 
@@ -1012,6 +1068,9 @@ static JSValue js_lv_make(JSContext *ctx, JSValueConst, int argc, JSValueConst *
       return JS_ThrowOutOfMemory(ctx);
     }
   }
+  // The options LVGL makes a picker with are placeholders, so there is no selection in
+  // them to keep. Without a value, the first of the script's own is the one selected.
+  if (p.options.given) p.value.given = true;
   apply_props(obj, p);
 
   if (magic == W_CHART) {

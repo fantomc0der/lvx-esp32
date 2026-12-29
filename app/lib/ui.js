@@ -583,6 +583,10 @@ function diffProps(inst, oldVnode, newVnode) {
     any = true;
   }
 
+  // A picker given only new options looks for the option it has selected, which may
+  // have moved to another row. The prop names a row, so it goes along and decides.
+  if (patchProps.options != null && newProps.value !== undefined) patchProps.value = newProps.value;
+
   const oldText = textOf(oldVnode), newText = textOf(newVnode);
   if (newText !== null && newText !== oldText) { patchProps.text = newText; any = true; }
   else if (newText === null && oldText !== null) { patchProps.text = RESET.text; any = true; }

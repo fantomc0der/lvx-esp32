@@ -385,6 +385,40 @@ it("setting a value from code raises change on a textarea and on nothing else", 
   eq(raised, ["textarea", "textarea"], "once for .value(n), once for .set()");
 });
 
+it("a picker keeps the option it has selected when it is given others", () => {
+  const { lv, change } = makeLv();
+  for (const tag of ["roller", "dropdown"]) {
+    const after = (old, value, props) => lv[tag](lv.screen(), { options: old, value }).set(props).value();
+    const old = ["a", "b", "c"];
+    eq(after(old, 2, { options: ["a", "b", "c", "d"] }), 2, `${tag}: on the same row`);
+    eq(after(old, 1, { options: ["x", "y", "b"] }), 2, `${tag}: on another`);
+    eq(after(old, 1, { options: ["b", "b", "x"] }), 1, `${tag}: twice, one of them where it was`);
+    eq(after(old, 2, { options: ["x", "c", "y", "c"] }), 1, `${tag}: twice, neither of them there`);
+    eq(after(old, 1, { options: ["x", "y", "z"] }), 1, `${tag}: gone, so the row stays`);
+    eq(after(old, 2, { options: ["x", "y"] }), 1, `${tag}: gone, and the row too`);
+    eq(after(old, 2, { options: "x\ny\nz\nc" }), 3, `${tag}: options in one string`);
+    eq(after(old, 2, { options: [] }), 0, `${tag}: an empty list`);
+    eq(after([], 0, { options: ["a", ""] }), 0, `${tag}: after an empty list`);
+    eq(after(["a", ""], 1, { options: ["x", "y", ""] }), 2, `${tag}: an empty option is one like any other`);
+    eq(after(old, 2, { options: 5 }), 2, `${tag}: no list at all`);
+    eq(after(old, 2, { options: ["c", "a"], value: 1 }), 1, `${tag}: a value decides`);
+    eq(after(old, 2, { options: ["c", "a"], value: 9 }), 1, `${tag}: and is held to the list`);
+    eq(after(old, 2, { value: -1 }), 0, `${tag}: at both ends`);
+    eq(after(old, 0, { value: "1.9" }), 1, `${tag}: as the integer the C layer takes`);
+    eq(after(old, 1, {}), 1, `${tag}: nothing given`);
+
+    const w = lv[tag](lv.screen(), { options: ["none", "Option 1"], infinite: true });
+    eq(w.value(), 0, `${tag}: LVGL's placeholder is not looked for`);
+    eq(w.value(9).value(), 1, `${tag}: .value(n) is held to the list too`);
+    change(w, 0);
+    eq(w.set({ options: ["Option 1", "none"] }).value(), 1, `${tag}: what a person picked is kept`);
+    eq(w.props.infinite, true, `${tag}: and so is the mode`);
+    eq(lv[tag](lv.screen()).value(), 0, `${tag}: one given no props`);
+  }
+  eq([lv.roller(lv.screen(), { value: 9 }).value(), lv.dropdown(lv.screen(), { value: 9 }).value()], [4, 2],
+     "LVGL starts them with this many options");
+});
+
 it("an led is as bright as it was set to be while it is on, and dark while it is off", () => {
   const { lv, lamp } = makeLv();
   const led = lv.led(lv.screen());

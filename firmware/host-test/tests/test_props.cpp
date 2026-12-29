@@ -8,6 +8,9 @@
 // Everything here asserts through the script, using the same getters a script
 // has, so a test says what a user of the binding would observe.
 
+#include <algorithm>
+#include <vector>
+
 #include "host_test.h"
 #include "lvgl.h"
 
@@ -727,6 +730,193 @@ void derived_makers_are_the_known_ones() {
   host_settle();
 }
 
+// ---- what a picker has selected after its options change ----------------------
+
+using Rows = std::vector<std::string>;
+
+std::string joined(const Rows &rows) {
+  std::string out;
+  for (size_t i = 0; i < rows.size(); i++) out += (i ? "\n" : "") + rows[i];
+  return out;
+}
+
+// The contract in docs/binding-api.md, worked out from lists instead of LVGL's string.
+int32_t row_expected(const Rows &old, int32_t selected, const Rows &now, const int32_t *value) {
+  const int32_t last = now.empty() ? 0 : static_cast<int32_t>(now.size()) - 1;
+  if (value) return *value < 0 ? 0 : *value > last ? last : *value;
+  if (!old.empty()) {
+    if (selected <= last && !now.empty() && now[selected] == old[selected]) return selected;
+    const auto at = std::find(now.begin(), now.end(), old[selected]);
+    if (at != now.end()) return static_cast<int32_t>(at - now.begin());
+  }
+  return selected > last ? last : selected;
+}
+
+// The options LVGL has, once each, and whether they go round.
+std::string options_of(lv_obj_t *w, bool *infinite) {
+  *infinite = false;
+  if (lv_obj_check_type(w, &lv_dropdown_class)) return lv_dropdown_get_options(w);
+  std::string text = lv_roller_get_options(w);
+  size_t end = 0;
+  for (uint32_t i = 0; i < lv_roller_get_option_count(w); i++) {
+    end = text.find('\n', i ? end + 1 : 0);
+    if (end == std::string::npos) return text;
+  }
+  *infinite = true;
+  return text.substr(0, end);
+}
+
+// The option in the middle of a roller, or in the button of a dropdown, by its row.
+int32_t row_shown(lv_obj_t *w) {
+  if (lv_obj_check_type(w, &lv_dropdown_class)) return lv_dropdown_get_selected(w);
+  lv_obj_update_layout(w);
+  lv_area_t frame, text;
+  lv_obj_get_coords(w, &frame);
+  lv_obj_get_coords(lv_obj_get_child(w, 0), &text);
+  const int32_t h = lv_font_get_line_height(lv_obj_get_style_text_font(w, LV_PART_MAIN)) +
+                    lv_obj_get_style_text_line_space(w, LV_PART_MAIN);
+  const int32_t middle = ((frame.y1 + frame.y2) / 2 - text.y1) / h;
+  return middle % static_cast<int32_t>(lv_roller_get_option_count(w));
+}
+
+const Rows kOldRows = {"a", "b", "c", "d", "e"};
+
+// One change to a picker, `set` being the props a script gives it. `now` is null when
+// they hold no options.
+void picker_case(const char *kind, bool infinite, bool open, const Rows &old, int32_t selected,
+                 const std::string &set, const Rows *now, bool infinite_after, const int32_t *value) {
+  const std::string name = std::string("pickers: ") + kind + (infinite ? ", infinite" : "") + (open ? ", open" : "") +
+                           ", row " + std::to_string(selected) + " of " + std::to_string(old.size()) + ", " + set;
+  std::string src = "globalThis.heard = ''; globalThis.w = lv." + std::string(kind) + "(lv.screen(), { options: [";
+  for (auto &o : old) src += "'" + o + "',";
+  src += "], value: " + std::to_string(selected) + (infinite ? ", infinite: true" : "") + " });\n";
+  src += "for (const e of ['change', 'ready', 'cancel']) w.on(e, () => { heard += e; });";
+  if (!run_script(src.c_str())) return bad(name.c_str(), "script did not evaluate");
+  lv_obj_t *w = lv_obj_get_child(lv_screen_active(), 0);
+  if (open) {
+    lv_dropdown_open(w);
+    jsvm_repl_line("heard = ''");
+  }
+
+  const size_t mark = host_serial_mark();
+  jsvm_repl_line(("w.set(" + set + "); console.log('now=' + w.value() + heard)").c_str());
+  const Rows &rows = now ? *now : old;
+  const int32_t want = row_expected(old, selected, rows, value);
+  check_printed(name.c_str(), mark, "now", std::to_string(want).c_str());
+  check_eq((name + ", as shown").c_str(), row_shown(w), want);
+  bool goes_round;
+  check((name + ", the options").c_str(), options_of(w, &goes_round) == joined(rows));
+  check((name + ", the mode").c_str(), goes_round == infinite_after);
+  if (!strcmp(kind, "dropdown")) {
+    char shown[32];
+    lv_dropdown_get_selected_str(w, shown, sizeof(shown));
+    check((name + ", the button's text").c_str(), (rows.empty() ? "" : rows[want]) == shown);
+    check((name + ", still open or not").c_str(), lv_dropdown_is_open(w) == open);
+    if (open)
+      check((name + ", the list's text").c_str(),
+            joined(rows) == lv_label_get_text(lv_obj_get_child(lv_dropdown_get_list(w), 0)));
+  }
+  jsvm_stop();
+  host_settle();
+}
+
+void a_picker_keeps_what_is_selected() {
+  const Rows lists[] = {
+      kOldRows,
+      {"a", "b", "c", "d", "e", "f"},            // one added at the end
+      {"a", "b"},                                // cut short
+      {"v", "w", "a", "b", "c", "d", "e"},       // every one further down
+      {"e", "d", "c", "b", "a"},                 // the middle one where it was
+      {"c", "a"},                                // some gone, some moved up
+      {"v", "w", "x", "y", "z"},                 // all gone, as many rows
+      {"x", "y"},                                // all gone, fewer
+      {"v", "w", "x", "y", "z", "s", "t"},       // all gone, more
+      {"aa", "bb", "cc", "dd", "ee", "c ", "e"}, // longer ones that start alike
+      {"a", "a", "c", "c", "e", "e"},            // twice, the first where it was
+      {"e", "c", "c", "a", "e"},             // twice, the second where it was
+      {"x", "c", "y", "c", "e", "a", "a"},       // twice, neither where it was
+      {"", "c", ""},
+      {"only"},
+      {},
+  };
+  const struct { const char *js; int32_t n; } values[] = {{"", 0}, {", value: 0", 0}, {", value: 1", 1}, {", value: 9", 9}, {", value: -3", -3}};
+  struct Kind { const char *tag; bool infinite, open; };
+  for (const Kind &k : {Kind{"dropdown", false, false}, Kind{"dropdown", false, true}, Kind{"roller", false, false},
+                        Kind{"roller", true, false}}) {
+    const bool roller = !strcmp(k.tag, "roller");
+    for (int32_t selected : {0, 2, 4}) {
+      for (auto &v : values) {
+        const int32_t *value = *v.js ? &v.n : nullptr;
+        for (const char *mode : {"", ", infinite: true", ", infinite: false"}) {
+          if (*mode && !roller) continue;
+          const bool after = *mode ? !strcmp(mode, ", infinite: true") : k.infinite;
+          for (auto &now : lists) {
+            std::string set = "{ options: [";
+            for (auto &o : now) set += "'" + o + "',";
+            picker_case(k.tag, k.infinite, k.open, kOldRows, selected, set + "]" + v.js + mode + " }", &now, after, value);
+          }
+          if (*mode || *v.js)
+            picker_case(k.tag, k.infinite, k.open, kOldRows, selected, std::string("{ hidden: false") + v.js + mode + " }",
+                        nullptr, after, value);
+        }
+      }
+    }
+    // Nobody picked the one empty row of an empty list, so it is not looked for.
+    const Rows blank_later = {"a", "", "b"};
+    picker_case(k.tag, k.infinite, k.open, {}, 0, "{ options: ['a', '', 'b'] }", &blank_later, k.infinite, nullptr);
+    // But an empty row of a list that has others is one like any other.
+
+  }
+}
+// LVGL makes a picker with "Option 1" and so on in it, which nobody picked either.
+void a_new_picker_starts_on_the_first_option() {
+  expect_output("pickers: a new one does not look for LVGL's placeholder",
+                R"JS(
+                  const seen = [];
+                  for (const tag of ["dropdown", "roller"]) {
+                    const options = ["none", "Option 1"];
+                    seen.push(lv[tag](lv.screen(), { options }).value(), lv[tag](lv.screen(), { options, value: 1 }).value());
+                  }
+                  console.log('new=' + seen);
+                )JS",
+                "new=0,1,0,1");
+}
+
+// A mode is kept from before there are options, and through more than one change.
+void a_rollers_mode_is_remembered() {
+  check("pickers: mode script evaluates", run_script(R"JS(
+    globalThis.r = lv.roller(lv.screen(), { infinite: true });
+    r.set({ options: ["a", "b", "c"], value: 1 }).set({ options: ["b", "c"] }).set({ options: ["z", "b"] });
+  )JS"));
+  lv_obj_t *r = on_screen(0);
+  bool infinite;
+  check_text("pickers: the last options are in", options_of(r, &infinite).c_str(), "z\nb");
+  check("pickers: and still go round", infinite);
+  check_eq("pickers: on the option that was selected at first", lv_roller_get_selected(r), 1);
+  jsvm_repl_line("r.set({ infinite: null })");
+  options_of(r, &infinite);
+  check("pickers: a mode of null is none given", infinite);
+  const int32_t tall = lv_obj_get_style_height(r, LV_PART_MAIN);
+  jsvm_repl_line("r.set({ visibleRows: 1 })");
+  check("pickers: visibleRows works alone", lv_obj_get_style_height(r, LV_PART_MAIN) < tall);
+  const int32_t row = lv_obj_get_style_height(r, LV_PART_MAIN);
+  jsvm_repl_line("r.set({ options: ['p', 'q', 'r'] }).set({ infinite: false })");
+  check_eq("pickers: and lasts through new options and a new mode", lv_obj_get_style_height(r, LV_PART_MAIN), row);
+  jsvm_stop();
+  host_settle();
+
+  // LVGL takes a row past the end of an infinite one for a row further round it.
+  expect_output("pickers: a value past the end is the last option, infinite or not",
+                R"JS(
+                  const seen = [];
+                  for (const infinite of [false, true]) {
+                    const r = lv.roller(lv.screen(), { options: ["a", "b", "c", "d"], infinite });
+                    for (const n of [4, 9, 99, -1]) seen.push(r.value(n).value(), r.set({ value: n }).value());
+                  }
+                  console.log('held=' + seen.join(""));
+                )JS",
+                "held=3333330033333300");
+}
 // ---- lv.symbol --------------------------------------------------------------
 
 // Every name in lv.symbol has to be a glyph in every font a script can select,
@@ -785,6 +975,9 @@ int main() {
   an_led_keeps_value_and_brightness_apart();
   wrong_kind_method_throws();
   derived_makers_are_the_known_ones();
+  a_picker_keeps_what_is_selected();
+  a_new_picker_starts_on_the_first_option();
+  a_rollers_mode_is_remembered();
   every_symbol_is_in_every_font();
 
   const int rc = report("test_props");
