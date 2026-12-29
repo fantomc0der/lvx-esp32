@@ -612,8 +612,8 @@ it("a keyed replacement beside a component that changes shape in the same render
   }
 });
 
-// The positional diff removes a child and goes on to its later siblings with
-// the removed one still listed, so the same reorder has to step over it.
+// The same without keys, and with the replacement ahead of the component: the
+// reorder from inside the component's diff has to include the new widget.
 it("a positional replacement before a component that changes shape in the same render", async () => {
   const { ui, dump } = fresh();
   const { h, render, useState } = ui;
@@ -750,6 +750,388 @@ it("unmount() takes the whole tree down", () => {
   const tree = render(h("obj", null, h("label", { text: "a" })));
   tree.unmount();
   eq(dump(), "");
+});
+
+// ---------------------------------------------------------------- throwing
+
+// A render that throws has to leave a tree the next one can work from. Each
+// case below checks the widgets, because "it did not throw" is also true of a
+// tree with a deleted child in it or an extra one beside it.
+
+// Runs fn with console.error collected instead of printed.
+async function reporting(fn) {
+  const errors = [];
+  const realError = console.error;
+  console.error = (...a) => errors.push(a.join(" "));
+  try { await fn(errors); } finally { console.error = realError; }
+}
+
+const alive = stats => stats.created - stats.deleted;
+
+// Everything that can throw while a replacement mounts. `arm` makes it throw
+// and returns the undo; Next is what gets mounted, and ends as an arc.
+const MOUNT_FAILURES = {
+  "a render function": ({ h }) => {
+    let boom = false;
+    return {
+      arm: () => { boom = true; return () => { boom = false; }; },
+      Next: () => { if (boom) throw new Error("nope"); return h("arc", null); },
+    };
+  },
+  "a maker": ({ h }, lv) => {
+    const real = lv.arc;
+    return {
+      arm: () => { lv.arc = () => { throw new Error("nope"); }; return () => { lv.arc = real; }; },
+      Next: () => h("arc", null),
+    };
+  },
+  "a widget that already exists": ({ h }, lv) => {
+    const real = lv.arc;
+    return {
+      arm: () => {
+        lv.arc = (...a) => {
+          const w = real(...a);
+          w.on = () => { throw new Error("nope"); };
+          return w;
+        };
+        return () => { lv.arc = real; };
+      },
+      Next: () => h("arc", { onClick() {} }),
+    };
+  },
+};
+
+for (const mode of ["keyed", "positional"]) {
+  const key = k => (mode === "keyed" ? k : undefined);
+
+  for (const cause in MOUNT_FAILURES) {
+    it(`a ${mode} replacement that throws from ${cause} leaves an empty slot, then mounts`, () => reporting(async errors => {
+      const { ui, lv, dump, stats } = fresh();
+      const { h, render, useState, useEffect } = ui;
+      const { arm, Next } = MOUNT_FAILURES[cause](ui, lv);
+      const log = [];
+      const ref = w => log.push(w ? "ref" : "ref null");
+      let go;
+      function Old() {
+        useEffect(() => () => log.push("cleanup"), []);
+        return h("label", { text: "A", ref });
+      }
+      function App() {
+        const [n, setN] = useState(0);
+        go = setN;
+        return h("obj", null,
+          n === 0 ? h(Old, { key: key("a") }) : h(Next, { key: key("b") }),
+          h("label", { text: "n=" + n }));
+      }
+      render(h(App));
+      const before = alive(stats);
+
+      const disarm = arm();
+      for (const n of [1, 2]) {
+        go(n);
+        await settle();
+        eq(errors.length, n, "reports after render " + n);
+        ok(errors[n - 1].includes("nope"), "the report is the component's own error");
+        eq(dump(), 'obj\n  label "n=0"\n', "the slot is empty and its sibling is untouched");
+        eq(alive(stats), before - 1, "widgets alive after render " + n);
+      }
+      eq(log, ["ref", "cleanup", "ref null"], "the old child was let go once");
+
+      disarm();
+      for (const n of [3, 4]) {
+        go(n);
+        await settle();
+        eq(errors.length, 2, "nothing more was reported");
+        eq(dump(), `obj\n  arc\n  label "n=${n}"\n`);
+        eq(alive(stats), before, "widgets alive after recovering");
+      }
+      eq(log.length, 3, "and it was not let go again");
+    }));
+  }
+
+  it(`a ${mode} replacement whose mount effect throws stays mounted`, () => reporting(async errors => {
+    const { ui, dump, stats } = fresh();
+    const { h, render, useState, useEffect } = ui;
+    let go;
+    function Next({ n }) {
+      useEffect(() => { throw new Error("nope"); }, []);
+      return h("label", { text: "next " + n });
+    }
+    function App() {
+      const [n, setN] = useState(0);
+      go = setN;
+      return h("obj", null, n === 0
+        ? h("arc", { key: key("a") })
+        : h(Next, { key: key("b"), n }));
+    }
+    render(h(App));
+    const before = alive(stats);
+    for (const n of [1, 2]) {
+      go(n);
+      await settle();
+      eq(errors.length, 1, "the effect was reported once");
+      eq(dump(), `obj\n  label "next ${n}"\n`);
+      eq(alive(stats), before, "widgets alive");
+    }
+  }));
+
+  it(`a throw among several ${mode} replacements keeps the ones before it and the children after it`, () => reporting(async errors => {
+    const { ui, screen, dump, stats } = fresh();
+    const { h, render, useState } = ui;
+    let go, bumpTail;
+    function Fussy({ fail }) {
+      if (fail) throw new Error("nope");
+      return h("label", { text: "c2" });
+    }
+    function Tail() {
+      const [n, setN] = useState(0);
+      bumpTail = () => setN(n + 1);
+      return h("label", { text: "tail " + n });
+    }
+    function App() {
+      const [step, setStep] = useState(0);
+      go = setStep;
+      const kids = step === 0
+        ? ["a", "b", "c", "d"].map(k => h("arc", { key: key(k) }))
+        : [h("label", { key: key("a2"), text: "a2" }), h("label", { key: key("b2"), text: "b2" }),
+           h(Fussy, { key: key("c2"), fail: step === 1 }), h("label", { key: key("d2"), text: "d2" })];
+      return h("obj", null, ...kids, h(Tail));
+    }
+    render(h(App));
+    const before = alive(stats);
+    bumpTail();
+    await settle();
+
+    go(1);
+    await settle();
+    eq(errors.length, 1, "the failure was reported");
+    eq(dump(), 'obj\n  label "a2"\n  label "b2"\n  label "tail 1"\n',
+       "what is on screen, in declaration order");
+    eq(alive(stats), before - 2, "widgets alive after the throw");
+    const [a2, b2, tail] = screen.kids[0].kids;
+
+    go(2);
+    await settle();
+    eq(errors.length, 1, "nothing more was reported");
+    eq(dump(), 'obj\n  label "a2"\n  label "b2"\n  label "c2"\n  label "d2"\n  label "tail 1"\n');
+    eq(alive(stats), before, "widgets alive after recovering");
+    const kids = screen.kids[0].kids;
+    ok(kids[0] === a2 && kids[1] === b2, "the ones mounted before the throw were kept");
+    ok(kids[4] === tail, "and so was the child after it, with its state");
+  }));
+}
+
+it("a mount that throws part way takes down what it had made", () => reporting(async errors => {
+  const { ui, dump, stats, timers } = fresh();
+  const { h, render, useState, useEffect, useInterval } = ui;
+  const log = [];
+  const ref = { current: null };
+  let go, poke;
+  function Inner() {
+    const [n, setN] = useState(0);
+    poke = () => setN(n + 1);
+    useInterval(() => {}, 100);
+    useEffect(() => { log.push("up"); return () => log.push("down"); }, []);
+    return h("label", { text: "inner " + n, ref });
+  }
+  function Bad() { throw new Error("nope"); }
+  function App() {
+    const [on, setOn] = useState(false);
+    go = setOn;
+    return h("obj", null, on && h("obj", null, h(Inner), h("obj", null, h(Bad))));
+  }
+  render(h(App));
+  go(true);
+  await settle();
+  eq(errors.length, 1, "one report");
+  eq(dump(), "obj\n", "nothing of it is on screen");
+  eq(alive(stats), 1, "widgets alive");
+  eq(ref.current, null, "the ref was cleared");
+  eq(log, [], "effects of a mount that did not finish");
+  eq(timers.size, 0, "timers");
+  poke();
+  await settle();
+  eq(dump(), "obj\n", "a late state write does not bring it back");
+}));
+
+it("a list row that throws after the list made it is deleted, and its ref never called", () => reporting(async errors => {
+  const { ui, screen, dump } = fresh();
+  const { h, render, useState } = ui;
+  const calls = [];
+  const ref = w => calls.push(w ? w.tag : null);
+  let go;
+  function App() {
+    const [n, setN] = useState(0);
+    go = setN;
+    return h("list", null, n > 0 && h("row", { text: "r", color: "#fff", ref }));
+  }
+  render(h(App));
+  const list = screen.kids[0], add = list.add;
+  list.add = text => {
+    const w = add(text);
+    w.set = () => { throw new Error("nope"); };
+    return w;
+  };
+  go(1);
+  await settle();
+  eq(errors.length, 1, "one report");
+  eq(dump(), "list\n");
+  eq(calls, [], "ref calls for a widget it was never given");
+  list.add = add;
+  go(2);
+  await settle();
+  eq(dump(), 'list\n  row "r"\n');
+  eq(calls, ["row"], "ref calls after recovering");
+}));
+
+it("a sibling that throws while updating leaves the widgets in declaration order", () => reporting(async errors => {
+  const { ui, dump } = fresh();
+  const { h, render, useState } = ui;
+  let go;
+  function Fussy({ n }) {
+    if (n === 1) throw new Error("nope");
+    return h("label", { text: "fussy " + n });
+  }
+  function App() {
+    const [n, setN] = useState(0);
+    go = setN;
+    return h("obj", null, n === 0 ? h("label", { text: "A" }) : h("arc", null), h(Fussy, { n }));
+  }
+  render(h(App));
+  go(1);
+  await settle();
+  eq(errors.length, 1, "one report");
+  eq(dump(), 'obj\n  arc\n  label "fussy 0"\n', "the new arc is first, and Fussy keeps its last render");
+  go(2);
+  await settle();
+  eq(dump(), 'obj\n  arc\n  label "fussy 2"\n');
+}));
+
+it("an effect asked for by a render that threw runs after the one that succeeds", () => reporting(async errors => {
+  const { ui } = fresh();
+  const { h, render, useState, useEffect } = ui;
+  const log = [];
+  let go;
+  function App() {
+    const [n, setN] = useState(0);
+    go = setN;
+    // 0, then 1 in a render that throws, then 1 again, then 2 in one that
+    // throws, then back to 1.
+    const dep = [0, 1, 1, 2, 1][n];
+    useEffect(() => { log.push(`up ${dep} from ${n}`); return () => log.push("down " + dep); }, [dep]);
+    if (n === 1 || n === 3) throw new Error("nope");
+    return h("label", { text: String(n) });
+  }
+  render(h(App));
+  for (const n of [1, 2, 3, 4]) { go(n); await settle(); }
+  eq(errors.length, 2, "two reports");
+  eq(log, ["up 0 from 0", "down 0", "up 1 from 2"], "effects");
+}));
+
+it("a .set() that throws is sent again by the next render", () => reporting(async errors => {
+  const { ui, screen } = fresh();
+  const { h, render, useState } = ui;
+  const refs = [{ current: null }, { current: null }];
+  let go;
+  function App() {
+    const [n, setN] = useState(0);
+    go = setN;
+    return h("label", { text: "t", color: n ? "#fff" : "#000", ref: refs[n ? 1 : 0] });
+  }
+  render(h(App));
+  const w = screen.kids[0], set = w.set;
+  w.set = () => { throw new Error("nope"); };
+  go(1);
+  await settle();
+  eq(errors.length, 1, "one report");
+  ok(refs[0].current === w && refs[1].current === null, "the ref stays where it was");
+  w.set = set;
+  go(2);
+  await settle();
+  eq(w.props.color, "#fff", "the prop the failed render asked for");
+  ok(refs[0].current === null && refs[1].current === w, "and the ref has moved");
+}));
+
+it("an event whose .on() throws is registered by the next render", () => reporting(async errors => {
+  const { ui, screen, fire } = fresh();
+  const { h, render, useState } = ui;
+  const seen = [];
+  let go;
+  function App() {
+    const [n, setN] = useState(0);
+    go = setN;
+    return h("button", n ? { text: "go", onClick: () => seen.push(n) } : { text: "go" });
+  }
+  render(h(App));
+  const w = screen.kids[0], on = w.on;
+  w.on = () => { throw new Error("nope"); };
+  go(1);
+  await settle();
+  eq(errors.length, 1, "one report");
+  w.on = on;
+  go(2);
+  await settle();
+  fire(w, "click");
+  eq(seen, [2], "clicks that reached the handler");
+}));
+
+it("removing a child whose widget the app already deleted is reported once", () => reporting(async errors => {
+  const { ui, dump } = fresh();
+  const { h, render, useState, useRef } = ui;
+  let go, box;
+  function App() {
+    const [n, setN] = useState(0);
+    go = setN;
+    box = useRef(null);
+    return h("obj", { ref: box }, n === 0 && h("label", { text: "A" }), n > 0 && h("arc", null));
+  }
+  render(h(App));
+  box.current.clean();
+  for (const n of [1, 2]) {
+    go(n);
+    await settle();
+    eq(errors.length, 1, "reports");
+    eq(dump(), "obj\n  arc\n", "the replacement was mounted");
+  }
+}));
+
+it("a first render that throws reaches the caller and leaves the parent empty", async () => {
+  const { ui, dump, stats } = fresh();
+  const { h, render, useEffect } = ui;
+  const log = [];
+  function Good() {
+    useEffect(() => { log.push("up"); });
+    return h("label", { text: "good" });
+  }
+  function Bad() { throw new Error("nope"); }
+  let caught = null;
+  try { render([h(Good), h(Bad)]); } catch (e) { caught = e.message; }
+  eq(caught, "nope", "what render() threw");
+  eq(dump(), "");
+  eq(alive(stats), 0, "widgets alive");
+  render(h("label", { text: "second try" }));
+  eq(dump(), 'label "second try"\n');
+  eq(log, [], "effects of the tree that never mounted");
+});
+
+it("update() passes a throw to its caller and still runs the effects of what rendered", () => {
+  const { ui, dump, stats } = fresh();
+  const { h, render, useEffect } = ui;
+  const log = [];
+  function Good() {
+    useEffect(() => { log.push("up"); return () => log.push("down"); }, []);
+    return h("label", { text: "good" });
+  }
+  function Bad() { throw new Error("nope"); }
+  const tree = render(h("arc", null));
+  let caught = null;
+  try { tree.update([h(Good), h(Bad)]); } catch (e) { caught = e.message; }
+  eq(caught, "nope", "what update() threw");
+  eq(dump(), 'label "good"\n');
+  eq(log, ["up"], "effects after the throw");
+  tree.unmount();
+  eq(alive(stats), 0, "widgets alive after unmount()");
+  eq(log, ["up", "down"], "effects after unmount()");
 });
 
 // ---------------------------------------------------------------- end to end

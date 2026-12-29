@@ -105,7 +105,7 @@ function Vitals() {
 }
 ```
 
-There is no `useContext`, no `useReducer`, no class components, no error boundaries, no portals, no Suspense, and no `React.memo`. A component that throws is reported over serial and the rest of the tree keeps running.
+There is no `useContext`, no `useReducer`, no class components, no error boundaries, no portals, no Suspense, and no `React.memo`. A component that throws is reported over serial and the rest of the tree keeps running; [what a throw leaves behind](#when-a-render-throws) is spelled out below.
 
 ## The build step
 
@@ -130,6 +130,16 @@ Entity escapes (`&amp;`), namespaced attributes (`xlink:href`), and TypeScript. 
 Each element becomes an instance holding its widget. On re-render, an instance is reused when its type and `key` match, which means a `.set()` with the changed props; otherwise it is deleted and replaced. Children are matched by position when nothing carries a key, and by key when anything does.
 
 Anything created, removed or replaced lands at the end of its parent's child list rather than where the tree says it belongs, so a structural change is followed by a pass that walks the container's widgets and assigns `.index()`. That is why **`render()` empties the parent it is given**: the ordering pass assumes every child under it came from this tree.
+
+### When a render throws
+
+The exception stops the render it happened in and is reported once, naming the component whose state change started that render. A throw from the first `render()` or from the handle's `.update()` goes to whoever called it instead, and a first render that throws leaves its parent empty.
+
+What stays on screen is always a tree the next render can work from. A component that throws while re-rendering keeps the widgets it last rendered. One that throws while mounting leaves nothing: whatever it had already built is deleted, its refs are cleared and its effects never run. If it was replacing another child, that child is already gone (its cleanups run and its refs cleared, once), so the slot stays empty until the parent renders again and tries afresh. Siblings before the throw are up to date. Siblings after it wait for that next render too: the ones that were staying keep what they last showed, and the ones that were being added or replaced are missing until then. The effects of a component whose render did not finish wait for one that does.
+
+An effect, a cleanup or a function ref that throws is reported on its own and stops nothing: the component stays mounted.
+
+### Limits
 
 Three limits are real and worth reading before you hit them:
 
