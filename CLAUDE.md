@@ -40,8 +40,9 @@ What CI (`.github/workflows/ci.yml`) actually checks, without hardware:
 
 ```powershell
 node --check app/**/*.js                 # syntax-check every script
-node tools/check-js-api.mjs              # fail if a script calls a binding the C layer doesn't register, or uses a prop its widget ignores
+node tools/check-js-api.mjs              # fail if a script calls a binding the C layer doesn't register, uses a prop its widget ignores, or shows text the fonts lack
 node tools/test-check-js-api.mjs         # that check's own tests
+node tools/test-font-glyphs.mjs          # the drawable-character table against LVGL's sources (CI runs it in the firmware job; skips without LVGL)
 node tools/test-jsx.mjs                  # the JSX transform
 node tools/test-ui.mjs                   # the component runtime, against a fake lv
 node tools/test-lv-mock.mjs              # that fake lv, its clock and its storage
@@ -91,13 +92,14 @@ The bottom-right corner is one firmware-owned slot on `lv_layer_top()` holding a
 
 `jsvm_network_setup_needed()` is true when the running script used `fetch()`/`wifi.status()`, is not connected, and the failure is one a person can fix: nothing saved, a rejected password, or a network missing for 6 retry attempts (≈64 s). Transient failures stay hidden so the supervisor can retry and the app can just say "offline" — that split lives in `failure_needs_a_person()` in `bindings_wifi.cpp`, keyed on the same reason codes as `reason_name()`, so the two must stay in agreement.
 
-**JS binding surface** (`lv`, `sys`, `fs`, `wifi`, `fetch`, `console` — full reference in `docs/binding-api.md`): 17 widget makers plus ~30 module functions, curated rather than a full binding. Key invariants when changing the binding layer (`firmware/lvgl-js-bindings/src`):
+**JS binding surface** (`lv`, `sys`, `fs`, `wifi`, `fetch`, `console` — full reference in `docs/binding-api.md`): 17 widget makers plus ~30 module functions and the `lv.symbol` icon table, curated rather than a full binding. Key invariants when changing the binding layer (`firmware/lvgl-js-bindings/src`):
 - Callbacks passed to `.on()`/`lv.timer()` are retained with `JS_DupValue` and released exactly once, via an `LV_EVENT_DELETE` hook or `.stop()`.
 - Widget handles are weak pointers; using one after its container is `.clean()`'d throws a JS `TypeError` rather than corrupting memory.
 - Teardown order on reload is fixed: JS timers → `lv_obj_clean(screen)` → screen-level bindings → JS context → runtime.
 - `tools/check-js-api.mjs` derives the binding surface by scanning `JS_SetPropertyStr` calls in `lvgl-js-bindings/src/*.cpp` and the `kMakers[]` table — if you add a binding, it's picked up automatically as long as it goes through `JS_SetPropertyStr`; nothing needs updating in the checker itself.
 - It also checks widget methods against the widget's kind (`tools/widget-methods.mjs`), deriving that table the same way: `kMakers[]` plus `js_lv_make`'s switch give tag → LVGL class, and a method's `if (!lv_obj_check_type(...)) return JS_ThrowTypeError` guard gives method → the classes it accepts. So a method whose restriction changes in C changes here too. A receiver is only followed when the file settles its kind beyond doubt (every declaration a direct `lv.<tag>()`, never a parameter, never reassigned); anything else is left unchecked rather than guessed, and a line that means to call the wrong method — `app/selftest.js` proving the C guard throws — says so with `// check-js-api: wrong kind on purpose`.
 - It checks props too (`tools/widget-props.mjs`): the keys come from the `get("...")` reads in `apply_props()`, and the kinds each one works on from the `lv_obj_check_type()` tests around what is done with it, helpers included. A prop added there is picked up automatically as long as its key is a string literal; anything the derivation cannot follow stops the tool. It covers JSX attributes in the `.jsx` sources and object literals passed to a maker or to `.set()` on a widget of known kind, skips spreads and computed keys, and fails on both an unknown key and a key that does nothing on that widget. The board still ignores both. A line that means it says `// check-js-api: ignored prop on purpose`.
+- It checks string literals for characters the compiled fonts lack (`tools/font-glyphs.mjs`), which the panel draws as an empty box: printable ASCII, `°`, `•` and the `lv.symbol` icons are all there is. A literal that is certainly a widget's text is an error, any other a warning, `console.*()` arguments are ignored, and `// check-js-api: undrawable character on purpose` opts a line out. The symbol names come from `kSymbols[]`; the character table is written out by hand and `tools/test-font-glyphs.mjs` compares it with LVGL, so an LVGL upgrade or a new font size may need it updated.
 
 Full internals (JSValue ownership, call/event flow, memory map): `docs/runtime-architecture.md`. What a port to another board must supply: `docs/portability.md`.
 

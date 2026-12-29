@@ -73,7 +73,7 @@ function TaskRow({ task, onToggle }) {
   // moved instead of rebuilt when this task sinks past the others.
   return (
     <row key={task.id}
-         text={(task.done ? "✓  " : "·  ") + task.text}
+         text={(task.done ? lv.symbol.ok : lv.symbol.bullet) + "  " + task.text}
          color={task.done ? DIM : INK}
          onClick={() => onToggle(task.id)} />
   );

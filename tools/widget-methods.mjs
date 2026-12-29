@@ -51,7 +51,8 @@ const SKIP = /\/\/.*\bcheck-js-api:\s*wrong kind on purpose\b/;
 // anything that ends an expression), `dotted` marks an identifier reached
 // through `.` or `?.`, i.e. a property rather than a variable, and `sub` counts
 // the template substitutions the token is inside. A string token also has `str`,
-// what is between its quotes, escapes left as written.
+// what is between its quotes, escapes left as written. A string or a template has
+// `pieces`, its own text without the substitutions, each { text, line }.
 export function tokenize(src) {
   const tokens = [];
   const skipLines = new Set();
@@ -85,6 +86,7 @@ export function tokenize(src) {
   const readString = () => {
     const q = src[i++];
     const from = i;
+    const start = line;
     while (i < n) {
       const c = src[i];
       if (c === "\\") { advance(i + 2); continue; }
@@ -94,6 +96,7 @@ export function tokenize(src) {
     }
     push("", "value");
     last().str = src.slice(from, i - 1);
+    last().pieces = [{ text: last().str, line: start }];
   };
 
   const readRegex = () => {
@@ -117,23 +120,31 @@ export function tokenize(src) {
   // regex/division rule needs to see afterwards.
   const readTemplate = () => {
     i++;   // `
+    const pieces = [];
+    let from = i;
+    let start = line;
+    const cut = () => pieces.push({ text: src.slice(from, i), line: start });
     for (;;) {
       if (i >= n) break;
       const c = src[i];
       if (c === "\\") { advance(i + 2); continue; }
-      if (c === "`") { i++; break; }
+      if (c === "`") { cut(); i++; break; }
       if (c === "$" && src[i + 1] === "{") {
+        cut();
         i += 2;
         sub++;
         run(true);
         sub--;
         if (src[i] === "}") i++;
+        from = i;
+        start = line;
         continue;
       }
       if (c === "\n") line++;
       i++;
     }
     push("", "value");
+    last().pieces = pieces;
   };
 
   // Reads tokens until EOF, or — when `inSub` — until the `}` that closes the
@@ -292,6 +303,24 @@ export function matchGroup(tokens, open) {
     }
   }
   return -1;
+}
+
+// Splits tokens[from, to) on an operator at nesting depth zero.
+export function splitOn(tokens, from, to, op) {
+  const parts = [];
+  let start = from;
+  for (let k = from; k < to; k++) {
+    if (isPunc(tokens[k], "(") || isPunc(tokens[k], "[") || isPunc(tokens[k], "{")) {
+      const close = matchGroup(tokens, k);
+      if (close === -1) break;
+      k = close;
+    } else if (isPunc(tokens[k], op)) {
+      parts.push([start, k]);
+      start = k + 1;
+    }
+  }
+  parts.push([start, to]);
+  return parts;
 }
 
 // `lv.<tag>(` at `k`, on the real `lv` global rather than some object's
