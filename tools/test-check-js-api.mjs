@@ -436,6 +436,16 @@ nested(`<roller><tab name="a" /></roller>`, ["1 <tab> cannot go inside <roller>,
 nested(`<roller>{on && <led />}{rows.map(r => <><bar /></>)}</roller>`,
        ["1 <led> cannot go inside <roller>, which takes no children",
         "1 <bar> cannot go inside <roller>, which takes no children"], "inside braces and a fragment");
+const INSIDE = "1 text cannot go inside <roller>, which takes no children";
+for (const code of ['"hi"', "'hi'", '""', "`hi`", " 1 ", "0", "-1.5", ".5", "1e-3", "0xff", "1_000", '/* why */ "hi"'])
+  nested(`<roller>{${code}}</roller>`, [INSIDE], `${code} in braces`);
+nested(`<roller><>{"hi"}</></roller>`, [INSIDE], "a literal in a fragment");
+nested(`<tabview>{"hi"}</tabview>`, ["1 text cannot go inside <tabview>, which takes only <tab>"], "a literal in a tabview");
+nested(`<roller>\n  {\n    "hi"\n  }\n</roller>`, ["3 text cannot go inside <roller>, which takes no children"], "at the literal's own line");
+nested(`<roller>\n  {"hi" // check-js-api: wrong kind on purpose\n  }\n</roller>`, [], "a literal marked on purpose");
+for (const code of ["text", "f()", "f(1)", '"a" + b', 'on && "hi"', "`${a}`", "`a${1}`", "a1", "1n", "/1/", "null", "false", "[]", '"a".length'])
+  nested(`<roller>{${code}}</roller>`, [], `${code} in braces, which may be anything`);
+nested(`<obj>{"hi"}{1}</obj>`, [], "a literal where text is fine");
 nested(`<obj>text<label />{x}<roller /><button>a<led /></button><arc><label /></arc></obj>`, [], "what other elements hold");
 nested(`<roller>\n  {/* nothing */}\n</roller>`, [], "a roller with only a comment in it");
 nested(`<roller><Rows /></roller>`, [], "a component, which may render nothing");

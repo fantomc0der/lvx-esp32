@@ -1157,7 +1157,8 @@ it("a mount that throws part way takes down what it had made", () => reporting(a
 }));
 
 for (const [tag, child] of [["roller", "an element"], ["textarea", "text"], ["tabview", "an element"]]) {
-  it(`${child} inside a <${tag}> is reported and leaves the ${tag} as it was`, () => reporting(async errors => {
+  const outcome = tag === "tabview" ? "takes the tabview away until a render without it" : `leaves the ${tag} as it was`;
+  it(`${child} inside a <${tag}> is reported and ${outcome}`, () => reporting(async errors => {
     const { ui, screen, dump, stats } = fresh();
     const { h, render, useState } = ui;
     let show;

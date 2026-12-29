@@ -406,6 +406,14 @@ export function findBadJsxProps(src, jsx, file) {
   return problems.sort((a, b) => a.line - b.line);
 }
 
+// The line of `code` its value is on, if it is nothing but a string, a template with
+// no substitutions or a number, and 0 for any other expression.
+function literalLine(code) {
+  const { tokens } = tokenize(code);
+  const literal = (tokens.length === 1 && tokens[0].pieces) || !Number.isNaN(Number(code.replace(/_/g, "")));
+  return literal ? tokens[0].line : 0;
+}
+
 // Reports { line, child, parent, takes } for every element, and every text, written
 // among the children of an element that cannot have it: one the firmware refuses as a
 // parent, unless the child is the one the parent makes itself. `child` is null for
@@ -421,7 +429,11 @@ export function findWrongJsxParents(src, jsx, file) {
   };
   transformJsx(src, file, ({ name, line, parent }) => {
     if (classOfTag.has(name) || parentOf.has(name)) check(name, line, parent);
-  }, ({ line, parent }) => check(null, line, parent));
+  }, ({ line, parent, code }) => {
+    if (code === null) return check(null, line, parent);
+    const at = literalLine(code);
+    if (at) check(null, line + at - 1, parent);
+  });
   return problems;
 }
 

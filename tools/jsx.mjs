@@ -27,7 +27,8 @@
 // element. A spread is not in `attrs`, since the names it carries are not in the
 // source. `parent` is the name of the element whose children this one is written
 // among, inside braces or not and through any fragment, or null. `onText` is called
-// with { line, parent } for text among an element's children.
+// with { line, parent, code } for text among an element's children, where `code` is
+// null, and for each `{…}` there, where it is the expression.
 
 const ID_START = /[A-Za-z_$]/;
 const ID_CHAR = /[A-Za-z0-9_$]/;
@@ -370,7 +371,7 @@ export function transformJsx(src, file = "<input>", onElement = null, onText = n
 
     const flushText = () => {
       const t = squashJsxText(text);
-      if (t) onText?.({ line: lineAt(i - text.trimStart().length), parent: holder });
+      if (t) onText?.({ line: lineAt(i - text.trimStart().length), parent: holder, code: null });
       text = "";
       // Whitespace-only text is not a child, but its newlines still belong to
       // whatever comes next, which `since()` picks up.
@@ -409,6 +410,7 @@ export function transformJsx(src, file = "<input>", onElement = null, onText = n
         // one: neither the newlines it spans nor the ones in front of it, which
         // are still owed and land on the next child or in the remainder.
         if (expr.trim() && !/^\s*\/\*[\s\S]*\*\/\s*$/.test(expr)) {
+          onText?.({ line: lineAt(at), parent: holder, code: expr });
           kids.push({ code: tidy(expr), nl: peek(at) });
           mark();
         }

@@ -1003,7 +1003,7 @@ bool make_kind(const char *tag, const char *use) {
     globalThis.attempt = fn => {
       try { fn(); globalThis.got = "allowed"; }
       catch (e) { globalThis.got = (e instanceof TypeError ? "TypeError: " : "other: ") + e.message; }
-      use();
+      try { use(); } catch (e) { globalThis.got += " | use() threw " + e.message; }
     };
   )JS").c_str());
 }
@@ -1012,7 +1012,7 @@ void every_maker_is_in_the_table() {
   std::string tags;
   for (auto &k : kKinds) tags += std::string("'") + k.tag + "',";
   check("kinds: script evaluates", run_script(""));
-  check_js("kinds: every maker has a row",
+  check_js("kinds: every lv function is in kKinds, or known not to be a maker",
            ("Object.keys(lv).filter(n => typeof lv[n] === 'function' && !['screen', 'size', 'timer', " + tags +
             "].includes(n)).join()").c_str(), "");
   jsvm_stop();
@@ -1023,8 +1023,7 @@ void clean_is_refused_where_the_children_are_the_widget() {
   for (auto &k : kKinds) {
     const std::string name = std::string("clean: ") + k.tag;
     check((name + ", script evaluates").c_str(), make_kind(k.tag, k.use));
-    if (!k.refused) jsvm_repl_line("lv.label(w, {})");
-    jsvm_repl_line("attempt(() => w.clean())");
+    jsvm_repl_line(k.refused ? "attempt(() => w.clean())" : "attempt(() => { lv.label(w, {}); w.clean(); })");
     check_js((name + (k.refused ? " is refused" : " is allowed")).c_str(), "got",
              k.refused ? "TypeError: clean() would delete the parts this widget is made of" : "allowed");
     // And it can still be drawn. Not a refused one: LVGL's roller shifts a negative
