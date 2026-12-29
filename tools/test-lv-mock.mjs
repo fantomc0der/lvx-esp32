@@ -7,7 +7,7 @@
 // `change`, how storage fails) are pinned down here.
 
 import { readFileSync } from "node:fs";
-import { makeLv, makeFs, makeSys, makeWifi, MADE_OF_PARTS } from "./lv-mock.mjs";
+import { makeLv, makeFs, makeSys, makeWifi, MADE_OF_PARTS, START_BACKLIGHT } from "./lv-mock.mjs";
 import { deriveModel } from "./widget-methods.mjs";
 
 let passed = 0;
@@ -42,10 +42,10 @@ function find(w, match, out = []) {
 
 // The dashboard as the card holds it. It sizes itself from lv.size(), measures
 // a column in an effect, polls on a timer, and feeds a chart.
-function runVitals(options) {
+function runVitals(options, sys) {
   const env = makeLv(options);
   new Function("lv", "sys", "wifi", "console", readFileSync("app/apps/vitals.js", "utf8"))(
-    env.lv, makeSys({ uptime: env.uptime }), makeWifi(), { log() {}, error: console.error });
+    env.lv, sys ?? makeSys({ uptime: env.uptime }), makeWifi(), { log() {}, error: console.error });
   return { ...env, one: match => find(env.screen, match)[0] };
 }
 
@@ -329,6 +329,36 @@ it("sys.uptime() can follow the clock, and is frozen without it", async () => {
   eq(live.uptime(), frozen.uptime(), "both start in the same place");
   await advance(1500);
   eq(live.uptime() - frozen.uptime(), 1500);
+});
+
+it("sys.backlight() reads the level in force", () => {
+  const sys = makeSys();
+  eq(sys.backlight(), START_BACKLIGHT, "before any was set");
+  for (const [set, reads] of [[30, 30], [0, 0], [62.7, 62], [-5, 0], [999, 100], [Infinity, 100]]) {
+    eq(sys.backlight(set), undefined, `backlight(${set}) returns nothing`);
+    eq(sys.backlight(), reads, `after backlight(${set})`);
+  }
+  for (const bad of [undefined, null, true, "80", NaN, {}]) {
+    throws(() => sys.backlight(bad), TypeError, "needs a number");
+  }
+  eq(sys.backlight(), 100, "a refused level changes nothing");
+});
+
+it("the next app starts at the board's level", () => {
+  const sys = makeSys();
+  sys.backlight(5);
+  sys.nextApp();
+  eq(sys.backlight(), START_BACKLIGHT);
+  const board = "firmware/boards/waveshare-s3-touch-147/waveshare-s3-touch-147.ino";
+  const [, level] = readFileSync(board, "utf8").match(/cfg\.backlight = (\d+);/) ?? [];
+  eq(START_BACKLIGHT, Number(level), "the level in the board sketch");
+});
+
+it("the dashboard's backlight slider starts at the level in force", () => {
+  const sys = makeSys();
+  sys.backlight(35);
+  const slider = runVitals({}, sys).one(w => w.tag === "slider");
+  eq(slider.value(), 35);
 });
 
 it("the clock and its timers carry on past 2^32 ms", async () => {

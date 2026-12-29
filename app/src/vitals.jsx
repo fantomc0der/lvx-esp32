@@ -140,7 +140,7 @@ function SystemTab({ fps }) {
                    `flash ${i.flashMB}MB   psram ${i.psramMB}MB   lvgl ${i.lvgl}   qjs ${i.quickjs}`} />
       <label align="top-right" x={-2} y={34} font={16} color={CYAN} text={fps + " fps"} />
       <label align="bottom-left" x={2} y={-34} font={14} text="backlight" />
-      <slider w="90%" h={14} align="bottom-mid" y={-8} range={[5, 100]} defaultValue={80}
+      <slider w="90%" h={14} align="bottom-mid" y={-8} range={[5, 100]} defaultValue={sys.backlight()}
               onChange={e => sys.backlight(e.value)} />
     </tab>
   );

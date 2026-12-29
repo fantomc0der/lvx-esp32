@@ -62,6 +62,7 @@ void setup() {
   Serial.begin(115200);
   // ... your display init: lv_init(), draw buffers, lv_display_create(),
   //     flush callback, pointer indev ...
+  jsvm_set_backlight(80);
   jsvm_start("lv.label(lv.screen(), { text: 'hello', align: 'center' })", "inline");
 }
 
@@ -87,6 +88,7 @@ void setup() {
   cfg.launcher = "/app.js";
   cfg.wifi_app = "/apps/wifi.js";   // null to not offer network setup
   cfg.home_button_pin = 0;          // active low; -1 for none
+  cfg.backlight = 80;               // the level every script starts at
   jsvm_app_begin(cfg);              // boots the first script
 }
 

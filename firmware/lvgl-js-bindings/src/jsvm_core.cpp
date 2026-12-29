@@ -358,6 +358,15 @@ static void install_core_globals(JSContext *ctx) {
 
 bool jsvm_running() { return jsvm_ctx != nullptr; }
 
+static uint8_t g_backlight = kJsvmDefaultBacklight;
+
+void jsvm_set_backlight(uint8_t percent) {
+  g_backlight = percent > 100 ? 100 : percent;
+  jsvm_host_backlight(g_backlight);
+}
+
+uint8_t jsvm_backlight() { return g_backlight; }
+
 bool jsvm_start(const char *src, const char *filename) {
   if (g_rt) jsvm_stop();
 

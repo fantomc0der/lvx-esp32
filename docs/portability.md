@@ -6,7 +6,7 @@ Answering "would this run on anything other than this board?" The short answer i
 
 | Component | Lines | Board-specific? |
 |---|---|---|
-| `lvgl-js-bindings/src/` | 3568 | **0%** — knows LVGL, QuickJS and the Arduino ESP32 core. No pins, no panel, no resolution. The `sys` and `wifi` modules compile out via `-DJSVM_WITH_SYS=0` / `-DJSVM_WITH_WIFI=0`, and the supervisor (`jsvm_app.cpp`, 549 lines) is optional. |
+| `lvgl-js-bindings/src/` | 3636 | **0%** — knows LVGL, QuickJS and the Arduino ESP32 core. No pins, no panel, no resolution. The `sys` and `wifi` modules compile out via `-DJSVM_WITH_SYS=0` / `-DJSVM_WITH_WIFI=0`, and the supervisor (`jsvm_app.cpp`, 559 lines) is optional. |
 | `quickjs-ng/src/` | vendored | **0%** — plain C, unmodified upstream, copied in by `tools/vendor-quickjs.ps1`. |
 | `boards/<name>/<name>.ino` | 193 | **~95%** — display construction, pin use, SD_MMC wiring, the three host hooks, and a config struct. Almost nothing here is reusable, which is the point: everything that was got moved. |
 | `boards/<name>/` hardware headers | — | **Mostly 100%** — this is the board, by definition. Broken down file by file [below](#inside-the-hardware-headers). |
@@ -87,14 +87,17 @@ cfg.flash = &FFat;                // or null
 cfg.launcher = "/app.js";
 cfg.wifi_app = "/apps/wifi.js";   // null to not offer setup
 cfg.home_button_pin = 0;          // active low, long-press opens the launcher; -1 for none
+cfg.backlight = 80;               // 0-100, the level every script starts at; 80 if you leave it out
 jsvm_app_begin(cfg);              // in setup(), after LVGL and storage
 jsvm_app_service();               // in loop(), after lv_timer_handler()
 ```
+
+The supervisor sets `cfg.backlight` through `jsvm_host_backlight()` before every script, the first one included, so `setup()` can keep the panel dark while it initialises and never has to turn it on. The PWM pin has to be ready by the time `jsvm_app_begin()` is called. A board that needs the level changed from C calls `jsvm_set_backlight()` rather than writing the pin, or `sys.backlight()` reports a level the panel is not at.
 
 One rule about that struct: everything in it is borrowed. `jsvm_app_begin()` copies the struct and keeps it forever, but not what the pointers point at, so the two paths have to be literals or other storage that outlives the call — a `String`'s `c_str()` dangles the moment the `String` does, and the supervisor reads through those pointers on every service pass.
 
 So a whole board sketch is: bring LVGL up however the hardware requires, implement three hooks, fill in that struct, and call two functions. This board's is 193 lines, and roughly 70 of them are the display stack.
 
-The supervisor is opt-in. A product that wants its own boot rules, no corner button, or a different serial protocol skips `jsvm_app_begin()` entirely and drives `jsvm_start()`, `jsvm_stop()` and `jsvm_pump()` itself; that is the interface the supervisor is written against, with no privileged access.
+The supervisor is opt-in. A product that wants its own boot rules, no corner button, or a different serial protocol skips `jsvm_app_begin()` entirely and drives `jsvm_start()`, `jsvm_stop()` and `jsvm_pump()` itself, turning the panel on with `jsvm_set_backlight()`, since nothing else will; that is the interface the supervisor is written against, with no privileged access.
 
 Worth knowing why it exists at all, since it reads like premature generality: it was in the sketch first. A port attempt to a different board copied those 388 lines, both copies then acquired separate bugs, and the port was abandoned partly because of the divergence. Policy that gets copied per board is policy that drifts, so it lives on the library side of the seam.

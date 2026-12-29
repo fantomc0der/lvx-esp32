@@ -146,18 +146,32 @@ const BOOT_UPTIME = 125000;
 // The longest period lv.timer() takes. Anything over it is held to it.
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
+// The backlight level every app starts at: cfg.backlight in the board sketch.
+export const START_BACKLIGHT = 80;
+
 // `sys` and `wifi`, fixed so two runs are comparable. The readings are frozen
 // rather than live: a parity test between two versions of an app needs both to
 // see the same numbers, or every label differs for reasons that have nothing to
 // do with the port. An app that keeps time needs the clock its timers run on:
 // makeSys({ uptime: env.uptime }), where env is what makeLv() returned.
+//
+// The backlight is live, since an app may read back what it set. nextApp() stands
+// for the switch to another app, which puts the level back; run the next app with
+// the same `sys` after it.
 export function makeSys(over = {}) {
+  let level = START_BACKLIGHT;
   return {
     heap: () => ({ internal: 210 * 1024, psram: 7900 * 1024 }),
     fps: () => 27,
     uptime: () => BOOT_UPTIME,
     battery: () => 4.02,
-    backlight: pct => pct,
+    backlight: (...args) => {
+      if (!args.length) return level;
+      const pct = args[0];
+      if (typeof pct !== "number" || Number.isNaN(pct)) throw new TypeError("backlight(pct) needs a number");
+      level = Math.trunc(Math.min(100, Math.max(0, pct)));
+    },
+    nextApp: () => { level = START_BACKLIGHT; },
     info: () => ({ model: "ESP32-S3", rev: 0, cores: 2, mhz: 240, flashMB: 16,
                    psramMB: 8, lvgl: "9.5.0", quickjs: "0.17.0" }),
     launch: () => true,
