@@ -10,48 +10,7 @@
 
 #include "jsvm_internal.h"
 
-// ---------------------------------------------------------------- value parsing
-
-static bool parse_color(JSContext *ctx, JSValueConst v, lv_color_t *out) {
-  if (JS_IsNumber(v)) {
-    uint32_t rgb = 0;
-    JS_ToUint32(ctx, &rgb, v);
-    *out = lv_color_hex(rgb);
-    return true;
-  }
-  if (JS_IsString(v)) {
-    const char *s = JS_ToCString(ctx, v);
-    if (!s) return false;
-    const char *hex = (s[0] == '#') ? s + 1 : s;
-    uint32_t rgb = strtoul(hex, nullptr, 16);
-    JS_FreeCString(ctx, s);
-    *out = lv_color_hex(rgb);
-    return true;
-  }
-  return false;
-}
-
-// Sizes accept a number of pixels, "50%" of the parent's content area, or
-// "content" to shrink-wrap children. Percentages are what let a script lay
-// out for any resolution instead of one panel's pixel count.
-static int32_t parse_size(JSContext *ctx, JSValueConst v) {
-  if (JS_IsString(v)) {
-    const char *s = JS_ToCString(ctx, v);
-    if (!s) return LV_SIZE_CONTENT;
-    int32_t size;
-    const size_t len = strlen(s);
-    if (len && s[len - 1] == '%') {
-      size = LV_PCT(static_cast<int32_t>(strtol(s, nullptr, 10)));
-    } else {
-      size = LV_SIZE_CONTENT;  // "content", and anything else we don't know
-    }
-    JS_FreeCString(ctx, s);
-    return size;
-  }
-  int32_t n = 0;
-  JS_ToInt32(ctx, &n, v);
-  return n;
-}
+// ---------------------------------------------------------------- names for values
 
 static const struct { const char *name; lv_flex_flow_t code; } kFlexFlows[] = {
     {"row", LV_FLEX_FLOW_ROW},
@@ -99,55 +58,319 @@ static const lv_font_t *font_by_size(int px) {
   }
 }
 
-// Roller and dropdown take their choices as one newline-separated string, which
-// is how LVGL wants it and not how anyone would want to write it. An array is
-// accepted and joined; a string is passed through for the caller who already
-// has one. Returns a malloc'd copy the caller frees.
-static char *options_string(JSContext *ctx, JSValueConst v) {
-  if (JS_IsString(v)) {
-    const char *s = JS_ToCString(ctx, v);
-    if (!s) return nullptr;
-    const size_t n = strlen(s) + 1;
-    char *out = static_cast<char *>(malloc(n));
-    if (out) memcpy(out, s, n);
-    JS_FreeCString(ctx, s);
-    return out;
-  }
+// ---------------------------------------------------------------- reading props
 
-  JSValue lenv = JS_GetPropertyStr(ctx, v, "length");
-  if (JS_IsUndefined(lenv)) { JS_FreeValue(ctx, lenv); return nullptr; }
-  uint32_t len = 0;
-  JS_ToUint32(ctx, &len, lenv);
-  JS_FreeValue(ctx, lenv);
+// Reading a prop can run script: a getter, a Proxy's trap, the toString() or
+// valueOf() of the value, Error.prepareStackTrace() when a conversion fails. That
+// script may delete the widget the props are for. So a props object is read into C
+// values first, and only then is the widget looked up and changed. What each half
+// is given keeps them apart: read_props() has a JSContext and no lv_obj_t to use,
+// apply_props() has the lv_obj_t and no JSContext to convert anything with.
 
-  // Measure, then fill: two passes over a handful of short strings is cheaper
-  // than growing a buffer in PSRAM, and it cannot leave a partial result.
-  size_t total = 1;
-  for (uint32_t i = 0; i < len; i++) {
-    JSValue item = JS_GetPropertyUint32(ctx, v, i);
-    const char *s = JS_ToCString(ctx, item);
-    if (s) { total += strlen(s) + 1; JS_FreeCString(ctx, s); }
-    JS_FreeValue(ctx, item);
-  }
-  char *out = static_cast<char *>(malloc(total));
-  if (!out) return nullptr;
+template <typename T>
+struct Prop {
+  bool given = false;  // undefined and null count as not given
+  T v{};
+};
 
-  char *at = out;
-  for (uint32_t i = 0; i < len; i++) {
-    JSValue item = JS_GetPropertyUint32(ctx, v, i);
-    const char *s = JS_ToCString(ctx, item);
-    if (s) {
-      if (at != out) *at++ = '\n';
-      const size_t n = strlen(s);
-      memcpy(at, s, n);
-      at += n;
-      JS_FreeCString(ctx, s);
+struct Pair { int32_t a, b; };
+struct FlexAlign { lv_flex_align_t main, cross; };
+
+// Roller and dropdown take their choices as one newline-separated string.
+struct OptionText {
+  char *s = nullptr;  // malloc'd
+  OptionText() = default;
+  OptionText(const OptionText &) = delete;
+  OptionText &operator=(const OptionText &) = delete;
+  ~OptionText() { free(s); }
+
+  bool append(const char *item) {
+    const size_t n = strlen(item);
+    if (used_ + n + 2 > room_) {
+      const size_t room = (used_ + n + 2) * 2;
+      char *grown = static_cast<char *>(realloc(s, room));
+      if (!grown) return false;
+      s = grown;
+      room_ = room;
     }
-    JS_FreeValue(ctx, item);
+    if (count_++) s[used_++] = '\n';
+    memcpy(s + used_, item, n + 1);
+    used_ += n;
+    return true;
   }
-  *at = '\0';
-  return out;
+
+ private:
+  size_t used_ = 0, room_ = 0, count_ = 0;
+};
+
+// What `value` was given as, in the one of these that the widget's kind takes.
+struct WidgetValue {
+  int32_t n = 0;
+  bool on = false;
+  JsvmText text;
+};
+
+// Converts a value for a widget of class cls. False with an exception pending if
+// the value cannot be. A kind that has no value leaves it unconverted.
+static bool read_value(JSContext *ctx, JSValueConst v, const lv_obj_class_t *cls, WidgetValue *out) {
+  if (cls == &lv_textarea_class) return out->text.read(ctx, v);
+  if (cls == &lv_switch_class || cls == &lv_checkbox_class || cls == &lv_led_class) {
+    out->on = JS_ToBool(ctx, v);
+    return true;
+  }
+  if (cls == &lv_slider_class || cls == &lv_bar_class || cls == &lv_arc_class ||
+      cls == &lv_roller_class || cls == &lv_dropdown_class)
+    return JS_ToInt32(ctx, &out->n, v) == 0;
+  return true;
 }
+
+// Reads props off an object, one call for each: the key, and where its value goes.
+// Once one of them throws, the rest do nothing and the exception stays pending.
+class PropReader {
+ public:
+  PropReader(JSContext *ctx, JSValueConst props) : ctx_(ctx), props_(props) {}
+
+  bool ok() const { return ok_; }
+
+  void number(const char *key, Prop<int32_t> *out) {
+    read(key, out, [&](JSValueConst v) { return JS_ToInt32(ctx_, &out->v, v) == 0; });
+  }
+
+  void flag(const char *key, Prop<bool> *out) {
+    read(key, out, [&](JSValueConst v) { out->v = JS_ToBool(ctx_, v); return true; });
+  }
+
+  void text(const char *key, Prop<JsvmText> *out) {
+    read(key, out, [&](JSValueConst v) { return out->v.read(ctx_, v); });
+  }
+
+  void value(const char *key, const lv_obj_class_t *cls, Prop<WidgetValue> *out) {
+    read(key, out, [&](JSValueConst v) { return read_value(ctx_, v, cls, &out->v); });
+  }
+
+  // Sizes accept a number of pixels, "50%" of the parent's content area, or
+  // "content" to shrink-wrap children. Percentages are what let a script lay
+  // out for any resolution instead of one panel's pixel count.
+  void size(const char *key, Prop<int32_t> *out) {
+    read(key, out, [&](JSValueConst v) {
+      if (!JS_IsString(v)) return JS_ToInt32(ctx_, &out->v, v) == 0;
+      JsvmText s;
+      if (!s.read(ctx_, v)) return false;
+      const size_t len = strlen(s.c_str());
+      if (len && s.c_str()[len - 1] == '%') {
+        out->v = LV_PCT(static_cast<int32_t>(strtol(s.c_str(), nullptr, 10)));
+      } else {
+        out->v = LV_SIZE_CONTENT;  // "content", and anything else we don't know
+      }
+      return true;
+    });
+  }
+
+  // 0xff8800, "#ff8800" or "ff8800". Anything else is not a colour, and ignored.
+  void color(const char *key, Prop<lv_color_t> *out) {
+    read(key, out, [&](JSValueConst v) {
+      uint32_t rgb = 0;
+      if (JS_IsNumber(v)) {
+        JS_ToUint32(ctx_, &rgb, v);
+      } else if (JS_IsString(v)) {
+        JsvmText s;
+        if (!s.read(ctx_, v)) return false;
+        rgb = strtoul(s.c_str() + (s.c_str()[0] == '#'), nullptr, 16);
+      } else {
+        out->given = false;
+      }
+      out->v = lv_color_hex(rgb);
+      return true;
+    });
+  }
+
+  // [a, b]
+  void pair(const char *key, Prop<Pair> *out) {
+    read(key, out, [&](JSValueConst v) { return item(v, 0, &out->v.a) && item(v, 1, &out->v.b); });
+  }
+
+  // One of a table's names. A name that is not in it leaves a null.
+  template <typename Entry, size_t N, typename Code>
+  void word(const char *key, const Entry (&table)[N], Prop<const Code *> *out) {
+    read(key, out, [&](JSValueConst v) {
+      JsvmText s;
+      if (!s.read(ctx_, v)) return false;
+      for (auto &e : table) {
+        if (strcmp(s.c_str(), e.name) == 0) { out->v = &e.code; break; }
+      }
+      return true;
+    });
+  }
+
+  // "main" or ["main", "cross"]
+  void flex_align(const char *key, Prop<FlexAlign> *out) {
+    read(key, out, [&](JSValueConst v) {
+      if (JS_IsString(v)) return align_word(v, &out->v.main);
+      lv_flex_align_t *const places[] = {&out->v.main, &out->v.cross};
+      for (uint32_t i = 0; i < 2; i++) {
+        JSValue place = JS_GetPropertyUint32(ctx_, v, i);
+        const bool ok = !JS_IsException(place) && (!JS_IsString(place) || align_word(place, places[i]));
+        JS_FreeValue(ctx_, place);
+        if (!ok) return false;
+      }
+      return true;
+    });
+  }
+
+  // An array of choices, or one string for the caller who already has them joined.
+  // Each is converted once: script that ran for a second time could answer with a
+  // longer string than the first.
+  void options(const char *key, Prop<OptionText> *out) {
+    read(key, out, [&](JSValueConst v) {
+      if (JS_IsString(v)) return option(v, &out->v);
+      JSValue lenv = JS_GetPropertyStr(ctx_, v, "length");
+      out->given = !JS_IsUndefined(lenv);
+      uint32_t len = 0;
+      bool ok = JS_ToUint32(ctx_, &len, lenv) == 0;
+      JS_FreeValue(ctx_, lenv);
+      if (ok && len == 0 && !out->v.append("")) ok = out_of_memory();
+      for (uint32_t i = 0; ok && i < len; i++) {
+        JSValue choice = JS_GetPropertyUint32(ctx_, v, i);
+        ok = option(choice, &out->v);
+        JS_FreeValue(ctx_, choice);
+      }
+      return ok;
+    });
+  }
+
+ private:
+  JSContext *ctx_;
+  JSValueConst props_;
+  bool ok_ = true;
+
+  // convert() returns false with an exception pending when it cannot, and may
+  // clear out->given for a value that means nothing.
+  template <typename T, typename Convert>
+  void read(const char *key, Prop<T> *out, Convert convert) {
+    if (!ok_) return;
+    JSValue v = JS_GetPropertyStr(ctx_, props_, key);
+    if (JS_IsException(v)) {
+      ok_ = false;
+    } else if (!JS_IsUndefined(v) && !JS_IsNull(v)) {
+      out->given = true;
+      ok_ = convert(v);
+    }
+    JS_FreeValue(ctx_, v);
+  }
+
+  bool item(JSValueConst list, uint32_t i, int32_t *out) {
+    JSValue v = JS_GetPropertyUint32(ctx_, list, i);
+    const bool ok = JS_ToInt32(ctx_, out, v) == 0;  // fails for an exception too
+    JS_FreeValue(ctx_, v);
+    return ok;
+  }
+
+  bool align_word(JSValueConst v, lv_flex_align_t *out) {
+    JsvmText s;
+    if (!s.read(ctx_, v)) return false;
+    for (auto &a : kFlexAligns) {
+      if (strcmp(s.c_str(), a.name) == 0) { *out = a.code; break; }
+    }
+    return true;
+  }
+
+  bool option(JSValueConst v, OptionText *out) {
+    JsvmText s;
+    if (!s.read(ctx_, v)) return false;
+    return out->append(s.c_str()) || out_of_memory();
+  }
+
+  bool out_of_memory() {
+    JS_ThrowOutOfMemory(ctx_);
+    return false;
+  }
+};
+
+struct Props {
+  Prop<int32_t> w, h, x, y, font, pad, radius, border;
+  Prop<const lv_align_t *> align;
+  Prop<JsvmText> text;
+  Prop<lv_color_t> bg, color, border_color;
+  Prop<Pair> range;
+  Prop<WidgetValue> value;
+  Prop<bool> scroll, hidden, clickable;
+  Prop<const lv_flex_flow_t *> flex;
+  Prop<FlexAlign> flex_align;
+  Prop<int32_t> rotation;  // arc
+  Prop<Pair> angles;
+  Prop<bool> knob;
+  Prop<int32_t> points;  // chart
+  Prop<Pair> divs;
+  Prop<int32_t> bar;  // tabview
+  Prop<OptionText> options;  // roller, dropdown
+  Prop<bool> infinite;
+  Prop<int32_t> visible_rows;
+  Prop<int32_t> brightness;  // led
+  Prop<int32_t> duration, sweep;  // spinner
+  Prop<JsvmText> placeholder;  // textarea
+  Prop<bool> password, one_line;
+  Prop<int32_t> max_length;
+};
+
+// Reads everything a widget of class cls takes. Returns false with an exception
+// pending if script threw or a value cannot be converted, and then nothing has been
+// applied. Unknown keys are ignored on purpose: scripts should degrade, not throw,
+// when running on older firmware.
+static bool read_props(JSContext *ctx, JSValueConst props, const lv_obj_class_t *cls, Props *p) {
+  if (!JS_IsObject(props)) return true;
+  PropReader in(ctx, props);
+
+  in.size("w", &p->w);
+  in.size("h", &p->h);
+  in.word("align", kAligns, &p->align);
+  in.number("x", &p->x);
+  in.number("y", &p->y);
+  in.text("text", &p->text);
+  in.color("bg", &p->bg);
+  in.color("color", &p->color);
+  in.number("font", &p->font);
+  in.pair("range", &p->range);
+  in.value("value", cls, &p->value);
+  in.number("pad", &p->pad);
+  in.number("radius", &p->radius);
+  in.flag("scroll", &p->scroll);
+  in.flag("hidden", &p->hidden);
+  in.word("flex", kFlexFlows, &p->flex);
+  in.flex_align("flexAlign", &p->flex_align);
+  in.number("border", &p->border);
+  in.color("borderColor", &p->border_color);
+  in.flag("clickable", &p->clickable);
+
+  if (cls == &lv_arc_class) {
+    in.number("rotation", &p->rotation);
+    in.pair("angles", &p->angles);
+    in.flag("knob", &p->knob);
+  }
+  if (cls == &lv_chart_class) {
+    in.number("points", &p->points);
+    in.pair("divs", &p->divs);
+  }
+  if (cls == &lv_tabview_class) in.number("bar", &p->bar);
+  if (cls == &lv_roller_class || cls == &lv_dropdown_class) in.options("options", &p->options);
+  if (cls == &lv_roller_class) {
+    in.flag("infinite", &p->infinite);
+    in.number("visibleRows", &p->visible_rows);
+  }
+  if (cls == &lv_led_class) in.number("brightness", &p->brightness);
+  if (cls == &lv_spinner_class) {
+    in.number("duration", &p->duration);
+    in.number("sweep", &p->sweep);
+  }
+  if (cls == &lv_textarea_class) {
+    in.text("placeholder", &p->placeholder);
+    in.flag("password", &p->password);
+    in.flag("oneLine", &p->one_line);
+    in.number("maxLength", &p->max_length);
+  }
+  return in.ok();
+}
+
+// ---------------------------------------------------------------- setting text and values
 
 static void widget_set_text(lv_obj_t *obj, const char *text) {
   if (lv_obj_check_type(obj, &lv_label_class)) {
@@ -191,340 +414,172 @@ static void textarea_set_text_muted(lv_obj_t *obj, const char *text) {
 
 // Sets *changed when the caller owes the widget a "change". Raising it has to be
 // the last thing the caller does with the widget, since a handler may delete it.
-static void widget_set_value(lv_obj_t *obj, JSContext *ctx, JSValueConst v, bool *changed) {
+static void widget_set_value(lv_obj_t *obj, const WidgetValue &v, bool *changed) {
   if (lv_obj_check_type(obj, &lv_slider_class)) {
-    int32_t n = 0; JS_ToInt32(ctx, &n, v);
-    lv_slider_set_value(obj, n, LV_ANIM_OFF);
+    lv_slider_set_value(obj, v.n, LV_ANIM_OFF);
   } else if (lv_obj_check_type(obj, &lv_bar_class)) {
     // A slider is an lv_bar subclass, but lv_obj_check_type matches the exact
     // class, so this only ever sees a real bar.
-    int32_t n = 0; JS_ToInt32(ctx, &n, v);
-    lv_bar_set_value(obj, n, LV_ANIM_OFF);
+    lv_bar_set_value(obj, v.n, LV_ANIM_OFF);
   } else if (lv_obj_check_type(obj, &lv_arc_class)) {
-    int32_t n = 0; JS_ToInt32(ctx, &n, v);
-    lv_arc_set_value(obj, n);
+    lv_arc_set_value(obj, v.n);
   } else if (lv_obj_check_type(obj, &lv_switch_class) ||
              lv_obj_check_type(obj, &lv_checkbox_class)) {
     // Both are on/off, and both carry it in the same state bit.
-    if (JS_ToBool(ctx, v)) lv_obj_add_state(obj, LV_STATE_CHECKED);
+    if (v.on) lv_obj_add_state(obj, LV_STATE_CHECKED);
     else lv_obj_remove_state(obj, LV_STATE_CHECKED);
   } else if (lv_obj_check_type(obj, &lv_roller_class)) {
     // The value of a picker is which option is picked, by index.
-    int32_t n = 0; JS_ToInt32(ctx, &n, v);
-    lv_roller_set_selected(obj, n < 0 ? 0 : static_cast<uint32_t>(n), LV_ANIM_OFF);
+    lv_roller_set_selected(obj, v.n < 0 ? 0 : static_cast<uint32_t>(v.n), LV_ANIM_OFF);
   } else if (lv_obj_check_type(obj, &lv_dropdown_class)) {
-    int32_t n = 0; JS_ToInt32(ctx, &n, v);
-    lv_dropdown_set_selected(obj, n < 0 ? 0 : static_cast<uint32_t>(n));
+    lv_dropdown_set_selected(obj, v.n < 0 ? 0 : static_cast<uint32_t>(v.n));
   } else if (lv_obj_check_type(obj, &lv_led_class)) {
-    if (JS_ToBool(ctx, v)) lv_led_on(obj);
+    if (v.on) lv_led_on(obj);
     else lv_led_off(obj);
   } else if (lv_obj_check_type(obj, &lv_textarea_class)) {
     // A text field's "value" is its text, which is what a script wants back
     // from .value() after the user has typed.
-    const char *s = JS_ToCString(ctx, v);
-    if (s) { textarea_set_text_muted(obj, s); JS_FreeCString(ctx, s); *changed = true; }
+    textarea_set_text_muted(obj, v.text.c_str());
+    *changed = true;
   }
 }
 
-// ---------------------------------------------------------------- props
+// ---------------------------------------------------------------- applying props
 
-// Applies a props object to a widget. Unknown keys are ignored on purpose:
-// scripts should degrade, not throw, when running on older firmware.
-static void apply_props(JSContext *ctx, lv_obj_t *obj, JSValueConst props) {
-  if (!JS_IsObject(props)) return;
-
-  JSValue v;
-  int32_t n;
+// obj has to be of the class the props were read for.
+static void apply_props(lv_obj_t *obj, const Props &p) {
   bool changed = false;
 
-  auto get = [&](const char *k) { return JS_GetPropertyStr(ctx, props, k); };
-  auto has = [&](JSValueConst val) { return !JS_IsUndefined(val) && !JS_IsNull(val); };
-
-  v = get("w");
-  if (has(v)) lv_obj_set_width(obj, parse_size(ctx, v));
-  JS_FreeValue(ctx, v);
-
-  v = get("h");
-  if (has(v)) lv_obj_set_height(obj, parse_size(ctx, v));
-  JS_FreeValue(ctx, v);
+  if (p.w.given) lv_obj_set_width(obj, p.w.v);
+  if (p.h.given) lv_obj_set_height(obj, p.h.v);
 
   // align + x/y offsets are applied together; bare x/y = absolute position.
-  {
-    JSValue av = get("align"), xv = get("x"), yv = get("y");
-    int32_t x = 0, y = 0;
-    if (has(xv)) JS_ToInt32(ctx, &x, xv);
-    if (has(yv)) JS_ToInt32(ctx, &y, yv);
-    if (has(av)) {
-      const char *s = JS_ToCString(ctx, av);
-      if (s) {
-        for (auto &a : kAligns) {
-          if (strcmp(s, a.name) == 0) { lv_obj_align(obj, a.code, x, y); break; }
-        }
-        JS_FreeCString(ctx, s);
-      }
-    } else if (has(xv) || has(yv)) {
-      lv_obj_set_pos(obj, x, y);
-    }
-    JS_FreeValue(ctx, av); JS_FreeValue(ctx, xv); JS_FreeValue(ctx, yv);
+  if (p.align.given) {
+    if (p.align.v) lv_obj_align(obj, *p.align.v, p.x.v, p.y.v);
+  } else if (p.x.given || p.y.given) {
+    lv_obj_set_pos(obj, p.x.v, p.y.v);
   }
 
-  v = get("text");
-  if (has(v)) {
-    const char *s = JS_ToCString(ctx, v);
-    if (s) { widget_set_text(obj, s); JS_FreeCString(ctx, s); }
-  }
-  JS_FreeValue(ctx, v);
+  if (p.text.given) widget_set_text(obj, p.text.v.c_str());
 
-  v = get("bg");
-  if (has(v)) {
-    lv_color_t c;
-    if (parse_color(ctx, v, &c)) {
-      lv_obj_set_style_bg_color(obj, c, 0);
-      lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);
-    }
+  if (p.bg.given) {
+    lv_obj_set_style_bg_color(obj, p.bg.v, 0);
+    lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);
   }
-  JS_FreeValue(ctx, v);
 
-  v = get("color");
-  if (has(v)) {
-    lv_color_t c;
-    if (parse_color(ctx, v, &c)) {
-      // An LED has no text, so `color` means the only colour it has. Anywhere
-      // else it is the text colour, which is what every other widget wants.
-      if (lv_obj_check_type(obj, &lv_led_class)) lv_led_set_color(obj, c);
-      else lv_obj_set_style_text_color(obj, c, 0);
-    }
+  if (p.color.given) {
+    // An LED has no text, so `color` means the only colour it has. Anywhere
+    // else it is the text colour, which is what every other widget wants.
+    if (lv_obj_check_type(obj, &lv_led_class)) lv_led_set_color(obj, p.color.v);
+    else lv_obj_set_style_text_color(obj, p.color.v, 0);
   }
-  JS_FreeValue(ctx, v);
 
-  v = get("font");
-  if (has(v)) {
-    JS_ToInt32(ctx, &n, v);
-    const lv_font_t *f = font_by_size(n);
+  if (p.font.given) {
+    const lv_font_t *f = font_by_size(p.font.v);
     if (f) lv_obj_set_style_text_font(obj, f, 0);
   }
-  JS_FreeValue(ctx, v);
 
-  v = get("range");
-  if (has(v)) {
-    JSValue lo = JS_GetPropertyUint32(ctx, v, 0), hi = JS_GetPropertyUint32(ctx, v, 1);
-    int32_t a = 0, b = 100;
-    JS_ToInt32(ctx, &a, lo); JS_ToInt32(ctx, &b, hi);
-    JS_FreeValue(ctx, lo); JS_FreeValue(ctx, hi);
-    if (lv_obj_check_type(obj, &lv_slider_class)) lv_slider_set_range(obj, a, b);
-    else if (lv_obj_check_type(obj, &lv_bar_class)) lv_bar_set_range(obj, a, b);
-    else if (lv_obj_check_type(obj, &lv_arc_class)) lv_arc_set_range(obj, a, b);
+  if (p.range.given) {
+    if (lv_obj_check_type(obj, &lv_slider_class)) lv_slider_set_range(obj, p.range.v.a, p.range.v.b);
+    else if (lv_obj_check_type(obj, &lv_bar_class)) lv_bar_set_range(obj, p.range.v.a, p.range.v.b);
+    else if (lv_obj_check_type(obj, &lv_arc_class)) lv_arc_set_range(obj, p.range.v.a, p.range.v.b);
     else if (lv_obj_check_type(obj, &lv_chart_class))
-      lv_chart_set_axis_range(obj, LV_CHART_AXIS_PRIMARY_Y, a, b);
+      lv_chart_set_axis_range(obj, LV_CHART_AXIS_PRIMARY_Y, p.range.v.a, p.range.v.b);
   }
-  JS_FreeValue(ctx, v);
 
-  v = get("value");
-  if (has(v)) widget_set_value(obj, ctx, v, &changed);
-  JS_FreeValue(ctx, v);
+  if (p.value.given) widget_set_value(obj, p.value.v, &changed);
+  if (p.pad.given) lv_obj_set_style_pad_all(obj, p.pad.v, 0);
+  if (p.radius.given) lv_obj_set_style_radius(obj, p.radius.v, 0);
+  if (p.scroll.given && !p.scroll.v) lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
 
-  v = get("pad");
-  if (has(v)) { JS_ToInt32(ctx, &n, v); lv_obj_set_style_pad_all(obj, n, 0); }
-  JS_FreeValue(ctx, v);
-
-  v = get("radius");
-  if (has(v)) { JS_ToInt32(ctx, &n, v); lv_obj_set_style_radius(obj, n, 0); }
-  JS_FreeValue(ctx, v);
-
-  v = get("scroll");
-  if (has(v) && !JS_ToBool(ctx, v)) lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
-  JS_FreeValue(ctx, v);
-
-  v = get("hidden");
-  if (has(v)) {
-    if (JS_ToBool(ctx, v)) lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
+  if (p.hidden.given) {
+    if (p.hidden.v) lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_remove_flag(obj, LV_OBJ_FLAG_HIDDEN);
   }
-  JS_FreeValue(ctx, v);
 
   // flex: children lay themselves out, so the parent adapts to any resolution
   // instead of the script hardcoding each child's position.
-  v = get("flex");
-  if (has(v)) {
-    const char *s = JS_ToCString(ctx, v);
-    if (s) {
-      for (auto &f : kFlexFlows) {
-        if (strcmp(s, f.name) == 0) { lv_obj_set_flex_flow(obj, f.code); break; }
-      }
-      JS_FreeCString(ctx, s);
-    }
-  }
-  JS_FreeValue(ctx, v);
+  if (p.flex.v) lv_obj_set_flex_flow(obj, *p.flex.v);
+  if (p.flex_align.given)  // track alignment follows cross
+    lv_obj_set_flex_align(obj, p.flex_align.v.main, p.flex_align.v.cross, p.flex_align.v.cross);
 
-  // flexAlign: "main" or ["main", "cross"] — track alignment follows cross.
-  v = get("flexAlign");
-  if (has(v)) {
-    lv_flex_align_t place[2] = {LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START};
-    for (int i = 0; i < 2; i++) {
-      JSValue item = JS_IsString(v) ? (i == 0 ? JS_DupValue(ctx, v) : JS_UNDEFINED)
-                                    : JS_GetPropertyUint32(ctx, v, i);
-      const char *s = JS_IsString(item) ? JS_ToCString(ctx, item) : nullptr;
-      if (s) {
-        for (auto &a : kFlexAligns) {
-          if (strcmp(s, a.name) == 0) { place[i] = a.code; break; }
-        }
-        JS_FreeCString(ctx, s);
-      }
-      JS_FreeValue(ctx, item);
-    }
-    lv_obj_set_flex_align(obj, place[0], place[1], place[1]);
-  }
-  JS_FreeValue(ctx, v);
+  if (p.border.given) lv_obj_set_style_border_width(obj, p.border.v, 0);
+  if (p.border_color.given) lv_obj_set_style_border_color(obj, p.border_color.v, 0);
 
-  v = get("border");
-  if (has(v)) { JS_ToInt32(ctx, &n, v); lv_obj_set_style_border_width(obj, n, 0); }
-  JS_FreeValue(ctx, v);
-
-  v = get("borderColor");
-  if (has(v)) {
-    lv_color_t c;
-    if (parse_color(ctx, v, &c)) lv_obj_set_style_border_color(obj, c, 0);
-  }
-  JS_FreeValue(ctx, v);
-
-  v = get("clickable");
-  if (has(v)) {
-    if (JS_ToBool(ctx, v)) lv_obj_add_flag(obj, LV_OBJ_FLAG_CLICKABLE);
+  if (p.clickable.given) {
+    if (p.clickable.v) lv_obj_add_flag(obj, LV_OBJ_FLAG_CLICKABLE);
     else lv_obj_remove_flag(obj, LV_OBJ_FLAG_CLICKABLE);
   }
-  JS_FreeValue(ctx, v);
 
   // arc-only knobs
   if (lv_obj_check_type(obj, &lv_arc_class)) {
-    v = get("rotation");
-    if (has(v)) { JS_ToInt32(ctx, &n, v); lv_arc_set_rotation(obj, n); }
-    JS_FreeValue(ctx, v);
-
-    v = get("angles");
-    if (has(v)) {
-      JSValue lo = JS_GetPropertyUint32(ctx, v, 0), hi = JS_GetPropertyUint32(ctx, v, 1);
-      int32_t a = 0, b = 360;
-      JS_ToInt32(ctx, &a, lo); JS_ToInt32(ctx, &b, hi);
-      JS_FreeValue(ctx, lo); JS_FreeValue(ctx, hi);
-      lv_arc_set_bg_angles(obj, a, b);
-    }
-    JS_FreeValue(ctx, v);
+    if (p.rotation.given) lv_arc_set_rotation(obj, p.rotation.v);
+    if (p.angles.given) lv_arc_set_bg_angles(obj, p.angles.v.a, p.angles.v.b);
 
     // knob:false turns the arc into a pure indicator (no knob, not touchable),
     // like the C demo's load gauge.
-    v = get("knob");
-    if (has(v) && !JS_ToBool(ctx, v)) {
+    if (p.knob.given && !p.knob.v) {
       lv_obj_remove_style(obj, nullptr,
                           static_cast<lv_style_selector_t>(LV_PART_KNOB) |
                               static_cast<lv_style_selector_t>(LV_STATE_ANY));
       lv_obj_remove_flag(obj, LV_OBJ_FLAG_CLICKABLE);
     }
-    JS_FreeValue(ctx, v);
   }
 
   if (lv_obj_check_type(obj, &lv_chart_class)) {
-    v = get("points");
-    if (has(v)) { JS_ToInt32(ctx, &n, v); lv_chart_set_point_count(obj, n); }
-    JS_FreeValue(ctx, v);
-
-    v = get("divs");
-    if (has(v)) {
-      JSValue hv = JS_GetPropertyUint32(ctx, v, 0), vv = JS_GetPropertyUint32(ctx, v, 1);
-      int32_t a = 0, b = 0;
-      JS_ToInt32(ctx, &a, hv); JS_ToInt32(ctx, &b, vv);
-      JS_FreeValue(ctx, hv); JS_FreeValue(ctx, vv);
-      lv_chart_set_div_line_count(obj, a, b);
-    }
-    JS_FreeValue(ctx, v);
+    if (p.points.given) lv_chart_set_point_count(obj, p.points.v);
+    if (p.divs.given) lv_chart_set_div_line_count(obj, p.divs.v.a, p.divs.v.b);
   }
 
   if (lv_obj_check_type(obj, &lv_tabview_class)) {
-    v = get("bar");
-    if (has(v)) { JS_ToInt32(ctx, &n, v); lv_tabview_set_tab_bar_size(obj, n); }
-    JS_FreeValue(ctx, v);
+    if (p.bar.given) lv_tabview_set_tab_bar_size(obj, p.bar.v);
   }
 
   // `options` is shared by the two pickers, and both want the same string.
   //
-  // Order matters here in a way it does not for any other prop. apply_props
-  // reads `value` near the top, before this block has given the widget
-  // anything to choose from, and LVGL clamps a selection made against an empty
-  // list to zero. So `value` is applied a second time below, once the options
-  // exist — otherwise `{options: [...], value: 2}` in a single call would
-  // always land on the first item.
+  // Order matters here in a way it does not for any other prop. `value` is
+  // applied near the top, before this block has given the widget anything to
+  // choose from, and LVGL clamps a selection made against an empty list to
+  // zero. So `value` is applied a second time below, once the options exist —
+  // otherwise `{options: [...], value: 2}` in a single call would always land on
+  // the first item.
   if (lv_obj_check_type(obj, &lv_roller_class) || lv_obj_check_type(obj, &lv_dropdown_class)) {
     const bool roller = lv_obj_check_type(obj, &lv_roller_class);
-
-    v = get("options");
-    if (has(v)) {
-      char *opts = options_string(ctx, v);
-      if (opts) {
-        if (roller) {
-          JSValue inf = get("infinite");
-          const bool wrap = has(inf) && JS_ToBool(ctx, inf);
-          JS_FreeValue(ctx, inf);
-          lv_roller_set_options(obj, opts, wrap ? LV_ROLLER_MODE_INFINITE : LV_ROLLER_MODE_NORMAL);
-        } else {
-          lv_dropdown_set_options(obj, opts);
-        }
-        free(opts);
-
-        JSValue sel = get("value");
-        if (has(sel)) widget_set_value(obj, ctx, sel, &changed);
-        JS_FreeValue(ctx, sel);
+    if (p.options.given) {
+      if (roller) {
+        lv_roller_set_options(obj, p.options.v.s, p.infinite.v ? LV_ROLLER_MODE_INFINITE : LV_ROLLER_MODE_NORMAL);
+      } else {
+        lv_dropdown_set_options(obj, p.options.v.s);
       }
+      if (p.value.given) widget_set_value(obj, p.value.v, &changed);
     }
-    JS_FreeValue(ctx, v);
-
     if (roller) {
-      v = get("visibleRows");
-      if (has(v)) { JS_ToInt32(ctx, &n, v); lv_roller_set_visible_row_count(obj, n < 1 ? 1 : n); }
-      JS_FreeValue(ctx, v);
+      if (p.visible_rows.given) lv_roller_set_visible_row_count(obj, p.visible_rows.v < 1 ? 1 : p.visible_rows.v);
     }
   }
 
   if (lv_obj_check_type(obj, &lv_led_class)) {
-    v = get("brightness");
-    if (has(v)) {
-      JS_ToInt32(ctx, &n, v);
+    if (p.brightness.given) {
+      const int32_t n = p.brightness.v;
       lv_led_set_brightness(obj, static_cast<uint8_t>(n < 0 ? 0 : (n > 255 ? 255 : n)));
     }
-    JS_FreeValue(ctx, v);
   }
 
   if (lv_obj_check_type(obj, &lv_spinner_class)) {
-    // One call sets both, so read both and keep whatever was not given.
-    JSValue dur = get("duration"), sweep = get("sweep");
-    if (has(dur) || has(sweep)) {
-      int32_t t = static_cast<int32_t>(lv_spinner_get_anim_duration(obj));
-      int32_t a = static_cast<int32_t>(lv_spinner_get_arc_sweep(obj));
-      if (has(dur)) JS_ToInt32(ctx, &t, dur);
-      if (has(sweep)) JS_ToInt32(ctx, &a, sweep);
-      lv_spinner_set_anim_params(obj, t, a);
+    // One call sets both, so keep whatever was not given.
+    if (p.duration.given || p.sweep.given) {
+      const int32_t t = static_cast<int32_t>(lv_spinner_get_anim_duration(obj));
+      const int32_t a = static_cast<int32_t>(lv_spinner_get_arc_sweep(obj));
+      lv_spinner_set_anim_params(obj, p.duration.given ? p.duration.v : t, p.sweep.given ? p.sweep.v : a);
     }
-    JS_FreeValue(ctx, dur); JS_FreeValue(ctx, sweep);
   }
 
   if (lv_obj_check_type(obj, &lv_textarea_class)) {
-    v = get("placeholder");
-    if (has(v)) {
-      const char *s = JS_ToCString(ctx, v);
-      if (s) { lv_textarea_set_placeholder_text(obj, s); JS_FreeCString(ctx, s); }
-    }
-    JS_FreeValue(ctx, v);
-
+    if (p.placeholder.given) lv_textarea_set_placeholder_text(obj, p.placeholder.v.c_str());
     // Masks typed characters — the reason a password field is not just a label.
-    v = get("password");
-    if (has(v)) lv_textarea_set_password_mode(obj, JS_ToBool(ctx, v));
-    JS_FreeValue(ctx, v);
-
-    v = get("oneLine");
-    if (has(v)) lv_textarea_set_one_line(obj, JS_ToBool(ctx, v));
-    JS_FreeValue(ctx, v);
-
-    v = get("maxLength");
-    if (has(v)) { JS_ToInt32(ctx, &n, v); lv_textarea_set_max_length(obj, n); }
-    JS_FreeValue(ctx, v);
+    if (p.password.given) lv_textarea_set_password_mode(obj, p.password.v);
+    if (p.one_line.given) lv_textarea_set_one_line(obj, p.one_line.v);
+    if (p.max_length.given) lv_textarea_set_max_length(obj, p.max_length.v);
   }
 
   if (changed) lv_obj_send_event(obj, LV_EVENT_VALUE_CHANGED, nullptr);
@@ -532,10 +587,21 @@ static void apply_props(JSContext *ctx, lv_obj_t *obj, JSValueConst props) {
 
 // ---------------------------------------------------------------- widget methods
 
+// A method that converts an argument does it before it looks the widget up, since
+// the conversion can run script that deletes the widget. The two whose conversion
+// depends on the kind of widget get the kind first, as a class rather than a
+// widget, and jsvm_arg_widget() then checks that it is still that.
+
 static JSValue js_widget_set(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-  lv_obj_t *obj = jsvm_arg_widget(ctx, this_val);
-  if (!obj) return JS_EXCEPTION;
-  if (argc >= 1) apply_props(ctx, obj, argv[0]);
+  const lv_obj_class_t *cls = jsvm_arg_class(ctx, this_val);
+  if (!cls) return JS_EXCEPTION;
+  if (argc >= 1) {
+    Props p;
+    if (!read_props(ctx, argv[0], cls, &p)) return JS_EXCEPTION;
+    lv_obj_t *obj = jsvm_arg_widget(ctx, this_val, cls);
+    if (!obj) return JS_EXCEPTION;
+    apply_props(obj, p);
+  }
   return JS_DupValue(ctx, this_val);
 }
 
@@ -553,21 +619,20 @@ static const struct { const char *name; lv_event_code_t code; } kEvents[] = {
 };
 
 static JSValue js_widget_on(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-  lv_obj_t *obj = jsvm_arg_widget(ctx, this_val);
-  if (!obj) return JS_EXCEPTION;
   if (argc < 2 || !JS_IsFunction(ctx, argv[1]))
     return JS_ThrowTypeError(ctx, "on(event, fn) needs a function");
 
-  const char *name = JS_ToCString(ctx, argv[0]);
-  if (!name) return JS_EXCEPTION;
+  JsvmText name;
+  if (!name.read(ctx, argv[0])) return JS_EXCEPTION;
   lv_event_code_t code = LV_EVENT_ALL;
   for (auto &e : kEvents) {
-    if (strcmp(name, e.name) == 0) { code = e.code; break; }
+    if (strcmp(name.c_str(), e.name) == 0) { code = e.code; break; }
   }
-  JS_FreeCString(ctx, name);
   if (code == LV_EVENT_ALL)
     return JS_ThrowTypeError(ctx, "unknown event (click/change/press/pressing/longpress/ready/cancel)");
 
+  lv_obj_t *obj = jsvm_arg_widget(ctx, this_val);
+  if (!obj) return JS_EXCEPTION;
   // The core takes ownership of the callback from here.
   if (!jsvm_bind_event(ctx, obj, code, argv[1], this_val))
     return JS_ThrowOutOfMemory(ctx);
@@ -575,11 +640,15 @@ static JSValue js_widget_on(JSContext *ctx, JSValueConst this_val, int argc, JSV
 }
 
 static JSValue js_widget_value(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-  lv_obj_t *obj = jsvm_arg_widget(ctx, this_val);
+  const lv_obj_class_t *cls = jsvm_arg_class(ctx, this_val);
+  if (!cls) return JS_EXCEPTION;
+  WidgetValue v;
+  if (argc >= 1 && !read_value(ctx, argv[0], cls, &v)) return JS_EXCEPTION;
+  lv_obj_t *obj = jsvm_arg_widget(ctx, this_val, cls);
   if (!obj) return JS_EXCEPTION;
   if (argc >= 1) {
     bool changed = false;
-    widget_set_value(obj, ctx, argv[0], &changed);
+    widget_set_value(obj, v, &changed);
     if (changed) lv_obj_send_event(obj, LV_EVENT_VALUE_CHANGED, nullptr);
     return JS_DupValue(ctx, this_val);
   }
@@ -605,38 +674,37 @@ static JSValue js_widget_value(JSContext *ctx, JSValueConst this_val, int argc, 
 
 // list.add(text) -> button wrapper (for .on("click", ...))
 static JSValue js_widget_add(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  JsvmText text;
+  if (argc >= 1 && !text.read(ctx, argv[0])) return JS_EXCEPTION;
   lv_obj_t *obj = jsvm_arg_widget(ctx, this_val);
   if (!obj) return JS_EXCEPTION;
   if (!lv_obj_check_type(obj, &lv_list_class))
     return JS_ThrowTypeError(ctx, "add() only works on lv.list widgets");
-  const char *s = (argc >= 1) ? JS_ToCString(ctx, argv[0]) : nullptr;
-  lv_obj_t *btn = lv_list_add_button(obj, nullptr, s ? s : "");
-  if (s) JS_FreeCString(ctx, s);
+  lv_obj_t *btn = lv_list_add_button(obj, nullptr, argc >= 1 ? text.c_str() : "");
   return jsvm_wrap_widget(ctx, btn);
 }
 
 // tabview.addTab(name) -> the tab's content container
 static JSValue js_widget_add_tab(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  JsvmText name;
+  if (argc >= 1 && !name.read(ctx, argv[0])) return JS_EXCEPTION;
   lv_obj_t *obj = jsvm_arg_widget(ctx, this_val);
   if (!obj) return JS_EXCEPTION;
   if (!lv_obj_check_type(obj, &lv_tabview_class))
     return JS_ThrowTypeError(ctx, "addTab() only works on lv.tabview widgets");
   if (argc < 1) return JS_ThrowTypeError(ctx, "addTab(name) needs a name");
-  const char *s = JS_ToCString(ctx, argv[0]);
-  if (!s) return JS_EXCEPTION;
-  lv_obj_t *tab = lv_tabview_add_tab(obj, s);
-  JS_FreeCString(ctx, s);
+  lv_obj_t *tab = lv_tabview_add_tab(obj, name.c_str());
   return jsvm_wrap_widget(ctx, tab);
 }
 
 // chart.push(n) — append to the single series, shifting left when full
 static JSValue js_widget_push(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  int32_t n = 0;
+  if (argc >= 1 && JS_ToInt32(ctx, &n, argv[0])) return JS_EXCEPTION;
   lv_obj_t *obj = jsvm_arg_widget(ctx, this_val);
   if (!obj) return JS_EXCEPTION;
   if (!lv_obj_check_type(obj, &lv_chart_class))
     return JS_ThrowTypeError(ctx, "push() only works on lv.chart widgets");
-  int32_t n = 0;
-  if (argc >= 1) JS_ToInt32(ctx, &n, argv[0]);
   lv_chart_series_t *ser = static_cast<lv_chart_series_t *>(lv_obj_get_user_data(obj));
   if (ser) lv_chart_set_next_value(obj, ser, n);
   return JS_DupValue(ctx, this_val);
@@ -742,11 +810,11 @@ static JSValue js_widget_delete(JSContext *ctx, JSValueConst this_val, int, JSVa
 // parent's children. Reordering existing widgets is how a keyed list survives a
 // reshuffle without deleting and rebuilding the rows that only moved.
 static JSValue js_widget_index(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  int32_t n = 0;
+  if (argc >= 1 && JS_ToInt32(ctx, &n, argv[0])) return JS_EXCEPTION;
   lv_obj_t *obj = jsvm_arg_widget(ctx, this_val);
   if (!obj) return JS_EXCEPTION;
   if (argc < 1) return JS_NewInt32(ctx, static_cast<int32_t>(lv_obj_get_index(obj)));
-  int32_t n = 0;
-  JS_ToInt32(ctx, &n, argv[0]);
   lv_obj_move_to_index(obj, n);
   return JS_DupValue(ctx, this_val);
 }
@@ -775,29 +843,45 @@ enum WidgetKind { W_OBJ, W_BUTTON, W_LABEL, W_SLIDER, W_SWITCH, W_ARC, W_LIST, W
 
 static JSValue js_lv_make(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int magic) {
   if (argc < 1) return JS_ThrowTypeError(ctx, "widget(parent, props?) needs a parent");
+
+  lv_obj_t *(*create)(lv_obj_t *) = nullptr;
+  const lv_obj_class_t *cls = nullptr;
+  switch (magic) {
+    case W_OBJ:      create = lv_obj_create; cls = &lv_obj_class; break;
+    case W_BUTTON:   create = lv_button_create; cls = &lv_button_class; break;
+    case W_LABEL:    create = lv_label_create; cls = &lv_label_class; break;
+    case W_SLIDER:   create = lv_slider_create; cls = &lv_slider_class; break;
+    case W_SWITCH:   create = lv_switch_create; cls = &lv_switch_class; break;
+    case W_ARC:      create = lv_arc_create; cls = &lv_arc_class; break;
+    case W_LIST:     create = lv_list_create; cls = &lv_list_class; break;
+    case W_CHART:    create = lv_chart_create; cls = &lv_chart_class; break;
+    case W_TABVIEW:  create = lv_tabview_create; cls = &lv_tabview_class; break;
+    case W_TEXTAREA: create = lv_textarea_create; cls = &lv_textarea_class; break;
+    case W_KEYBOARD: create = lv_keyboard_create; cls = &lv_keyboard_class; break;
+    case W_BAR:      create = lv_bar_create; cls = &lv_bar_class; break;
+    case W_CHECKBOX: create = lv_checkbox_create; cls = &lv_checkbox_class; break;
+    case W_ROLLER:   create = lv_roller_create; cls = &lv_roller_class; break;
+    case W_DROPDOWN: create = lv_dropdown_create; cls = &lv_dropdown_class; break;
+    case W_SPINNER:  create = lv_spinner_create; cls = &lv_spinner_class; break;
+    case W_LED:      create = lv_led_create; cls = &lv_led_class; break;
+  }
+
+  // Read in full before the parent is looked up, as any method does. So a throw
+  // from the props leaves no widget behind.
+  Props p;
+  Prop<lv_color_t> series_color;
+  if (argc >= 2) {
+    if (!read_props(ctx, argv[1], cls, &p)) return JS_EXCEPTION;
+    if (magic == W_CHART && JS_IsObject(argv[1])) {
+      PropReader in(ctx, argv[1]);
+      in.color("seriesColor", &series_color);
+      if (!in.ok()) return JS_EXCEPTION;
+    }
+  }
+
   lv_obj_t *parent = jsvm_arg_widget(ctx, argv[0]);
   if (!parent) return JS_EXCEPTION;
-
-  lv_obj_t *obj = nullptr;
-  switch (magic) {
-    case W_OBJ:     obj = lv_obj_create(parent); break;
-    case W_BUTTON:  obj = lv_button_create(parent); break;
-    case W_LABEL:   obj = lv_label_create(parent); break;
-    case W_SLIDER:  obj = lv_slider_create(parent); break;
-    case W_SWITCH:  obj = lv_switch_create(parent); break;
-    case W_ARC:     obj = lv_arc_create(parent); break;
-    case W_LIST:    obj = lv_list_create(parent); break;
-    case W_CHART:   obj = lv_chart_create(parent); break;
-    case W_TABVIEW:  obj = lv_tabview_create(parent); break;
-    case W_TEXTAREA: obj = lv_textarea_create(parent); break;
-    case W_KEYBOARD: obj = lv_keyboard_create(parent); break;
-    case W_BAR:      obj = lv_bar_create(parent); break;
-    case W_CHECKBOX: obj = lv_checkbox_create(parent); break;
-    case W_ROLLER:   obj = lv_roller_create(parent); break;
-    case W_DROPDOWN: obj = lv_dropdown_create(parent); break;
-    case W_SPINNER:  obj = lv_spinner_create(parent); break;
-    case W_LED:      obj = lv_led_create(parent); break;
-  }
+  lv_obj_t *obj = create(parent);
   if (!obj) return JS_ThrowInternalError(ctx, "widget create failed");
   if (magic == W_TEXTAREA) {
     // Ahead of any handler, since it works by stopping the event there.
@@ -816,7 +900,7 @@ static JSValue js_lv_make(JSContext *ctx, JSValueConst, int argc, JSValueConst *
       return JS_ThrowOutOfMemory(ctx);
     }
   }
-  if (argc >= 2) apply_props(ctx, obj, argv[1]);
+  apply_props(obj, p);
 
   if (magic == W_CHART) {
     // v1 charts are single-series line charts in shift mode with hidden point
@@ -825,12 +909,7 @@ static JSValue js_lv_make(JSContext *ctx, JSValueConst, int argc, JSValueConst *
     lv_chart_set_type(obj, LV_CHART_TYPE_LINE);
     lv_chart_set_update_mode(obj, LV_CHART_UPDATE_MODE_SHIFT);
     lv_obj_set_style_size(obj, 0, 0, LV_PART_INDICATOR);
-    lv_color_t sc = lv_palette_main(LV_PALETTE_CYAN);
-    if (argc >= 2 && JS_IsObject(argv[1])) {
-      JSValue v = JS_GetPropertyStr(ctx, argv[1], "seriesColor");
-      if (!JS_IsUndefined(v) && !JS_IsNull(v)) parse_color(ctx, v, &sc);
-      JS_FreeValue(ctx, v);
-    }
+    const lv_color_t sc = series_color.given ? series_color.v : lv_palette_main(LV_PALETTE_CYAN);
     lv_obj_set_user_data(obj, lv_chart_add_series(obj, sc, LV_CHART_AXIS_PRIMARY_Y));
   }
   return jsvm_wrap_widget(ctx, obj);
@@ -861,7 +940,7 @@ static JSValue js_lv_timer(JSContext *ctx, JSValueConst, int argc, JSValueConst 
   // 30 days would come out negative and fire every 10 ms. NaN fails both
   // comparisons and gets the floor.
   double ms = 0;
-  JS_ToFloat64(ctx, &ms, argv[0]);
+  if (JS_ToFloat64(ctx, &ms, argv[0])) return JS_EXCEPTION;
   const int32_t period = ms >= INT32_MAX ? INT32_MAX : ms > 0 ? static_cast<int32_t>(ms) : 0;
   return jsvm_create_timer(ctx, period, argv[1]);  // core owns the callback
 }

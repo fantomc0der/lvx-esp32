@@ -11,7 +11,7 @@
 // Touch-driven behaviour cannot be covered here (no way to synthesize a tap),
 // so event coverage stops at registration and argument validation.
 
-let pass = 0, fail = 0;
+let pass = 0, fail = 0, skips = 0;
 
 function check(name, fn) {
   let ok;
@@ -25,10 +25,18 @@ function check(name, fn) {
   if (ok === true) {
     pass++;
     console.log(`PASS ${name}`);
+  } else if (ok instanceof Skip) {
+    skips++;
+    console.log(`SKIP ${name} — ${ok.why}`);
   } else {
     fail++;
     console.log(`FAIL ${name} — got ${ok}`);
   }
+}
+
+// What a check returns when the board is not in a state that can show it.
+class Skip {
+  constructor(why) { this.why = why; }
 }
 
 // True when fn() throws, which is the expected outcome for misuse.
@@ -161,7 +169,7 @@ check("checkbox reads back true", () => cb.value() === true);
 check("checkbox reads back false", () => { cb.value(false); return cb.value() === false; });
 
 const roller = lv.roller(forms, { options: ["red", "green", "blue"], value: 1 });
-// The trap this covers: apply_props reads `value` before it reads `options`,
+// The trap this covers: apply_props applies `value` before it applies `options`,
 // so a selection passed alongside the list it indexes into would land on 0
 // unless it is applied a second time.
 check("roller takes options and a selection in one call", () => roller.value() === 1);
@@ -258,6 +266,154 @@ check("stale handle throws after clean()", () => {
   const kid = lv.label(doomed, { text: "k" });
   doomed.clean();
   return threw(() => kid.set({ text: "boom" })) && threw(() => kid.value());
+});
+
+// ---------------------------------------------------------------- arguments that run script
+//
+// A getter or a toString() runs in the middle of a binding's own work, and these
+// delete the widget it is working on. Firmware that goes on to use the widget
+// writes to freed memory, so there a failure can be a crash or a hang here rather
+// than a FAIL line, or a PASS with the heap already damaged. The host build has
+// every binding under AddressSanitizer; these say the board does the same.
+function refusesDeleted(fn) {
+  try { fn(); return "did not throw"; } catch (e) { return e.message === "widget has been deleted" || e.message; }
+}
+
+check("set() refuses a widget its getter deleted", () => {
+  const l = lv.label(scr, { text: "x", hidden: true });
+  return refusesDeleted(() => l.set({ text: "y", get pad() { l.delete(); return 3; } }));
+});
+check("add() refuses a list its toString() deleted", () => {
+  const l = lv.list(scr, { w: 20, h: 20, hidden: true });
+  return refusesDeleted(() => l.add({ toString() { l.delete(); return "row"; } }));
+});
+check("on() refuses a widget its toString() deleted", () => {
+  const o = lv.obj(scr, { w: 10, h: 10, hidden: true });
+  return refusesDeleted(() => o.on({ toString() { o.delete(); return "click"; } }, () => {}));
+});
+check("a maker refuses a parent its props deleted", () => {
+  const box = lv.obj(scr, { w: 10, h: 10, hidden: true });
+  return refusesDeleted(() => lv.label(box, { get text() { box.delete(); return "x"; } }));
+});
+check("set() passes on what a getter throws and changes nothing", () => {
+  const s = lv.slider(scr, { w: 20, h: 10, value: 5, hidden: true });
+  let said = "";
+  try { s.set({ value: 9, get pad() { throw new Error("mine"); } }); } catch (e) { said = e.message; }
+  const v = s.value();
+  s.delete();
+  return (said === "mine" && v === 5) || `${said} ${v}`;
+});
+// Converted twice, the longer answer would overflow the space measured for the first.
+check("options converts each item once", () => {
+  let calls = 0;
+  const d = lv.dropdown(scr, { hidden: true, options: [{ toString: () => "a".repeat(++calls * 200) }, "b"] });
+  d.delete();
+  return calls === 1 || calls;
+});
+check("value() refuses a widget its valueOf() deleted", () => {
+  const s = lv.slider(scr, { w: 20, h: 10, hidden: true });
+  return refusesDeleted(() => s.value({ valueOf() { s.delete(); return 1; } }));
+});
+check("value() refuses a textarea its toString() deleted", () => {
+  const ta = lv.textarea(scr, { w: 40, h: 20, hidden: true });
+  return refusesDeleted(() => ta.value({ toString() { ta.delete(); return "x"; } }));
+});
+check("push() refuses a chart its valueOf() deleted", () => {
+  const c = lv.chart(scr, { w: 40, h: 20, hidden: true });
+  return refusesDeleted(() => c.push({ valueOf() { c.delete(); return 1; } }));
+});
+check("index() refuses a widget its valueOf() deleted", () => {
+  const o = lv.obj(scr, { w: 10, h: 10, hidden: true });
+  return refusesDeleted(() => o.index({ valueOf() { o.delete(); return 0; } }));
+});
+check("addTab() refuses a tabview its toString() deleted", () => {
+  const tabs = lv.tabview(scr, { w: 80, h: 60, hidden: true });
+  return refusesDeleted(() => tabs.addTab({ toString() { tabs.delete(); return "x"; } }));
+});
+// Whether the new widget got the old one's address, where only its class gives it
+// away, cannot be seen from here. test_reuse in the host build arranges for that.
+check("set() refuses a widget its getter replaced", () => {
+  const l = lv.label(scr, { text: "x", hidden: true });
+  let s;
+  const got = refusesDeleted(() =>
+    l.set({ text: "y", get pad() { l.delete(); s = lv.slider(scr, { value: 5, hidden: true }); return 3; } }));
+  const v = s.value();
+  s.delete();
+  return got === true ? v === 5 || v : got;
+});
+
+// A Symbol converts to nothing, and a BigInt not to a number.
+check("set() throws on what it cannot convert and changes nothing", () => {
+  const s = lv.slider(scr, { w: 20, h: 10, value: 5, hidden: true });
+  const tried = [Symbol("no"), 1n].map(no => threw(() => s.set({ value: 9, w: no })) && threw(() => s.set({ value: no })));
+  const v = s.value();
+  s.delete();
+  return (tried.every(Boolean) && v === 5) || `${tried} ${v}`;
+});
+check("value() throws on what it cannot convert and changes nothing", () => {
+  const s = lv.slider(scr, { w: 20, h: 10, value: 5, hidden: true });
+  const ta = lv.textarea(scr, { value: "kept", hidden: true });
+  const tried = [() => s.value(Symbol("no")), () => s.value(1n), () => ta.value(Symbol("no"))].map(threw);
+  const got = `${tried} ${s.value()} ${ta.value()}`;
+  s.delete();
+  ta.delete();
+  return got === "true,true,true 5 kept" || got;
+});
+check("index() throws on what it cannot convert and moves nothing", () => {
+  const box = lv.obj(scr, { w: 60, h: 40, hidden: true });
+  lv.label(box, {});
+  const b = lv.label(box, {});
+  const got = `${[Symbol("no"), 0n].map(no => threw(() => b.index(no)))} ${b.index()}`;
+  box.delete();
+  return got === "true,true 1" || got;
+});
+// That no point was added cannot be read back, only that it threw.
+check("push() throws on what it cannot convert", () => {
+  const c = lv.chart(scr, { w: 40, h: 20, hidden: true });
+  const got = [Symbol("no"), 1n].map(no => threw(() => c.push(no)));
+  c.delete();
+  return got.every(Boolean) || `${got}`;
+});
+check("add() throws on what it cannot convert and adds no row", () => {
+  const l = lv.list(scr, { w: 40, h: 20, hidden: true });
+  const refused = threw(() => l.add(Symbol("no")));
+  const at = l.add("first").index();
+  l.delete();
+  return (refused && at === 0) || `${refused} ${at}`;
+});
+check("a maker throws on what it cannot convert and makes nothing", () => {
+  const box = lv.obj(scr, { w: 60, h: 40, hidden: true });
+  const tried = [() => lv.label(box, { text: Symbol("no") }), () => lv.slider(box, { value: 1n }),
+                 () => lv.chart(box, { get seriesColor() { throw new Error("mine"); } })].map(threw);
+  const at = lv.label(box, {}).index();
+  box.delete();
+  return (tried.every(Boolean) && at === 0) || `${tried} ${at}`;
+});
+// The timers that must not have been made would have run by the end of the test.
+let strayTicks = 0;
+check("timer() throws on a period it cannot convert", () => {
+  const periods = [{ valueOf() { throw new Error("mine"); } }, Symbol("no"), 50n];
+  const got = periods.map(ms => threw(() => lv.timer(ms, () => { strayTicks++; })));
+  return got.every(Boolean) || `${got}`;
+});
+check("an argument that throws is reported before a deleted widget", () => {
+  const o = lv.obj(scr, { w: 10, h: 10 });
+  o.delete();
+  try { o.on({ toString() { throw new Error("mine"); } }, () => {}); } catch (e) { return e.message === "mine" || e.message; }
+  return "did not throw";
+});
+check("empty options keep their places", () => {
+  const r = lv.roller(scr, { options: ["", "a", "b"], value: 2, hidden: true });
+  const v = r.value();
+  r.delete();
+  return v === 2 || v;
+});
+check("set() recursing without end throws", () => {
+  const o = lv.obj(scr, { w: 10, h: 10, hidden: true });
+  const props = { get pad() { o.set(props); return 0; } };
+  const ok = threw(() => o.set(props)) && o.set({ pad: 1 }) === o;
+  o.delete();
+  return ok;
 });
 
 // ---------------------------------------------------------------- text input
@@ -398,9 +554,25 @@ check("wifi.status never leaks the password", () => {
 check("fetch exists", () => typeof fetch === "function");
 
 check("fetch without a connection fails fast", () => {
-  if (wifi.status().connected) return true;   // can't test the guard when up
+  if (wifi.status().connected) return new Skip("connected");
   return threw(() => fetch("http://example.com"));
 });
+
+// The inner call takes the one slot there is. Firmware that checks the slot before
+// it converts the url starts two, and loses the inner promise.
+check("fetch from the url of another is the one that runs", () => {
+  if (!wifi.status().connected) return new Skip("not connected");
+  let said = "started";
+  const url = { toString() { fetch("http://127.0.0.1/").catch(() => {}); return "http://127.0.0.1/"; } };
+  try { fetch(url).catch(() => {}); } catch (e) { said = e.message; }
+  return said === "a fetch is already in flight" || said;
+});
+
+// wifi.save() with a password whose conversion throws has no check here. Firmware
+// that gets it wrong stores what it was given with an empty password, and nothing a
+// script can do first makes that safe for the network the board has saved. Nor could
+// this see it, since wifi.status() does not tell one saved network from another.
+// test_wifi in the host build has it, against storage it can read.
 
 // ---------------------------------------------------------------- app switching
 check("sys.launch exists and defers", () => {
@@ -521,6 +693,7 @@ const clock = lv.timer(300, () => {
     return (took >= 300 && took < 1000) || took;
   });
   check("a 30-day timer has not fired", () => farFired === 0);
+  check("a period that could not be converted made no timer", () => strayTicks === 0 || strayTicks);
   asyncDone();
 });
 
@@ -537,7 +710,7 @@ Promise.resolve(21)
   });
 
 function summarize() {
-  console.log(`SELFTEST ${pass} passed, ${fail} failed`);
+  console.log(`SELFTEST ${pass} passed, ${fail} failed${skips ? `, ${skips} skipped` : ""}`);
   lv.label(scr, {
     align: "bottom-mid", y: -2, font: 16,
     color: fail === 0 ? "#4CAF50" : "#FF5252",

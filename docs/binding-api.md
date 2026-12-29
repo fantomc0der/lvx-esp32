@@ -183,7 +183,7 @@ Two things that stay in pixels no matter what:
 
 ### One ordering rule, for the pickers
 
-`options` and `value` in the same call work as you would expect — `lv.roller(p, { options: ["a", "b", "c"], value: 2 })` selects `"c"`. That is not free: props are applied in a fixed order and `value` is read before `options`, so the selection is applied a second time once the list exists. Without that, LVGL would clamp a selection made against an empty list to zero. Worth knowing only because it is the one place where a prop is not simply written once.
+`options` and `value` in the same call work as you would expect — `lv.roller(p, { options: ["a", "b", "c"], value: 2 })` selects `"c"`. That is not free: props are applied in a fixed order and `value` comes before `options`, so the selection is applied a second time once the list exists. Without that, LVGL would clamp a selection made against an empty list to zero. Worth knowing only because it is the one place where a prop is not simply written once.
 
 ### Widget methods
 
@@ -305,5 +305,6 @@ This is the correctness core of the binding layer; the invariants, in script-aut
 - A callback that throws is reported over serial (message + stack) and the app keeps running; exceptions never unwind into C.
 - A callback may destroy what invoked it. Stopping your own timer (`const t = lv.timer(200, () => t.stop())`, the one-shot idiom) and calling `.clean()` on a container that holds the widget you are handling are both safe: the binding layer holds its own references for the duration of the call.
 - Widget handles are weak: LVGL owns the widget tree, JS holds bare pointers. A handle kept across a `.clean()` of its container refers to a deleted widget, and using it throws `TypeError: widget has been deleted` rather than corrupting anything. Reloads are not a concern either way, since teardown destroys every handle along with the context.
+- Arguments are read and converted in full before a call does anything, because a getter, a `toString()` or a `valueOf()` on what you pass is your own code running inside the call. If it throws, or a value cannot be converted at all (a `Symbol`, or a `BigInt` where a number is wanted), the call throws the same error and has changed nothing: `.set()` leaves the widget as it was and `lv.<widget>(parent, props)` makes none. If it deletes the widget the call is for, the call throws `widget has been deleted`. `console.log()` is the exception, and leaves out an argument it cannot convert.
 - Teardown order on reload is fixed: JS timers → `lv_obj_clean(screen)` (fires the DELETE hooks) → screen-level bindings → context → runtime. Scripts don't clean up after themselves; there is nothing they need to (or can) do at teardown.
 - The JS heap lives in PSRAM (measured: the engine costs ~80 KB of PSRAM and ~350 bytes of internal RAM at rest); internal RAM stays reserved for draw buffers and the radio.

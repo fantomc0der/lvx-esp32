@@ -2,17 +2,18 @@
 //
 // The board ignores a prop it does not know, so a typo, a prop that does not
 // exist and a prop on the wrong widget all look the same there: nothing
-// happens. apply_props() in bindings_lv.cpp already says which keys are read
-// and, through its lv_obj_check_type() and lv_obj_has_class() tests, which
-// widgets each has an effect on, so both are derived from it here rather than
-// restated.
+// happens. bindings_lv.cpp already says what a key is good for, in two halves:
+// read_props() reads each key into a field of a Props, some of them only for some
+// classes, and apply_props() uses the fields, some of them only under an
+// lv_obj_check_type() or lv_obj_has_class() test. So which widgets a key has an
+// effect on is derived from those rather than restated.
 //
-// A key's kinds come from what its value is used for. Between reading a key and
-// being done with it, every use of the widget sits under some set of type
-// tests, possibly inside a helper such as widget_set_value(). If all of them
-// do, those kinds are the only ones the key does anything on. One use outside
-// any test, or a test this cannot read, makes the key valid everywhere: a
-// missed report costs less than a false one.
+// A field's kinds come from what it is used for. In each statement that mentions
+// the field, every use of the widget sits under some set of type tests, possibly
+// inside a helper such as widget_set_value(). If all of them do, those kinds are
+// the only ones the key does anything on. One use outside any test, or a test this
+// cannot read, makes the key valid everywhere: a missed report costs less than a
+// false one.
 
 import { DERIVED, tokenize, isPunc, isName, matchGroup, splitOn, walkWidgetCalls } from "./widget-methods.mjs";
 import { transformJsx } from "./jsx.mjs";
@@ -56,14 +57,18 @@ function provenBy(tokens, from, to, ctx) {
     const derived = check[1] === "lv_obj_has_class" ? DERIVED[check[3]] ?? [] : [];
     return new Set([check[3], ...derived]);
   }
+  const cls = text.match(/^cls == & lv_(\w+)_class$/);
+  if (cls) return new Set([cls[1]]);
   const kind = text.match(/^magic == (\w+)$/);
   if (kind && ctx.classOfKind.has(kind[1])) return new Set([ctx.classOfKind.get(kind[1])]);
   return ctx.aliases.get(text) ?? null;
 }
 
-// What is known about the widget's class at each token of a function body.
+// What is known about the widget's class at each token of a function body, and the
+// [from, to) of each statement in it, the ones inside another after it.
 function provenAt(tokens, ctx) {
   const at = new Array(tokens.length).fill(null);
+  const statements = [];
   const mark = (from, to, known) => { for (let k = from; k < to; k++) at[k] = known; };
 
   // Handles the statement at k and returns the index after it.
@@ -79,9 +84,12 @@ function provenAt(tokens, ctx) {
       const close = matchGroup(tokens, k + 1);
       mark(k, close + 1, known);
       const proven = t.v === "if" ? provenBy(tokens, k + 2, close, ctx) : null;
+      const whole = [k, k];
+      statements.push(whole);
       let next = statement(close + 1, both(known, proven));
       if (t.v === "if" && isName(tokens[next]) && tokens[next].v === "else")
         next = statement(next + 1, known);
+      whole[1] = next;
       return next;
     }
     let j = k;
@@ -90,6 +98,7 @@ function provenAt(tokens, ctx) {
       j = Math.max(close, j) + 1;
     }
     mark(k, j + 1, known);
+    statements.push([k, j + 1]);
     // const bool roller = lv_obj_check_type(...); names a test for later ones.
     if (tokens.slice(k, k + 2).map(x => x.v).join(" ") === "const bool" && isPunc(tokens[k + 3], "=")) {
       const name = tokens[k + 2].v;
@@ -100,7 +109,7 @@ function provenAt(tokens, ctx) {
   };
 
   statement(0, null);
-  return at;
+  return { at, statements };
 }
 
 // The classes on which tokens[from, to) do anything to the widget: the union
@@ -136,105 +145,93 @@ function affectedByCall(tokens, k, ctx) {
   if (!fn || fn.returns !== "void" || !fn.params[index]) return null;
   const inner = { ...ctx, obj: fn.params[index].name, aliases: new Map(),
                   visiting: new Set([...ctx.visiting, callee.v]) };
-  return affected(fn.tokens, provenAt(fn.tokens, inner), 0, fn.tokens.length, inner);
+  return affected(fn.tokens, provenAt(fn.tokens, inner).at, 0, fn.tokens.length, inner);
 }
 
-// Every key a function reads off its props object: Map of key -> classes|null.
-// `source` is the C spelling of that object, `passes` the calls that may take it
-// whole. Any other use of it could read keys unseen, and so fail valid scripts,
-// which is why it throws.
-function keysRead(fnName, fn, source, passes, ctx) {
-  const { tokens } = fn;
+const unfollowed = (fnName, tokens, k) => new Error(
+  `${fnName}() uses its props in a way tools/widget-props.mjs cannot follow, near "` +
+  tokens.slice(Math.max(0, k - 4), k + 5).map(t => t.str ?? t.v).join(" ") + `"`);
+
+// Every key a function reads off its props object, as { key, field, kinds }: the
+// member of a Props the value goes to, if it goes to one, and the classes the read
+// is made for, or null for all. `source` is the C spelling of the object, `passes`
+// the calls that may take it whole. Any other use of it, or of the PropReader made
+// on it, could read keys unseen, and so fail valid scripts, which is why it throws.
+function keysRead(fnName, { tokens }, source, passes, ctx) {
   const src = tokenize(source).tokens.map(t => t.v);
   const sourceAt = k => src.every((v, j) => tokens[k + j]?.v === v) && !tokens[k].dotted;
-  const lost = k => new Error(
-    `${fnName}() uses its props in a way tools/widget-props.mjs cannot follow, near "` +
-    tokens.slice(Math.max(0, k - 4), k + 5).map(t => t.str ?? t.v).join(" ") + `"`);
-
-  const at = provenAt(tokens, ctx);
-  const reads = [];      // [index of the read, key]
-  let reader = null;     // auto get = [&](const char *k) { return JS_GetPropertyStr(ctx, props, k); };
+  const { at } = provenAt(tokens, ctx);
+  const reads = [];
+  let reader = null;     // PropReader in(ctx, props);
 
   for (let k = 0; k < tokens.length; k++) {
     if (sourceAt(k)) {
-      const end = k + src.length;
-      const call = tokens[k - 1]?.v === "(" ? tokens[k - 2]?.v : null;
-      if (call === "JS_IsObject") continue;
-      if (tokens[k - 3]?.v === "(" && tokens[k - 4]?.v === "JS_GetPropertyStr" && isPunc(tokens[end], ",")) {
-        if (tokens[end + 1]?.str !== undefined && isPunc(tokens[end + 2], ")")) {
-          reads.push([k - 4, tokens[end + 1].str]);
-          continue;
-        }
-        const head = tokens.slice(0, k - 4).map(t => t.v).join(" ")
-          .match(/auto (\w+) = \[ & \] \( const char \* (\w+) \) \{ return$/);
-        if (head && !reader && tokens[end + 1]?.v === head[2]) { reader = head[1]; continue; }
-      }
-      if (passes.some(p => tokens.slice(Math.max(0, k - 6), k).some(t => t.v === p)) &&
-          isPunc(tokens[end], ")")) continue;
-      throw lost(k);
+      const before = tokens.slice(Math.max(0, k - 5), k).map(t => t.v).join(" ");
+      if (/\bJS_IsObject \($/.test(before) || passes.some(p => before.endsWith(`${p} ( ctx ,`))) continue;
+      const made = before.match(/^PropReader (\w+) \( ctx ,$/);
+      if (!made || !isPunc(tokens[k + src.length], ")") || (reader && reader !== made[1]))
+        throw unfollowed(fnName, tokens, k);
+      reader = made[1];
+      continue;
     }
-    if (reader && isName(tokens[k]) && !tokens[k].dotted && tokens[k].v === reader) {
-      if (!isPunc(tokens[k + 1], "(") || tokens[k + 2]?.str === undefined || !isPunc(tokens[k + 3], ")"))
-        throw lost(k);
-      reads.push([k, tokens[k + 2].str]);
-    }
+    if (!reader || !isName(tokens[k]) || tokens[k].dotted || tokens[k].v !== reader) continue;
+    if (isPunc(tokens[k + 1], ".") && tokens[k + 2]?.v === "ok") continue;
+    const key = tokens[k + 4]?.str;
+    if (!isPunc(tokens[k + 1], ".") || !isPunc(tokens[k + 3], "(") || key === undefined ||
+        !isPunc(tokens[k + 5], ","))
+      throw unfollowed(fnName, tokens, k);
+    const args = tokens.slice(k + 5, matchGroup(tokens, k + 3)).map(t => t.v).join(" ");
+    reads.push({ key, field: args.match(/, & \w+ - > (\w+)$/)?.[1] ?? null, kinds: at[k] });
   }
-
-  const keys = new Map();
-  for (const [k, key] of reads) {
-    const kinds = both(at[k], affected(tokens, at, k, endOfUse(tokens, k, reads), ctx));
-    // Tests that contradict each other say this is misread, not that no widget
-    // takes the key.
-    const known = kinds?.size ? kinds : null;
-    keys.set(key, keys.has(key) ? either(keys.get(key), known) : known);
-  }
-  return keys;
+  return reads;
 }
 
-// Where the value read at k stops mattering: the last time its variable is freed
-// before being assigned again, and on from there to the next read or the end of
-// the block, since a number taken out of the value outlives it.
-function endOfUse(tokens, k, reads) {
-  let blockEnd = tokens.length;
-  for (let j = k, depth = 0; j < tokens.length; j++) {
-    if (isPunc(tokens[j], "{")) depth++;
-    else if (isPunc(tokens[j], "}") && depth-- === 0) { blockEnd = j; break; }
+// Field -> the classes that apply_props() does anything to with it, or null for all.
+function fieldsApplied(fnName, { tokens }, props, ctx) {
+  const { at, statements } = provenAt(tokens, ctx);
+  const fields = new Map();
+  for (let k = 0; k < tokens.length; k++) {
+    if (!isName(tokens[k]) || tokens[k].dotted || tokens[k].v !== props) continue;
+    if (!isPunc(tokens[k + 1], ".") || !isName(tokens[k + 2])) throw unfollowed(fnName, tokens, k);
+    const field = tokens[k + 2].v;
+    const [from, to] = statements.findLast(([a, b]) => a <= k && k < b);
+    const kinds = both(at[k], affected(tokens, at, from, to, ctx));
+    fields.set(field, fields.has(field) ? either(fields.get(field), kinds) : kinds);
   }
-  if (!isPunc(tokens[k - 1], "=") || !isName(tokens[k - 2])) return blockEnd;
-  const name = tokens[k - 2].v;
-  let freed = -1;
-  for (let j = k; j < blockEnd; j++) {
-    if (tokens[j].v !== name) continue;
-    if (isPunc(tokens[j + 1], "=")) break;
-    if (tokens[j - 4]?.v === "JS_FreeValue") freed = j;
-  }
-  if (freed === -1) return blockEnd;
-  const next = reads.map(([at]) => at).filter(at => at > freed);
-  return Math.min(blockEnd, ...next);
+  return fields;
 }
 
 // { set, create, all }: what .set() reads, what only a maker reads, and both,
 // each a Map of key -> Set of LVGL classes, or null for every widget. Throws
 // rather than returning a table too thin to be right, as deriveModel() does.
 export function derivePropModel(cSource, model) {
-  const classOfKind = new Map();
-  for (const m of cSource.matchAll(/case\s+(\w+):\s*obj\s*=\s*lv_(\w+)_create\s*\(/g))
-    classOfKind.set(m[1], m[2]);
-  const ctx = obj => ({ cSource, obj, classOfKind, aliases: new Map(), visiting: new Set() });
+  const ctx = obj => ({ cSource, obj, classOfKind: model.classOfKind, aliases: new Map(), visiting: new Set() });
+  const param = (fn, type) => fn?.params.find(p => p.type === type)?.name;
 
+  const read = cFunction(cSource, "read_props");
+  const props = param(read, "JSValueConst");
+  if (!props) throw new Error("no props found — read_props() moved");
   const apply = cFunction(cSource, "apply_props");
-  const obj = apply?.params.find(p => p.type === "lv_obj_t*");
-  const props = apply?.params.find(p => p.type === "JSValueConst");
-  if (!obj || !props) throw new Error("no props found — apply_props() moved");
-  const set = keysRead("apply_props", apply, props.name, [], ctx(obj.name));
-  if (set.size === 0) throw new Error("no props found — apply_props() reads no keys");
-  if (![...set.values()].some(Boolean))
+  const obj = param(apply, "lv_obj_t*"), values = param(apply, "constProps&");
+  if (!obj || !values) throw new Error("no props found — apply_props() moved");
+
+  const applied = fieldsApplied("apply_props", apply, values, ctx(obj));
+  const set = new Map();
+  for (const { key, field, kinds } of keysRead("read_props", read, props, [], ctx(null))) {
+    if (!applied.has(field)) throw new Error(`read_props() reads "${key}" and apply_props() does not use it`);
+    const known = both(kinds, applied.get(field));
+    // Tests that contradict each other say this is misread, not that no widget
+    // takes the key.
+    set.set(key, known?.size ? known : null);
+  }
+  if (set.size === 0) throw new Error("no props found — read_props() reads no keys");
+  if (![...applied.values()].some(Boolean))
     throw new Error("no per-kind props found — lv_obj_check_type moved");
 
   const make = cFunction(cSource, "js_lv_make");
   if (!make) throw new Error("no maker props found — js_lv_make moved");
-  const create = keysRead("js_lv_make", make, "argv[1]", ["apply_props"], ctx("obj"));
-  for (const key of set.keys()) create.delete(key);
+  const create = new Map(keysRead("js_lv_make", make, "argv[1]", ["read_props"], ctx("obj"))
+    .filter(({ key }) => !set.has(key)).map(({ key, kinds }) => [key, kinds]));
 
   return { set, create, all: new Map([...set, ...create]), tagOfClass: model.tagOfClass };
 }
