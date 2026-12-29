@@ -15,16 +15,16 @@
 //                           it at the end of the cycle rather than at exit.
 //
 //   LeakSanitizer           sees anything still allocated and unreachable when the
-//                           process ends, whatever allocator made it. EventBinding
-//                           and TimerBinding come from plain malloc (jsvm_core.cpp
-//                           197 and 253), so this is the only check that sees those
+//                           process ends, whatever allocator made it. EventHub,
+//                           EventBinding and TimerBinding come from plain malloc
+//                           and calloc (jsvm_core.cpp), so this is the only check that sees those
 //                           structs leak.
 //
 // Two gaps worth naming, since a green run here is not "nothing leaked":
 //
-//   A binding left linked on g_events at teardown is both malloc-side (invisible
+//   A hub left linked on g_hubs at teardown is both malloc-side (invisible
 //   to the counters) and still reachable from a global (so LSan does not call it a
-//   leak). What catches that one indirectly is the JSValues it still holds, which
+//   leak). What catches that one indirectly is the JSValues its bindings hold, which
 //   the counters do see — hence the assertions below being on bytes and blocks.
 //
 //   An LVGL object left attached to the display is invisible to both, for the same

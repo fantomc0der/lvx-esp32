@@ -272,7 +272,80 @@ check("textarea round-trips its text", () => {
 check("keyboard targets a textarea", () => {
   const ta = lv.textarea(scr, { w: 80, h: 30, hidden: true });
   const kb = lv.keyboard(scr, { w: 100, h: 60, hidden: true });
-  return kb.target(ta) === kb;
+  return kb.target(ta) === kb && kb.target(null) === kb;
+});
+
+check("target() rejects anything but a textarea", () => {
+  const kb = lv.keyboard(scr, { w: 100, h: 60, hidden: true });
+  return threw(() => kb.target(panel)) && threw(() => kb.target(kb)) && threw(() => kb.target());
+});
+
+// JS cannot see the keyboard's pointer to its field, so only a crash fails this,
+// and only the field going first would cause one. test_ownership in the host build
+// is what proves that both let go.
+check("a keyboard outlives its textarea", () => {
+  const kb = lv.keyboard(scr, { w: 100, h: 60, hidden: true });
+  const box = lv.obj(scr, { w: 100, h: 60, hidden: true });
+  kb.target(lv.textarea(box, { w: 80, h: 30 }));
+  const next = lv.textarea(scr, { w: 80, h: 30, hidden: true });
+  box.clean();
+  kb.target(next);
+  kb.delete();
+  next.delete();
+  box.delete();
+  return true;
+});
+
+// These three are built out of children, and stop the panel if they lose them.
+check("clean() refuses a textarea", () => {
+  const ta = lv.textarea(scr, { w: 80, h: 30, hidden: true });
+  const refused = threw(() => ta.clean());                    // check-js-api: wrong kind on purpose
+  ta.value("kept");
+  return refused && ta.value() === "kept";
+});
+
+check("clean() refuses a roller", () => {
+  const roller = lv.roller(scr, { options: ["a", "b"], hidden: true });
+  const refused = threw(() => roller.clean());                // check-js-api: wrong kind on purpose
+  roller.set({ options: ["c", "d"], value: 1 });
+  return refused && roller.value() === 1;
+});
+
+check("clean() refuses a tabview", () => {
+  const tabs = lv.tabview(scr, { w: 80, h: 60, hidden: true });
+  const refused = threw(() => tabs.clean());                  // check-js-api: wrong kind on purpose
+  return refused && typeof tabs.addTab("x").bounds().w === "number";
+});
+
+check("setting a textarea's text raises one change", () => {
+  const ta = lv.textarea(scr, { maxLength: 9, hidden: true });
+  const seen = [];
+  ta.on("change", w => seen.push(w.value()));
+  ta.set({ value: "hello", pad: 3 });
+  ta.value("world");
+  return seen.join() === "hello,world";
+});
+
+check("a change handler may delete the field being set", () => {
+  const ta = lv.textarea(scr, { maxLength: 9, hidden: true });
+  let changes = 0;
+  ta.on("change", w => { changes++; w.delete(); });
+  ta.set({ value: "hello", pad: 3 });
+  return changes === 1 && threw(() => ta.value());
+});
+
+// Only a crash fails this one's second half: LVGL frees the field through a copy
+// of its callback list, which a callback added in between can move.
+check("a handler may add handlers and delete its widget", () => {
+  const ta = lv.textarea(scr, { hidden: true });
+  let ran = 0;
+  ta.on("change", w => {
+    ran++;
+    for (let i = 0; i < 12; i++) w.on("change", () => { ran += 100; });
+    w.delete();
+  });
+  ta.value("x");
+  return ran === 1 && threw(() => ta.value());
 });
 
 check("target() rejects a non-keyboard", () => threw(() => panel.target(panel)));  // check-js-api: wrong kind on purpose

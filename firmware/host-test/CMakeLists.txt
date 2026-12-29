@@ -141,6 +141,8 @@ foreach(suite test_ownership test_props test_reload test_modules)
   # they do not propagate, and test code that nothing checks is how a suite ends
   # up asserting something other than what it reads as asserting.
   target_compile_options(${suite} PRIVATE -Wall -Wextra -Wno-unused-parameter)
+  target_compile_definitions(${suite} PRIVATE
+    UI_RUNTIME_PATH="${FIRMWARE_DIR}/../app/lib/ui.js")
   add_test(NAME ${suite} COMMAND ${suite})
   # halt_on_error keeps the first report as the failure rather than letting a
   # cascade bury it; detect_leaks is the point of the reload suite.
