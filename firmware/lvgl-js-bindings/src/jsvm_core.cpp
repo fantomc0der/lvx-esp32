@@ -28,6 +28,8 @@
 // Reasoning and the teardown-order rationale: docs/runtime-architecture.md.
 
 #include <esp_heap_caps.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 
 #include "jsvm_internal.h"
 
@@ -38,7 +40,32 @@ JSContext *jsvm_ctx = nullptr;
 JSClassID jsvm_widget_class = 0;
 static JSClassID g_timer_class = 0;
 
-static const size_t kJsMaxStack = 20 * 1024;  // loopTask stack is 32 KB
+// Scripts get the task's stack less this. The engine checks the stack when it makes a
+// call, and what the last call that passes goes on to do is not checked: LVGL building
+// a widget, a filesystem, the engine making the Error. The most any binding was seen
+// to take there on the board is 5.5 KB, by fetch(). An interrupt saves its registers on
+// this stack too.
+static const size_t kStackReserve = 10 * 1024;
+
+// Less than this and no script worth the name would run.
+static const size_t kMinScriptStack = 8 * 1024;
+
+// Gives the engine its share of the stack of the task it is called from, whatever size
+// the sketch made that. The engine counts from the top, which it takes to be here.
+// Returns that share, or 0 for a task with too little.
+static size_t set_stack_limit() {
+  const size_t left = static_cast<const uint8_t *>(__builtin_frame_address(0)) -
+                      reinterpret_cast<const uint8_t *>(pxTaskGetStackStart(nullptr));
+  if (left < kStackReserve + kMinScriptStack) {
+    Serial.printf("[js] the task has %u bytes of stack left and a script needs %u: "
+                  "SET_LOOP_TASK_STACK_SIZE(kJsvmTaskStackBytes) in the sketch\n",
+                  (unsigned)left, (unsigned)(kStackReserve + kMinScriptStack));
+    return 0;
+  }
+  JS_UpdateStackTop(g_rt);
+  JS_SetMaxStackSize(g_rt, left - kStackReserve);
+  return left - kStackReserve;
+}
 
 // JS heap in PSRAM. usable_size must report 0: QuickJS treats it as writable
 // capacity, and with IDF heap poisoning heap_caps_get_allocated_size() counts
@@ -380,7 +407,12 @@ bool jsvm_start(const char *src, const char *filename) {
                   heap_before, heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
     return false;
   }
-  JS_SetMaxStackSize(g_rt, kJsMaxStack);
+  const size_t stack = set_stack_limit();
+  if (stack == 0) {
+    JS_FreeRuntime(g_rt);
+    g_rt = nullptr;
+    return false;
+  }
   jsvm_ctx = JS_NewContext(g_rt);
   if (!jsvm_ctx) {
     Serial.printf("[js] context creation failed (%u bytes free at start, %u now, largest block %u)\n",
@@ -412,9 +444,9 @@ bool jsvm_start(const char *src, const char *filename) {
   // What the VM cost to stand up, and what a script has left to work with. The
   // second number is the one that decides whether a given script can evaluate,
   // since source text, bytecode and the resulting object graph all coexist.
-  Serial.printf("[js] vm ready: %u bytes to start, %u free for scripts\n",
+  Serial.printf("[js] vm ready: %u bytes to start, %u free for scripts, %u of stack\n",
                 heap_before - heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
-                heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+                heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)stack);
 
   const uint32_t t0 = millis();
   JSValue r = JS_Eval(jsvm_ctx, src, strlen(src), filename, JS_EVAL_TYPE_GLOBAL);

@@ -302,10 +302,7 @@ void run_case(int i) {
 void the_matrix() {
   const size_t base = host_heap_live_bytes();
   const size_t mark = host_serial_mark();
-  // The parser's frames are several times their size on the board under ASan, so
-  // the generator needs more stack than a script gets there.
   run_script("");
-  JS_SetMaxStackSize(JS_GetRuntime(jsvm_ctx), 256 * 1024);
   JSValue global = JS_GetGlobalObject(jsvm_ctx);
   JS_SetPropertyStr(jsvm_ctx, global, "inspect", JS_NewCFunction(jsvm_ctx, js_inspect, "inspect", 1));
   JS_SetPropertyStr(jsvm_ctx, global, "click", JS_NewCFunction(jsvm_ctx, js_click, "click", 1));

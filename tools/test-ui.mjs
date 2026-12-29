@@ -1759,6 +1759,10 @@ it("update() passes a throw to its caller and still runs the effects of what ren
 // quiet point. State set by something else gets twice that.
 const LIMIT = 50;
 
+// The runtime's NEST: how many components may each be mounted by a render of the last
+// for state of its own, and how many render() and .update() calls fit in each other.
+const NEST = 10;
+
 // A runaway that is not stopped never gives control back, so every loop below
 // goes through a fuse: it ends the loop by throwing, long after the guard should
 // have, and the test fails on the count or on what was reported.
@@ -2074,9 +2078,9 @@ for (const [where, place] of Object.entries(GROWERS)) for (const [how, drive] of
     }
     render(h(Node));
     await settle();
-    eq(blow.count, 2 * LIMIT + 1, "renders: two for each node but the last");
-    eq(runaways(errors).length, 1, "reports");
-    ok(errors[0].includes("<Node> stopped"), errors[0]);
+    eq(blow.count, 2 * NEST + 1, "renders: two for each node but the last");
+    eq(errors.length, 1, "reports");
+    ok(errors[0].startsWith(`[ui] runaway render: <Node> stopped after ${NEST} components each mounted by the last, its state set by `), errors[0]);
   }));
 }
 
@@ -2093,14 +2097,42 @@ it("a tree that grows through new roots is stopped", () => reporting(async error
   }
   render(h(Node));
   await settle();
-  ok(blow.count <= 2 * LIMIT + 1, "renders: " + blow.count);
+  ok(blow.count <= 2 * NEST + 1, "renders: " + blow.count);
   eq(runaways(errors).length, 1, "reports");
 }));
+
+it("a component written to along with its parent renders once", async () => {
+  const { ui, dump } = fresh();
+  const { h, render, useState } = ui;
+  let setApp, setKid, renders = 0;
+  function Kid({ n }) { const [k, set] = useState(0); setKid = set; renders++; return h("label", { text: `${n} ${k}` }); }
+  function App() { const [n, set] = useState(0); setApp = set; return h(Kid, { n }); }
+  render(h(App));
+  renders = 0;
+  setApp(1);
+  setKid(1);
+  await settle();
+  eq(renders, 1, "renders");
+  eq(dump(), 'label "1 1"\n');
+});
+
+it("what is taken down goes in order: a component before what it holds, a widget after", () => {
+  const { ui } = fresh();
+  const { h, render, useEffect } = ui;
+  const log = [];
+  const ref = name => w => { if (!w) log.push(name); };
+  function Part({ name, children }) { useEffect(() => () => { log.push(name); }, []); return children; }
+  const tree = render(h(Part, { name: "A" },
+    h("obj", { ref: ref("box") }, h("label", { ref: ref("one") }), h(Part, { name: "B" }, h("label", { ref: ref("two") }))),
+    h(Part, { name: "C" })));
+  tree.update(null);
+  eq(log, ["A", "one", "B", "two", "box", "C"]);
+});
 
 it("a component after one that threw does not take on its depth", () => reporting(async errors => {
   const { ui, dump } = fresh();
   const { h, render, useState, useEffect } = ui;
-  const tall = LIMIT - 10;
+  const tall = NEST - 1;
   let go;
   function Late() {
     const [n, set] = useState(0);
@@ -2176,7 +2208,7 @@ it("a component does not keep an unmounted one that wrote to it alive", async ()
 it("depth reached in one round does not count against the next", () => reporting(async errors => {
   const { ui, dump } = fresh();
   const { h, render, useState, useEffect } = ui;
-  const tall = LIMIT - 10;
+  const tall = NEST - 1;
   const log = [];
   function Leaf() { const [n, set] = useState(0); if (n < 20) set(n + 1); return h("label", { text: "leaf" + n }); }
   // Grows to `tall` and settles. The last node takes a leaf when one is given,
@@ -2202,12 +2234,13 @@ it("depth reached in one round does not count against the next", () => reporting
 
 // A tree redrawn from inside itself, which is recursion rather than a queue.
 const REDRAWS = {
-  "an effect calling .update()": ({ h, useEffect }, again) =>
-    function Loop() { useEffect(() => { again(); }); return null; },
-  "a render body calling .update()": (_, again) => function Loop() { again(); return null; },
+  "an effect calling .update()": [({ h, useEffect }, again) =>
+    function Loop() { useEffect(() => { again(); }); return null; }, `${LIMIT} in a row`, LIMIT + 1],
+  "a render body calling .update()": [(_, again) => function Loop() { again(); return null; },
+    `${NEST} inside each other`, NEST + 1],
 };
 
-for (const [how, make] of Object.entries(REDRAWS)) {
+for (const [how, [make, limit, calls]] of Object.entries(REDRAWS)) {
   it(`${how} for ever is stopped, and works again afterwards`, () => reporting(async errors => {
     const { ui, dump } = fresh();
     const { h, render } = ui;
@@ -2216,9 +2249,9 @@ for (const [how, make] of Object.entries(REDRAWS)) {
     const Loop = make(ui, () => { if (tree && on) { blow(); tree.update(h(Loop)); } });
     tree = render(h("label", { text: "before" }));
     try { tree.update(h(Loop)); } catch (e) { errors.push(String(e)); }
-    eq(blow.count, LIMIT + 1, "calls");
+    eq(blow.count, calls, "calls");
     eq(runaways(errors).length, 1, "reports");
-    ok(errors[0].includes(`runaway render: <Loop> called render() or .update() after ${LIMIT} in a row`), errors[0]);
+    ok(errors[0].includes(`runaway render: <Loop> called render() or .update() after ${limit}`), errors[0]);
     on = false;
     tree.update([h(Loop), h("label", { text: "after" })]);
     eq(dump(), 'label "after"\n');

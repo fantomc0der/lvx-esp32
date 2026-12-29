@@ -206,6 +206,60 @@ function Inputs() {
   );
 }
 
+// As deep as docs/ui-runtime.md promises: this and 14 cards of two elements each, and
+// the label.
+const DEEP = 14;
+function Card({ n, text }) { return <obj>{n > 1 ? <Card n={n - 1} text={text} /> : <label text={text} />}</obj>; }
+let setDeep;
+function Deep() {
+  const [text, set] = useState("deep");
+  setDeep = set;
+  return <Card n={DEEP} text={text} />;
+}
+
+// Grows one copy of itself deeper on every state write, for ever.
+function Self() {
+  const [open, set] = useState(false);
+  useEffect(() => { set(true); }, []);
+  return <><label text="copy" />{open && <Self />}</>;
+}
+
+// Something to clear up at every level, and `refs` is what has not been.
+let refs = 0;
+function Grove({ n, tag }) {
+  return [
+    <label key={tag} ref={w => { refs += w ? 1 : -1; }} text="tree" />,
+    <obj key="box" ref={w => { refs += w ? 1 : -1; }}>{n > 1 && <Grove n={n - 1} tag={tag} />}</obj>,
+  ];
+}
+
+// Calls that take a little more of the stack each, 56 bytes on the board.
+const PADS = [0, 7, 14, 21, 28, 35, 42, 49].map(n =>
+  new Function("fn", Array.from({ length: n }, (_, i) => `var v${i};`).join("") + "fn();"));
+
+// Calls fn from `calls` deeper in the stack, and a little more. Returns what it threw.
+function from(calls, pad, fn) {
+  const go = n => n ? go(n - 1) + 1 : (pad(fn), 0);
+  try { go(calls); return null; } catch (e) { return e; }
+}
+
+// Returns true if, wherever the stack runs out in fn, `right` finds nothing amiss, and
+// it did run out somewhere and did not somewhere else.
+function wherever(fn, right) {
+  let out = 0, fine = 0;
+  for (let calls = 35; calls < 95; calls += 2) for (const pad of PADS) {
+    const e = from(calls, pad, fn);
+    if (e && !(e instanceof RangeError)) return `${calls}+${PADS.indexOf(pad)}: ${e}`;
+    if (e) out++; else fine++;
+    const is = right(e);
+    if (is !== true) return `${calls}+${PADS.indexOf(pad)}: ${is}`;
+  }
+  return out > 0 && fine > 0 || `ran out ${out} times, and not ${fine}`;
+}
+
+// How many widgets there are in w.
+function count(w) { const last = lv.label(w), n = last.index(); last.delete(); return n; }
+
 function Probe() {
   const [rows, setR] = useState(["a", "b", "c"]);
   const [label, setL] = useState("first");
@@ -348,6 +402,46 @@ async function run() {
   await frame();
   await frame();
   check("useInterval stopped with its component", () => intervalTicks === ticksAtStop);
+
+  // The stack is the board's own, so only a board can say what fits on it.
+  const pane = lv.obj(lv.screen(), { w: 1, h: 1, border: 0, pad: 0, scroll: false });
+  const errors = [];
+  const { error } = console;
+  console.error = (...args) => { errors.push(args.join(" ")); };
+  let deep;
+  check("a tree as deep as the docs promise mounts", () => { deep = render(<Deep />, pane); return count(pane) === 1; });
+  setDeep("changed");
+  await frame();
+  check("and updates", () => errors.length === 0 || errors.join());
+
+  deep.unmount();
+  render(<Self />, pane);
+  await frame();
+  check("a component that grows copies of itself is stopped once, before the stack is", () =>
+    errors.length === 1 && errors[0].includes("runaway render: <Self>") || errors.join());
+
+  let tree = null;
+  const drop = () => { if (tree) tree.unmount(); tree = null; };
+  render(null, pane);
+  check("a mount that runs out of stack leaves nothing behind", () =>
+    wherever(() => { tree = render(<Grove n={3} tag="a" />, pane); }, e => {
+      if (!e) drop();
+      return refs === 0 && count(pane) === 0 || `${refs} refs, ${count(pane)} widgets`;
+    }));
+  check("and an update that does leaves what the next one can go on from", () =>
+    wherever(() => {
+      if (!tree) return;
+      tree.update(<Grove n={3} tag="b" />);
+    }, () => {
+      if (!tree) { tree = render(<Grove n={3} tag="a" />, pane); return true; }
+      tree.update(<Grove n={3} tag="b" />);
+      const is = refs === 6 && count(pane) === 2 || `${refs} refs, ${count(pane)} widgets`;
+      tree.update(<Grove n={3} tag="a" />);
+      return is;
+    }));
+  drop();
+  console.error = error;
+  pane.delete();
 
   console.log(`UISELFTEST ${pass} passed, ${fail} failed`);
   lv.label(lv.screen(), {

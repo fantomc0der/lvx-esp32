@@ -762,8 +762,7 @@ std::string read_file(const char *path) {
 
 // The runtime mounts the field and the keyboard for root.unmount(), so that the
 // unmount is the real one, and is left out of the rest. It mounts them straight
-// into `box` because each level of its tree is several of the interpreter's
-// frames, which the sanitizer makes too big for the VM's 20 KB stack.
+// into `box`, since all it is ever asked to do is to unmount the two.
 void key_handler_case(const Trigger &t, const Action &a) {
   static const std::string ui = read_file(UI_RUNTIME_PATH);
   const bool jsx = strstr(a.js, "root.") != nullptr;
@@ -2093,9 +2092,7 @@ void a_drag_ends_when_the_knob_goes() {
 // Mounts <tag>, whose handler sees the event as `e` and stores with `set`, above a
 // keyboard that types into a textarea. Returns the widget.
 lv_obj_t *mount_input(const std::string &name, const char *tag, const char *props, const char *first, const char *handler) {
-  // A component's render needs more stack under ASan than a script gets on the board.
   run_script("");
-  JS_SetMaxStackSize(JS_GetRuntime(jsvm_ctx), 256 * 1024);
   jsvm_repl_line((read_file(UI_RUNTIME_PATH) + R"JS(
     globalThis.heard = [];
     globalThis.box = lv.obj(lv.screen(), { w: "100%", h: "100%", pad: 0, border: 0 });

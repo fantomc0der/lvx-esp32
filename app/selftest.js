@@ -718,6 +718,12 @@ check("sys.heap reports both pools", () => {
   const h = sys.heap();
   return h.internal > 0 && h.psram > 0;
 });
+// 94 with the stack kJsvmTaskStackBytes gives, and fewer on a board that gives less.
+check("a script can call 80 deep, and past the limit gets a RangeError", () => {
+  let calls = 0;
+  const f = () => { calls++; return f() + 1; };
+  try { f(); } catch (e) { return e instanceof RangeError && calls >= 80 || `${calls} calls, then ${e}`; }
+});
 check("sys.info identifies the chip", () => sys.info().model.indexOf("ESP32") === 0);
 check("sys.uptime advances", () => sys.uptime() > 0);
 check("sys.fps returns a number", () => typeof sys.fps() === "number");

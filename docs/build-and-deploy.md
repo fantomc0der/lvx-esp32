@@ -58,7 +58,7 @@ Note that the stored copy always ends with exactly one more newline than the fil
 [`app/selftest.js`](../app/selftest.js) is a script you deploy exactly like `app.js`. It exercises the binding surface and prints a `PASS`/`FAIL` line per check, or `SKIP` and why for one that the board's state rules out, ending with a count:
 
 ```
-SELFTEST 153 passed, 0 failed, 1 skipped
+SELFTEST 154 passed, 0 failed, 1 skipped
 ```
 
 Anything other than `0 failed` means the bindings regressed. One check needs Wi-Fi to be connected and one needs it not to be, so one is always skipped; run it connected after a change to `fetch()`. It covers widget construction, props, values, chaining, misuse rejection, `sys.*`, `fs.*`, timers, promise resolution, and the `.delete()`/`.index()` pair the component runtime is built on, plus regression checks for two use-after-free bugs that were found on hardware (a timer callback stopping its own timer, and a widget handle used after its container was cleaned). The last checks are what one app leaves the next, so the script finishes by launching a second one it writes to `/selftest-next.js`, which makes those checks, prints the `SELFTEST` line and has already deleted its own file; a `reload` after that runs `/app.js` again. Touch-driven behaviour is not covered, since a tap cannot be synthesized, and neither is any answer from a network. Run it after any change to the binding library, then re-deploy `app.js`.
@@ -75,10 +75,16 @@ node tools/build-app.mjs ui-selftest
 ```
 
 ```
-UISELFTEST 27 passed, 0 failed
+UISELFTEST 32 passed, 0 failed
 ```
 
 Unlike the binding selftest, most of this ground *is* covered without hardware — [`tools/test-ui.mjs`](../tools/test-ui.mjs) runs the reconciler against a fake `lv` in CI, and covers more cases than this does, since a mock can count widget creations and inspect the props of each `.set()`. What only the board can show is that the bookkeeping matches LVGL: that `lv_obj_move_to_index` really reorders, that a deleted widget really invalidates its handle, and that a render deferred into a promise microtask really lands within a frame. Run it after changing [`app/lib/ui.js`](../app/lib/ui.js), then put the launcher back with `.\push.ps1 app\app.js`.
+
+[`app/depth-probe.js`](../app/depth-probe.js), built from `app/src/depth-probe.jsx`, measures how deep a component tree can nest on the board it runs on. Run it the same way after changing the runtime's recursion, the task's stack, the engine or a compiler flag. It takes a minute or two, prints a line for each kind of tree, and ends with the shallowest of them beside the depth that [ui-runtime.md](ui-runtime.md#how-deep-a-tree-can-nest) promises:
+
+```
+DEPTHPROBE 24 passed, 0 failed, shallowest 32, promised 30
+```
 
 ## Checking the engine
 
@@ -134,7 +140,7 @@ The REPL shares the app's global scope, so `sys.heap()`, poking widgets held in 
 [touch] AXS5106L ok, id = 51 06 01
 [app] storage: sd ok, flash ok
 [app] running /app.js
-[js] vm ready: 155516 bytes to start, 8107152 free for scripts
+[js] vm ready: 168332 bytes to start, 8069156 free for scripts, 38100 of stack
 launcher: 3 app(s) found
 [js] /app.js: eval ok in 74 ms
 [app] ready — serial is a JS REPL; 'reload' restarts the app, 'home' opens the launcher
