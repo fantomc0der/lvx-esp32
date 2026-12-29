@@ -70,6 +70,9 @@ jobs:
       - name: Check the built apps match their sources
         run: node tools/build-app.mjs --check
 
+      - name: Test the build's line-length limit
+        run: node tools/test-build-app.mjs
+
       - name: Check relative links in docs
         run: |
           fail=0

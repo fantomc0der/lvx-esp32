@@ -74,9 +74,13 @@ $lines = $text -split "`n"
 # itself reports a mismatch on every healthy push.
 $expected = $text + "`n"
 
-# The host's line cap (kJsvmMaxSerialLine in js_bindings.h). It aborts an
-# upload containing a longer line, so say which line before sending anything.
-$MaxLineBytes = 4096
+# The host aborts an upload containing a line over its cap, so say which line
+# before sending anything. The cap is read from the firmware source.
+$Header = Join-Path $PSScriptRoot 'firmware/lvgl-js-bindings/src/js_bindings.h'
+if ([System.IO.File]::ReadAllText($Header) -notmatch 'kJsvmMaxSerialLine = (\d+);') {
+    throw "kJsvmMaxSerialLine not found in $Header"
+}
+$MaxLineBytes = [int]$Matches[1]
 $utf8 = New-Object System.Text.UTF8Encoding $false
 for ($i = 0; $i -lt $lines.Count; $i++) {
     $bytes = $utf8.GetByteCount($lines[$i])

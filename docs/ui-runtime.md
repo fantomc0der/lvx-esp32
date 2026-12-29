@@ -146,6 +146,7 @@ The reconciler is pure bookkeeping over `lv` calls, so a fake `lv` proves the bo
 ```powershell
 node tools/test-jsx.mjs     # the transform
 node tools/test-ui.mjs      # the runtime, and the built tasks app end to end
+node tools/test-build-app.mjs  # the build's limit on line length
 ```
 
 The assertions that matter are about what the runtime *did not* do: a re-render that creates no widgets, a reorder that moves rather than rebuilds, a handler swapped without a second `.on()`. Counting calls is not enough — sending every prop every time is still one `.set()` — so the mock records what was in each one.

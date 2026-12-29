@@ -44,8 +44,11 @@ const readText = path => readFileSync(path, "utf8").split("\r\n").join("\n");
 // CDC driver buffers between two loop() iterations unless a sketch enlarges it.
 const LINE_WIDTH = 180;
 
-// The host's cap, in UTF-8 bytes: kJsvmMaxSerialLine in js_bindings.h.
-const MAX_LINE_BYTES = 4096;
+// The host's cap, in UTF-8 bytes, read from the firmware source.
+const HEADER = "firmware/lvgl-js-bindings/src/js_bindings.h";
+const cap = readText(HEADER).match(/kJsvmMaxSerialLine = (\d+);/);
+if (!cap) throw new Error(`kJsvmMaxSerialLine not found in ${HEADER}`);
+const MAX_LINE_BYTES = Number(cap[1]);
 
 // What the runtime hands back; the bundle destructures exactly these.
 const EXPORTS = ["h", "Fragment", "render", "useState", "useEffect", "useRef",

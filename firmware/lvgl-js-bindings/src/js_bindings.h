@@ -134,7 +134,9 @@ bool jsvm_set_pinned_app(const char *path);
 // and drive jsvm_start()/jsvm_stop()/jsvm_pump() directly.
 
 // The longest line the serial protocol accepts, in bytes, newline excluded.
-constexpr size_t kJsvmMaxSerialLine = 4 * 1024;
+// push.ps1 and tools/build-app.mjs read the number out of this line, so keep it
+// a plain literal.
+constexpr size_t kJsvmMaxSerialLine = 4096;
 
 // The receive buffer the sketch must give Serial, before Serial.begin():
 //
@@ -144,9 +146,10 @@ constexpr size_t kJsvmMaxSerialLine = 4 * 1024;
 // The port is read once per loop(), so a burst has to fit here whole. The USB
 // CDC driver has no backpressure: its interrupt drops whatever does not fit,
 // newline included, and its default is 256 bytes. The margin over one line is
-// for the newline and a short command queued ahead of it. The supervisor also
-// reads a buffer holding exactly this much as one that has overflowed, so a
-// different size loses input silently.
+// for the newline and a short command queued ahead of it. The supervisor
+// takes a buffer within one byte of this full as one that has overflowed, so a
+// smaller one loses input silently and a larger one refuses input that arrived
+// intact.
 constexpr size_t kJsvmSerialRxBytes = kJsvmMaxSerialLine + 256;
 
 // jsvm_app_begin() copies this struct but not what its pointers point at, and
