@@ -9,7 +9,8 @@
 // container was cleaned. Both crashed or silently corrupted memory once.
 //
 // Touch-driven behaviour cannot be covered here (no way to synthesize a tap),
-// so event coverage stops at registration and argument validation.
+// so event coverage stops at registration, argument validation, and what does not
+// raise an event. No call a script makes raises one.
 
 let pass = 0, fail = 0, skips = 0;
 
@@ -564,47 +565,41 @@ check("a tabview refuses a widget beside its tabs", () => {
   return lv.label(tabs.addTab("x"), { text: "y" }).index() === 0 && refused;
 });
 
-check("setting a textarea's text raises one change", () => {
-  const ta = lv.textarea(scr, { maxLength: 9, hidden: true });
-  const seen = [];
-  ta.on("change", w => seen.push(w.value()));
-  ta.set({ value: "hello", pad: 3 });
-  ta.value("world");
-  return seen.join() === "hello,world";
-});
-
-check("a change handler may delete the field being set", () => {
-  const ta = lv.textarea(scr, { maxLength: 9, hidden: true });
-  let changes = 0;
-  ta.on("change", w => { changes++; w.delete(); });
-  ta.set({ value: "hello", pad: 3 });
-  return changes === 1 && threw(() => ta.value());
-});
-
-check("a change handler may delete what holds the field being set", () =>
-  [b => b.delete(), b => b.clean()].every(remove => {
-    const box = lv.obj(scr, { hidden: true });
-    const ta = lv.textarea(box, { maxLength: 9 });
-    let end = "";
-    ta.on("change", () => { remove(box); end = threw(() => ta.value()) ? "gone" : "there"; });
-    ta.value("hello");
-    if (!threw(() => box.index())) box.delete();
-    return end === "gone";
-  }));
-
-// Only a crash fails this one's second half: LVGL frees the field through a copy
-// of its callback list, which a callback added in between can move.
-check("a handler may add handlers and delete its widget", () => {
-  const ta = lv.textarea(scr, { hidden: true });
-  let ran = 0;
-  ta.on("change", w => {
-    ran++;
-    for (let i = 0; i < 12; i++) w.on("change", () => { ran += 100; });
+// "change" means that a person changed something, so none of these raises it. Nobody
+// can show here that a person does, only the host build.
+for (const [kind, values, others] of [
+  ["slider", [10, 90], [{ range: [20, 60] }]],
+  ["arc", [10, 90], [{ range: [20, 60] }, { knob: false }]],
+  ["bar", [10, 90], [{ range: [20, 60] }]],
+  ["switch", [true, false], []],
+  ["checkbox", [true, false], [{ text: "other" }]],
+  ["led", [false, true], [{ brightness: 0 }]],
+  ["roller", [1, 2], [{ options: ["c", "x", "y"] }, { options: ["z"] }, { infinite: true }]],
+  ["dropdown", [1, 2], [{ options: ["c", "x", "y"] }, { options: ["z"] }]],
+  ["textarea", ["hello", "world"], [{ maxLength: 9, value: "a longer text" }, { maxLength: 2 }, { placeholder: "p" },
+                                    { password: true }, { oneLine: true }, { text: "t" }, { value: "" }]],
+]) {
+  check(`nothing a script does raises change on a ${kind}`, () => {
+    const props = { hidden: true };
+    if (kind === "roller" || kind === "dropdown") props.options = ["a", "b", "c"];
+    const w = lv[kind](scr, props);
+    const heard = [];
+    w.on("change", () => heard.push(doing));
+    let doing = "", moved = 0;
+    const did = (what, call) => {
+      const before = w.value();
+      doing = what;
+      call();
+      if (w.value() !== before) moved++;
+    };
+    for (const v of values) did(`value(${JSON.stringify(v)})`, () => w.value(v));
+    for (const v of values) did(`set({value: ${JSON.stringify(v)}})`, () => w.set({ value: v, pad: 1 }));
+    for (const p of others) did(`set(${JSON.stringify(p)})`, () => w.set(p));
     w.delete();
+    if (moved < 3) return `its value moved ${moved} times`;
+    return heard.length === 0 || heard.join();
   });
-  ta.value("x");
-  return ran === 1 && threw(() => ta.value());
-});
+}
 
 check("target() rejects a non-keyboard", () => threw(() => panel.target(panel)));  // check-js-api: wrong kind on purpose
 

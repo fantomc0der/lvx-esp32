@@ -97,15 +97,6 @@ it("a maker refuses the parents the firmware does", () => {
   eq(lv.label(lv.tabview(lv.screen()).addTab("a")).index(), 0, "a label in a tab");
 });
 
-it("a set() with a value raises change once every prop is in", () => {
-  const { lv } = makeLv();
-  const ta = lv.textarea(lv.screen());
-  const seen = [];
-  ta.on("change", w => seen.push([w.props.value, w.props.pad]));
-  ta.set({ value: "x", pad: 3 });
-  eq(seen, [["x", 3]]);
-});
-
 it("a getter that throws leaves the widget as it was", () => {
   const { lv, screen, patches, stats } = makeLv();
   const l = lv.label(screen, { text: "before" });
@@ -373,16 +364,31 @@ it("a chart keeps what it was given, as the integers the C layer takes", () => {
   throws(() => lv.label(lv.screen()).push(1), TypeError, "push() only works on lv.chart widgets");
 });
 
-it("setting a value from code raises change on a textarea and on nothing else", () => {
-  const { lv } = makeLv();
-  const raised = [];
+it("nothing done from code raises change, on any widget", () => {
+  const { lv, change } = makeLv();
+  const heard = [];
   for (const tag of ["slider", "switch", "arc", "bar", "checkbox", "roller", "dropdown", "led", "textarea"]) {
     const w = lv[tag](lv.screen(), { value: 0 });
-    w.on("change", () => raised.push(tag));
+    w.on("change", () => heard.push(tag));
     w.value(1);
-    w.set({ value: 2 });
+    w.set({ value: 2, pad: 3 });
+    w.set({ text: "a", options: ["a"], range: [5, 9], maxLength: 1 });
+    eq(heard, [], `${tag}: so far`);
+    if (tag === "bar" || tag === "led") continue;
+    change(w, 0);
+    eq(heard.splice(0), [tag], `${tag}: changed by a person`);
   }
-  eq(raised, ["textarea", "textarea"], "once for .value(n), once for .set()");
+});
+
+it("a handler that writes the value back is not called again", () => {
+  const { lv, change } = makeLv();
+  for (const tag of ["slider", "textarea"]) {
+    const w = lv[tag](lv.screen());
+    const heard = [];
+    w.on("change", () => { heard.push(w.value()); w.value(1).set({ value: 2 }); });
+    change(w, 7);
+    eq([heard, w.value()], [[7], 2], tag);
+  }
 });
 
 it("a picker keeps the option it has selected when it is given others", () => {
@@ -485,19 +491,6 @@ it("a person can change an arc while it has a knob and is clickable", () => {
     else throws(() => change(arc, 9), Error, "nobody can change this arc");
     eq([changes, arc.value()], can ? [1, 9] : [0, 0], what);
   });
-});
-
-it("an event raised inside a touch carries its coordinates, and outside one has none", () => {
-  const { lv, fire } = makeLv();
-  const field = lv.textarea(lv.screen());
-  const button = lv.button(lv.screen());
-  const args = [];
-  field.on("change", (w, ...at) => args.push(at));
-  button.on("click", () => field.value("x"));
-  field.value("y");
-  fire(button, "click", 3, 4);
-  field.value("z");
-  eq(args, [[], [3, 4], []]);
 });
 
 // ---------------------------------------------------------------- storage

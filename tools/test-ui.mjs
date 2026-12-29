@@ -319,6 +319,31 @@ it("a change event carries the widget's value", () => {
   eq(got, 42, "the value on the event");
 });
 
+it("a render that writes the value back does not call onChange", async () => {
+  for (const [tag, typed, shown] of [["slider", 41, 40], ["roller", 2, 1], ["dropdown", 2, 1], ["arc", 41, 40],
+                                     ["switch", true, 1], ["checkbox", true, 1], ["textarea", "ab", "AB"]]) {
+    const { ui, patches, screen, change } = fresh();
+    const { h, render, useState } = ui;
+    const heard = [];
+    let write;
+    function App() {
+      const [v, set] = useState(0);
+      write = set;
+      return h(tag, { value: v, onChange: e => { heard.push(e.value); set(shown); } });
+    }
+    render(h(App));
+    const w = screen.kids[0];
+    patches.length = 0;
+    change(w, typed);
+    await settle();
+    eq([w.value(), patches], [shown, [{ tag, keys: ["value"] }]], `${tag}: the render wrote it`);
+    write(0);
+    await settle();
+    eq([w.value(), patches.length], [0, 2], `${tag}: and again, for a write from outside`);
+    eq(heard, [typed], `${tag}: only the person was heard`);
+  }
+});
+
 it("removing a child deletes exactly that widget", async () => {
   const { ui, stats, dump } = fresh();
   const { h, render, useState } = ui;
@@ -1608,15 +1633,6 @@ const SPINNERS = {
     loop.set = set;
     return h("label", { text: "n" + n, ref: w => { if (w && loop.on) set(n + 1); } });
   },
-  "a change event its own render raises": ({ h, useState }, loop) => function Loop() {
-    loop.fuse();
-    const [n, set] = useState(0);
-    loop.set = set;
-    const area = loop.area || (loop.area = { current: null });
-    if (loop.on && area.current) area.current.value("v" + loop.fuse.count);
-    return h("obj", null, h("label", { text: "n" + n }),
-             h("textarea", { ref: area, onChange: () => { if (loop.on) set(v => v + 1); } }));
-  },
 };
 
 for (const [how, make] of Object.entries(SPINNERS)) {
@@ -1625,11 +1641,8 @@ for (const [how, make] of Object.entries(SPINNERS)) {
     const { h, render } = ui;
     const loop = { on: true, fuse: fuse() };
     render(h(make(ui, loop)));
-    // This one needs a first write from outside, which is a render of its own.
-    const poked = how.startsWith("a change") ? 1 : 0;
-    if (poked) loop.set(0.5);
     await settle();
-    eq(loop.fuse.count, 1 + poked + LIMIT, "the mount and then the limit");
+    eq(loop.fuse.count, 1 + LIMIT, "the mount and then the limit");
     eq(errors, [`[ui] runaway render: <Loop> stopped after ${LIMIT} renders in a row, its state set by <Loop>`],
        "what was reported");
 
@@ -1643,7 +1656,7 @@ for (const [how, make] of Object.entries(SPINNERS)) {
     loop.set(0);
     await settle();
     eq(errors.length, 2, "a second runaway is stopped too");
-    eq(loop.fuse.count, 1 + poked + LIMIT + 1 + 1 + LIMIT, "after the same limit, counted from the outside write");
+    eq(loop.fuse.count, 1 + LIMIT + 1 + 1 + LIMIT, "after the same limit, counted from the outside write");
   }));
 }
 

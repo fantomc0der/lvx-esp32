@@ -24,8 +24,8 @@
 //   * A button's or a list row's `text` goes into the first label inside it,
 //     whoever made that, or a new one if there is none, so widget counts match.
 //   * A label or checkbox given no text shows LVGL's placeholder.
-//   * Setting a value from code raises `change` on a textarea and on nothing
-//     else. A value a person changed is change() on the object makeLv() returns.
+//   * Nothing done from code raises `change`, on any widget. A value a person changed
+//     is change() on the object makeLv() returns.
 //   * New options for a roller or a dropdown keep the option that is selected, by its
 //     text, or else the row, and a value is held to the rows there are. `infinite`
 //     stays as it was last given, in w.props. An open list is not modelled.
@@ -265,15 +265,12 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
 
     const apply = given => {
       stats.sets++;
-      let changed = false;
       const row = w.props.value;
       for (const [k, v] of given) {
         w.props[k] = v;
-        if (k === "value") changed = true;
         if (k === "text" && (tag === "button" || tag === "row")) ensureLabel(w, v);
       }
       if (w.rows) pickRow(w, row, given);
-      if (changed) valueSet(w);
     };
 
     w.set = p => {
@@ -296,7 +293,6 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
       live();
       if (v === undefined) return tag === "led" ? !!(w.props.value ?? true) : w.props.value;
       w.props.value = w.rows ? heldTo(w.rows, v) : v;
-      valueSet(w);
       return w;
     };
 
@@ -404,25 +400,8 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
     label.props.text = text;
   }
 
-  // The touch being dispatched, if one is. Handlers get its coordinates, and so
-  // does a handler for an event raised from inside one of them.
-  let touch = null;
-
-  function raise(w, event) {
-    const at = touch ? [touch.x, touch.y] : [];
-    for (const fn of w.handlers[event] || []) fn(w, ...at);
-  }
-
   function fire(w, event, x = 0, y = 0) {
-    const outer = touch;
-    touch = { x, y };
-    try { raise(w, event); } finally { touch = outer; }
-  }
-
-  // Setting a textarea's text raises one `change`, after every other prop in the
-  // same .set() is applied. No other setter raises it.
-  function valueSet(w) {
-    if (w.tag === "textarea") raise(w, "change");
+    for (const fn of w.handlers[event] || []) fn(w, x, y);
   }
 
   function destroy(w) {

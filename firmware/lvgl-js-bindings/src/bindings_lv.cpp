@@ -11,6 +11,8 @@
 
 #include "jsvm_internal.h"
 
+#include <lvgl_private.h>  // whether a layout pass is running
+
 // ---------------------------------------------------------------- names for values
 
 static const struct { const char *name; lv_flex_flow_t code; } kFlexFlows[] = {
@@ -397,11 +399,20 @@ static void widget_set_text(lv_obj_t *obj, const char *text) {
 
 // No binding adds or removes a callback on a widget a script already holds, except
 // the one .on() may add first of all: see EventHub in jsvm_core.cpp. So everything
-// a textarea, a keyboard, a dropdown or a slider needs is put on it by js_lv_make().
+// a textarea, a tabview, a keyboard, a dropdown or a slider needs is put on it by
+// js_lv_make().
 static lv_obj_t *g_muted = nullptr;  // the textarea being set, or the dropdown being refitted
 
 static void mute_event_cb(lv_event_t *e) {
   if (lv_event_get_current_target(e) == g_muted) lv_event_stop_processing(e);
+}
+
+// "change" means that a person changed something. LVGL also raises a tabview's when a
+// new size makes it show another tab, which it does while it lays out the screen. That
+// can be in the middle of a call a script makes, such as setting a textarea's text, so
+// a handler must not run there for a second reason: LVGL goes on using the widgets.
+static void tabview_change_cb(lv_event_t *e) {
+  if (LV_GLOBAL_DEFAULT()->layout_update_mutex) lv_event_stop_processing(e);
 }
 
 // LVGL goes on using a dropdown after raising its "ready" and "cancel", and a slider
@@ -445,10 +456,10 @@ static void postpone_event_cb(lv_event_t *e) {
   lv_obj_send_event(obj, static_cast<lv_event_code_t>(waiting), &again);  // may delete obj
 }
 
-// Sets the text without raising "change". LVGL raises it before it has finished
-// with the widget, once per character when there is a maxLength, and a handler
-// may delete the widget.
-static void textarea_set_text_muted(lv_obj_t *obj, const char *text) {
+// The one setter that LVGL raises "change" from, and once more for every character when
+// there is a maxLength. No handler of any widget runs while it is muted: nothing else a
+// script can listen for is raised by setting text, or by the layout pass that starts.
+static void textarea_set_text(lv_obj_t *obj, const char *text) {
   g_muted = obj;
   lv_textarea_set_text(obj, text);
   g_muted = nullptr;
@@ -520,9 +531,8 @@ static void dropdown_select(lv_obj_t *obj, int32_t row) {
   lv_dropdown_set_selected(obj, row < 0 ? 0 : static_cast<uint32_t>(row));
 }
 
-// Sets *changed when the caller owes the widget a "change". Raising it has to be
-// the last thing the caller does with the widget, since a handler may delete it.
-static void widget_set_value(lv_obj_t *obj, const WidgetValue &v, bool *changed) {
+// Raises no "change": that is for what a person does.
+static void widget_set_value(lv_obj_t *obj, const WidgetValue &v) {
   if (lv_obj_check_type(obj, &lv_slider_class)) {
     lv_slider_set_value(obj, v.n, LV_ANIM_OFF);
   } else if (lv_obj_check_type(obj, &lv_bar_class)) {
@@ -546,8 +556,7 @@ static void widget_set_value(lv_obj_t *obj, const WidgetValue &v, bool *changed)
   } else if (lv_obj_check_type(obj, &lv_textarea_class)) {
     // A text field's "value" is its text, which is what a script wants back
     // from .value() after the user has typed.
-    textarea_set_text_muted(obj, v.text.c_str());
-    *changed = true;
+    textarea_set_text(obj, v.text.c_str());
   }
 }
 
@@ -641,8 +650,6 @@ static void dropdown_set_options(lv_obj_t *obj, const char *options, const Prop<
 
 // obj has to be of the class the props were read for.
 static void apply_props(lv_obj_t *obj, const Props &p) {
-  bool changed = false;
-
   if (p.w.given) lv_obj_set_width(obj, p.w.v);
   if (p.h.given) lv_obj_set_height(obj, p.h.v);
 
@@ -680,7 +687,7 @@ static void apply_props(lv_obj_t *obj, const Props &p) {
       lv_chart_set_axis_range(obj, LV_CHART_AXIS_PRIMARY_Y, p.range.v.a, p.range.v.b);
   }
 
-  if (p.value.given) widget_set_value(obj, p.value.v, &changed);
+  if (p.value.given) widget_set_value(obj, p.value.v);
   if (p.pad.given) lv_obj_set_style_pad_all(obj, p.pad.v, 0);
   if (p.radius.given) lv_obj_set_style_radius(obj, p.radius.v, 0);
   if (p.scroll.given && !p.scroll.v) lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
@@ -756,8 +763,6 @@ static void apply_props(lv_obj_t *obj, const Props &p) {
     if (p.one_line.given) lv_textarea_set_one_line(obj, p.one_line.v);
     if (p.max_length.given) lv_textarea_set_max_length(obj, p.max_length.v);
   }
-
-  if (changed) lv_obj_send_event(obj, LV_EVENT_VALUE_CHANGED, nullptr);
 }
 
 // ---------------------------------------------------------------- widget methods
@@ -822,9 +827,7 @@ static JSValue js_widget_value(JSContext *ctx, JSValueConst this_val, int argc, 
   lv_obj_t *obj = jsvm_arg_widget(ctx, this_val, cls);
   if (!obj) return JS_EXCEPTION;
   if (argc >= 1) {
-    bool changed = false;
-    widget_set_value(obj, v, &changed);
-    if (changed) lv_obj_send_event(obj, LV_EVENT_VALUE_CHANGED, nullptr);
+    widget_set_value(obj, v);
     return JS_DupValue(ctx, this_val);
   }
   if (lv_obj_check_type(obj, &lv_slider_class)) return JS_NewInt32(ctx, lv_slider_get_value(obj));
@@ -979,8 +982,8 @@ static JSValue js_widget_clean(JSContext *ctx, JSValueConst this_val, int, JSVal
 // `.clean()` empties a container; this removes a single child, which is what a
 // diffing layer needs when one item leaves a list and its siblings stay. A
 // handler may do either to its own widget or to what holds it. Where LVGL would go
-// on using the widget afterwards, postpone_event_cb(), keyboard_key_cb() and
-// widget_set_text() keep the event away from it until it is done.
+// on using the widget afterwards, postpone_event_cb() and keyboard_key_cb() keep the
+// event away from it until it is done.
 //
 // Refuses the active screen: nothing in a script owns that, and deleting it
 // leaves LVGL with no screen to draw.
@@ -1081,6 +1084,7 @@ static JSValue js_lv_make(JSContext *ctx, JSValueConst, int argc, JSValueConst *
     lv_obj_add_event_cb(obj, mute_event_cb, LV_EVENT_VALUE_CHANGED, nullptr);
     lv_obj_add_event_cb(obj, textarea_deleted_cb, LV_EVENT_DELETE, nullptr);
   }
+  if (magic == W_TABVIEW) lv_obj_add_event_cb(obj, tabview_change_cb, LV_EVENT_VALUE_CHANGED, nullptr);
   if (magic == W_DROPDOWN || magic == W_SLIDER)  // ahead of any handler too, for the same reason
     lv_obj_add_event_cb(obj, postpone_event_cb, LV_EVENT_ALL, nullptr);
   if (magic == W_LED) led_set(obj, true, 255);

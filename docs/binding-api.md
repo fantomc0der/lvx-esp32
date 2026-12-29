@@ -186,7 +186,7 @@ Two things that stay in pixels no matter what:
 
 ### What a picker has selected
 
-`lv.roller` and `lv.dropdown` share these rules. Once a picker is at rest, `.value()` is the row it shows. Nothing here raises a `"change"`, which on a picker only a person's pick does.
+`lv.roller` and `lv.dropdown` share these rules. Once a picker is at rest, `.value()` is the row it shows. Nothing here [raises a `"change"`](#who-raises-change).
 
 **With a `value`, the value decides.** `options` and `value` in the same call work as you would expect: `lv.roller(p, { options: ["a", "b", "c"], value: 2 })` selects `"c"`, whatever order they are written in, and so does a `.set()` with both. A value past the end selects the last option and a negative one the first, in every mode and through `.value(n)` too.
 
@@ -241,11 +241,34 @@ If the arc stops being touchable while a finger is dragging it, the drag ends th
 
 On firmware older than these rules, `knob: true` does nothing once the knob is gone, and `clickable: true` sent after `knob: false` makes the arc draggable without a knob.
 
+### Who raises change
+
+**`"change"` means that a person changed something, and nothing a script does raises it.** That holds for every widget and for every way of setting it: `.value(v)`, any prop in `.set()` or in the maker, `options` or a `range` that move the value, and the other methods. So a handler can write the value back, to correct it or because it came from shared state, without being called again. A script that changes a value and wants its handler's work done calls that function itself.
+
+What a person does raises it with the value already set:
+
+| Widget | `"change"` is raised | `.value()` in the handler |
+|---|---|---|
+| slider, arc | for each new value under the finger: many times during a drag, once for a tap on a slider, and not at all for a touch that leaves the value where it was | the number |
+| switch, checkbox | once each time it is switched | `true` or `false` |
+| roller | once when the finger lifts, even if it ends on the same row | the row |
+| dropdown | once when a row is picked, even the one that was selected. Not when the list opens, or closes without a pick | the row |
+| textarea | once for each key that alters the text. Not for a key that does not: one refused by `maxLength`, enter with `oneLine`, backspace with nothing before the cursor, an arrow | the text |
+| keyboard | once for each key pressed, whether it types or not | `undefined` |
+| tabview | once when a tap or a swipe shows another tab | `undefined` |
+| chart | once when a finger comes down on it | `undefined` |
+| spinner | never, unless `clickable: true` lets it be dragged like an arc | `undefined` |
+| bar, led, and the rest | never | |
+
+A key that is held down repeats, and each repeat counts. A tabview that is made wider can end up on an earlier tab, which raises nothing, since nobody picked it.
+
+On firmware older than this rule, setting a textarea's text raises `"change"` as well, and so does a resize that makes a tabview change its tab.
+
 ### Widget methods
 
 - `.set(props)` — apply props, returns the widget (chainable)
-- `.on(event, fn)` — `"click"`, `"change"`, `"pressing"`, `"press"`, `"longpress"`; returns the widget. While an input device is dispatching, the callback is `fn(widget, x, y)` with the current touch point in screen coordinates; otherwise just `fn(widget)`. The coordinates come from the input device rather than from this event, so a `.value(n)` made inside a click handler raises a `"change"` that carries the click's coordinates — treat `x, y` as "where the finger is", not "where this event happened". `"longpress"` fires while the finger is still down, and LVGL still sends `"click"` when it lifts — a long-press gesture that must not also count as a tap has to claim the click itself, which is what [`app/app.js`](../app/app.js) does with a flag it clears on `"press"`
-- `.value()` / `.value(n)` — get/set for slider, bar, arc, switch, checkbox, led, and the two pickers (where it is the selected index, so a script indexes its own `options` array rather than parsing a string back). Setting a textarea's text, here or with `.set({ value })`, raises one `"change"` once the whole call has been applied
+- `.on(event, fn)` — `"click"`, `"change"`, `"pressing"`, `"press"`, `"longpress"`; returns the widget. While an input device is dispatching, the callback is `fn(widget, x, y)` with the current touch point in screen coordinates; otherwise just `fn(widget)`. `x, y` is where the finger is, which need not be on this widget: a textarea's `"change"` comes with the place of the key that typed. A `"change"` is always a person's doing, see [below](#who-raises-change). `"longpress"` fires while the finger is still down, and LVGL still sends `"click"` when it lifts — a long-press gesture that must not also count as a tap has to claim the click itself, which is what [`app/app.js`](../app/app.js) does with a flag it clears on `"press"`
+- `.value()` / `.value(n)` — get/set for slider, bar, arc, switch, checkbox, led, and the two pickers (where it is the selected index, so a script indexes its own `options` array rather than parsing a string back). Setting it, here or with `.set({ value })`, [raises no `"change"`](#who-raises-change)
 - `.add(text)` — lists only; returns the row's button handle, whose text `.set({ text })` changes
 - `.addTab(name)` — tabviews only; returns the tab's content container
 - `.push(n)` — charts only; appends to the series, shifting left when full
