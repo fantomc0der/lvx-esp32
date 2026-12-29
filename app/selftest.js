@@ -184,6 +184,12 @@ check("roller accepts a newline string too", () => {
 const dd = lv.dropdown(forms, { options: ["one", "two", "three"], value: 2 });
 check("dropdown takes options and a selection in one call", () => dd.value() === 2);
 check("dropdown selection round-trips", () => { dd.value(0); return dd.value() === 0; });
+check("dropdown keeps its selection when given the options it has, and not when given others", () => {
+  dd.set({ options: ["one", "two", "three"], value: 1 }).set({ options: ["one", "two", "three"] });
+  const kept = dd.value();
+  dd.set({ options: ["one", "two", "four"] });
+  return kept === 1 && dd.value() === 0;
+});
 
 check("spinner creates and takes its timings", () => {
   const sp = lv.spinner(forms, { w: 20, h: 20, duration: 800, sweep: 60 });
@@ -517,6 +523,17 @@ check("a change handler may delete the field being set", () => {
   ta.set({ value: "hello", pad: 3 });
   return changes === 1 && threw(() => ta.value());
 });
+
+check("a change handler may delete what holds the field being set", () =>
+  [b => b.delete(), b => b.clean()].every(remove => {
+    const box = lv.obj(scr, { hidden: true });
+    const ta = lv.textarea(box, { maxLength: 9 });
+    let end = "";
+    ta.on("change", () => { remove(box); end = threw(() => ta.value()) ? "gone" : "there"; });
+    ta.value("hello");
+    if (!threw(() => box.index())) box.delete();
+    return end === "gone";
+  }));
 
 // Only a crash fails this one's second half: LVGL frees the field through a copy
 // of its callback list, which a callback added in between can move.

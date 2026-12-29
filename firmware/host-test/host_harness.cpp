@@ -80,7 +80,7 @@ void host_lvgl_begin() {
   // No input device is registered: without one lv_indev_active() is always null,
   // so the event trampoline takes its fn(widget) branch, which is how
   // test_ownership covers the trampoline's dup pair with lv_obj_send_event(). Its
-  // key-press cases create a pointer of their own and delete it again. The
+  // cases that tap create a pointer of their own and delete it again. The
   // coordinates it taps are ones the panel never produced, so nothing asserts on
   // them. See docs/host-test.md.
 }
