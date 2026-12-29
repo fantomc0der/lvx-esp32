@@ -568,6 +568,106 @@ void alignment_names_are_accepted() {
                 "cross=true");
 }
 
+// ---- an LED's value and brightness ------------------------------------------
+
+// What LVGL paints a widget with the next time it draws it.
+struct Painted { uint32_t fill = 0; bool glow = false; };
+
+void painted_cb(lv_event_t *e) {
+  Painted *out = static_cast<Painted *>(lv_event_get_user_data(e));
+  lv_draw_task_t *task = lv_event_get_draw_task(e);
+  if (lv_draw_fill_dsc_t *fill = lv_draw_task_get_fill_dsc(task)) out->fill = rgb_of(fill->color);
+  if (lv_draw_task_get_box_shadow_dsc(task)) out->glow = true;
+}
+
+Painted paint(lv_obj_t *obj) {
+  Painted out;
+  lv_obj_add_flag(obj, LV_OBJ_FLAG_SEND_DRAW_TASK_EVENTS);
+  lv_obj_add_event_cb(obj, painted_cb, LV_EVENT_DRAW_TASK_ADDED, &out);
+  lv_obj_invalidate(obj);
+  lv_refr_now(nullptr);
+  lv_obj_remove_event_cb_with_user_data(obj, painted_cb, &out);
+  return out;
+}
+
+// `value` is whether the lamp is lit and `brightness` how bright it is while it is.
+// A script reads back only the first, so LVGL is asked for the other.
+void an_led_keeps_value_and_brightness_apart() {
+  // Every way to give both, over a lamp that starts out as neither.
+  const size_t mark = host_serial_mark();
+  check("props: the led matrix script runs", run_script(R"JS(
+    const start = on => lv.led(lv.screen(), { value: !on, brightness: 33 });
+    const ways = [
+      (value, brightness) => lv.led(lv.screen(), { value, brightness }),
+      (value, brightness) => lv.led(lv.screen(), { brightness, value }),
+      (value, brightness) => start(value).set({ value, brightness }),
+      (value, brightness) => start(value).set({ brightness, value }),
+      (value, brightness) => start(value).set({ value }).set({ brightness }),
+      (value, brightness) => start(value).set({ brightness }).set({ value }),
+      (value, brightness) => start(value).value(value).set({ brightness }),
+      (value, brightness) => start(value).set({ brightness }).value(value),
+    ];
+    const read = [];
+    for (const value of [true, false])
+      for (const brightness of [0, 1, 79, 80, 81, 120, 254, 255])
+        for (const way of ways) read.push(way(value, brightness).value() === value);
+    console.log('ledreads=' + read.length + ' ' + read.every(Boolean));
+  )JS"));
+  check_printed("props: an led reads back the value it was given", mark, "ledreads", "128 true");
+  const int levels[] = {0, 1, 79, 80, 81, 120, 254, 255};
+  int index = 0, wrong = 0;
+  for (const bool on : {true, false})
+    for (const int level : levels)
+      for (int way = 0; way < 8; way++) {
+        const int got = lv_led_get_brightness(on_screen(index++));
+        if (got == (on ? level : 0)) continue;
+        wrong++;
+        printf("led: value %d, brightness %d, way %d is lit at %d\n", on, level, way, got);
+      }
+  check_eq("props: an led is lit at its brightness when on, and at 0 when off", wrong, 0);
+  jsvm_stop();
+  host_settle();
+
+  const struct { const char *name, *js; bool on; int lit; } cases[] = {
+      {"props: a new led is on at full brightness", "lv.led(s)", true, 255},
+      {"props: brightness alone leaves a new led on", "lv.led(s, { brightness: 120 })", true, 120},
+      {"props: an led turned off and on by .value() keeps its brightness",
+       "lv.led(s, { brightness: 120 }).value(false).value(true)", true, 120},
+      {"props: an led turned off and on by .set() keeps its brightness",
+       "lv.led(s, { brightness: 120 }).set({ value: false }).set({ value: true })", true, 120},
+      {"props: turning on an led that is on keeps its brightness",
+       "lv.led(s, { value: true, brightness: 120 }).value(true)", true, 120},
+      {"props: brightness does not turn an led on", "lv.led(s, { value: false }).set({ brightness: 200 })", false, 0},
+      {"props: brightness set while off is there once on",
+       "lv.led(s, { value: false }).set({ brightness: 200 }).value(true)", true, 200},
+      {"props: an led turned on at brightness 0 is on, and dark", "lv.led(s, { value: true, brightness: 0 })", true, 0},
+      {"props: brightness over 255 is 255", "lv.led(s, { brightness: 300 })", true, 255},
+      {"props: brightness under 0 is 0", "lv.led(s, { brightness: -5 })", true, 0},
+      {"props: brightness out of range does not turn an led on", "lv.led(s, { value: false, brightness: 300 })", false, 0},
+      {"props: a null brightness leaves an led's as it was",
+       "lv.led(s, { brightness: 120 }).set({ brightness: null, color: '#ff0000' })", true, 120},
+  };
+  for (auto &c : cases) {
+    const size_t from = host_serial_mark();
+    run_script((std::string("const s = lv.screen(); console.log('ledon=' + ") + c.js + ".value());").c_str());
+    check_printed(c.name, from, "ledon", c.on ? "true" : "false");
+    check_eq(c.name, lv_obj_get_child_count(lv_screen_active()) ? lv_led_get_brightness(on_screen(0)) : -1, c.lit);
+    jsvm_stop();
+    host_settle();
+  }
+
+  check("props: the led colour script runs", run_script(R"JS(
+    for (const value of [true, false]) lv.led(lv.screen(), { value, color: "#00ff00", w: 40, h: 40, x: value ? 20 : 120, y: 50 });
+  )JS"));
+  const Painted on = paint(on_screen(0)), off = paint(on_screen(1));
+  check_eq("props: an led that is on is drawn in its colour", on.fill, 0x00ff00);
+  check("props: and glows", on.glow);
+  check_eq("props: an led that is off is drawn black", off.fill, 0x000000);
+  check("props: and does not glow", !off.glow);
+  jsvm_stop();
+  host_settle();
+}
+
 // ---- the widget-kind guard --------------------------------------------------
 
 // A method called on the wrong kind of widget throws a TypeError from the C
@@ -682,6 +782,7 @@ int main() {
   ranges_clamp();
   unknown_props_are_ignored();
   alignment_names_are_accepted();
+  an_led_keeps_value_and_brightness_apart();
   wrong_kind_method_throws();
   derived_makers_are_the_known_ones();
   every_symbol_is_in_every_font();

@@ -225,6 +225,31 @@ it("an options array is compared by contents, not identity", async () => {
   eq(patches, [{ tag: "roller", keys: ["value"] }], "only the selection was rewritten");
 });
 
+it("an led's value and brightness can change one at a time", async () => {
+  const { ui, patches, screen, lamp } = fresh();
+  const { h, render, useState } = ui;
+  let show;
+  function App() {
+    const [s, setS] = useState({ on: true, level: 120 });
+    show = (on, level) => setS({ on, level });
+    return h("led", { value: s.on, brightness: s.level });
+  }
+  render(h(App));
+  const led = screen.kids[0];
+  const after = async (on, level) => {
+    patches.length = 0;
+    show(on, level);
+    await settle();
+    return [patches.map(p => p.keys.join()).join(), led.value(), lamp(led)];
+  };
+  eq(await after(false, 120), ["value", false, 0], "turned off");
+  eq(await after(true, 120), ["value", true, 120], "turned on again, at the brightness it had");
+  eq(await after(true, 40), ["brightness", true, 40], "dimmed while on");
+  eq(await after(false, 40), ["value", false, 0], "off again");
+  eq(await after(false, 200), ["brightness", false, 0], "brightness changed while off");
+  eq(await after(true, 200), ["value", true, 200], "and there once on");
+});
+
 it("a change event carries the widget's value", () => {
   const { ui, screen, fire } = fresh();
   const { h, render } = ui;

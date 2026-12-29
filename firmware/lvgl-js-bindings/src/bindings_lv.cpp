@@ -454,6 +454,23 @@ static void textarea_set_text_muted(lv_obj_t *obj, const char *text) {
   g_muted = nullptr;
 }
 
+// LVGL has one number for an LED, how brightly to draw it, and holds that to no less
+// than LV_LED_BRIGHT_MIN. A script has two: whether the lamp is lit, and how bright it
+// is while it is. Both are kept in user_data, and LVGL is given what they come to.
+#if LV_LED_BRIGHT_MIN != 0
+#error "lv_conf.h has to define LV_LED_BRIGHT_MIN as 0, or an LED that is off is still lit"
+#endif
+static constexpr uintptr_t kLedOn = 0x100;  // above the brightness, which is 0 to 255
+
+static uintptr_t led_state(lv_obj_t *led) { return reinterpret_cast<uintptr_t>(lv_obj_get_user_data(led)); }
+static bool led_is_on(lv_obj_t *led) { return led_state(led) & kLedOn; }
+static uint8_t led_brightness(lv_obj_t *led) { return static_cast<uint8_t>(led_state(led)); }
+
+static void led_set(lv_obj_t *led, bool on, uint8_t brightness) {
+  lv_obj_set_user_data(led, reinterpret_cast<void *>(brightness | (on ? kLedOn : 0)));
+  lv_led_set_brightness(led, on ? brightness : 0);
+}
+
 // Sets *changed when the caller owes the widget a "change". Raising it has to be
 // the last thing the caller does with the widget, since a handler may delete it.
 static void widget_set_value(lv_obj_t *obj, const WidgetValue &v, bool *changed) {
@@ -476,8 +493,7 @@ static void widget_set_value(lv_obj_t *obj, const WidgetValue &v, bool *changed)
   } else if (lv_obj_check_type(obj, &lv_dropdown_class)) {
     lv_dropdown_set_selected(obj, v.n < 0 ? 0 : static_cast<uint32_t>(v.n));
   } else if (lv_obj_check_type(obj, &lv_led_class)) {
-    if (v.on) lv_led_on(obj);
-    else lv_led_off(obj);
+    led_set(obj, v.on, led_brightness(obj));
   } else if (lv_obj_check_type(obj, &lv_textarea_class)) {
     // A text field's "value" is its text, which is what a script wants back
     // from .value() after the user has typed.
@@ -636,7 +652,7 @@ static void apply_props(lv_obj_t *obj, const Props &p) {
   if (lv_obj_check_type(obj, &lv_led_class)) {
     if (p.brightness.given) {
       const int32_t n = p.brightness.v;
-      lv_led_set_brightness(obj, static_cast<uint8_t>(n < 0 ? 0 : (n > 255 ? 255 : n)));
+      led_set(obj, led_is_on(obj), static_cast<uint8_t>(n < 0 ? 0 : (n > 255 ? 255 : n)));
     }
   }
 
@@ -733,7 +749,7 @@ static JSValue js_widget_value(JSContext *ctx, JSValueConst this_val, int argc, 
   if (lv_obj_check_type(obj, &lv_switch_class) || lv_obj_check_type(obj, &lv_checkbox_class))
     return JS_NewBool(ctx, lv_obj_has_state(obj, LV_STATE_CHECKED));
   if (lv_obj_check_type(obj, &lv_led_class))
-    return JS_NewBool(ctx, lv_led_get_brightness(obj) > LV_LED_BRIGHT_MIN);
+    return JS_NewBool(ctx, led_is_on(obj));
   // A picker's value is which option is picked, by index into the list the
   // script passed as `options` — so it never has to parse a string back.
   if (lv_obj_check_type(obj, &lv_roller_class))
@@ -983,6 +999,7 @@ static JSValue js_lv_make(JSContext *ctx, JSValueConst, int argc, JSValueConst *
   }
   if (magic == W_DROPDOWN || magic == W_SLIDER)  // ahead of any handler too, for the same reason
     lv_obj_add_event_cb(obj, postpone_event_cb, LV_EVENT_ALL, nullptr);
+  if (magic == W_LED) led_set(obj, true, 255);
   if (magic == W_KEYBOARD) {
     lv_obj_remove_event_cb(obj, lv_keyboard_def_event_cb);
     lv_obj_add_event_cb(obj, keyboard_key_cb, LV_EVENT_VALUE_CHANGED, nullptr);

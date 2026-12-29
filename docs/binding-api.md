@@ -32,7 +32,7 @@ The full modern language is available (closures, template literals, BigInt, JSON
 | `lv.roller(parent, props?)` | scrolling picker; `options`, `visibleRows`, `infinite`. `.value()` is the selected **index** |
 | `lv.dropdown(parent, props?)` | drop-down picker; `options`. `.value()` is the selected **index** |
 | `lv.spinner(parent, props?)` | indeterminate busy indicator; `duration` (ms per turn), `sweep` (arc degrees) |
-| `lv.led(parent, props?)` | status lamp; `color` is the lamp colour, `value` is on/off, `brightness` is 0–255 |
+| `lv.led(parent, props?)` | status lamp; `color` is the lamp colour, `value` is on/off, `brightness` is how bright it is [while it is on](#an-leds-value-and-brightness) |
 | `lv.timer(ms, fn)` | LVGL timer; returns a handle with `.stop()`; 10 ms floor, and a period over 2^31 - 1 ms (24.8 days) is held to that |
 
 **What can be a parent.** Any widget but a roller, a tabview and a textarea, whose own children are the parts LVGL draws them from: a maker given one of those as its parent throws a `TypeError` that names it (`an lv.roller cannot have other widgets inside it`) and makes nothing. A tabview's content goes into the container `.addTab(name)` returns. Everything else takes widgets, the screen, list rows and tab pages included, so a badge on a button, a value in the middle of an arc and an icon in a list row all work. LVGL does not lay such a child out around what the parent draws, so place it with `align` (in a list row, which is a flex row, it follows the caption instead). [`tools/check-js-api.mjs`](../tools/check-js-api.mjs) reports a refused parent where it can see what the parent is, by the same rule as for [methods](#widget-methods), and with the same opt-out comment. Firmware older than this rule makes the widget, and there moving it to the front of a roller with `.index(0)` corrupts memory at the roller's next change of options.
@@ -55,7 +55,7 @@ Accepted at creation and via `.set(props)`. Unknown keys are ignored (scripts sh
 | `value` | number for slider/bar/arc, boolean for switch/checkbox/led, selected index for roller/dropdown, text for textarea |
 | `options` | roller and dropdown: an array of strings (or one `"\n"`-separated string) |
 | `visibleRows`, `infinite` | roller only: how many rows show, and whether it wraps around |
-| `brightness` | led only, 0–255 |
+| `brightness` | led only: how bright it is while it is on, 0–255, and a number outside that is held to it. 255 until set |
 | `duration`, `sweep` | spinner only: milliseconds per turn, and the arc's length in degrees |
 | `pad`, `radius` | style shorthands, pixels |
 | `border`, `borderColor` | border width (pixels) and color |
@@ -190,6 +190,21 @@ Two things that stay in pixels no matter what:
 New `options` without a `value` select the first one, on both pickers, and raise no `"change"`. So an app that refreshes a list passes the `value` to keep. A dropdown given exactly the options it already has keeps its selection.
 
 A dropdown's options may be set while the user has its list open, by a timer or a `fetch()` for instance. The list stays open, shows the new options, and is resized and placed to fit them. It also stays where the user scrolled it, unless the selected index changed, in which case it scrolls to that. A finger that is on the list at that moment picks whatever row is under it when it lifts. Hiding a dropdown, or what contains it, does not close its list, which LVGL keeps on the screen itself; deleting either one takes the list along.
+
+### An LED's value and brightness
+
+`value` is whether the lamp is lit and `brightness` is how bright it is while it is, and neither changes the other. So the two give the same lamp in one `.set()` or in two, in either order:
+
+| `value` | `brightness` | The lamp | `.value()` |
+|---|---|---|---|
+| not given yet | not given yet | on, at 255 | `true` |
+| `true` | `n` | on, at `n` | `true` |
+| `false` | `n` | off, whatever `n` is, and `n` is kept for when it is turned on | `false` |
+| `true` | `0` | on, but drawn like one that is off | `true` |
+
+A lamp that is off is drawn black, with no glow around it, so on a black background it cannot be seen. A `border` does not help, since LVGL darkens that along with the rest of the LED; a lighter `lv.obj` behind it does. For a lamp that should glow faintly instead of going out, leave it on and change its `brightness`. No script can read the brightness back.
+
+On firmware older than this rule the two are one setting: turning an LED on puts its brightness at 255, off is a dim lamp at 80, no `brightness` goes below that, and `.value()` is whether the brightness is above it.
 
 ### Widget methods
 
