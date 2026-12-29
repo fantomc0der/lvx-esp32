@@ -15,7 +15,9 @@
 //   * .set() ignores undefined and null, so "the prop was removed" and "the
 //     prop was never there" are indistinguishable — the reason the runtime
 //     carries a RESET table.
-//   * A button's `text` prop creates a label child, so widget counts match.
+//   * A button's `text` prop goes into the first label inside it, whoever made
+//     that, or a new one if there is none, so widget counts match.
+//   * A label or checkbox given no text shows LVGL's placeholder.
 //   * Setting a value from code raises `change` on a textarea and on nothing
 //     else. A value a person changed is change() on the object makeLv() returns.
 //   * Timers run by advance() come due, and take their turns, the way LVGL's do.
@@ -174,6 +176,9 @@ function dumpTree(node, indent) {
   return out;
 }
 
+// What LVGL puts in a new widget (LV_WIDGETS_HAS_DEFAULT_VALUE in lv_conf.h).
+const PLACEHOLDER = { label: "Text", checkbox: "Check box" };
+
 // The widgets a person can change by touch, or by typing.
 const TOUCHABLE = ["slider", "switch", "arc", "checkbox", "roller", "dropdown", "textarea"];
 
@@ -286,6 +291,7 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
       return w;
     };
 
+    if (tag in PLACEHOLDER) w.props.text = PLACEHOLDER[tag];
     if (parent) parent.kids.push(w);
     stats.created++;
     if (props) w.set(props);
@@ -293,10 +299,10 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
     return w;
   }
 
-  // A button given text grows a label child, exactly as widget_set_text() does,
-  // so a test counting widgets sees what the panel would hold.
+  // A button given text writes it to the first label it holds, which may be one
+  // the app put there, and grows one if it has none, as widget_set_text() does.
   function ensureLabel(w, text) {
-    let label = w.kids.find(k => k.tag === "label" && k.synthetic);
+    let label = w.kids.find(k => k.tag === "label");
     if (!label) {
       label = makeWidget("label", w, null);
       label.synthetic = true;
