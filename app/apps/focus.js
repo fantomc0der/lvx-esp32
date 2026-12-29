@@ -207,11 +207,16 @@ const LOG_CAP = 30;
 // again from the entries in memory.
 let logLines = 0;
 
-const validEntry = e =>
-  e && typeof e === "object" && Number.isInteger(e.n) && e.n > 0 &&
-  (e.kind === "focus" || e.kind === "abandoned") && Number.isFinite(e.ms) && e.ms >= 0;
+// A count taken from a file has to be one that adding 1 to still changes: past
+// 2^53 it does not, and every later entry would share a number and never be
+// written. The ceiling is far below that and far above any real card.
+const MAX_COUNT = 1e9;
+const wholeNumber = v => (Number.isInteger(v) && v >= 0 && v <= MAX_COUNT ? v : 0);
 
-const wholeNumber = v => (Number.isInteger(v) && v >= 0 ? v : 0);
+const validEntry = e =>
+  e && typeof e === "object" && wholeNumber(e.n) > 0 &&
+  (e.kind === "focus" || e.kind === "abandoned") &&
+  Number.isFinite(e.ms) && e.ms >= 0 && e.ms <= MAX_BLOCK_MS;
 
 function readLog() {
   const out = { log: [], seq: 0, done: 0, repair: false };
@@ -261,7 +266,7 @@ function readLog() {
   const counted = count && typeof count === "object" && !Array.isArray(count);
   out.seq = counted ? wholeNumber(count.seq) : 0;
   for (const e of out.log) if (e.n > out.seq) out.seq = e.n;
-  out.done = counted && Number.isInteger(count.done) && count.done >= 0
+  out.done = counted && Number.isInteger(count.done) && count.done >= 0 && count.done <= MAX_COUNT
     ? count.done
     : out.log.filter(e => e.kind === "focus").length;
   return out;
