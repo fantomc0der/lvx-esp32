@@ -280,19 +280,20 @@ check("target() rejects anything but a textarea", () => {
   return threw(() => kb.target(panel)) && threw(() => kb.target(kb)) && threw(() => kb.target());
 });
 
-// The keyboard's pointer to a deleted field is what a dangling write would go
-// through; a second target() is the use of it that needs no key press.
+// JS cannot see the keyboard's pointer to its field, so only a crash fails this,
+// and only the field going first would cause one. test_ownership in the host build
+// is what proves that both let go.
 check("a keyboard outlives its textarea", () => {
   const kb = lv.keyboard(scr, { w: 100, h: 60, hidden: true });
   const box = lv.obj(scr, { w: 100, h: 60, hidden: true });
   kb.target(lv.textarea(box, { w: 80, h: 30 }));
+  const next = lv.textarea(scr, { w: 80, h: 30, hidden: true });
   box.clean();
-  const next = lv.textarea(box, { w: 80, h: 30 });
   kb.target(next);
   kb.delete();
   next.delete();
   box.delete();
-  return threw(() => kb.target(null));
+  return true;
 });
 
 // These three are built out of children, and stop the panel if they lose them.
@@ -314,6 +315,15 @@ check("clean() refuses a tabview", () => {
   const tabs = lv.tabview(scr, { w: 80, h: 60, hidden: true });
   const refused = threw(() => tabs.clean());                  // check-js-api: wrong kind on purpose
   return refused && typeof tabs.addTab("x").bounds().w === "number";
+});
+
+check("setting a textarea's text raises one change", () => {
+  const ta = lv.textarea(scr, { maxLength: 9, hidden: true });
+  const seen = [];
+  ta.on("change", w => seen.push(w.value()));
+  ta.set({ value: "hello", pad: 3 });
+  ta.value("world");
+  return seen.join() === "hello,world";
 });
 
 check("a change handler may delete the field being set", () => {

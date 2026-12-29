@@ -210,6 +210,20 @@ export function tokenize(src) {
 // so. test_props.cpp in the host build checks this list against LVGL.
 export const DERIVED = { bar: ["slider"], arc: ["spinner"] };
 
+// The condition of every C `if (...) return JS_Throw...`, braced or not.
+function* throwingConditions(cSource) {
+  for (const m of cSource.matchAll(/\bif\s*\(/g)) {
+    const from = m.index + m[0].length;
+    let to = from;
+    for (let depth = 1; to < cSource.length; to++) {
+      if (cSource[to] === "(") depth++;
+      else if (cSource[to] === ")" && --depth === 0) break;
+    }
+    if (/^\)\s*\{?\s*return\s+JS_Throw/.test(cSource.slice(to, to + 200)))
+      yield { at: m.index, cond: cSource.slice(from, to).trim() };
+  }
+}
+
 // Reads the two tables out of bindings_lv.cpp. Throws rather than returning an
 // empty model: an empty one would let every script pass, which is the one
 // failure mode a check like this must not have.
@@ -239,37 +253,43 @@ export function deriveModel(cSource) {
   const re = /JS_SetPropertyStr\(\s*ctx,\s*wproto,\s*"(\w+)",\s*JS_NewCFunction\(\s*ctx,\s*(\w+)/g;
   for (const m of cSource.matchAll(re)) fnOfMethod.set(m[1], m[2]);
 
-  // Each restriction is one early return: `if (!lv_obj_check_type(obj,
-  // &lv_<class>_class)) return JS_ThrowTypeError(...)`. Attributing a guard to
-  // the nearest function header above it avoids having to match C braces, and
-  // the other lv_obj_check_type calls in this file — the ones that pick a
-  // behaviour rather than refuse one — do not match this shape at all. A guard on
-  // a widget that came in as an argument (`ta = jsvm_arg_widget(ctx, argv[0])`)
-  // does, and says nothing about which widgets have the method.
+  // Each restriction is one early return, in one of two shapes. A guard naming the
+  // class a method takes is `if (!lv_obj_check_type(obj, &lv_<class>_class)) return
+  // JS_ThrowTypeError(...)`, and one naming the classes it refuses is the same
+  // without the `!`, joined by `||` when there are several. A throwing guard that
+  // checks a class in any other shape stops the tool, since skipping it would let
+  // the calls it refuses pass. The class checks that pick a behaviour rather than
+  // refuse one do not throw, so they are not guards. Attributing a guard to the
+  // nearest function header above it avoids having to match C braces. A guard on a
+  // widget that came in as an argument (`ta = jsvm_arg_widget(ctx, argv[0])`) says
+  // nothing about which widgets have the method.
   const starts = [];
   for (const m of cSource.matchAll(/JSValue\s+(\w+)\s*\(\s*JSContext/g)) {
     starts.push([m.index, m[1]]);
   }
-  const guard = /if\s*\(!lv_obj_check_type\(\s*(\w+),\s*&lv_(\w+)_class\)\)\s*return\s+JS_ThrowTypeError/g;
+  const methodFns = new Set(fnOfMethod.values());
   const classesOfFn = new Map();
-  for (const m of cSource.matchAll(guard)) {
-    let owner = null;
-    let body = "";
-    for (const [at, name] of starts) {
-      if (at < m.index) { owner = name; body = cSource.slice(at, m.index); } else break;
-    }
-    if (new RegExp(`\\b${m[1]}\\s*=\\s*jsvm_arg_widget\\(ctx,\\s*argv\\b`).test(body)) continue;
-    if (owner) (classesOfFn.get(owner) ?? classesOfFn.set(owner, new Set()).get(owner)).add(m[2]);
-  }
-
-  // The opposite restriction: `if (lv_obj_check_type(obj, &lv_a_class) || ...)
-  // return JS_ThrowTypeError(...)` names the classes a method refuses.
-  const one = String.raw`lv_obj_check_type\(\s*obj,\s*&lv_\w+_class\)`;
-  const refusal = new RegExp(String.raw`if\s*\((${one}(?:\s*\|\|\s*${one})*)\)\s*return\s+JS_ThrowTypeError`, "g");
   const refusedByFn = new Map();
-  for (const m of cSource.matchAll(refusal)) {
-    const owner = starts.findLast(([at]) => at < m.index)?.[1];
-    refusedByFn.set(owner, new Set([...m[1].matchAll(/&lv_(\w+)_class/g)].map(c => c[1])));
+  const check = String.raw`lv_obj_check_type\(\s*(\w+)\s*,\s*&lv_(\w+)_class\s*\)`;
+  const takes = new RegExp(`^!\\s*${check}$`);
+  const refuses = new RegExp(`^${check}$`);
+  for (const { at, cond } of throwingConditions(cSource)) {
+    if (!/\blv_obj_(check_type|has_class)\b/.test(cond)) continue;
+    const [from, owner] = starts.findLast(([start]) => start < at) ?? [0, null];
+    const body = cSource.slice(from, at);
+    const onArgument = name => new RegExp(`\\b${name}\\s*=\\s*jsvm_arg_widget\\(ctx,\\s*argv\\b`).test(body);
+
+    const take = cond.match(takes);
+    const parts = take ? [take] : cond.split("||").map(part => part.trim().match(refuses));
+    if (parts.includes(null) || new Set(parts.map(p => p[1])).size > 1)
+      throw new Error(`unrecognised class guard in ${owner}: if (${cond.replace(/\s+/g, " ")})`);
+    if (onArgument(parts[0][1])) continue;
+    if (!methodFns.has(owner))
+      throw new Error(`class guard in ${owner}, which is not a widget method`);
+
+    const byFn = take ? classesOfFn : refusedByFn;
+    if (!byFn.has(owner)) byFn.set(owner, new Set());
+    for (const [, , cls] of parts) byFn.get(owner).add(cls);
   }
 
   const classesOfMethod = new Map();
@@ -287,6 +307,8 @@ export function deriveModel(cSource) {
     throw new Error("no widget methods found — the wproto prototype moved");
   if (classesOfMethod.size === 0)
     throw new Error("no per-kind method guards found — lv_obj_check_type moved");
+  if (refusedByMethod.size === 0)
+    throw new Error("no method refuses a kind — the guard in js_widget_clean moved");
 
   // Reporting reads better in the vocabulary a script is written in, so a
   // guard's LVGL class is named back as the maker that builds it.

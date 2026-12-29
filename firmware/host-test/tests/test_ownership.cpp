@@ -649,21 +649,34 @@ struct Finger {
   }
   ~Finger() { lv_indev_delete(indev); }
 
-  bool tap_key(lv_obj_t *kb, const char *key) {
+  void tap(int32_t x, int32_t y, uint32_t hold) {
+    at.x = x;
+    at.y = y;
+    down = true;
+    host_tick(hold);
+    down = false;
+    host_tick(50);
+  }
+
+  void tap_middle(lv_obj_t *obj, uint32_t hold) {
+    lv_obj_update_layout(obj);
+    tap((obj->coords.x1 + obj->coords.x2) / 2, (obj->coords.y1 + obj->coords.y2) / 2, hold);
+  }
+
+  bool tap_key(lv_obj_t *kb, const char *key, uint32_t hold) {
     lv_obj_update_layout(kb);
     for (uint32_t i = 0;; i++) {
       const char *txt = lv_keyboard_get_button_text(kb, i);
       if (!txt) return false;
       if (strcmp(txt, key) != 0) continue;
       const lv_area_t &a = reinterpret_cast<lv_buttonmatrix_t *>(kb)->button_areas[i];
-      at.x = kb->coords.x1 + (a.x1 + a.x2) / 2;
-      at.y = kb->coords.y1 + (a.y1 + a.y2) / 2;
-      for (bool state : {true, false}) { down = state; host_tick(50); }
+      tap(kb->coords.x1 + (a.x1 + a.x2) / 2, kb->coords.y1 + (a.y1 + a.y2) / 2, hold);
       return true;
     }
   }
 };
 
+// A null `key` taps the field itself.
 struct Trigger { const char *name, *props, *on, *event, *key; };
 const Trigger kTriggers[] = {
     {"field change, a letter", "", "ta", "change", "q"},
@@ -679,6 +692,14 @@ const Trigger kTriggers[] = {
     {"keyboard change, enter", "", "kb", "change", LV_SYMBOL_NEW_LINE},
     {"keyboard ready", "", "kb", "ready", LV_SYMBOL_OK},
     {"keyboard cancel", "", "kb", "cancel", LV_SYMBOL_KEYBOARD},
+    {"field press", "", "ta", "press", nullptr},
+    {"field pressing", "", "ta", "pressing", nullptr},
+    {"field longpress", "", "ta", "longpress", nullptr},
+    {"field click", "", "ta", "click", nullptr},
+    {"keyboard press", "", "kb", "press", "q"},
+    {"keyboard pressing", "", "kb", "pressing", "q"},
+    {"keyboard longpress", "", "kb", "longpress", "q"},
+    {"keyboard click", "", "kb", "click", "q"},
 };
 
 // `gone` is which of the two handles must be refused once the action has run.
@@ -746,11 +767,19 @@ void key_handler_case(const Trigger &t, const Action &a) {
   {
     Finger finger;
     lv_obj_t *box = lv_obj_get_child(lv_screen_active(), 0);
+    lv_obj_t *ta = lv_obj_get_child(box, 0);
     lv_obj_t *kb = lv_obj_get_child(box, 1);
-    if (!jsx) kb = lv_obj_get_child(kb, 0);
-    if (!finger.tap_key(kb, t.key)) bad(name.c_str(), "no such key");
+    if (!jsx) {
+      ta = lv_obj_get_child(ta, 0);
+      kb = lv_obj_get_child(kb, 0);
+    }
+    const uint32_t hold = strcmp(t.event, "longpress") == 0 ? 500 : 50;
+    if (!t.key) finger.tap_middle(ta, hold);
+    else if (!finger.tap_key(kb, t.key, hold)) bad(name.c_str(), "no such key");
   }
-  check_js(name.c_str(), "ran + '/' + finished + ' ' + gone()", (std::string("1/1 ") + a.gone).c_str());
+  // "pressing" repeats while the finger is down; every other event comes once.
+  const char *ran = strcmp(t.event, "pressing") == 0 ? "Math.min(ran, 1)" : "ran";
+  check_js(name.c_str(), (std::string(ran) + " + '/' + finished + ' ' + gone()").c_str(), (std::string("1/1 ") + a.gone).c_str());
 
   // What the supervisor does with sys.launch() once loop() has unwound.
   if (jsvm_take_pending_launch()) run_script("lv.textarea(lv.screen(), {});");

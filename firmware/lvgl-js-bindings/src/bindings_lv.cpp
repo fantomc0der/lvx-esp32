@@ -658,7 +658,8 @@ static void keyboard_deleted_cb(lv_event_t *e) {
 // typing raises "change", whose handler may have deleted either or detached them.
 // So the newline is typed here, as the last thing done. In a one-line field enter
 // types nothing, and every other key ends with the event it raises or stops at
-// one that deleted its target.
+// one that deleted its target. LVGL takes a key labelled "Enter" the same way, so
+// a binding that lets a script set the map has to handle that one here too.
 static void keyboard_key_cb(lv_event_t *e) {
   lv_obj_t *kb = static_cast<lv_obj_t *>(lv_event_get_current_target(e));
   lv_obj_t *ta = lv_keyboard_get_textarea(kb);
