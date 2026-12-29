@@ -21,3 +21,8 @@ bool host_serial_contains_since(size_t mark, const char *needle);
 // the same counter (the harness's tick_cb returns millis()), which keeps
 // lv_timer and the JS side agreeing on how much time has passed.
 void host_clock_advance(uint32_t ms);
+
+// Puts the clock at `us` microseconds since boot, for a test that needs a board
+// that has been up for weeks. Only ever forwards: LVGL reads a step back as an
+// interval of most of 49.7 days.
+void host_clock_set_us(int64_t us);

@@ -33,7 +33,7 @@ The full modern language is available (closures, template literals, BigInt, JSON
 | `lv.dropdown(parent, props?)` | drop-down picker; `options`. `.value()` is the selected **index** |
 | `lv.spinner(parent, props?)` | indeterminate busy indicator; `duration` (ms per turn), `sweep` (arc degrees) |
 | `lv.led(parent, props?)` | status lamp; `color` is the lamp colour, `value` is on/off, `brightness` is 0–255 |
-| `lv.timer(ms, fn)` | LVGL timer; returns a handle with `.stop()`; 10 ms floor |
+| `lv.timer(ms, fn)` | LVGL timer; returns a handle with `.stop()`; 10 ms floor, and a period over 2^31 - 1 ms (24.8 days) is held to that |
 
 ### Props
 
@@ -231,7 +231,7 @@ Credentials are write-only by design: a script can set them but no API hands the
 
 - `sys.heap()` → `{ internal, psram }` free bytes
 - `sys.battery()` → volts, or `null` when the ADC is unavailable (GPIO12 is ADC2, which the WiFi driver arbitrates; also `null`-prone while the radio is busy)
-- `sys.uptime()` → milliseconds since boot
+- `sys.uptime()` → milliseconds since boot, as a whole number that only goes up. It does not wrap: it is a 64-bit count underneath, exact as a JavaScript number for longer than any board will last. This is the clock to measure with, because nothing sets it while the app runs. Store when something ends and work out what is left each time, rather than counting timer ticks, since a late tick then costs a late repaint and not lost time: `const endAt = sys.uptime() + length`, then `endAt - sys.uptime()`. It restarts from zero at every reboot, so a value saved to storage means nothing to the next boot
 - `sys.fps()` → panel flushes over the last 1 s window (host-measured)
 - `sys.backlight(pct)` → LEDC PWM, clamped 0–100, hardware floor keeps the panel faintly visible. A setter only: unlike every other `sys` reading it has no getter form, so there is no `sys.backlight()`. `pct` must genuinely be a number, and everything else throws a `TypeError` rather than being converted, including `null`, `undefined`, `NaN`, booleans, objects and strings (`sys.backlight("80")` throws; convert it yourself). That is stricter than the rest of the API on purpose. JavaScript sends `null`, `false` and `""` to `0`, `0` is the one level indistinguishable from a crashed board, and a script that reaches it by accident gets no error and no clue: `sys.backlight(cfg.brightness)` against a config with `"brightness": null` used to dim the panel silently. Asking for `0` deliberately still works, it just has to be `0`. `Infinity` clamps to 100, and a fraction truncates, so `62.7` is 62. Nothing reads the level back, because the board's PWM is write-only: it is whatever was last written, starting from the brightness the board boots at rather than from anything a script chose.
 - `sys.info()` → `{ model, rev, cores, mhz, flashMB, psramMB, lvgl, quickjs }`
@@ -255,7 +255,7 @@ That corner holds at most one control, and the firmware picks it:
 
 You never opt into the Wi-Fi one: calling `fetch()` or `wifi.status()` is what tells the firmware your app cares about the network, and an app that never mentions the network never shows it. It appears when nothing is set up, when the saved password is being rejected, and when the saved network has been missing for about a minute — the three cases where someone has to go and fix something.
 
-It stays hidden for failures that retrying can still resolve: a dropped link, a router mid-reboot, the first few attempts at anything. Those are yours to report, and "offline" is the honest thing to say — you can tell them apart with `wifi.status().error` and `.attempts`.
+It stays hidden for failures that retrying can still resolve: a dropped link, a router mid-reboot, the first few attempts at anything. Those are yours to report, and "offline" is the honest thing to say — you can tell them apart with `wifi.status().error` and `.attempts`, which counts up to 255 and holds there.
 
 ## Pinning one app
 

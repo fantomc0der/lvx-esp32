@@ -857,9 +857,13 @@ static JSValue js_lv_size(JSContext *ctx, JSValueConst, int, JSValueConst *) {
 static JSValue js_lv_timer(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
   if (argc < 2 || !JS_IsFunction(ctx, argv[1]))
     return JS_ThrowTypeError(ctx, "timer(ms, fn) needs a function");
-  int32_t ms = 0;
-  JS_ToInt32(ctx, &ms, argv[0]);
-  return jsvm_create_timer(ctx, ms, argv[1]);  // core owns the callback
+  // Clamped rather than converted with JS_ToInt32(), which keeps the low 32 bits:
+  // 30 days would come out negative and fire every 10 ms. NaN fails both
+  // comparisons and gets the floor.
+  double ms = 0;
+  JS_ToFloat64(ctx, &ms, argv[0]);
+  const int32_t period = ms >= INT32_MAX ? INT32_MAX : ms > 0 ? static_cast<int32_t>(ms) : 0;
+  return jsvm_create_timer(ctx, period, argv[1]);  // core owns the callback
 }
 
 // ---------------------------------------------------------------- install

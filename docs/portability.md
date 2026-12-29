@@ -31,7 +31,7 @@ This excludes the **ESP32-C3 and C6** (no PSRAM at all) as written. It includes 
 
 **Flash: 4 MB realistically, 8–16 MB comfortably.** The engine alone is ~429 KB, plus LVGL, plus the Arduino core and WiFi stack. This project's firmware is 1.97 MB, 65% of its 3 MB app partition. The default 4 MB partition scheme gives roughly 1.2 MB of app space, which is not enough, so a custom partition scheme is part of any port.
 
-**LVGL 9.x and the Arduino ESP32 core.** The bindings call LVGL 9 APIs directly (`lv_obj_remove_flag`, `lv_chart_set_axis_range`, and other names that changed from v8), `WiFi.*` for `wifi.scan()`, `ESP.get*` and `getCpuFrequencyMhz()` for `sys.info()`, and `esp_heap_caps.h` for the allocator. That set is the entire platform surface.
+**LVGL 9.x and the Arduino ESP32 core.** The bindings call LVGL 9 APIs directly (`lv_obj_remove_flag`, `lv_chart_set_axis_range`, and other names that changed from v8), `WiFi.*` for `wifi.scan()`, `ESP.get*` and `getCpuFrequencyMhz()` for `sys.info()`, `esp_heap_caps.h` for the allocator, and `esp_timer.h` for the clock behind `sys.uptime()`. That set is the entire platform surface.
 
 ## What is *not* a requirement
 
@@ -53,7 +53,7 @@ The one thing that genuinely does not scale is text: fonts are fixed-size bitmap
 | Another ESP32-S3 board with a display | New sketch: LVGL display/indev setup for that panel, the three host hooks, and a `JsvmAppConfig`. Both libraries unchanged, no policy to copy, and the shipped apps adapt to the new resolution without editing. Around 190 lines, most of it the display stack. |
 | ESP32-S2 or WROVER | As above, plus check flash size and partition scheme. `wifi.scan()` and `sys.info()` still work. |
 | ESP32-C3 / C6 (no PSRAM) | Not supported as written, but the engine does run without PSRAM: proven on a classic ESP32 once the heap caps became `INTERNAL\|DMA` (see above). Costs ~79 kB of internal RAM and leaves a heap small enough that script size starts to matter. |
-| Non-ESP32 (RP2040, STM32…) | The binding layer's *design* ports, but `esp_heap_caps.h`, `WiFi.h`, and `ESP.*` do not. Expect to replace the allocator and drop or reimplement `wifi.scan()` and `sys.info()`. |
+| Non-ESP32 (RP2040, STM32…) | The binding layer's *design* ports, but `esp_heap_caps.h`, `esp_timer.h`, `WiFi.h`, and `ESP.*` do not. Expect to replace the allocator and the clock, and drop or reimplement `wifi.scan()` and `sys.info()`. |
 
 ## The porting contract
 

@@ -218,7 +218,7 @@ void sys_info_and_heap_have_the_documented_shape() {
                 )JS",
                 "heap=true");
 
-  // uptime() comes from millis(), which the harness controls, so this is the one
+  // uptime() reads a clock the harness controls, so this is the one
   // place the virtual clock is observable from a script. It needs two reads with
   // a tick between them: nothing else in this suite advances the clock, so a
   // single read could only ever assert 0 >= 0, which is true however broken
@@ -236,6 +236,88 @@ void sys_info_and_heap_have_the_documented_shape() {
     check_printed("sys: uptime() advances by exactly the time stepped", mark, "elapsed",
                   "500");
   }
+  jsvm_stop();
+  host_settle();
+}
+
+// A board that has been up for 49.7 days, which is where a 32-bit count of
+// milliseconds returns to zero. LVGL's tick is such a count and does wrap here.
+//
+// The clock starts 999 us into a millisecond, so a uptime() that divided without
+// truncating would show as a fraction.
+void time_keeps_going_past_32_bits() {
+  constexpr int64_t kWrapMs = int64_t{1} << 32;
+  host_clock_set_us((kWrapMs - 250) * 1000 + 999);
+
+  if (!run_script(R"JS(
+        globalThis.t0 = sys.uptime();
+        globalThis.endAt = t0 + 400;
+        globalThis.at = [];
+        lv.timer(100, () => at.push(sys.uptime() - t0));
+      )JS")) {
+    bad("time: the script evaluates", "evaluation threw");
+    jsvm_stop();
+    return;
+  }
+  size_t mark = host_serial_mark();
+  jsvm_repl_line("console.log('before=' + t0)");
+  check_printed("sys: uptime() is a whole number just short of 2^32", mark, "before",
+                "4294967046");
+
+  host_tick(500);
+  check("time: millis() has wrapped", millis() == 250);
+
+  mark = host_serial_mark();
+  jsvm_repl_line("console.log('after=' + sys.uptime())");
+  check_printed("sys: uptime() counts on past 2^32", mark, "after", "4294967546");
+
+  mark = host_serial_mark();
+  jsvm_repl_line("console.log('left=' + (endAt - sys.uptime()))");
+  check_printed("sys: a deadline set before the wrap has passed after it", mark, "left",
+                "-100");
+
+  mark = host_serial_mark();
+  jsvm_repl_line("console.log('at=' + at)");
+  check_printed("lv.timer: a running timer keeps its period across the wrap", mark, "at",
+                "100,200,300,400,500");
+  jsvm_stop();
+  host_settle();
+}
+
+// A period is a 32-bit count too. Each of these used as one must wait, or get the
+// 10 ms floor, and never come out as whatever its low 32 bits say.
+void timer_periods_are_clamped() {
+  if (!run_script(R"JS(
+        globalThis.n = { days30: 0, wrap: 0, inf: 0, max: 0, neg: 0, nan: 0, frac: 0 };
+        lv.timer(30 * 86400000, () => n.days30++);
+        lv.timer(2 ** 32 + 20, () => n.wrap++);
+        lv.timer(Infinity, () => n.inf++);
+        lv.timer(2 ** 31 - 1, () => n.max++);
+        lv.timer(-(2 ** 32) + 50, () => n.neg++);
+        lv.timer(NaN, () => n.nan++);
+        lv.timer(20.9, () => n.frac++);
+      )JS")) {
+    bad("lv.timer: the periods script evaluates", "evaluation threw");
+    jsvm_stop();
+    return;
+  }
+  host_tick(100);
+  size_t mark = host_serial_mark();
+  jsvm_repl_line("console.log('fired=' + Object.values(n))");
+  check_printed("lv.timer: long periods wait, and the rest get what they ask for or the floor",
+                mark, "fired", "0,0,0,0,10,10,5");
+
+  // Short of the longest period by a millisecond, then onto it.
+  host_clock_advance(INT32_MAX - 101);
+  host_settle();
+  mark = host_serial_mark();
+  jsvm_repl_line("console.log('early=' + [n.days30, n.wrap, n.inf, n.max])");
+  check_printed("lv.timer: a period over the limit is not cut short", mark, "early", "0,0,0,0");
+  host_clock_advance(1);
+  host_settle();
+  mark = host_serial_mark();
+  jsvm_repl_line("console.log('due=' + [n.days30, n.wrap, n.inf, n.max])");
+  check_printed("lv.timer: and is held to 2^31 - 1 ms", mark, "due", "1,1,1,1");
   jsvm_stop();
   host_settle();
 }
@@ -402,6 +484,8 @@ int main() {
   sys_backlight_clamps_and_reaches_the_host();
   sys_backlight_without_an_argument_throws();
   sys_info_and_heap_have_the_documented_shape();
+  time_keeps_going_past_32_bits();
+  timer_periods_are_clamped();
   sys_pin_reads_and_writes_storage();
   fs_round_trips_a_file();
   fs_flash_prefix_targets_the_other_filesystem();
