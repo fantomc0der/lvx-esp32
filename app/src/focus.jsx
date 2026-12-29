@@ -638,7 +638,7 @@ function TimerScreen({ s, left }) {
                text={idle ? "Drag the ring" : arming ? "Keep holding" : "Hold to stop"} />
         <button ref={mark.button} w={COL_W} h={36} align="bottom-left"
                 bg={ACTIVE} color={INK} font={16}
-                text={idle ? "Start" : s.running ? "Pause" : s.waiting ? "Start break" : "Resume"}
+                text={idle || s.waiting ? "Start" : s.running ? "Pause" : "Resume"}
                 onPress={onPress} onPressing={onPressing} onLongPress={onLongPress}
                 onClick={onClick} />
       </Box>

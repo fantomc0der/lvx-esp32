@@ -641,7 +641,7 @@ h("label", {align: "top-left", x: 2, y: 72, font: 14, color: DIM,
 text: idle ? "Drag the ring" : arming ? "Keep holding" : "Hold to stop"}),
 h("button", {ref: mark.button, w: COL_W, h: 36, align: "bottom-left",
 bg: ACTIVE, color: INK, font: 16,
-text: idle ? "Start" : s.running ? "Pause" : s.waiting ? "Start break" : "Resume",
+text: idle || s.waiting ? "Start" : s.running ? "Pause" : "Resume",
 onPress: onPress, onPressing: onPressing, onLongPress: onLongPress,
 onClick: onClick}))
 )
