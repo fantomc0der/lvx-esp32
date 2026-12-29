@@ -222,7 +222,17 @@ static void createCornerButton() {
 
 // ---------------------------------------------------------------- running apps
 
-// Starts a script. A missing or throwing app falls back to the launcher, and
+// Every script starts here, whatever asked for it, so every script starts at the
+// board's backlight level and not at the one the last script left. It is set
+// before the script runs so that a level the script sets itself stands. A
+// script that dims the panel and then throws is why the built-in screen has to
+// come this way too.
+static bool startScript(const char *src, const char *name) {
+  jsvm_set_backlight(g_cfg.backlight);
+  return jsvm_start(src, name);
+}
+
+// Starts an app. A missing or throwing app falls back to the launcher, and
 // a broken launcher falls back to the built-in screen. Recursion is bounded at
 // one level: the retry always targets the launcher, which takes the built-in
 // branch if it fails.
@@ -233,7 +243,7 @@ static void runApp(const char *path) {
   bool ok = false;
   if (src) {
     Serial.printf("[app] running %s\n", path);
-    ok = jsvm_start(src, path);
+    ok = startScript(src, path);
     heap_caps_free(src);
   } else {
     Serial.printf("[app] %s not found\n", path);
@@ -250,7 +260,7 @@ static void runApp(const char *path) {
       return;
     }
     Serial.println("[app] no launcher, using the built-in screen");
-    jsvm_start(kFallbackScript, "built-in fallback");
+    startScript(kFallbackScript, "built-in fallback");
     g_current_app[0] = '\0';
   }
 

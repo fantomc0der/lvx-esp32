@@ -45,6 +45,10 @@ function threw(fn) {
   try { fn(); return false; } catch (e) { return true; }
 }
 
+// The level this script was started at, or null on firmware that cannot read it.
+let levelAtStart = null;
+try { levelAtStart = sys.backlight(); } catch (e) {}
+
 const scr = lv.screen().set({ bg: "#101418" });
 lv.label(scr, { align: "top-mid", y: 4, font: 16, text: "selftest running" });
 
@@ -722,14 +726,14 @@ check("sys.battery is a number or null", () => {
   return b === null || typeof b === "number";
 });
 check("sys.backlight accepts a percent", () => { sys.backlight(80); return true; });
-// The panel is at 80 from the check above, and staying there is half of what
-// these assert: each of these calls used to be read as "set it to 0" and dim it
-// to the PWM floor, where it looks like a crashed board. Watching the panel not
-// change is the eye-checkable half. TypeError is pinned rather than using
-// threw(), because the error type is the part a script would branch on.
-check("sys.backlight rejects a missing argument", () => {
-  try { sys.backlight(); return false; } catch (e) { return e instanceof TypeError; }
+check("sys.backlight() reads the level in force", () => {
+  const seen = [30, 62.7, -5, 999, 80].map(v => { sys.backlight(v); return sys.backlight(); });
+  return String(seen) === "30,62,0,100,80" || String(seen);
 });
+// The panel is at 80 from the check above, and staying there is half of what
+// these assert: converting any of them would dim it to the PWM floor. Watching the
+// panel not change is the eye-checkable half. TypeError is pinned rather than
+// using threw(), because the error type is the part a script would branch on.
 check("sys.backlight rejects undefined", () => {
   try { sys.backlight(undefined); return false; } catch (e) { return e instanceof TypeError; }
 });
@@ -742,6 +746,7 @@ check("sys.backlight rejects null", () => {
 check("sys.backlight rejects a string", () => {
   try { sys.backlight("80"); return false; } catch (e) { return e instanceof TypeError; }
 });
+check("sys.backlight keeps its level when it refuses one", () => sys.backlight() === 80);
 check("sys.backlight still accepts 0 deliberately", () => {
   sys.backlight(0);
   sys.backlight(80);
@@ -751,7 +756,7 @@ check("console.log accepts many args", () => { console.log("  (console ok)", 1, 
 
 // ---------------------------------------------------------------- async
 let asyncPending = 4;
-const asyncDone = () => { if (--asyncPending === 0) summarize(); };
+const asyncDone = () => { if (--asyncPending === 0) switchApps(); };
 
 // REGRESSION: the one-shot idiom. Stopping your own timer from inside its
 // callback used to free the running closure and panic the board.
@@ -806,13 +811,49 @@ Promise.resolve(21)
     asyncDone();
   });
 
-function summarize() {
+function summarize(pass, fail, skips) {
   console.log(`SELFTEST ${pass} passed, ${fail} failed${skips ? `, ${skips} skipped` : ""}`);
-  lv.label(scr, {
+  lv.label(lv.screen(), {
     align: "bottom-mid", y: -2, font: 16,
     color: fail === 0 ? "#4CAF50" : "#FF5252",
     text: fail === 0 ? `all ${pass} checks passed` : `${fail} of ${pass + fail} FAILED`,
   });
+}
+
+// The last checks are about what one app leaves the next, so the next one has to
+// make them: a script written here from the source of the function below, which is
+// why that uses nothing from outside itself but summarize(). It removes its own
+// file, so a reload after it finds nothing and falls back to the launcher.
+const NEXT_APP = "/selftest-next.js";
+
+function nextApp(path, wanted, pass, fail, skips) {
+  const reads = (name, want) => {
+    let level;
+    try { level = sys.backlight(); } catch (e) { level = e.message; }
+    if (level === want) { pass++; console.log("PASS " + name); }
+    else { fail++; console.log(`FAIL ${name}: got ${level}, wanted ${want}`); }
+  };
+  fs.remove(path);
+  reads("an app starts at the board's backlight level, not the last app's", wanted);
+  sys.backlight(55);
+  const t = lv.timer(50, () => {
+    t.stop();
+    reads("a backlight level set while an app starts stands", 55);
+    sys.backlight(wanted === null ? 80 : wanted);
+    summarize(pass, fail, skips);
+  });
+}
+
+function switchApps() {
+  const args = [NEXT_APP, levelAtStart, pass, fail, skips].map(a => JSON.stringify(a));
+  const source = `${summarize}\n${nextApp}\nnextApp(${args});\n`;
+  if (!fs.available() || !fs.write(NEXT_APP, source) || fs.read(NEXT_APP) !== source) {
+    check("what one app leaves the next", () => new Skip("no storage to put a second app on"));
+    summarize(pass, fail, skips);
+    return;
+  }
+  sys.backlight(levelAtStart === 10 ? 20 : 10);
+  sys.launch(NEXT_APP);
 }
 
 console.log("selftest: synchronous checks done, waiting on timers/promises");

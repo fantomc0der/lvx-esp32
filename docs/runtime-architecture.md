@@ -75,8 +75,7 @@ setup()                              the sketch: hardware only
   SD_MMC + FFat mount
   jsvm_app_begin(cfg) ──────────────► the library takes over
     corner button, wifi autoconnect
-    runApp() ───────────────────────► first script starts here
-  backlight on
+    runApp() ───────────────────────► backlight on, first script starts here
 
 loop()  (forever)
   lv_timer_handler()                 renders, fires lv_timers → JS callbacks
@@ -225,6 +224,8 @@ Reload correctness was checked on hardware with five consecutive cycles: interna
 ## Switching apps
 
 A script cannot switch apps synchronously. `sys.launch()` would have to call `jsvm_stop()`, which destroys the `JSContext` while the calling function is still executing inside it — the same use-after-free class as the trampoline hazard above. So it only records a name. The host collects it with `jsvm_take_pending_launch()` at the end of `loop()`, after LVGL dispatch, the serial REPL, and the promise queue have all unwound, and performs the switch there. The corner button and the BOOT long-press feed the same queue rather than acting directly, for the same reason.
+
+Every script the supervisor starts, the built-in fallback included, goes through `startScript()`, which sets the backlight to `cfg.backlight` and then calls `jsvm_start()`. `jsvm_stop()` does not reset the level itself, because what to put it back to is the board's choice and the core does not know it. It is set before the script evaluates, so that a level the script sets as it starts stands, and after the old one is torn down. LVGL has not drawn yet at that point, so between two apps that both dim the panel, the old app's last frame is briefly shown at the board's level.
 
 The way back is deliberately not the app's responsibility. The firmware creates a button on `lv_layer_top()`, which is not a child of the active screen, so `jsvm_stop()`'s `lv_obj_clean(lv_screen_active())` cannot delete it and no script can reach it to break it. An app that draws over its whole screen, or throws while building, still leaves you a way out — and BOOT works even if touch has stopped responding.
 
