@@ -16,7 +16,7 @@
 // false one.
 
 import { DERIVED, tokenize, isPunc, isName, matchGroup, splitOn, walkWidgetCalls } from "./widget-methods.mjs";
-import { transformJsx } from "./jsx.mjs";
+import { splitLines, transformJsx } from "./jsx.mjs";
 
 // ---------------------------------------------------------------- from the C
 
@@ -282,7 +282,7 @@ const SKIP_KIND = /(?:\/\/|\/\*).*\bcheck-js-api:\s*wrong kind on purpose\b/;
 // comment between attributes.
 function skippedLines(src, marker = SKIP) {
   const out = new Set();
-  src.split("\n").forEach((line, k) => { if (marker.test(line)) out.add(k + 1); });
+  splitLines(src).forEach((line, k) => { if (marker.test(line)) out.add(k + 1); });
   return out;
 }
 
@@ -370,7 +370,7 @@ export function findBadProps(src, props, model) {
       if (close === -1 || isPunc(tokens[open + 1], "...")) return;
       const args = splitOn(tokens, open + 1, close, ",");
       const second = args[1]?.[0];
-      if (second !== undefined && tokens[second].sub === tokens[open].sub && isPunc(tokens[second], "{"))
+      if (second !== undefined && isPunc(tokens[second], "{"))
         check(second, tag, `lv.${tag}()`, props.all);
     },
     onMethod(tag, receiver, method, open) {
