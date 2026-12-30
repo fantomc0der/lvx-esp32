@@ -53,18 +53,20 @@ It exists because both ways this route goes wrong leave a file that still parses
 
 The board runs the pushed file on the one task that also reads serial, so it answers nothing until the file has been evaluated. `push.ps1` therefore waits for the board's own lines rather than for a fixed time, printing everything the board says meanwhile: that it took `app-begin`, that it wrote the file, and `[js] <path>: eval ok in N ms` or the error. Only then does it ask for the checksum, and it ends with `verified: N chars, checksum X`. A pin makes no difference: a pushed file runs whatever is pinned.
 
+A push that was stopped, with Ctrl+C or because the board was busy for too long, can leave the board discarding what it is sent until it has heard nothing for 2 seconds. If the `app-begin` of the next push is discarded that way, `push.ps1` sends it again once the board takes input, within the time that `-TimeoutSec` allows.
+
 | Option | What it does |
 |---|---|
 | `-Until '<regex>'` | Keep listening until a line the script prints matches, for a script that goes on after it has been evaluated. Lines count from the moment the script starts, and case matters. The checksum comes after that line, because working it out holds the board up for as much as 0.7 s for a file the size of the selftests, and that would hold up the script's timers too |
 | `-TimeoutSec N` | How long the board gets to take `app-begin`, and then for everything after `app-end`, `-Until` included. 300 if not given |
 | `-NoVerify` | Leave the checksum out |
 
-The exit code says what happened, and so does the last thing printed:
+The exit code says what happened, and so does the last thing printed. It is `$LASTEXITCODE` after `.\push.ps1` in a session, and the exit code of the process with `pwsh -File`; `pwsh -Command` makes 1 of every code but 0.
 
 | Code | Meaning |
 |---|---|
 | 0 | It was evaluated, the `-Until` line came, and the copy is verified (`-Until` and the copy only as far as asked for) |
-| 1 | Nothing was sent because an argument is wrong or the port did not open, or the port failed on the way |
+| 1 | Nothing was sent because an argument is wrong or the port did not open, or the port failed on the way, which includes a write that it did not take in 5 seconds |
 | 2 | The board's copy is not the file that was pushed, or it could not be read back |
 | 3 | The script threw while it was evaluated, and the message repeats the error. The file is on the board |
 | 4 | The file was written and did not run: its path is over 127 characters, it could not be loaded, the engine did not start, or another script was launched in its place |
@@ -73,9 +75,9 @@ The exit code says what happened, and so does the last thing printed:
 | 7 | The script was evaluated and the `-Until` line did not come in time. The checksum was not asked for |
 | 8 | The board restarted |
 
-After 3 and 4 the copy is still verified, because a file damaged on the way is one reason a script does not parse; if it is damaged the code is 2. An exit code of 0 with `-Until` says that the line came and not what is in it, so read the count of a selftest.
+After 3 and 4 the copy is still verified, because a file damaged on the way is one reason a script does not parse; if it is damaged the code is 2. An exit code of 0 with `-Until` says that the line came and not what is in it, so read the count of a selftest. PowerShell itself turns down an option with no value after it (`-Port` at the end of the line) or an abbreviation that fits two options (`-P`). `push.ps1` never starts then, so in a session `$LASTEXITCODE` keeps the value it had.
 
-A change to `push.ps1` has a test that needs no board, [`tools/test-push.ps1`](../tools/test-push.ps1). It runs the whole script against a fake one that prints the firmware's lines, read out of its source, so it also fails when one of them changes into something `push.ps1` does not recognise. It needs Node and is worth running in both Windows PowerShell and PowerShell 7. CI does not run it.
+A change to `push.ps1` has a test that needs no board, [`tools/test-push.ps1`](../tools/test-push.ps1). It runs the whole script against a fake one that prints the firmware's lines, read out of its source, so it also fails when one of them changes into something `push.ps1` does not recognise. It needs Node. CI runs it in PowerShell 7 on Linux, so what is left to do by hand is Windows PowerShell: `powershell.exe -ExecutionPolicy Bypass -File tools\test-push.ps1`.
 
 Note that the stored copy always ends with exactly one more newline than the file on disk: the protocol writes `line + "\n"` for every line, including the last. That is expected and is what the checksum accounts for.
 
