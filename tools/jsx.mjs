@@ -202,6 +202,39 @@ export function transformJsx(src, file = "<input>", onElement = null, onText = n
     }
   };
 
+  // Whether nothing but space and comments is left before the `}`. It only looks:
+  // `i` stays where it is. No literal can be mistaken for a comment here, since the
+  // look ends at the first character of the expression, and none starts with // or /*.
+  const bracesAreEmpty = () => {
+    const at = i;
+    skipSpaceAndComments();
+    const empty = src[i] === "}";
+    i = at;
+    return empty;
+  };
+
+  // Whether the braces hold a spread with nothing to spread. Leaves `i` after the
+  // dots when they do, for the error, and where it was when they do not.
+  const spreadIsEmpty = () => {
+    const at = i;
+    skipSpaceAndComments();
+    if (src.startsWith("...", i)) {
+      i += 3;
+      if (bracesAreEmpty()) return true;
+    }
+    i = at;
+    return false;
+  };
+
+  // The expression in a pair of braces, up to the `}`. What came before the braces
+  // says nothing about how it starts, so a `/` or a `<` there is never an operator.
+  // Its comments are kept. One that starts with // cannot swallow what the transform
+  // writes next, because the newline that ends it is before the `}` and is kept too.
+  const readBraces = () => {
+    lastTok = "{";
+    return readCode("}");
+  };
+
   const readName = () => {
     let name = "";
     while (i < n && (ID_CHAR.test(src[i]) || src[i] === "." || src[i] === "-")) name += src[i++];
@@ -250,11 +283,12 @@ export function transformJsx(src, file = "<input>", onElement = null, onText = n
 
         if (src[i] === "{") {
           i++;
-          skipSpace();
+          if (spreadIsEmpty()) fail(`<${name}> has an empty {...}`);
+          skipSpaceAndComments();
           if (src.slice(i, i + 3) !== "...") fail("only {...spread} is allowed in an attribute position");
           i += 3;
           const at = i;
-          const expr = readCode("}");
+          const expr = readBraces();
           if (src[i] !== "}") fail("unterminated {...spread}");
           i++;
           attrs.push({ spread: true, at, expr: tidy(expr) });
@@ -276,10 +310,10 @@ export function transformJsx(src, file = "<input>", onElement = null, onText = n
           attrs.push({ name: attr, at, expr: JSON.stringify(readString().slice(1, -1)), exprAt });
         } else if (src[i] === "{") {
           const exprAt = ++i;
-          const expr = readCode("}");
+          if (bracesAreEmpty()) fail(`attribute ${attr} has an empty {}`);
+          const expr = readBraces();
           if (src[i] !== "}") fail(`unterminated {} in attribute ${attr}`);
           i++;
-          if (!expr.trim()) fail(`attribute ${attr} has an empty {}`);
           attrs.push({ name: attr, at, expr: tidy(expr), exprAt });
         } else if (src[i] === "<") {
           const exprAt = i;
@@ -392,11 +426,13 @@ export function transformJsx(src, file = "<input>", onElement = null, onText = n
         flushText();
         const at = i;
         i++;
-        const expr = readCode("}");
+        // {/* a comment */} is a comment, not a child.
+        const empty = bracesAreEmpty();
+        if (spreadIsEmpty()) fail(`<${name}> has an empty {...}`);
+        const expr = readBraces();
         if (src[i] !== "}") fail("unterminated {} in children");
         i++;
-        // {/* a comment */} is a comment, not a child.
-        if (expr.trim() && !/^\s*\/\*[\s\S]*\*\/\s*$/.test(expr)) {
+        if (!empty) {
           onText?.({ line: lineAt(at), parent: holder, code: expr });
           kids.push({ code: tidy(expr), at });
         }
