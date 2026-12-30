@@ -242,7 +242,7 @@ The scanner tells a regular expression from a division, and an element from a co
 
 Each element becomes an instance holding its widget. On re-render, an instance is reused when its type and `key` match, which means a `.set()` with the changed props; otherwise it is deleted and replaced. Children are matched by position when nothing carries a key, and by key when anything does, with those that have none still matched by position among each other. [Children that come and go](#children-that-come-and-go) says what has a position.
 
-Anything created, removed or replaced lands at the end of its parent's child list rather than where the tree says it belongs, so a structural change is followed by a pass that walks the container's widgets and assigns `.index()`. That is why **`render()` empties the parent it is given**: the ordering pass assumes every child under it came from this tree.
+Anything created, removed or replaced lands at the end of its parent's child list rather than where the tree says it belongs, so a structural change is followed by a pass that walks the container's widgets and assigns `.index()`. That is why **`render()` empties the parent it is given**: the ordering pass assumes every child under it came from this tree. The one that does not is [a dropdown's list](binding-api.md#a-dropdowns-list), which LVGL keeps on the screen. The pass moves it behind the widgets of the tree, so an open list stays over what a render adds.
 
 ### One tree after another
 
