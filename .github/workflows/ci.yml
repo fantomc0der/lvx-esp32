@@ -78,6 +78,12 @@ jobs:
       - name: Test the build's line-length limit and what it does to the runtime
         run: node tools/test-build-app.mjs
 
+      # Against a fake board that prints the firmware's own lines, read out of its
+      # source, so it also fails when one of them changes into something push.ps1
+      # does not recognise.
+      - name: Test push.ps1
+        run: pwsh -NoProfile -File tools/test-push.ps1
+
       - name: Check relative links in docs
         run: |
           fail=0
