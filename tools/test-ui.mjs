@@ -3496,6 +3496,78 @@ for (const [what, { act, kids: make, left }] of Object.entries(PART_WAY)) for (c
   }));
 }
 
+// What calls the handle's .update() while its .unmount() runs. Each is given `again`, which
+// makes that call, and returns the element that has it.
+const DURING_UNMOUNT = {
+  "an effect cleanup": ({ h, useEffect }, again) => { const Kid = () => { useEffect(() => again, []); return null; }; return h(Kid); },
+  "a function ref": ({ h }, again) => h("label", { ref: w => { if (!w) again(); } }, "kid"),
+  "an effect cleanup, after an .unmount() of its own,": ({ h, useEffect }, again) => {
+    const Kid = () => { useEffect(() => () => { again.tree.unmount(); again(); }, []); return null; };
+    return h(Kid);
+  },
+};
+
+for (const [what, make] of Object.entries(DURING_UNMOUNT)) for (const from of ["outside", "an effect", "a render of the tree"]) {
+  it(`${what} that calls .update() of a tree while its .unmount() runs, called from ${from}, mounts nothing`, () => reporting(async errors => {
+    const { ui, timers, dump, stats } = fresh();
+    const { log, Part } = logged(ui);
+    const { h, render, useEffect } = ui;
+    let calls = 0;
+    const again = () => { calls++; again.tree.update(h(Part, { name: "late" })); };
+    const quit = () => again.tree.unmount();
+    function Quits({ go }) {
+      if (go && from === "a render of the tree") quit();
+      useEffect(() => { if (go && from === "an effect") quit(); }, [go]);
+      return null;
+    }
+    const kid = make(ui, again);   // once, or it is another component in each render
+    const kids = go => [h(Part, { name: "a" }), kid, h(Quits, { go })];
+    const tree = again.tree = render(kids(false));
+    if (from === "outside") quit();
+    else tree.update(kids(true));
+    eq(calls, 1, "it was reached");
+    eq([log, timers.size, dump(), alive(stats), errors], [["up a", "down a 0"], 0, "", 0, []]);
+    tree.update(h(Part, { name: "b" }));
+    eq(log.slice(2), ["up b"], "an .update() after it");
+    render(null);
+    eq([log.slice(3), timers.size, errors], [["down b 0"], 0, []], "and the next render() there");
+  }));
+}
+
+// A function ref that is called with null, because its element has another ref in this
+// render, and calls the handle. Each has what the refs then hear, and what is left.
+const REF_GIVES_WAY = {
+  "takes the tree down with .unmount()": [tree => tree.unmount(), ["a set", "a cleared"], ""],
+  "takes the tree down with .update(null)": [tree => tree.update(null), ["a set", "a cleared"], ""],
+  "gives the element a third ref": [(tree, at) => tree.update(at("c")), ["a set", "a cleared", "c set"], 'label "c"\n'],
+  "gives the element the same new ref": [(tree, at) => tree.update(at("b")), ["a set", "a cleared", "b set"], 'label "b"\n'],
+  "leaves the element without a ref": [(tree, at) => tree.update(at()), ["a set", "a cleared"], 'label "none"\n'],
+  "gives the element a null ref": [(tree, at) => tree.update(at(null)), ["a set", "a cleared"], 'label "null"\n'],
+};
+
+for (const [what, [act, heard, left]] of Object.entries(REF_GIVES_WAY)) {
+  it(`a function ref that ${what} as another takes its place has the last word`, () => reporting(async errors => {
+    const { ui, dump } = fresh();
+    const { h, render } = ui;
+    const calls = [], held = {};
+    let acted = false;
+    const refs = { null: null };
+    for (const name of "abc") refs[name] = w => {
+      calls.push(name + (w ? " set" : " cleared"));
+      held[name] = w;
+      if (name === "a" && !w && !acted) { acted = true; act(tree, at); }
+    };
+    const at = name => h("label", name === undefined ? null : { ref: refs[name] }, name === undefined ? "none" : String(name));
+    const tree = render(at("a"));
+    tree.update(at("b"));
+    eq(calls, heard, "ref calls");
+    eq(dump(), left);
+    tree.update(null);
+    eq(Object.values(held).filter(w => w), [], "refs that still hold the widget");
+    eq(errors, [], "errors");
+  }));
+}
+
 for (const around of [true, false]) it(`a widget that goes takes ${around ? "one inside it, with a tree in there," : "a tree in it"} along in one go`, () => reporting(async errors => {
   const { ui, lv, timers } = fresh();
   const { h, render, useInterval } = ui;

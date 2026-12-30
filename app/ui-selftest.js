@@ -113,6 +113,7 @@ function Quits({ go }) {
   if (go) quitting.tree.unmount();
   return h(Headless, {name: "a"});
 }
+const Late = () => { useEffect(() => () => quitting.tree.update(h(Headless, {name: "late"})), []); return null; };
 const toasting = on => [h(Headless, {name: "a"}), on ? h("label", {text: "toast"}) : h(Headless, {name: "b"})];
 function Toasting() {
   const [on, set] = useState(true);
@@ -606,6 +607,15 @@ async function run() {
     render(null, hall);
     quits.push(headless.log.join());
   }
+  headless.log.length = 0;
+  quitting.tree = render([h(Late, {}), h(Headless, {name: "a"})], hall);
+  quitting.tree.unmount();
+  const lateLog = headless.log.join();
+  const refLog = [];
+  const oldRef = w => { refLog.push(w ? "old set" : "old cleared"); if (!w) quitting.tree.unmount(); };
+  const newRef = w => { refLog.push(w ? "new set" : "new cleared"); };
+  quitting.tree = render(h("obj", {ref: oldRef}), hall);
+  quitting.tree.update(h("obj", {ref: newRef}));
   const ticksGone = headless.ticks;
   await frame();
   await frame();
@@ -615,6 +625,11 @@ async function run() {
   check("a component that takes its tree down as it renders again mounts nothing more", () =>
     quits.join("; ") === "up a,down a; " && headless.ticks === ticksGone ||
     `${quits.join("; ")}; ${headless.ticks - ticksGone} ticks`);
+  check("an .update() from a cleanup that the tree's own .unmount() runs mounts nothing", () =>
+    lateLog === "up a,down a" && headless.ticks === ticksGone ||
+    `${lateLog}; ${headless.ticks - ticksGone} ticks`);
+  check("a function ref that takes its widget down is cleared once, and the next ref does not get it", () =>
+    refLog.join() === "old set,old cleared" && count(hall) === 0 || `${refLog.join()}; ${count(hall)} widgets`);
   console.error = report;
   hall.delete();
 
@@ -739,7 +754,9 @@ async function run() {
   console.error = error;
   pane.delete();
 
-  // lv.screen() returns another handle each time here, and the screen has the one tree.
+  check("lv.screen() is another handle on every call, to the one widget with no index", () =>
+    lv.screen() !== lv.screen() && lv.screen().index() === -1);
+  // So these two go by different handles, and the screen has the one tree.
   const cleanups = replaced.log.length;
   render(h(Replaced, {}));
   render(null, lv.screen());
@@ -827,7 +844,8 @@ roots.delete(inst.at); continue; } moveRef(inst, null); if (!leave) safely(() =>
 if (inst.kind === "host") { todo.push(inst, true, leave); const inner = roots.get(inst.w); if (inner && !inner.busy) todo.push(inner, false, true);
 } else if (inst.kind === "comp") { for (const s of inst.hooks) { if (s && s.cleanup) { safely(s.cleanup, "effect cleanup"); s.cleanup = null; } } } else { inst.busy = true;
 todo.push(inst, true, leave); } for (let i = inst.kids.length - 1; i >= 0; i--) todo.push(inst.kids[i], false, leave || inst.kind === "host"); } if (!bare) unmountLost(); }
-function moveRef(inst, ref) { if (inst.ref === ref) return; clearRef(inst.ref, inst.w); inst.ref = ref; setRef(ref, inst.w); } function setRef(ref, value) { if (!ref) return;
+function moveRef(inst, ref) { const old = inst.ref; if (old === ref) return; inst.ref = null; clearRef(old, inst.w);
+if (inst.gone || inst.ref !== null || inst.vnode.props.ref !== ref) return; inst.ref = ref; setRef(ref, inst.w); } function setRef(ref, value) { if (!ref) return;
 if (typeof ref === "function") safely(() => ref(value), "ref"); else ref.current = value; } function clearRef(ref, w) { if (!ref) return;
 if (typeof ref === "function") safely(() => ref(null), "ref"); else if (ref.current === w) ref.current = null; } function bindEvents(inst, props) { for (const prop in EVENTS) {
 const name = EVENTS[prop]; if (typeof props[prop] === "function") inst.handlers[prop] = props[prop]; else if (name !== "change" || !controlled(inst)) continue;
@@ -882,11 +900,12 @@ for (const r of roots.values()) { if (r.busy && (at === null || r.at === at)) th
 unmountLost(); } function unmountLost() { for (const root of roots.values()) { try { root.box.index(); } catch (e) { if (!(e instanceof TypeError)) continue;
 if (root.busy) root.lost = true; else unmount(root, true); } } } function doneWith(root, was) { root.busy = was; if (root.lost) unmount(root, true); }
 function render(tree, parent) { const box = parent || lv.screen(); const root = { kind: "frag", key: null, vnode: null, kids: [], box, owner: null,
-gone: false, round, depth: acting ? acting.depth : 0, own: 0, fed: 0, mounted: !!acting, at: undefined, busy: false, lost: false }; root.owner = root; const outer = enter(root);
-try { takeOver(root); for (const k of flatten(tree)) root.kids.push(mount(k, box, root)); reorder(root); } catch (e) { unmount(root, root.lost); throw e; } finally {
-doneWith(root, false); leave(outer); } const replaced = () => root.gone || (roots.has(root.at) && roots.get(root.at) !== root); return { update(next) { if (replaced()) return;
-const outer = enter(root), was = root.busy; root.busy = true; roots.set(root.at, root); try { diffKids(root, flatten(next)); } finally { doneWith(root, was); leave(outer); } },
-unmount() { if (replaced()) return; room(); const was = root.busy; root.busy = true; for (const k of root.kids) unmount(k); root.busy = was; if (was) return; root.kids = [];
-roots.delete(root.at); }, }; } const UI = { h, Fragment, render, useState, useEffect, useRef, useMemo, useCallback, useInterval };
+gone: false, round, depth: acting ? acting.depth : 0, own: 0, fed: 0, mounted: !!acting, at: undefined, busy: false, leaving: false, lost: false }; root.owner = root;
+const outer = enter(root); try { takeOver(root); for (const k of flatten(tree)) root.kids.push(mount(k, box, root)); reorder(root); } catch (e) { unmount(root, root.lost); throw e;
+} finally { doneWith(root, false); leave(outer); } const replaced = () => root.gone || (roots.has(root.at) && roots.get(root.at) !== root); return { update(next) {
+if (replaced() || root.leaving) return; const outer = enter(root), was = root.busy; root.busy = true; roots.set(root.at, root);
+try { diffKids(root, flatten(next)); } finally { doneWith(root, was); leave(outer); } }, unmount() { if (replaced()) return; room(); const was = root.busy, leaving = root.leaving;
+root.busy = root.leaving = true; for (const k of root.kids) unmount(k); root.busy = was; root.leaving = leaving; if (was) return; root.kids = []; roots.delete(root.at); }, }; }
+const UI = { h, Fragment, render, useState, useEffect, useRef, useMemo, useCallback, useInterval };
 return UI; })();
 __app();
