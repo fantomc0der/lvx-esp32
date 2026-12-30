@@ -15,10 +15,10 @@
 //                           it at the end of the cycle rather than at exit.
 //
 //   LeakSanitizer           sees anything still allocated and unreachable when the
-//                           process ends, whatever allocator made it. EventHub,
-//                           EventBinding and TimerBinding come from plain malloc
-//                           and calloc (jsvm_core.cpp), so this is the only check that sees those
-//                           structs leak.
+//                           process ends, whatever allocator made it. EventHub
+//                           and EventBinding come from plain malloc and calloc
+//                           (jsvm_core.cpp), so this is the only check that sees
+//                           those structs leak.
 //
 // Two gaps worth naming, since a green run here is not "nothing leaked":
 //
