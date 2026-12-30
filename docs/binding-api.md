@@ -44,7 +44,7 @@ Accepted at creation and via `.set(props)`. Unknown keys are ignored (scripts sh
 | Key | Value |
 |---|---|
 | `w`, `h` | pixels (`120`), a percentage of the parent's content area (`"50%"`), or `"content"` to shrink-wrap children |
-| `flex` | `"row"`, `"column"`, `"row-wrap"`, `"column-wrap"` — children position themselves instead of being placed by hand. `"none"` turns that off again, and they go back to their own `x`, `y` and `align`. A list and a tabview are made with `"column"` and a list's row with `"row"`, the rest with `"none"` |
+| `flex` | `"row"`, `"column"`, `"row-wrap"`, `"column-wrap"` — children position themselves instead of being placed by hand. `"none"` turns that off again, and they go back to their own `x`, `y` and `align`. What each kind is made with is [in this table](#touch-and-scrolling) |
 | `flexAlign` | `"center"`, or `["main", "cross"]`; each of `start`, `end`, `center`, `between`, `around`, `evenly`. On a widget with no `flex` it turns that on, as `"row"`, unless the widget was told `"none"` |
 | `align` | `center`, `top-left`, `top-mid`, `top-right`, `left-mid`, `right-mid`, `bottom-left`, `bottom-mid`, `bottom-right`; `x`/`y` become offsets from it |
 | `x`, `y` | offsets with `align`, absolute position without |
@@ -220,14 +220,16 @@ On firmware older than this, `value` does nothing on a tabview, `.value()` is `u
 
 ### Touch and scrolling
 
-A widget is made with these, and either prop can be changed and changed back at any time:
+A widget is made with these, and each of the props can be changed and changed back at any time:
 
-| Widget | `clickable` | `scroll` |
-|---|---|---|
-| obj, list, chart, tabview, textarea, keyboard, dropdown, led, and the page `.addTab()` returns | `true` | `true` |
-| button, slider, switch, arc, bar, checkbox, roller, and the row `.add()` returns | `true` | `false` |
-| label | `false` | `true` |
-| spinner | `false` | `false` |
+| Widget | `clickable` | `scroll` | `flex` |
+|---|---|---|---|
+| obj, chart, textarea, keyboard, dropdown, led, and the page `.addTab()` returns | `true` | `true` | `"none"` |
+| list, tabview | `true` | `true` | `"column"` |
+| button, slider, switch, arc, bar, checkbox, roller | `true` | `false` | `"none"` |
+| the row `.add()` returns | `true` | `false` | `"row"` |
+| label | `false` | `true` | `"none"` |
+| spinner | `false` | `false` | `"none"` |
 
 A widget that is not clickable raises no `"press"`, `"pressing"`, `"longpress"` or `"click"`, and a touch goes to whatever is under it. So a tap on the caption of a button is the button's, and a label needs `clickable: true` to be tapped itself. A plain `lv.obj` over other widgets takes their touches unless it is given `clickable: false`. That is about the one widget: what is inside it can still be touched, while hiding a widget covers everything in it. The tab buttons and pages of a tabview and the open list of a dropdown are widgets of their own to LVGL, so `clickable: false` does not stop a new touch on those.
 
