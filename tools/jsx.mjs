@@ -52,7 +52,10 @@ const WORD = /(?:[\p{ID_Continue}$]|\\u(?:[\da-fA-F]{4}|\{[\da-fA-F]+\}))+/uy;
 // A number takes its dots with it, so that the word after `1.` is no property.
 const NUMBER = /(?:\d[\d_]*\.?[\d_]*(?:[eE][-+]?\d+)?|\.\d[\d_]*(?:[eE][-+]?\d+)?)[\p{ID_Continue}$]*/uy;
 // It cannot span lines, so a `/` that nothing closes on its own line is an operator.
-const REGEX = /\/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/[\\\n])+\/[\w$]*/y;
+const REGEX = /\/(?:\\.|\[(?:\\.|[^\]\\\n\r\u2028\u2029])*\]|[^/[\\\n\r\u2028\u2029])+\/[\w$]*/y;
+// What ends a line, and a comment that starts with // before it. A CR and an LF
+// together are one.
+const LINE_END = /\r\n|[\n\r\u2028\u2029]/;
 const OPERATOR = />>>=|\.\.\.|[=!]==|\*\*=|<<=|>>=|>>>|&&=|\|\|=|\?\?=|=>|[=!<>]=|&&|\|\||\?\?|\?\.(?!\d)|\+\+|--|\*\*|[-+*/%&|^]=|<<|>>|[^]/y;
 
 // After one of these, a `<` starts JSX and a `/` starts a regex. After an
@@ -77,6 +80,28 @@ const DECLARE_KEYWORDS = new Set(["let", "var", "const"]);
 // The ones in EXPR_KEYWORDS that can be a name.
 const CONTEXTUAL = new Set(["of", "yield", "await"]);
 
+// The lines of `text`, as Node counts them in a stack trace.
+export const splitLines = text => text.split(LINE_END);
+
+// Where `src` first has a line break that the board does not read as Node does, as
+// { line, column, message }, or null. Both push.ps1 and the upload protocol drop a CR,
+// which puts what follows a // comment into it. To QuickJS a // comment takes the U+2028
+// or U+2029 that ends it along, so the `x` in `return // c` with an `x` on the next line
+// is returned, and it does not count one in a comment or a string as a line, so stack
+// traces would be off from there on.
+export function findOddLineEnd(src) {
+  const at = src.search(/\r(?!\n)|[\u2028\u2029]/);
+  if (at < 0) return null;
+  const lines = splitLines(src.slice(0, at));
+  const code = src.charCodeAt(at).toString(16).toUpperCase().padStart(4, "0");
+  return {
+    line: lines.length,
+    column: lines.at(-1).length + 1,
+    message: `line break U+${code} in the source.\n` +
+             `  The board does not read it as Node does. End the line with \\n, or write \\u${code} in a string.`,
+  };
+}
+
 export function transformJsx(src, file = "<input>", onElement = null, onText = null) {
   return reader(src, { file, onElement, onText })(null);
 }
@@ -85,7 +110,8 @@ export function transformJsx(src, file = "<input>", onElement = null, onText = n
 // `onToken` with { kind, from, to, sub } for each, where `kind` is "comment", "string",
 // "template", "regex", "number", "word" or "operator" (any other character is one of
 // its own), `from` and `to` are offsets and `sub` counts the template substitutions it
-// is inside. A word also has `property`, whether it follows a `.`, a `?.` or a `#` and so
+// is inside. The `${` and the `}` of each substitution are a "substitution", inside it
+// themselves. A word also has `property`, whether it follows a `.`, a `?.` or a `#` and so
 // names no variable. A template comes after the tokens in its substitutions, with
 // `pieces`, the [from, to] of its own text around them. Source that does not parse is read to its end
 // without an error. With `firstGroup`, stops once the first bracket opened is closed.
@@ -99,7 +125,7 @@ export function stripComments(src) {
   let at = 0;
   scanJs(src, ({ kind, from, to }) => {
     if (kind !== "comment") return;
-    out += src.slice(at, from) + (src.slice(from, to).includes("\n") ? "\n" : " ");
+    out += src.slice(at, from) + (LINE_END.test(src.slice(from, to)) ? "\n" : " ");
     at = to;
   });
   return out + src.slice(at);
@@ -118,7 +144,7 @@ function reader(src, { file, onElement, onText, onToken }) {
   let lineBreak = false;   // whether a line has ended since lastTok
   let holder = null;   // the element whose children are being read
 
-  const lineAt = at => src.slice(0, at).split("\n").length;
+  const lineAt = at => splitLines(src.slice(0, at)).length;
 
   const fail = msg => {
     throw new Error(`${file}:${lineAt(i)}: ${msg}`);
@@ -142,7 +168,7 @@ function reader(src, { file, onElement, onText, onToken }) {
 
   // Remembers a character, or an operator, that is not part of a word.
   const note = ch => {
-    if (ch === "\n") lineBreak = true;
+    if (LINE_END.test(ch)) lineBreak = true;
     if (/\s/.test(ch)) return;
     lastWord = "";
     lastTok = ch;
@@ -200,14 +226,16 @@ function reader(src, { file, onElement, onText, onToken }) {
         out += "${";
         i += 2;
         sub++;
+        token("substitution", i - 2);
         const save = [lastTok, lastWord];
         lastTok = "{"; lastWord = "";
         out += readCode("}");
         [lastTok, lastWord] = save;
-        sub--;
         if (src[i] !== "}" && !onToken) fail("unterminated ${ } in a template literal");
         out += "}";
         i++;
+        token("substitution", i - 1);
+        sub--;
         piece = i;
         continue;
       }
@@ -245,14 +273,14 @@ function reader(src, { file, onElement, onText, onToken }) {
       if (c === '"' || c === "'") { out += readString(); continue; }
       if (c === "`") { out += readTemplate(); continue; }
       if (c === "/" && src[i + 1] === "/") {
-        while (i < n && src[i] !== "\n") out += src[i++];
+        while (i < n && !LINE_END.test(src[i])) out += src[i++];
         token("comment", from);
         continue;
       }
       if (c === "/" && src[i + 1] === "*") {
         out += "/*"; i += 2;
         while (i < n && !(src[i] === "*" && src[i + 1] === "/")) {
-          if (src[i] === "\n") lineBreak = true;
+          if (LINE_END.test(src[i])) lineBreak = true;
           out += src[i++];
         }
         out += "*/"; i += 2;
@@ -309,7 +337,7 @@ function reader(src, { file, onElement, onText, onToken }) {
     for (;;) {
       skipSpace();
       if (src[i] === "/" && src[i + 1] === "/") {
-        while (i < n && src[i] !== "\n") i++;
+        while (i < n && !LINE_END.test(src[i])) i++;
         continue;
       }
       if (src[i] === "/" && src[i + 1] === "*") {
@@ -361,11 +389,7 @@ function reader(src, { file, onElement, onText, onToken }) {
     return name;
   };
 
-  const newlinesIn = (text, from, to) => {
-    let k = 0;
-    for (let p = from; p < to; p++) if (text[p] === "\n") k++;
-    return k;
-  };
+  const newlinesIn = (text, from, to) => splitLines(text.slice(from, to)).length - 1;
 
   // <a>...</a> or <a/> or <>...</>. Returns the h(...) call.
   //
@@ -571,7 +595,7 @@ function reader(src, { file, onElement, onText, onToken }) {
 // element indented over three lines is one string, not one with the source's
 // newlines baked into it.
 function squashJsxText(text) {
-  const lines = text.split("\n");
+  const lines = splitLines(text);
   const kept = [];
   for (let k = 0; k < lines.length; k++) {
     let line = lines[k];
