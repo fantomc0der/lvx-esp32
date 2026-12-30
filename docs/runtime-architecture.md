@@ -140,23 +140,26 @@ This is the part to understand before changing anything, because it is where a m
 | Stored value | Acquired at | Released at |
 |---|---|---|
 | `EventBinding.fn`, `.widget` | `.on()`, duped | the widget's `LV_EVENT_DELETE`, or the `jsvm_stop()` sweep |
-| `TimerBinding.fn`, `.self` | `lv.timer()`, duped | `.stop()`, or `jsvm_stop()` |
+| `TimerBinding.fn` | `lv.timer()`, duped | the handle's finalizer |
+| `TimerBinding.self`, the handle | `lv.timer()`, or `.restart()` of a timer that had ended, duped | `timer_end()`: from `.stop()`, after the callback of a one-shot or of a timer that stopped itself, or from `jsvm_stop()` |
 | `g_scan.cb` | `wifi.scan()`, duped | scan completion, released *before* the callback runs, or `js_teardown_wifi()` |
 | `g_fetch_resolve`, `g_fetch_reject` | `fetch()`, owned outright: `JS_NewPromiseCapability` hands back references rather than borrowing them, so there is nothing to dup | the settle in `fetch_poll_timer()`, released *before* settling, or `js_teardown_wifi()` |
 
-Two QuickJS classes exist. `LvWidget` stores an `lv_obj_t*` and `LvTimer` stores a `TimerBinding*`. Neither has a finalizer, for different reasons.
+Two QuickJS classes exist. `LvWidget` stores an `lv_obj_t*` and `LvTimer` stores a `TimerBinding*`. Only the second has a finalizer.
 
 For widgets, LVGL owns the tree; the JS object is a **weak reference**. Wrappers are cheap and duplicable (`lv.screen()` called twice yields two objects pointing at one widget), so a finalizer that deleted the widget would be wrong.
 
-For timers, the opaque is nulled inside `timer_release()` before the struct is freed, which makes a later `.stop()` on a stopped timer a harmless no-op instead of a double free.
+For timers, the handle owns the binding, callback included, so that `.restart()` can start a timer that was stopped or has fired. While the LVGL timer exists the C side holds a reference to the handle, which keeps a timer alive that no script can reach. `timer_end()` deletes the LVGL timer, clears the pointer to it, which is what makes a later `.stop()` do nothing, and lets that reference go. The finalizer then frees the callback and the binding, at once if nobody else has the handle. A callback that refers to its own handle makes a cycle, which reference counting cannot free, so the class also has a `gc_mark` hook that shows the engine's collector the callback, and the binding is allocated from the engine's heap, whose growth is what makes the collector run.
+
+LVGL has one-shots of its own (`lv_timer_set_repeat_count()`), and the layer does not use them. LVGL deletes a timer that has run out as soon as its callback returns, but not if any timer was deleted during that callback: then the timer stays, and is deleted without a call when its period has passed again. The layer deletes the timer itself instead, in the trampoline once the callback has returned, so there is one point at which it goes. A timer that restarts itself keeps its LVGL timer. After a callback that created or deleted one, `lv_timer_handler()` goes round all of them again from the newest, and a callback slower than its own period that got a new timer each time would never let it finish.
 
 ### Re-entrancy: trampolines must hold their own references
 
-A callback is allowed to destroy the binding that invoked it. `lv.timer(ms, () => t.stop())` is the ordinary one-shot idiom, and a click handler calling `lv.screen().clean()` deletes the very widget being dispatched. Both free the binding, and with it the `JSValue`s the trampoline is mid-call on.
+A callback is allowed to destroy the binding that invoked it. A click handler calling `lv.screen().clean()` deletes the very widget being dispatched, which frees the binding, and with it the `JSValue`s the trampoline is mid-call on.
 
 `JS_Call` **borrows** its function and arguments; it neither consumes nor retains a reference (that is what the separate `JS_CallFree` is for). So releasing the last reference to a function while it is executing frees the closure underneath the interpreter. On hardware this presents as a `LoadProhibited` panic, not a clean error.
 
-Every trampoline therefore dups what it passes in, calls, then frees. `wifi_poll_timer()` shows the same shape for a different reason: it releases the scan slot before invoking the callback, so the callback may start a new scan, and holds the function alive across the call by hand.
+The event trampoline therefore dups what it passes in, calls, then frees. The timer trampoline puts the end off instead: `.stop()` from the timer's own callback only notes that it was asked, and `timer_end()` runs when the callback has returned. `wifi_poll_timer()` shows the same shape for a different reason: it releases the scan slot before invoking the callback, so the callback may start a new scan, and holds the function alive across the call by hand.
 
 The intrusive lists (`g_hubs`, `g_timers`) exist because `LV_EVENT_DELETE` does not cover everything. `lv_obj_clean(screen)` deletes the screen's *children*, so a binding attached to the screen object itself never receives `LV_EVENT_DELETE`. The lists let teardown find those stragglers.
 
@@ -318,7 +321,7 @@ There is no event loop in the usual sense. Two mechanisms cover what scripts nee
 
 **Native async** follows the `wifi.scan` pattern: start the operation, create an `lv_timer` that polls for completion, and invoke the stored JS callback from that timer. Note the ordering inside `wifi_poll_timer()`: scan state is released *before* the callback is invoked (with the function reference held alive across the call), so the callback is free to start another scan immediately without tripping the "already scanning" guard.
 
-**Promises** are QuickJS's own job queue. `JS_ExecutePendingJob` normally belongs to quickjs-libc's event loop, which is not vendored here, so `jsvm_pump()` drains it once per `loop()`. Without that pump `.then()` and `await` continuations queue forever while everything else appears to work, which is a memorably confusing failure mode. There is no `setTimeout`; `lv.timer` fills that role.
+**Promises** are QuickJS's own job queue. `JS_ExecutePendingJob` normally belongs to quickjs-libc's event loop, which is not vendored here, so `jsvm_pump()` drains it once per `loop()`. Without that pump `.then()` and `await` continuations queue forever while everything else appears to work, which is a memorably confusing failure mode. There is no `setTimeout`; `lv.timer` with `{ once: true }` fills that role.
 
 ## Where memory goes
 
@@ -348,6 +351,6 @@ The allocator has one non-negotiable rule, learned by crashing: `js_malloc_usabl
 
 ## Deliberate limitations
 
-One script file per app, no module system and no `import`; `sys.launch()` switches whole apps rather than composing them. Five font sizes, whichever montserrat faces `lv_conf.h` compiles in, because each one costs flash. No `setTimeout`; `lv.timer` fills that role. One `fetch` in flight at a time.
+One script file per app, no module system and no `import`; `sys.launch()` switches whole apps rather than composing them. Five font sizes, whichever montserrat faces `lv_conf.h` compiles in, because each one costs flash. No `setTimeout`; `lv.timer` with `{ once: true }` fills that role. One `fetch` in flight at a time.
 
 The surface is 17 widget makers and around 30 module functions, held there because every addition is a permanent maintenance and correctness obligation, and the [stated risk](design-rationale.md) was scope creep rather than scarcity. Two of the original limitations have since been spent deliberately rather than eroded: `fs` exists because an app that cannot keep a config or cache a response has to be rewritten to change a setting, and `textarea`/`keyboard` exist because Wi-Fi setup needs a password typed on the panel with nothing else attached. Each was a case where the missing binding pushed the work onto every app author instead of paying for it once.

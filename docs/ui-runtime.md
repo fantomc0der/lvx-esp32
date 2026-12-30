@@ -207,6 +207,7 @@ Two things differ from React, both because of what this board is:
 
 - **`useState` bails out on an unchanged value.** Writing the same reading every second renders nothing at all, which is what a polling app does most of the time.
 - **`useInterval(fn, ms)` replaces `setInterval`, which does not exist here.** It owns an `lv.timer`: stopped when the component goes away, restarted when `ms` changes, and always calling the newest `fn` rather than the one that happened to be current when the timer started. Pass `null` for `ms` to stop it.
+- **There is no `useTimeout`**, because an effect with a [one-shot timer](binding-api.md#timers) is one: `useEffect(() => { const t = lv.timer(600, () => save(items), { once: true }); return () => t.stop(); }, [items])` saves once, 600 ms after `items` last changed. The cleanup stops the timer when `items` changes again and when the component goes away, so a save that is still waiting then is not made.
 
 ```jsx
 function Vitals() {
