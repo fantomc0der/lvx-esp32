@@ -118,7 +118,8 @@ same(`const s = "a < b and c > d";`, "comparisons inside a string");
 // where an expression starts, so it is written once as an element and once as a
 // regular expression, whose quote would hide the element after it if it were taken
 // for a division. SP is the space in front, in every form it can take.
-const parses = code => new vm.Script(`async function* f() {\n${code.replace(/^export default/, "void")}\n}`);
+const parses = code => new vm.Script(`async function* f() {\n${code.replace(/^export default/, "void")
+  .replace(/^(import|export) .*"/, "debugger")}\n}`);
 
 function exactly(input, expected, what) {
   let actual;
@@ -135,7 +136,7 @@ function exactly(input, expected, what) {
 
 const A = 'h("a", {})';
 const ONE_LINE = [" ", "\t", "\u00a0", "/**/", " /* return */ "];
-const LINES = ["\n", "\r\n", " // x\n", "\n\n  "];
+const LINES = ["\n", "\r\n", " // x\n", "\n\n  ", " /* x\n */ "];
 
 for (const [code, spaces] of [
   ["returnSPE;", [...ONE_LINE, ...LINES]],
@@ -162,6 +163,19 @@ for (const [code, spaces] of [
   ["for (;;) if (x) breakSPE", LINES],
   ["for (;;) if (x) continueSPE", LINES],
   ["debuggerSPE", LINES],
+  // A label, which is on the line of its keyword. On a later one it is a statement.
+  ["x: for (;;) if (y) break xSPE", LINES],
+  ["x: for (;;) { if (y) continue xSPE }", LINES],
+  ["x: { if (y) break /* z */ xSPE }", LINES],
+  ["of: for (;;) if (y) break ofSPE", LINES],
+  ["let: for (;;) if (y) continue letSPE", LINES],
+  // A declaration without a value, and a module's import and export.
+  ["let xSPE", LINES],
+  ["varSPxSPE", LINES],
+  ["let ofSPE", LINES],
+  ['import "x"SPE', LINES],
+  ["import x from \"y\"SPE", LINES],
+  ["export * from \"y\"SPE", LINES],
   // The parentheses of a statement, which may hold others.
   ["if (x)SPE;", ["", ...ONE_LINE, ...LINES]],
   ["if (f(x) && (y))SPE;", ["", ...ONE_LINE, ...LINES]],
@@ -197,6 +211,11 @@ for (const before of [
   "x.default", "1", "1.5", "1.", "0x1f", "1_000", '"return"', "'x'", "`return`", "`${x}`", "/return/g",
   "f(x)", "(x)", "x[0]", "x.if(y)", "xif(y)", "if (x) (y)", "if (x) f(y)", "if (x) y", "return x", "await (x)",
   "return []", "return ({})", "if (x) []",
+  "x++", "x--", "x ++", "x[0]++", "f(x)[0]--", "-x++", "return x++", "x = y + z--",
+  "for (;;) if (x) break\ny", "for (;;) if (x) continue // z\ny", "for (;;) if (x) break /*\n*/ y",
+  "for (;;) if (x) break; y", "x: for (;;) if (y) break x\nz", "let x\ny", "let x\n'y'", "x.let\ny",
+  "var let\ny", "let: for (;;) if (x) break let\ny", "x;\ny++",
+  "from\n[0]", "import('x')", "x.break",
 ]) {
   for (const sp of ["", " ", "\t", "\u00a0", "/* return */", ...LINES, " /* x\n */ "]) {
     const less = `${before}${sp}<b;`;
@@ -207,7 +226,20 @@ for (const before of [
 }
 exactly('x = class { #in; f() { this.#in<b; this.#in / b, "/", <a/>; } };',
         `x = class { #in; f() { this.#in<b; this.#in / b, "/", ${A}; } };`, "a private name that is a keyword");
+// In front of its operand, a ++ or a -- is followed by an expression.
+for (const code of ["x = y + ++SP/'/.z + <a/>;", "xSP--/'/.z + <a/>;", "x = --SP<a/>.y;"]) {
+  for (const sp of LINES) {
+    const at = code.replace("SP", sp);
+    exactly(at, at.replace("<a/>", A), `a prefix operator in ${JSON.stringify(at)}`);
+  }
+}
+exactly('let x = y\n/ b + "/" + <a/>;', `let x = y\n/ b + "/" + ${A};`, "a division in a declaration");
+exactly("while (x++<b) { --x; }", "while (x++<b) { --x; }", "a comparison after a postfix ++");
+// What the transform gets wrong, as docs/ui-runtime.md says.
+same("let x, y\n<a/>;", "a line after a list of names is no statement");
+same("if (x) { } <a/>;", "nor is what follows a } on its line");
 exactly('x = {} / b, "/", <a/>;', `x = {} / b, "/", ${A};`, "a division on the line of a }");
+exactly('x = [\n{} / b, "/", <a/>];', `x = [\n{} / b, "/", ${A}];`, "a division on the line of a } that starts one");
 exactly("return <><b x={m\n<n} />{m\n/ n}{m\n<n}{...<a/>}</>;",
         `return h(Fragment, {}, h("b", {x: m\n<n}), m\n/ n, m\n<n, ...${A});`, "operators that start a line in braces");
 
@@ -447,6 +479,7 @@ for (const [input, expected] of [
   ["<obj>\n  {...}\n</obj>", "x.jsx:2: <obj> has an empty {...}"],
   ["<obj>{// b\n  ...// c\n  }</obj>", "x.jsx:2: <obj> has an empty {...}"],
   ["<obj a={/* b */", "x.jsx:1: unterminated {} in attribute a"],
+  ["x = 1;\nof<b;", 'x.jsx:2: unexpected ";" in <b>'],
   ["<obj\n  a=/* b */ />", 'x.jsx:2: attribute a needs a "string" or a {value}'],
   ["<obj\n  a /* b", "x.jsx:2: unterminated <obj>"],
   ["<obj>{/* b */", "x.jsx:1: unterminated {} in children"],
