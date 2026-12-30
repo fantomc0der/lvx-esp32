@@ -752,7 +752,7 @@ const inst = effectQueue.shift(); const pending = inst.pending; inst.pending = [
 const s = pending[i], old = s.cleanup; s.cleanup = null; if (old) safely(old, "effect cleanup"); if (inst.gone) break; const r = safely(pending[i + 1], "effect");
 if (typeof r !== "function") continue; if (inst.gone) safely(r, "effect cleanup"); else s.cleanup = r; } } } function forgetEffects(inst, from) { const pending = inst.pending;
 for (let i = from; i < pending.length; i += 3) pending[i].deps = pending[i + 2]; pending.length = from; } function safely(fn, what) { try { return fn(); } catch (e) {
-try { console.error("[ui] " + what + " threw:", e); } catch (e2) {  } return null; } } const ROOM = 10; function room(n = ROOM) { if (n) room(n - 1); }
+try { console.error("[ui] " + what + " threw:", e); } catch (e2) {   } return null; } } const ROOM = 10; function room(n = ROOM) { if (n) room(n - 1); }
 function mount(vnode, box, owner) { room(); if (isText(vnode)) { const inst = mountHost(h("label", { text: String(vnode) }), box, owner); inst.autoLabel = true; return inst; }
 if (typeof vnode.type === "function") { const inst = { kind: "comp", vnode, fn: vnode.type, key: vnode.key, hooks: [],
 pending: [], kids: [], box, owner, dirty: false, mounted: false, gone: false, round: -1 }; try { renderComponent(inst); } catch (e) { unmount(inst); throw e; } return inst; }
