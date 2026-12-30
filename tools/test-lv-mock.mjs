@@ -561,6 +561,27 @@ it("a chart's points are held to what the board allows", () => {
   eq(counts.map(points => lv.chart(lv.screen(), { points: 8 }).set({ points }).props.points), held, "later");
 });
 
+it("a range is held to the width the board allows, from its first end", () => {
+  const { lv } = makeLv();
+  for (const tag of ["slider", "bar", "arc"]) {
+    const top = (range, value) => lv[tag](lv.screen(), { range, value }).value();
+    eq([top([0, 2 ** 24], 2 ** 24), top([5, 4000005], 9e6), top([-(2 ** 31), 2 ** 31 - 1], 0)],
+       [4000000, 4000005, 4000000 - 2e9], tag);
+  }
+  const low = range => lv.slider(lv.screen(), { range, value: range[1] }).value();
+  eq([low([5e6, 0]), low([2 ** 31 - 1, 0])], [1e6, 1996000000], "the other way round");
+});
+
+it("the limits are the ones in the C", () => {
+  const c = readFileSync("firmware/lvgl-js-bindings/src/bindings_lv.cpp", "utf8"), mock = readFileSync("tools/lv-mock.mjs", "utf8");
+  for (const [inC, here] of [["kMaxChartPoints", "MAX_CHART_POINTS"], ["kMaxRangeSpan", "MAX_RANGE_SPAN"],
+                             ["kMaxRangeStart", "MAX_RANGE_START"]]) {
+    const limit = c.match(new RegExp(`constexpr int32_t ${inC} = (\\d+);`))?.[1];
+    if (!limit) throw new Error(`could not find ${inC} in bindings_lv.cpp`);
+    eq(mock.match(new RegExp(`const ${here} = (\\d+);`))?.[1], limit, here);
+  }
+});
+
 it("nothing done from code raises change, on any widget", () => {
   const { lv, change, goToTab } = makeLv();
   const heard = [];

@@ -324,6 +324,26 @@ void ranges_clamp() {
                   console.log('v=' + b.value());
                 )JS",
                 "v=407");
+
+  // The second end comes nearer the first, whichever way round the two are.
+  static const struct { const char *range, *value; int32_t held; } kWide[] = {
+      {"[0, 4000000]", "9e6", 4000000},           {"[0, 4000001]", "9e6", 4000000},
+      {"[0, 2147483647]", "2147483647", 4000000}, {"[-2147483648, 2147483647]", "2147483647", -1996000000},
+      {"[-3e6, 3e6]", "3e6", 1000000},            {"[-2000000, 2000000]", "3e6", 2000000},
+      {"[1790000000, 1790086400]", "0", 1790000000}, {"[2147483000, 2147483647]", "0", 2000000000},
+  };
+  for (const char *tag : {"slider", "bar", "arc"}) {
+    for (const auto &c : kWide) {
+      const std::string script = std::string("console.log('v=' + lv.") + tag + "(lv.screen(), { range: " + c.range +
+                                 ", value: " + c.value + " }).value())";
+      expect_output(("props: " + script).c_str(), script.c_str(), ("v=" + std::to_string(c.held)).c_str());
+    }
+  }
+  for (const char *tag : {"slider", "bar"}) {
+    const std::string script = std::string("console.log('v=' + lv.") + tag +
+                               "(lv.screen(), { range: [2147483647, -2147483648], value: -2147483648 }).value())";
+    expect_output(("props: " + script).c_str(), script.c_str(), "v=1996000000");
+  }
 }
 
 // ---- unknown props and bad values ------------------------------------------
@@ -1400,6 +1420,48 @@ void a_charts_points_are_held_to_what_fits() {
   }
 }
 
+// What a chart draws from left to right, '_' for a point with no value.
+std::string drawn_points(lv_obj_t *chart) {
+  lv_chart_series_t *ser = lv_chart_get_series_next(chart, nullptr);
+  const uint32_t n = lv_chart_get_point_count(chart), start = lv_chart_get_x_start_point(chart, ser);
+  const int32_t *y = lv_chart_get_series_y_array(chart, ser);
+  std::string out;
+  for (uint32_t i = 0; i < n; i++) {
+    const int32_t v = y[(start + i) % n];
+    out += (i ? " " : "") + (v == LV_CHART_POINT_NONE ? std::string("_") : std::to_string(v));
+  }
+  return out;
+}
+
+// One that is given more points draws what it would if it had always had them, but for
+// the values that had already scrolled off, and goes on like that. The number of values
+// decides where in LVGL's ring the newest is, so every number up to twice round is tried.
+void a_chart_given_more_points_keeps_its_values() {
+  static const struct { int from, to; } kGrows[] = {{1, 2}, {1, 5}, {4, 5}, {4, 6}, {4, 8}, {4, 9}, {4, 4}};
+  for (const auto &g : kGrows) {
+    for (int pushed = 0; pushed <= 2 * g.from; pushed++) {
+      for (int after : {0, 1, 3}) {
+        const std::string name = "props: a chart of " + std::to_string(g.from) + " points given " + std::to_string(g.to) +
+                                 " after " + std::to_string(pushed) + " values, and " + std::to_string(after) + " more";
+        run_script(("const c = lv.chart(lv.screen(), { points: " + std::to_string(g.from) + " });"
+                    "for (let i = 1; i <= " + std::to_string(pushed) + "; i++) c.push(i);"
+                    "c.set({ points: " + std::to_string(g.to) + " });"
+                    "for (let i = 1; i <= " + std::to_string(after) + "; i++) c.push(100 + i);").c_str());
+        std::vector<std::string> want(g.to, "_");
+        for (int i = std::max(1, pushed - g.from + 1); i <= pushed; i++) want.push_back(std::to_string(i));
+        for (int i = 1; i <= after; i++) want.push_back(std::to_string(100 + i));
+        std::string line;
+        for (size_t i = want.size() - g.to; i < want.size(); i++) line += (line.empty() ? "" : " ") + want[i];
+        const std::string got = drawn_points(on_screen(0));
+        if (got == line) ok(name.c_str());
+        else bad(name.c_str(), "got " + got + ", want " + line);
+        jsvm_stop();
+        host_settle();
+      }
+    }
+  }
+}
+
 int main() {
   host_lvgl_begin();
 
@@ -1429,6 +1491,7 @@ int main() {
   a_rollers_mode_is_remembered();
   every_symbol_is_in_every_font();
   a_charts_points_are_held_to_what_fits();
+  a_chart_given_more_points_keeps_its_values();
 
   const int rc = report("test_props");
   host_lvgl_end();

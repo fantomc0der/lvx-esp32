@@ -867,6 +867,42 @@ static void dropdown_set_options(lv_obj_t *obj, const char *options, const Prop<
 // share columns, so this is more than a small panel can show, for 4 KB of what may be 48.
 static constexpr int32_t kMaxChartPoints = 1024;
 
+// A chart that is given more points draws what it would if it had always had them: its
+// values at the right end, and the new points, empty, to the left of them. LVGL puts the
+// new ones after the newest value, so the next .push() would leave a gap and take the
+// oldest value off. And it empties the newest as well when its ring starts at the first
+// point, which is after as many values as there are points.
+static void chart_set_points(lv_obj_t *obj, int32_t points) {
+  const uint32_t before = lv_chart_get_point_count(obj), now = static_cast<uint32_t>(LV_CLAMP(1, points, kMaxChartPoints));
+  lv_chart_series_t *ser = static_cast<lv_chart_series_t *>(lv_obj_get_user_data(obj));  // none yet in the maker
+  if (!ser) {
+    lv_chart_set_point_count(obj, now);
+    return;
+  }
+  const bool emptied = lv_chart_get_x_start_point(obj, ser) == 0;
+  const int32_t newest = lv_chart_get_series_y_array(obj, ser)[before - 1];
+  lv_chart_set_point_count(obj, now);
+  // With no more points than before neither changes a thing: LVGL ignores a point past the
+  // last one, and the newest value of as many points is where it was.
+  if (emptied) lv_chart_set_series_value_by_id(obj, ser, before - 1, newest);
+  lv_chart_set_x_start_point(obj, ser, before);
+}
+
+// LVGL works out where a slider, a bar and an arc stand by multiplying a part of the range,
+// in 32 bits, by a length in pixels or by up to 360 degrees. Past those bits the knob is
+// drawn somewhere else, and jumps under a finger. This span leaves room for 536 pixels. A
+// finger that is off the end of a slider also makes a value outside the range, which LVGL
+// cuts to it afterwards, so the ends stay clear of what 32 bits can hold.
+static constexpr int32_t kMaxRangeSpan = 4000000;
+static constexpr int32_t kMaxRangeStart = 2000000000;
+
+// The second end is brought as near the first as it has to be.
+static void set_held_range(lv_obj_t *obj, void (*set)(lv_obj_t *, int32_t, int32_t), const Pair &range) {
+  const int32_t from = LV_CLAMP(-kMaxRangeStart, range.a, kMaxRangeStart);
+  const int64_t span = static_cast<int64_t>(range.b) - from;
+  set(obj, from, static_cast<int32_t>(from + LV_CLAMP(-kMaxRangeSpan, span, kMaxRangeSpan)));
+}
+
 // obj has to be of the class the props were read for.
 static void apply_props(lv_obj_t *obj, const Props &p) {
   if (p.w.given) lv_obj_set_width(obj, p.w.v);
@@ -899,9 +935,9 @@ static void apply_props(lv_obj_t *obj, const Props &p) {
   }
 
   if (p.range.given) {
-    if (lv_obj_check_type(obj, &lv_slider_class)) lv_slider_set_range(obj, p.range.v.a, p.range.v.b);
-    else if (lv_obj_check_type(obj, &lv_bar_class)) lv_bar_set_range(obj, p.range.v.a, p.range.v.b);
-    else if (lv_obj_check_type(obj, &lv_arc_class)) lv_arc_set_range(obj, p.range.v.a, p.range.v.b);
+    if (lv_obj_check_type(obj, &lv_slider_class)) set_held_range(obj, lv_slider_set_range, p.range.v);
+    else if (lv_obj_check_type(obj, &lv_bar_class)) set_held_range(obj, lv_bar_set_range, p.range.v);
+    else if (lv_obj_check_type(obj, &lv_arc_class)) set_held_range(obj, lv_arc_set_range, p.range.v);
     else if (lv_obj_check_type(obj, &lv_chart_class))
       lv_chart_set_axis_range(obj, LV_CHART_AXIS_PRIMARY_Y, p.range.v.a, p.range.v.b);
   }
@@ -938,7 +974,7 @@ static void apply_props(lv_obj_t *obj, const Props &p) {
   }
 
   if (lv_obj_check_type(obj, &lv_chart_class)) {
-    if (p.points.given) lv_chart_set_point_count(obj, LV_CLAMP(1, p.points.v, kMaxChartPoints));
+    if (p.points.given) chart_set_points(obj, p.points.v);
     if (p.divs.given) lv_chart_set_div_line_count(obj, p.divs.v.a, p.divs.v.b);
   }
 

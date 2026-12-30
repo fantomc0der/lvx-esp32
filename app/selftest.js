@@ -191,6 +191,21 @@ const bar = lv.bar(forms, { w: 100, h: 10, range: [0, 200], value: 150 });
 check("bar stores its value", () => bar.value() === 150);
 check("bar clamps to its range", () => { bar.value(500); return bar.value() === 200; });
 
+// LVGL multiplies the range by a size in 32 bits, so the second end comes nearer.
+check("a range wider than 4000000 is held to that, from its first end", () => {
+  const ends = [];
+  for (const kind of ["slider", "bar", "arc"]) {
+    const w = lv[kind](forms, { range: [0, 16777215], value: 16777215 });
+    ends.push(w.value(), w.set({ range: [-2147483648, 2147483647], value: 2147483647 }).value());
+    ends.push(w.set({ range: [5, 4000005], value: 9000000 }).value());
+    w.delete();
+  }
+  const down = lv.slider(forms, { range: [2147483647, -2147483648], value: -2147483648 });
+  ends.push(down.value());
+  down.delete();
+  return ends.join() === "4000000,-1996000000,4000005,".repeat(3) + "1996000000" || ends.join();
+});
+
 const cb = lv.checkbox(forms, { text: "Enable", value: true });
 check("checkbox reads back true", () => cb.value() === true);
 check("checkbox reads back false", () => { cb.value(false); return cb.value() === false; });

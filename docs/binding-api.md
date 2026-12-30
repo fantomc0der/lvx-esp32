@@ -51,7 +51,7 @@ Accepted at creation and via `.set(props)`. Unknown keys are ignored (scripts sh
 | `text` | labels, buttons, list rows and checkboxes |
 | `bg`, `color` | background / text color: `"#RRGGBB"` string or `0xRRGGBB` number |
 | `font` | `14`, `16`, `20`, `28`, or `40` (the compiled-in montserrat sizes). All five draw the same characters: printable ASCII, `°`, `•` and [the icons in `lv.symbol`](#symbols), and nothing else |
-| `range` | `[min, max]` for slider/bar/arc, Y axis for chart. Both ends may be the same number |
+| `range` | `[min, max]` for slider/bar/arc, Y axis for chart. Both ends may be the same number. For a slider, a bar and an arc [how wide it can be](#how-wide-a-range-can-be) is limited |
 | `value` | number for slider/bar/arc, boolean for switch/checkbox/led, selected index for roller/dropdown, [active tab's index](#which-tab-is-shown) for tabview, text for textarea |
 | `options` | roller and dropdown: an array of strings (or one `"\n"`-separated string). New ones [keep the option that is selected](#what-a-picker-has-selected) |
 | `visibleRows`, `infinite` | roller only: how many rows show, and whether it wraps around. Each can be set alone, and new `options` leave both [as they are](#what-a-picker-has-selected) |
@@ -66,9 +66,15 @@ Accepted at creation and via `.set(props)`. Unknown keys are ignored (scripts sh
 | `password`, `oneLine` | textarea only: booleans, `false` until set. A field with `oneLine` is as tall as its line whatever its `h`, which it has again when that is turned off |
 | `rotation`, `angles` | arc only: start rotation, and `[bgStart, bgEnd]` angles |
 | `knob` | arc only: boolean, `true` until set. `false` makes the arc [a pure indicator](#an-arcs-knob), with no knob and not touchable, and `true` makes it a dial again |
-| `points`, `divs` | chart only: point count, from 1 to 1024 (one outside that is the nearest), `[hDiv, vDiv]` grid lines. A point takes 4 bytes of LVGL's own heap, 48 KB on this board, which halts when a chart does not fit in what is left |
+| `points`, `divs` | chart only: point count, from 1 to 1024 (one outside that is the nearest), `[hDiv, vDiv]` grid lines. A point takes 4 bytes of LVGL's own heap, 48 KB on this board, which halts when a chart does not fit in what is left. More `points` than before leave the values where they are, at the right end, with room to the left of them |
 | `seriesColor` | chart only, **at creation only**: the line color. Ignored by `.set()`, since the series is created with the widget. |
 | `bar` | tabview only: tab-bar height in pixels |
+
+### How wide a range can be
+
+LVGL works out where a slider, a bar and an arc stand in 32-bit numbers, by multiplying the range by a length in pixels or by an angle. A `range` too wide for that would draw them in the wrong place and make the value jump under a finger, so the layer holds it: the first end to between -2000000000 and 2000000000, and the second to no more than 4000000 from the first. The first end is the one that stays, so `[0, 16777215]` becomes `[0, 4000000]` and `[10000000, 0]` becomes `[10000000, 6000000]`, and a `value` outside that is the nearest end, as it is for any range. For numbers wider apart than that, such as a count of bytes, divide them and the value by the same number first.
+
+That leaves room for a slider or a bar up to 536 pixels long. A longer one, or one a finger is more than 536 pixels from the start of, can still go wrong with a range near the limit. A chart's `range` is not held: its line is in the wrong place when the width of the range times the chart's height in pixels is over 2147483647, which for a chart 170 pixels high is a range wider than about 12.6 million.
 
 ### Symbols
 
