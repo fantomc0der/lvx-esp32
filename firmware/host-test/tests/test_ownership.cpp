@@ -2730,16 +2730,44 @@ void an_ended_press_has_a_release_like_any_other() {
     Finger finger;
     draw_a_frame();
     press_at(40, 30);
+    // The press is over for LVGL, but the finger goes on.
+    Finger::at = {50, 35};
+    host_tick(50);
     Finger::down = false;
     host_clock_advance(10);
     lv_indev_read(finger.indev);
+    Finger::at = {70, 20};
     Finger::down = true;
     host_clock_advance(10);
     lv_indev_read(finger.indev);
     check_js((name + ", the first press ends first").c_str(), "take()",
-             *action ? "press release@40,30" : "press release@40,30 press");
+             *action ? "press release@50,35" : "press release@50,35 press");
     lift();
-    check_js((name + ", and then the second").c_str(), "take()", *action ? "" : "release@40,30");
+    check_js((name + ", and then the second").c_str(), "take()", *action ? "" : "release@70,20");
+    jsvm_stop();
+    host_settle();
+  }
+
+  // Nor has jsvm_pump() run between any two reads here.
+  for (const bool ended : {false, true}) {
+    const std::string name = std::string("release: a whole press before the pump, ") + (ended ? "ended" : "not ended");
+    check((name + ", script evaluates").c_str(), run_script((std::string(kHearPress) + (ended ? kButton : R"JS(
+      globalThis.w = lv.button(lv.screen(), { w: 90, h: 60 });
+    )JS") + "hear(w);").c_str()));
+    Finger finger;
+    draw_a_frame();
+    const auto read = [&](lv_point_t at, bool down) {
+      Finger::at = at;
+      Finger::down = down;
+      host_clock_advance(10);
+      lv_indev_read(finger.indev);
+    };
+    read({40, 30}, true);
+    if (!ended) read({50, 35}, true);
+    read(Finger::at, false);
+    read({70, 20}, true);
+    check_js(name.c_str(), "take()", ended ? "press release@40,30 press" : "press release@50,35 click press");
+    lift();
     jsvm_stop();
     host_settle();
   }
@@ -2753,9 +2781,32 @@ void an_ended_press_has_a_release_like_any_other() {
   }
   Finger::down = false;
   host_settle();
-  check_js("release: a device that is deleted lets go", "take()", "press release@");
+  check_js("release: a device that is deleted lets go", "take()", "press release@40,30");
   jsvm_stop();
   host_settle();
+}
+
+// LVGL can pass a child's events on to its parent. No prop asks for that, but the press
+// is the child's all the same.
+void a_press_passed_on_is_the_childs() {
+  for (const bool heard : {true, false}) {
+    const std::string name = std::string("release: passed on by a child ") + (heard ? "that is heard" : "that is not");
+    check((name + ", script evaluates").c_str(), run_script((std::string(kHearPress) + R"JS(
+      globalThis.box = lv.obj(lv.screen(), { w: "100%", h: "100%", pad: 0, border: 0 });
+      const w = lv.button(box, { w: 90, h: 60 });
+      hear(box, "box ");
+    )JS" + (heard ? "hear(w, 'child ');" : "")).c_str()));
+    lv_obj_add_flag(nth_child({0, 0}), LV_OBJ_FLAG_EVENT_BUBBLE);
+    Finger finger;
+    draw_a_frame();
+    press_at(40, 30);
+    check_js((name + ", the press").c_str(), "take()", heard ? "child press box press" : "box press");
+    lift();
+    check_js((name + ", the lift").c_str(), "take()",
+             heard ? "child release@40,30 box release@40,30 child click box click" : "box release@40,30 box click");
+    jsvm_stop();
+    host_settle();
+  }
 }
 
 // ---- an input of the component runtime ----------------------------------------------
@@ -3463,6 +3514,7 @@ int main() {
   a_scrolled_textarea_may_be_deleted();
   a_release_goes_to_what_was_pressed();
   an_ended_press_has_a_release_like_any_other();
+  a_press_passed_on_is_the_childs();
   a_controlled_input_shows_its_prop();
   typing_in_the_middle_of_a_controlled_field();
   a_declined_drag_is_never_drawn();
