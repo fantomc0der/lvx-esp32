@@ -21,6 +21,7 @@
 // luck, whereas here either one fails the build.
 
 #include <lvgl.h>
+#include <src/misc/lv_text_private.h>
 #include <src/widgets/arc/lv_arc_private.h>
 #include <src/widgets/buttonmatrix/lv_buttonmatrix_private.h>
 
@@ -1847,7 +1848,7 @@ void nothing_a_script_does_raises_change() {
     }
     check_js((name + ", raised a change or threw").c_str(), "guilty", "");
     // A widget whose value never moved would have had nothing to raise.
-    const bool has_value = strstr(" slider switch arc bar checkbox roller dropdown led textarea ",
+    const bool has_value = strstr(" slider switch arc bar checkbox roller dropdown led textarea tabview ",
                                   (std::string(" ") + k.tag + " ").c_str());
     check_js((name + ", its value moved").c_str(), "seen.size > 1", has_value ? "true" : "false");
     jsvm_stop();
@@ -1877,36 +1878,75 @@ void setting_a_fields_text_is_silent_and_typing_is_not() {
   }
 }
 
-// LVGL works a tabview's tab out from how far it is scrolled, so one that is made wider
-// can end on an earlier tab. It does so while it lays the screen
-// out, which setting a textarea's text makes it do in the middle: a handler that ran
-// there could delete the textarea under it, or the tabview.
-void a_resize_that_changes_the_tab_raises_no_change() {
-  for (const char *line : {"t.set({ w: 300 })", "t.set({ w: 300 }).bounds()", "t.set({ w: 300 }); ta.value('x')",
-                           "box.set({ w: '100%' }); ta.value('x')", "t.set({ w: 300 }); ta.set({ value: 'x', pad: 3 })"}) {
-    const std::string name = std::string("resized tabview: ") + line;
-    check((name + ", script evaluates").c_str(), run_script(R"JS(
-      const s = lv.screen();
-      globalThis.box = lv.obj(s, { w: 90, h: "100%", pad: 0, border: 0 });
-      globalThis.t = lv.tabview(box, { w: "100%", h: 150 });
-      for (const n of ["a", "b"]) t.addTab(n);
-      globalThis.ta = lv.textarea(s, { y: 200, h: 20 });
-      globalThis.heard = 0;
-      ta.on("change", () => { heard += 10; });
-      t.on("change", () => { heard++; if (heard > 1) { ta.delete(); t.delete(); } });
-    )JS"));
-    lv_obj_t *t = nth_child({0, 0});
-    {
-      Finger finger;
-      finger.tap_middle(lv_tabview_get_tab_button(t, 1), 50);
+// A field never holds more characters than its maxLength, whichever way the text and the
+// limit got there, and a password no other text than a plain one.
+void a_field_is_held_to_its_max_length() {
+  static const struct { const char *name, *make, *run, *want; int cursor; } kCases[] = {
+      {"made with both", "{ maxLength: 4, value: 'longer' }", "", "long", 4},
+      {"made with both the other way", "{ value: 'longer', maxLength: 4 }", "", "long", 4},
+      {".value()", "{ maxLength: 4 }", "ta.value('longer')", "long", 4},
+      {".value() of something shorter", "{ maxLength: 4, value: 'long' }", "ta.value('ab')", "ab", 2},
+      {".set()", "{ maxLength: 4 }", "ta.set({ value: 'longer' })", "long", 4},
+      {"a higher limit with the text", "{ maxLength: 4, value: 'x' }", "ta.set({ value: 'longer', maxLength: 6 })", "longer", 6},
+      {"a lower limit with the text", "{ maxLength: 9, value: 'x' }", "ta.set({ value: 'longer', maxLength: 4 })", "long", 4},
+      {"a lower limit later", "{ value: 'longer' }", "ta.set({ maxLength: 4 })", "long", 4},
+      {"a lower limit twice", "{ value: 'longer' }", "ta.set({ maxLength: 4 }).set({ maxLength: 2 })", "lo", 2},
+      {"a limit that is no lower than the text", "{ value: 'longer' }", "ta.set({ maxLength: 6 })", "longer", 6},
+      {"no limit", "{ value: 'longer', maxLength: 0 }", "", "longer", 6},
+      {"a limit taken away", "{ value: 'long', maxLength: 4 }", "ta.set({ maxLength: 0 }).value('longer')", "longer", 6},
+      {"a limit below zero", "{ value: 'longer', maxLength: -1 }", "", "longer", 6},
+      {"characters of two and three bytes", "{ maxLength: 4 }", "ta.value('\u00b0\u2022\u00b0\u2022\u00b0')", "\u00b0\u2022\u00b0\u2022", 4},
+      {"the same, cut later", "{ value: '\u00b0\u2022\u00b0\u2022\u00b0' }", "ta.set({ maxLength: 3 })", "\u00b0\u2022\u00b0", 3},
+      {"a line break in one line", "{ maxLength: 4, oneLine: true }", "ta.value('a\\nbcdef')", "abcd", 4},
+      {"a line break a later limit leaves alone", "{ value: 'a\\nb', oneLine: true }", "ta.set({ maxLength: 9 })", "a\\nb", 3},
+      {"a line break in a text of just the limit", "{ value: 'a\\nb', oneLine: true }", "ta.set({ maxLength: 3 })", "a\\nb", 3},
+      {"a line break in a text that is cut", "{ value: 'a\\nb', oneLine: true }", "ta.set({ maxLength: 2 })", "ab", 2},
+      {"a line break in several", "{ maxLength: 4 }", "ta.value('a\\nbcdef')", "a\\nbc", 4},
+      {"password turned on and off", "{ maxLength: 4, value: 'longer' }", "for (const password of [true, false, true, false]) ta.set({ password })", "long", 4},
+      {"nothing", "{ maxLength: 4, value: 'long' }", "ta.value('')", "", 0},
+      {"text it is given back", "{ maxLength: 4, value: 'longer' }", "ta.value(ta.value())", "long", 4},
+  };
+  for (auto &c : kCases) {
+    for (const char *password : {"none", "from the start", "last", "with the call", "until the call"}) {
+      const std::string name = std::string("max length: ") + c.name + ", password " + password;
+      std::string run = c.run;
+      if (strstr(password, "the call")) {
+        const char *with = strcmp(password, "with the call") == 0 ? "password: true, " : "password: false, ";
+        const size_t at = run.find(".set({ ");
+        if (at == std::string::npos || strstr(c.run, "password")) continue;
+        run.insert(at + 7, with);
+      }
+      check((name + ", evaluates").c_str(), run_script((std::string(R"JS(
+        globalThis.heard = 0;
+        const make = props => lv.textarea(lv.screen(), { ...props, w: 200, h: 60 )JS") +
+          (strcmp(password, "from the start") == 0 || strcmp(password, "until the call") == 0 ? ", password: true" : "") + R"JS( });
+        globalThis.ta = make()JS" + c.make + R"JS();
+        ta.on("change", () => heard++);
+        )JS" + run + (strcmp(password, "last") == 0 ? "; ta.set({ password: true })" : "")).c_str()));
+      check_js(name.c_str(), (std::string("ta.value() === '") + c.want + "' || JSON.stringify(ta.value())").c_str(), "true");
+      check_js((name + ", heard").c_str(), "heard", "0");
+      lv_obj_t *ta = on_screen(&lv_textarea_class);
+      check_eq((name + ", the cursor").c_str(), lv_textarea_get_cursor_pos(ta), static_cast<uint32_t>(c.cursor));
+      // What is on the panel is as long as the text.
+      check_eq((name + ", as shown").c_str(), lv_text_get_encoded_length(lv_label_get_text(lv_textarea_get_label(ta))),
+               lv_text_get_encoded_length(lv_textarea_get_text(ta)));
+      jsvm_stop();
+      host_settle();
     }
-    check_js((name + ", a tapped tab is heard").c_str(), "heard", "1");
-    jsvm_repl_line(line);
-    draw_a_frame();
-    check_js((name + ", the resize is not").c_str(), "heard", "1");
-    check_eq((name + ", though it changed the tab").c_str(), lv_tabview_get_tab_active(t), 0);
-    jsvm_stop();
-    host_settle();
+  }
+
+  // A cut leaves the cursor in the middle, and a limit that cuts nothing leaves it anywhere.
+  for (const char *password : {"false", "true"}) {
+    for (const auto &c : {std::pair<const char *, uint32_t>{"3", 2}, {"1", 1}, {"6", 2}, {"0", 2}}) {
+      const std::string name = std::string("max length: ") + c.first + " with the cursor at 2, password " + password;
+      run_script((std::string("globalThis.ta = lv.textarea(lv.screen(), { value: 'longer', password: ") + password + " })").c_str());
+      lv_obj_t *ta = on_screen(&lv_textarea_class);
+      lv_textarea_set_cursor_pos(ta, 2);
+      jsvm_repl_line((std::string("ta.set({ maxLength: ") + c.first + " })").c_str());
+      check_eq(name.c_str(), lv_textarea_get_cursor_pos(ta), c.second);
+      jsvm_stop();
+      host_settle();
+    }
   }
 }
 
@@ -1935,8 +1975,8 @@ void what_a_person_does_raises_change() {
       {"keyboard", "key q", "heard.join()", "undefined"},
       {"keyboard", "key tick", "heard.join()", "undefined"},
       {"chart", "tap", "heard.join()", "undefined"},
-      {"tabview", "tap the second tab", "heard.join()", "undefined"},
-      {"tabview", "swipe to the next tab", "heard.join()", "undefined"},
+      {"tabview", "tap the second tab", "heard.join()", "1"},
+      {"tabview", "swipe to the next tab", "heard.join()", "1"},
   };
   for (auto &c : kCases) {
     const std::string name = std::string("person: ") + c.tag + " by " + c.by;
@@ -1958,6 +1998,7 @@ void typing_raises_one_change_a_key() {
       {"enter", "", "", {kEnter, "q"}, "ab\\n,ab\\nq"},
       {"enter in one line", "oneLine: true", "", {kEnter, "q"}, "abq"},
       {"a password", "password: true", "", {"q", kBack}, "abq,ab"},
+      {"a password and keys past maxLength", "maxLength: 3, password: true, oneLine: true", "", {"q", "w", kEnter, kBack, "e"}, "abq,ab,abe"},
       {"keys past maxLength", "maxLength: 3", "", {"q", "w", kEnter, kBack, "e"}, "abq,ab,abe"},
       {"the arrows and the shift key", "", "", {LV_SYMBOL_LEFT, "ABC", LV_SYMBOL_RIGHT, "Q"}, "abQ"},
       {"a handler that writes the text back", "", "w.value(w.value().toUpperCase())", {"q", "w"}, "abq,ABQw"},
@@ -2451,10 +2492,11 @@ lv_obj_t *mount_input(const std::string &name, const char *tag, const char *prop
     globalThis.heard = [];
     globalThis.box = lv.obj(lv.screen(), { w: "100%", h: "100%", pad: 0, border: 0 });
     const typed = s => { try { return JSON.parse(s); } catch { return s; } };
+    const kids = ")JS" + tag + R"JS(" === "tabview" ? ["a", "b", "c"].map(name => UI.h("tab", { name })) : [];
     UI.render(UI.h(function Input() {
       const [v, set] = UI.useState(typed(")JS" + first + R"JS("));
       const onChange = e => { heard.push(e.value); )JS" + handler + R"JS( };
-      return UI.h(")JS" + tag + R"JS(", Object.assign({ value: v, onChange, ref: w => { if (w) globalThis.w = w; } }, )JS" + props + R"JS());
+      return UI.h(")JS" + tag + R"JS(", Object.assign({ value: v, onChange, ref: w => { if (w) globalThis.w = w; } }, )JS" + props + R"JS(), ...kids);
     }), box);
     if (")JS" + tag + R"JS(" === "textarea") lv.keyboard(lv.screen(), { w: "100%", h: 110, align: "bottom-mid" }).target(w);
   )JS").c_str());
@@ -2474,6 +2516,9 @@ void a_controlled_input_shows_its_prop() {
       {"roller", "fling up", "{ options: ['a', 'b', 'c', 'd'] }", "1"},
       {"roller", "fling up", "{ options: ['a', 'b', 'c', 'd'], infinite: true }", "1"},
       {"dropdown", "open, pick another row", "{ w: 120, options: ['a', 'b', 'c', 'd'] }", "1"},
+      {"tabview", "tap the second tab", "{ w: 300, h: 110 }", "0"},
+      {"tabview", "tap the second tab", "{ w: 300, h: 110 }", "2"},
+      {"tabview", "swipe to the next tab", "{ w: 300, h: 110 }", "0"},
   };
   static const struct { const char *name, *handler; bool kept; } kHandlers[] = {
       {"declined", "", false}, {"thrown at", "throw new Error('no');", false}, {"stored", "set(e.value);", true},
@@ -2574,6 +2619,11 @@ bool one_is_shown(const std::string &tabs) {
 const char *const kTabNames[] = {"a", "b", "c", "d"};
 
 // `n` tabs, of which the finger goes to `active`. pages[i] is what a script holds.
+// LVGL marks the pages while they scroll, whoever scrolls them.
+void check_at_rest(const std::string &name, lv_obj_t *tv) {
+  check((name + ", the pages are at rest").c_str(), !lv_obj_has_state(lv_tabview_get_content(tv), LV_STATE_SCROLLED));
+}
+
 lv_obj_t *make_tabs(const std::string &name, Finger &finger, int n, int active) {
   check((name + ", script evaluates").c_str(), run_script(R"JS(
     globalThis.box = lv.obj(lv.screen(), { w: "100%", h: "100%", pad: 0, border: 0 });
@@ -2621,6 +2671,7 @@ void a_deleted_tab_page_takes_its_button_along() {
         draw_a_frame();
         host_tick(50);
         check((name + ", later " + tabs_on(tv)).c_str(), tabs_on(tv) == want);
+        check_at_rest(name, tv);
         jsvm_repl_line("add('new')");
         want += n > 1 ? " new" : "[new]*";
         check((name + ", and one more " + tabs_on(tv)).c_str(), tabs_on(tv) == want);
@@ -2673,6 +2724,7 @@ void a_tab_page_may_go_while_the_pages_move() {
                 left ? one_is_shown(now) : now.empty());
           check((name + ", with the right tab").c_str(), now.find(" for ") == std::string::npos &&
                 now.find("without") == std::string::npos && now.find("none of them") == std::string::npos);
+          check_at_rest(name, tv);
           if (!held || !left) check_js((name + ", nor later").c_str(), "heard", "0");
           jsvm_repl_line("add('new')");
           check((name + ", and one more " + tabs_on(tv)).c_str(), one_is_shown(tabs_on(tv)));
@@ -2780,6 +2832,247 @@ void the_component_runtime_keeps_tabs_and_pages_together() {
   host_settle();
 }
 
+// ---- which tab is shown -----------------------------------------------------------
+
+// What a script does to a tabview that is on tab `active` of a, b and c, from rest or
+// while the pages are on their way there, with the screen laid out between the steps, or
+// drawn, or neither.
+void the_tab_shown_stays_whatever_else_a_script_does() {
+  static const char *const kSteps[] = {
+      "tv.set({ w: 90 })|tv.set({ w: 300 })", "tv.set({ w: 300 })|tv.set({ w: 290 })|tv.set({ w: 120 })", "tv.set({ h: 60 })",
+      "tv.set({ w: 0 })|tv.set({ w: 300 })", "tv.set({ w: 0, h: 0 })|tv.set({ h: 150 })|tv.set({ w: 200 })",
+      "tv.set({ w: '100%' })|box.set({ w: 90 })|box.set({ w: '100%' })", "tv.set({ w: '100%' })|box.set({ w: 0 })|box.set({ w: 310 })",
+      "tv.set({ hidden: true })|tv.set({ hidden: false })", "box.set({ hidden: true })|box.set({ hidden: false })",
+      "tv.set({ hidden: true })|tv.set({ w: 100 })|tv.set({ hidden: false })",
+      "tv.set({ hidden: true })|tv.set({ w: 0 })|tv.set({ w: 310 })|tv.set({ hidden: false })",
+      "box.set({ hidden: true })|box.set({ pad: 30 })|tv.set({ w: '80%' })|box.set({ hidden: false })",
+      "tv.set({ font: 28 })|tv.set({ font: 14 })", "tv.set({ pad: 20 })|tv.set({ pad: 0 })", "tv.set({ pad: 200 })|tv.set({ pad: 3 })",
+      "tv.set({ border: 10 })", "tv.set({ bar: 0 })|tv.set({ bar: 70 })", "tv.set({ align: 'center' })",
+      "box.set({ flex: 'row', pad: 9 })", "tv.set({ clickable: false })|tv.set({ scroll: false })",
+      "lv.button(pages[0], { w: 900, h: 900 })", "pages[2].clean()", "ta.value('x')|tv.set({ w: 90 })|ta.value('y')|tv.set({ w: 300 })|ta.value('z')",
+  };
+  Finger finger;
+  for (const char *steps : kSteps) {
+    for (int active = 0; active < 3; active++) {
+      for (const char *between : {"", " laid out", " drawn"}) {
+        for (bool moving : {false, true}) {
+          const std::string name = std::string("tab stays: ") + kTabNames[active] + ", " + steps + between + (moving ? ", on the move" : "");
+          lv_obj_t *tv = make_tabs(name, finger, 3, 0);
+          jsvm_repl_line("globalThis.ta = lv.textarea(lv.screen(), { y: 200, h: 20 })");
+          for (int i = 0; i < active; i++) {
+            lv_obj_t *content = lv_tabview_get_content(tv);
+            Finger::at = {200, (content->coords.y1 + content->coords.y2) / 2};
+            Finger::down = true;
+            host_tick(40);
+            for (int n = 0; n < 4; n++) { Finger::at.x -= 20; host_tick(20); }
+            Finger::down = false;
+            host_tick(i == active - 1 && moving ? 40 : 600);
+          }
+          check_js((name + ", the swipes are heard").c_str(), "heard + ' ' + tv.value()",
+                   (std::to_string(active) + " " + std::to_string(active)).c_str());
+          if (!moving) check_at_rest(name + ", after the swipes", tv);
+          std::string rest = steps;
+          while (!rest.empty()) {
+            const size_t at = rest.find('|');
+            jsvm_repl_line(rest.substr(0, at).c_str());
+            rest = at == std::string::npos ? "" : rest.substr(at + 1);
+            if (between[0] && between[1] == 'l') jsvm_repl_line("tv.bounds(); lv.screen().bounds()");
+            if (between[0] && between[1] == 'd') draw_a_frame();
+          }
+          std::string want;
+          for (int i = 0; i < 3; i++) want += (i ? " " : "") + (i == active ? std::string("[") + kTabNames[i] + "]*" : kTabNames[i]);
+          // A page with nothing in it has no name of its own to compare.
+          if (strstr(steps, "clean()")) lv_label_set_text(lv_label_create(lv_obj_get_child(lv_tabview_get_content(tv), 2)), "c");
+          if (!moving) check((name + ": " + tabs_on(tv)).c_str(), tabs_on(tv) == want);
+          host_tick(600);
+          check((name + ", later: " + tabs_on(tv)).c_str(), tabs_on(tv) == want);
+          check_at_rest(name, tv);
+          check_js((name + ", nothing more is heard").c_str(), "heard + ' ' + tv.value()",
+                   (std::to_string(active) + " " + std::to_string(active)).c_str());
+          jsvm_stop();
+          host_settle();
+        }
+      }
+    }
+  }
+}
+
+// The one time LVGL does work out a tab is when a finger lets go of the pages, which can be
+// after a script has left them no width.
+void a_tabview_that_shrinks_under_a_swipe_ends_on_a_tab() {
+  Finger finger;
+  for (const char *shrink : {"tv.set({ w: 0 })", "tv.set({ w: 0 }).bounds()", "box.set({ w: 0 }); tv.set({ w: '100%' }).bounds()",
+                             "tv.set({ pad: 200 }).bounds()", "tv.set({ w: 60 }).bounds()", "tv.set({ hidden: true })"}) {
+    const std::string name = std::string("tab stays: under a swipe, ") + shrink;
+    lv_obj_t *tv = make_tabs(name, finger, 3, 1);
+    Finger::at = {200, 100};
+    Finger::down = true;
+    host_tick(40);
+    for (int n = 0; n < 4; n++) { Finger::at.x -= 15; host_tick(20); }
+    check((name + ", the pages follow").c_str(), lv_obj_get_scroll_x(lv_tabview_get_content(tv)) != 300);
+    jsvm_repl_line(shrink);
+    Finger::at.x -= 5;
+    host_tick(20);
+    Finger::down = false;
+    host_tick(600);
+    jsvm_repl_line("box.set({ w: '100%' }); tv.set({ w: 300, pad: 0, hidden: false })");
+    draw_a_frame();
+    check((name + ", one is shown: " + tabs_on(tv)).c_str(), one_is_shown(tabs_on(tv)));
+    jsvm_stop();
+    host_settle();
+  }
+}
+
+void a_tabviews_value_is_its_tab() {
+  Finger finger;
+  static const struct { const char *run, *want; int tab; } kCases[] = {
+      {"tv.value(2)", "a b [c]*", 2}, {"tv.set({ value: 2 })", "a b [c]*", 2}, {"tv.value(0)", "[a]* b c", 0},
+      {"tv.value(9)", "a b [c]*", 2}, {"tv.value(-3)", "[a]* b c", 0}, {"tv.value(2.9)", "a b [c]*", 2},
+      {"tv.value('2')", "a b [c]*", 2}, {"tv.value('none')", "[a]* b c", 0}, {"tv.value(null)", "[a]* b c", 0},
+      {"tv.value(2147483647)", "a b [c]*", 2}, {"tv.value(-2147483648)", "[a]* b c", 0},
+      {"tv.set({ value: null })", "a [b]* c", 1}, {"tv.set({ value: undefined, bar: 30 })", "a [b]* c", 1},
+      {"tv.set({ value: 2, w: 200, pad: 5 })", "a b [c]*", 2}, {"tv.set({ hidden: true }).value(2).set({ hidden: false })", "a b [c]*", 2},
+      {"tv.set({ w: 0 }).value(2).set({ w: 300 })", "a b [c]*", 2}, {"tv.set({ w: 0 }).bounds(); tv.value(2).set({ w: 300 })", "a b [c]*", 2},
+      {"tv.value(2); pages[0].delete()", "b [c]*", 1}, {"pages[2].delete(); tv.value(2)", "a [b]*", 1},
+  };
+  for (auto &c : kCases) {
+    const std::string name = std::string("tab value: ") + c.run;
+    lv_obj_t *tv = make_tabs(name, finger, 3, 1);
+    jsvm_repl_line(c.run);
+    check_js((name + ", at once").c_str(), "tv.value() + ' ' + heard", (std::to_string(c.tab) + " 0").c_str());
+    draw_a_frame();
+    check((name + ": " + tabs_on(tv)).c_str(), tabs_on(tv) == c.want);
+    check_at_rest(name, tv);
+    check_js((name + ", later").c_str(), "tv.value() + ' ' + heard", (std::to_string(c.tab) + " 0").c_str());
+    // Which a person can go on from.
+    finger.tap_middle(lv_tabview_get_tab_button(tv, c.tab ? 0 : 1), 50);
+    check_js((name + ", then a tap").c_str(), "tv.value() + ' ' + heard", c.tab ? "0 1" : "1 1");
+    jsvm_stop();
+    host_settle();
+  }
+
+  // The value it has already leaves the pages under a finger alone.
+  lv_obj_t *tv = make_tabs("tab value: under a swipe", finger, 3, 1);
+  lv_obj_t *content = lv_tabview_get_content(tv);
+  Finger::at = {200, 100};
+  Finger::down = true;
+  host_tick(40);
+  for (int n = 0; n < 4; n++) { Finger::at.x -= 15; host_tick(20); }
+  const int32_t scrolled = lv_obj_get_scroll_x(content);
+  jsvm_repl_line("tv.value(1).set({ value: 1 })");
+  check("tab value: the pages are on the move", scrolled != 300);
+  check_eq("tab value: and the value there is does not take them back", lv_obj_get_scroll_x(content), scrolled);
+  Finger::down = false;
+  host_tick(600);
+  check_js("tab value: so the swipe goes on", "tv.value() + ' ' + heard", "2 1");
+  jsvm_stop();
+  host_settle();
+}
+
+// A tabview is made before its tabs, so a value past the last one is remembered.
+void a_value_waits_for_its_tab() {
+  static const struct { const char *run, *want; } kCases[] = {
+      {"tabs({ value: 1 }, 'abc')", "a [b]* c"}, {"tabs({ value: 2 }, 'abc')", "a b [c]*"}, {"tabs({ value: 0 }, 'abc')", "[a]* b c"},
+      {"tabs({ value: 2 }, 'ab')", "a [b]*"}, {"tabs({ value: 2 }, 'ab'); add('c'); add('d')", "a b [c]* d"},
+      {"tabs({}, 'ab').value(3); add('c'); add('d'); add('e')", "a b c [d]* e"}, {"tabs({ value: -1 }, 'ab')", "[a]* b"},
+      {"tabs({ value: 2147483647 }, 'ab')", "a [b]*"},
+      // Another value takes its place, and so does a tab that goes.
+      {"tabs({ value: 3 }, 'ab').value(0); add('c'); add('d')", "[a]* b c d"},
+      {"tabs({ value: 3 }, 'ab').value(1); add('c'); add('d')", "a [b]* c d"},
+      {"tabs({ value: 3 }, 'abc'); pages[0].delete(); add('d'); add('e')", "b [c]* d e"},
+      {"tabs({ value: 3 }, 'ab').set({ value: null }); add('c'); add('d')", "a b c [d]*"},
+      {"tabs({ value: 1, w: 0 }, 'ab'); tv.set({ w: 200 })", "a [b]*"}, {"tabs({ value: 1, hidden: true }, 'ab'); tv.set({ hidden: false })", "a [b]*"},
+  };
+  const char *setup = R"JS(
+    globalThis.pages = [];
+    globalThis.heard = 0;
+    globalThis.add = name => { const page = tv.addTab(name); lv.label(page, { text: name }); pages.push(page); };
+    globalThis.tabs = (props, names) => {
+      globalThis.tv = lv.tabview(lv.screen(), { w: 300, h: 150, bar: 40, ...props });
+      tv.on("change", () => { heard++; });
+      for (const n of names) add(n);
+      return tv;
+    };
+  )JS";
+  for (auto &c : kCases) {
+    const std::string name = std::string("tab value: ") + c.run;
+    run_script(setup);
+    jsvm_repl_line(c.run);
+    lv_obj_t *tv = on_screen(&lv_tabview_class);
+    check((name + ": " + tabs_on(tv)).c_str(), tabs_on(tv) == c.want);
+    draw_a_frame();
+    check((name + ", later: " + tabs_on(tv)).c_str(), tabs_on(tv) == c.want);
+    check_js((name + ", raises nothing").c_str(), "heard", "0");
+    jsvm_stop();
+    host_settle();
+  }
+
+  run_script(setup);
+  jsvm_repl_line("tabs({ value: 5 }, 'abc')");
+  Finger finger;
+  lv_obj_t *tv = on_screen(&lv_tabview_class);
+  finger.tap_middle(lv_tabview_get_tab_button(tv, 0), 50);
+  for (const char *n : {"d", "e", "f"}) jsvm_repl_line((std::string("add('") + n + "')").c_str());
+  check(("tab value: nor does it outlast a person's pick: " + tabs_on(tv)).c_str(), tabs_on(tv) == "[a]* b c d e f");
+  jsvm_stop();
+  host_settle();
+}
+
+// The prop names a tab by its place, and is right once the tabs of the same render are
+// there, whatever came and went before that one.
+void a_controlled_tabview_is_on_its_prop() {
+  Finger finger;
+  check("tab prop: script evaluates", run_script((read_file(UI_RUNTIME_PATH) + R"JS(
+    const at = (names, value, more) => UI.h("tabview", { w: 300, h: 150, bar: 40, value, onChange: e => { heard.push(e.value); }, ...more },
+      [...names].map(n => UI.h("tab", { key: n, name: n }, UI.h("label", { text: n }))));
+    globalThis.heard = [];
+    globalThis.tree = UI.render(at("abc", 2));
+    globalThis.to = (...args) => tree.update(at(...args));
+  )JS").c_str()));
+  auto now = [] { return tabs_on(on_screen(&lv_tabview_class)); };
+  check(("tab prop: mounted: " + now()).c_str(), now() == "a b [c]*");
+  static const struct { const char *run, *want; } kSteps[] = {
+      {"to('abc', 1)", "a [b]* c"}, {"to('abcd', 3)", "a b c [d]*"}, {"to('bcd', 2)", "b c [d]*"},
+      {"to('cd', 0)", "[c]* d"}, {"to('cde', 0)", "[c]* d e"}, {"to('de', 0)", "[d]* e"}, {"to('de', 1)", "d [e]*"},
+      {"to('d', 1)", "[d]*"}, {"to('de', 1)", "d [e]*"}, {"to('defg', 9)", "d e f [g]*"}, {"to('defgh', 9)", "d e f g [h]*"},
+      {"to('xy', 1)", "x [y]*"}, {"to('yx', 1)", "y [x]*"}, {"to('yx', 1, { w: 90 })", "y [x]*"}, {"to('yx', 1, { w: 250 })", "y [x]*"},
+      {"to('yx', 1, { hidden: true })", "y [x]*"}, {"to('yx', 0, { hidden: true })", "[y]* x"}, {"to('yx', 0)", "[y]* x"},
+  };
+  for (auto &s : kSteps) {
+    jsvm_repl_line(s.run);
+    draw_a_frame();
+    if (strstr(s.run, "hidden")) continue;
+    check((std::string("tab prop: ") + s.run + ": " + now()).c_str(), now() == s.want);
+  }
+  check_js("tab prop: no render is heard", "heard.length", "0");
+  finger.tap_middle(lv_tabview_get_tab_button(on_screen(&lv_tabview_class), 1), 50);
+  check_js("tab prop: a tap is, once, with the tab it was on", "heard.join()", "1");
+  check(("tab prop: and does not go there: " + now()).c_str(), now() == "[y]* x");
+  lv_obj_t *pages = lv_tabview_get_content(on_screen(&lv_tabview_class));
+  Finger::at = {200, (pages->coords.y1 + pages->coords.y2) / 2};
+  Finger::down = true;
+  host_tick(40);
+  for (int n = 0; n < 6; n++) { Finger::at.x -= 20; host_tick(20); }
+  Finger::down = false;
+  host_tick(600);
+  check_js("tab prop: so is a swipe", "heard.join()", "1,1");
+  check(("tab prop: which goes back as well: " + now()).c_str(), now() == "[y]* x");
+  jsvm_stop();
+  host_settle();
+
+  check("tab default: script evaluates", run_script((read_file(UI_RUNTIME_PATH) + R"JS(
+    const at = names => UI.h("tabview", { w: 300, h: 150, bar: 40, defaultValue: 1 }, [...names].map(n => UI.h("tab", { key: n, name: n }, UI.h("label", { text: n }))));
+    globalThis.tree = UI.render(at("abc"));
+    globalThis.to = names => tree.update(at(names));
+  )JS").c_str()));
+  check(("tab default: mounted: " + now()).c_str(), now() == "a [b]* c");
+  finger.tap_middle(lv_tabview_get_tab_button(on_screen(&lv_tabview_class), 2), 50);
+  jsvm_repl_line("to('abcd')");
+  check(("tab default: a person's pick stays: " + now()).c_str(), now() == "a b [c]* d");
+  jsvm_stop();
+  host_settle();
+}
+
 // `clickable` changed by a render, and gone from one, while a finger is on the widget. A
 // controlled input is on its prop from then on.
 void a_prop_of_the_runtime_ends_a_press() {
@@ -2876,7 +3169,7 @@ int main() {
   raised_again_events_are_heard_as_lvgl_raised_them();
   nothing_a_script_does_raises_change();
   setting_a_fields_text_is_silent_and_typing_is_not();
-  a_resize_that_changes_the_tab_raises_no_change();
+  a_field_is_held_to_its_max_length();
   what_a_person_does_raises_change();
   typing_raises_one_change_a_key();
   only_an_arc_with_a_knob_can_be_dragged();
@@ -2893,6 +3186,11 @@ int main() {
   a_handler_may_delete_a_tab_page();
   a_tabview_that_lost_a_tab_goes_like_any_other();
   the_component_runtime_keeps_tabs_and_pages_together();
+  the_tab_shown_stays_whatever_else_a_script_does();
+  a_tabview_that_shrinks_under_a_swipe_ends_on_a_tab();
+  a_tabviews_value_is_its_tab();
+  a_value_waits_for_its_tab();
+  a_controlled_tabview_is_on_its_prop();
 
   const int rc = report("test_ownership");
   host_lvgl_end();

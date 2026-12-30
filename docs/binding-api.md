@@ -24,7 +24,7 @@ The full modern language is available (closures, template literals, BigInt, JSON
 | `lv.arc(parent, props?)` | `range`, `value` |
 | `lv.list(parent, props?)` | rows via `list.add(text)` |
 | `lv.chart(parent, props?)` | single-series line chart in shift mode, point dots hidden; feed it with `.push(n)` |
-| `lv.tabview(parent, props?)` | swipeable/tappable tabs; `bar` prop sets tab-bar height, `.addTab(name)` returns the tab's content container |
+| `lv.tabview(parent, props?)` | swipeable/tappable tabs; `bar` prop sets tab-bar height, `.addTab(name)` returns the tab's content container. `.value()` is the active tab's **index** |
 | `lv.textarea(parent, props?)` | text field; `placeholder`, `password` (masks input), `oneLine`, `maxLength`. `.value()` reads and writes its text |
 | `lv.keyboard(parent, props?)` | on-screen keyboard; [`.target(textarea)`](#widget-methods) routes typing into a field, and it emits `ready`/`cancel` for its tick and cross keys |
 | `lv.bar(parent, props?)` | progress bar: a slider with no knob, whose value no touch changes. `range`, `value` |
@@ -51,8 +51,8 @@ Accepted at creation and via `.set(props)`. Unknown keys are ignored (scripts sh
 | `text` | labels, buttons, list rows and checkboxes |
 | `bg`, `color` | background / text color: `"#RRGGBB"` string or `0xRRGGBB` number |
 | `font` | `14`, `16`, `20`, `28`, or `40` (the compiled-in montserrat sizes). All five draw the same characters: printable ASCII, `°`, `•` and [the icons in `lv.symbol`](#symbols), and nothing else |
-| `range` | `[min, max]` for slider/bar/arc, Y axis for chart |
-| `value` | number for slider/bar/arc, boolean for switch/checkbox/led, selected index for roller/dropdown, text for textarea |
+| `range` | `[min, max]` for slider/bar/arc, Y axis for chart. Both ends may be the same number |
+| `value` | number for slider/bar/arc, boolean for switch/checkbox/led, selected index for roller/dropdown, [active tab's index](#which-tab-is-shown) for tabview, text for textarea |
 | `options` | roller and dropdown: an array of strings (or one `"\n"`-separated string). New ones [keep the option that is selected](#what-a-picker-has-selected) |
 | `visibleRows`, `infinite` | roller only: how many rows show, and whether it wraps around. Each can be set alone, and new `options` leave both [as they are](#what-a-picker-has-selected) |
 | `brightness` | led only: how bright it is while it is on, 0–255, and a number outside that is held to it. 255 until set |
@@ -62,11 +62,11 @@ Accepted at creation and via `.set(props)`. Unknown keys are ignored (scripts sh
 | `scroll` | boolean: whether a drag scrolls what does not fit. [What it starts as](#touch-and-scrolling) depends on the widget |
 | `clickable` | boolean: whether the widget takes touches. Most do [until told otherwise](#touch-and-scrolling), a plain `lv.obj` included. An arc also needs [its knob](#an-arcs-knob) |
 | `hidden` | boolean, `false` until set. What is hidden is not drawn, nor is anything in it, and takes [no touches](#touch-and-scrolling) |
-| `placeholder`, `maxLength` | textarea only: what an empty field shows, and how many characters it holds, `0` for any number |
+| `placeholder`, `maxLength` | textarea only: what an empty field shows, and how many characters it holds, `0` for any number. Text from a script is cut to it, a password as well, and so is what the field holds when the limit is lowered |
 | `password`, `oneLine` | textarea only: booleans, `false` until set. A field with `oneLine` is as tall as its line whatever its `h`, which it has again when that is turned off |
 | `rotation`, `angles` | arc only: start rotation, and `[bgStart, bgEnd]` angles |
 | `knob` | arc only: boolean, `true` until set. `false` makes the arc [a pure indicator](#an-arcs-knob), with no knob and not touchable, and `true` makes it a dial again |
-| `points`, `divs` | chart only: point count, `[hDiv, vDiv]` grid lines |
+| `points`, `divs` | chart only: point count, from 1 to 1024 (one outside that is the nearest), `[hDiv, vDiv]` grid lines. A point takes 4 bytes of LVGL's own heap, 48 KB on this board, which halts when a chart does not fit in what is left |
 | `seriesColor` | chart only, **at creation only**: the line color. Ignored by `.set()`, since the series is created with the widget. |
 | `bar` | tabview only: tab-bar height in pixels |
 
@@ -210,6 +210,14 @@ On firmware older than these rules, `options` without a `value` select the first
 
 A dropdown's options may be set while the user has its list open, by a timer or a `fetch()` for instance. The list stays open, shows the new options, and is resized and placed to fit them. It also stays where the user scrolled it, unless a `value` in the same call selects another row, in which case it scrolls to that. A finger that is on the list at that moment picks whatever row is under it when it lifts. Hiding a dropdown, or what contains it, does not close its list, which LVGL keeps on the screen itself, though it does [take a finger off it](#touch-and-scrolling); deleting either one takes the list along.
 
+### Which tab is shown
+
+**A tabview stays on its tab until a person or a script picks another.** A new size of the tabview or of anything it is in, down to none at all, `hidden`, a new font or padding, and tabs that are added do not change it. Deleting tab pages follows [a rule of its own](#widget-methods).
+
+`value` is the index of the tab, counted from 0. It is a whole number held to the tabs there are: a negative one is the first and one past the end is the last. A tabview is made before its tabs, so one past the end is also remembered: `lv.tabview(p, { value: 2 })` shows the third tab as soon as `.addTab()` has made it. That ends when a person changes the tab, a script sets another `value`, or a tab page is deleted.
+
+On firmware older than this, `value` does nothing on a tabview, `.value()` is `undefined`, a tabview that is made wider can end up on an earlier tab, and one whose pages get a width of zero can reset the board.
+
 ### Touch and scrolling
 
 A widget is made with these, and either prop can be changed and changed back at any time:
@@ -276,12 +284,12 @@ What a person does raises it with the value already set:
 | dropdown | once when a row is picked, even the one that was selected. Not when the list opens, or closes without a pick | the row |
 | textarea | once for each key that alters the text. Not for a key that does not: one refused by `maxLength`, enter with `oneLine`, backspace with nothing before the cursor, an arrow | the text |
 | keyboard | once for each key pressed, whether it types or not | `undefined` |
-| tabview | once when a tap or a swipe shows another tab | `undefined` |
+| tabview | once when a tap or a swipe shows another tab | the tab |
 | chart | once when a finger comes down on it | `undefined` |
 | spinner | never, unless `clickable: true` lets it be dragged like an arc | `undefined` |
 | bar, led, and the rest | never | |
 
-A key that is held down repeats, and each repeat counts. A tabview that is made wider can end up on an earlier tab, which raises nothing, since nobody picked it.
+A key that is held down repeats, and each repeat counts.
 
 On firmware older than this rule, setting a textarea's text raises `"change"` as well, and so does a resize that makes a tabview change its tab.
 
@@ -289,7 +297,7 @@ On firmware older than this rule, setting a textarea's text raises `"change"` as
 
 - `.set(props)` — apply props, returns the widget (chainable)
 - `.on(event, fn)` — `"click"`, `"change"`, `"pressing"`, `"press"`, `"longpress"`; returns the widget. While an input device is dispatching, the callback is `fn(widget, x, y)` with the current touch point in screen coordinates; otherwise just `fn(widget)`. `x, y` is where the finger is, which need not be on this widget: a textarea's `"change"` comes with the place of the key that typed. A `"change"` is always a person's doing, see [below](#who-raises-change). `"longpress"` fires while the finger is still down, and LVGL still sends `"click"` when it lifts — a long-press gesture that must not also count as a tap has to claim the click itself, which is what [`app/app.js`](../app/app.js) does with a flag it clears on `"press"`, or [end the press](#touch-and-scrolling)
-- `.value()` / `.value(n)` — get/set for slider, bar, arc, switch, checkbox, led, and the two pickers (where it is the selected index, so a script indexes its own `options` array rather than parsing a string back). Setting it, here or with `.set({ value })`, [raises no `"change"`](#who-raises-change)
+- `.value()` / `.value(n)` — get/set for slider, bar, arc, switch, checkbox, led, textarea, the two pickers (where it is the selected index, so a script indexes its own `options` array rather than parsing a string back) and tabview (the [active tab's index](#which-tab-is-shown)). Setting it, here or with `.set({ value })`, [raises no `"change"`](#who-raises-change)
 - `.add(text)` — lists only; returns the row's button handle, whose text `.set({ text })` changes
 - `.addTab(name)` — tabviews only; returns the tab's content container
 - `.push(n)` — charts only; appends to the series, shifting left when full

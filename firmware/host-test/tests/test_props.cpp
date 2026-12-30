@@ -1298,6 +1298,23 @@ void every_symbol_is_in_every_font() {
 
 }  // namespace
 
+void a_charts_points_are_held_to_what_fits() {
+  static const struct { const char *given; uint32_t held; } kCases[] = {
+      {"-2147483648", 1}, {"-1", 1}, {"0", 1}, {"1", 1}, {"2", 2}, {"400", 400}, {"1023", 1023}, {"1024", 1024},
+      {"1025", 1024}, {"1e6", 1024}, {"2 ** 30", 1024}, {"2147483647", 1024},
+  };
+  for (const auto &c : kCases) {
+    for (const char *how : {"lv.chart(lv.screen(), { points: P })", "lv.chart(lv.screen(), { points: 8 }).set({ points: P })"}) {
+      std::string script = how;
+      script.replace(script.find("P }"), 1, c.given);
+      check(("props: evaluates: " + script).c_str(), run_script(script.c_str()));
+      check_eq(("props: " + script).c_str(), lv_chart_get_point_count(on_screen(0)), c.held);
+      jsvm_stop();
+      host_settle();
+    }
+  }
+}
+
 int main() {
   host_lvgl_begin();
 
@@ -1325,6 +1342,7 @@ int main() {
   a_new_picker_starts_on_the_first_option();
   a_rollers_mode_is_remembered();
   every_symbol_is_in_every_font();
+  a_charts_points_are_held_to_what_fits();
 
   const int rc = report("test_props");
   host_lvgl_end();

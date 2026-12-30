@@ -322,8 +322,8 @@ check("index(n) counts back from the end and ignores what is out of range", () =
 });
 
 // The page a tabview shows is the one in its place, and each of the rest is as far
-// from that as they are apart. Nobody can tap a tab here, so the first is always the
-// one shown, and the host build tries the others.
+// from that as they are apart. The first is the one shown here, and the host build tries
+// the others.
 check("a deleted tab page leaves the others side by side", () => {
   const tabs = lv.tabview(scr, { w: 100, h: 60, bar: 20 });
   const [a, b, c] = ["a", "b", "c"].map(n => tabs.addTab(n));
@@ -339,6 +339,58 @@ check("a deleted tab page leaves the others side by side", () => {
   seen.push(x(d) === left, d.index() === 0);
   tabs.delete();
   return seen.every(Boolean) || seen.join();
+});
+
+// A script reads and picks the tab, and the page is the one in the tabview's place.
+check("a tabview's value is its tab", () => {
+  const tabs = lv.tabview(scr, { w: 100, h: 60, bar: 20, value: 1 });
+  const seen = [tabs.value()];
+  const pages = ["a", "b", "c"].map(n => tabs.addTab(n));
+  const x = pages[1].bounds().x;
+  for (const v of [2, 0, 9, -4, "1"]) seen.push(tabs.value(v).value());
+  seen.push(tabs.set({ value: 2 }).value(), pages[2].bounds().x === x, pages[1].bounds().x < x);
+  tabs.value(5);
+  tabs.addTab("d");
+  seen.push(tabs.value());
+  tabs.delete();
+  const want = "0,2,0,2,0,1,2,true,true,3";
+  return String(seen) === want || String(seen);
+});
+
+// Only the width of the pages can be zero without a finger, and that divides in the
+// layout. What a finger divides by is tried in the host build.
+check("a tabview keeps its tab through any size", () => {
+  const box = lv.obj(scr, { w: 120, h: 60, pad: 0, border: 0, scroll: false });
+  const tabs = lv.tabview(box, { w: "100%", h: 60, bar: 20 });
+  const pages = ["a", "b", "c"].map(n => tabs.addTab(n));
+  const x = pages[0].bounds().x;
+  tabs.value(2);
+  // A halt in here is a division by zero, and the last line says at which size.
+  const wrong = [];
+  for (const [w, props] of [[tabs, { w: 0 }], [tabs, { w: 0, h: 0 }], [tabs, { w: 60, h: 60 }], [tabs, { w: "100%" }],
+                            [box, { w: 0 }], [box, { w: "content" }], [box, { w: 120 }], [tabs, { pad: 60 }], [tabs, { pad: 0 }],
+                            [tabs, { hidden: true }], [tabs, { w: 0 }], [tabs, { hidden: false }], [tabs, { w: 1, h: 1 }],
+                            [tabs, { w: "100%", h: 60 }], [tabs, { font: 28 }], [tabs, { font: 14 }]]) {
+    const what = (w === box ? "box " : "tabview ") + JSON.stringify(props);
+    console.log("next: " + what);
+    w.set(props);
+    tabs.bounds();
+    if (tabs.value() !== 2) wrong.push(what);
+  }
+  if (pages[2].bounds().x !== x) wrong.push("the page");
+  box.delete();
+  return wrong.length === 0 || wrong.join();
+});
+
+check("a field holds maxLength characters, a password too", () => {
+  const got = [false, true].map(password => {
+    const field = lv.textarea(scr, { hidden: true, password, maxLength: 4, value: "longer" });
+    const seen = [field.value(), field.value("others").value(), field.value("°•°•°").value(), field.set({ maxLength: 2 }).value(),
+                  field.set({ value: "longer", maxLength: 6 }).value(), field.set({ maxLength: 3, password: !password }).value()];
+    field.delete();
+    return seen.join();
+  });
+  return got.every(g => g === "long,othe,°•°•,°•,longer,lon") || got.join(" / ");
 });
 
 // Its button cannot be seen from here. What can is that LVGL's 48 KB pool does not fill
@@ -649,11 +701,13 @@ for (const [kind, values, others] of [
   ["dropdown", [1, 2], [{ options: ["c", "x", "y"] }, { options: ["z"] }]],
   ["textarea", ["hello", "world"], [{ maxLength: 9, value: "a longer text" }, { maxLength: 2 }, { placeholder: "p" },
                                     { password: true }, { oneLine: true }, { text: "t" }, { value: "" }]],
+  ["tabview", [1, 2], [{ w: 90 }, { w: 0 }, { w: 200, hidden: false }, { bar: 30 }, { value: 0 }]],
 ]) {
   check(`nothing a script does raises change on a ${kind}`, () => {
     const props = { hidden: true };
     if (kind === "roller" || kind === "dropdown") props.options = ["a", "b", "c"];
     const w = lv[kind](scr, props);
+    if (kind === "tabview") for (const name of ["a", "b", "c"]) w.addTab(name);
     const heard = [];
     w.on("change", () => heard.push(doing));
     let doing = "", moved = 0;
@@ -828,7 +882,7 @@ check("sys.backlight still accepts 0 deliberately", () => {
 check("console.log accepts many args", () => { console.log("  (console ok)", 1, true); return true; });
 
 // ---------------------------------------------------------------- async
-let asyncPending = 4;
+let asyncPending = 5;
 const asyncDone = () => { if (--asyncPending === 0) switchApps(); };
 
 // REGRESSION: the one-shot idiom. Stopping your own timer from inside its
@@ -869,6 +923,39 @@ const clock = lv.timer(300, () => {
   });
   check("a 30-day timer has not fired", () => farFired === 0);
   check("a period that could not be converted made no timer", () => strayTicks === 0 || strayTicks);
+  asyncDone();
+});
+
+// LVGL sizes a buffer by the room inside a chart's padding, and when that is less than
+// nothing it can write past the end: five points and a padding just over half the width
+// are enough for a panic. Making a chart with -1 points or a million halts firmware that
+// does not hold the count to what fits. Neither the count nor the drawing can be read
+// back, so the check is that the board gets past both.
+const cramped = [
+  { w: 60, h: 60, pad: 31, points: 400, divs: [3, 5] }, { w: 60, h: 60, pad: 30, points: 400 },
+  { w: 60, h: 60, pad: 31, points: 5 }, { w: 60, h: 60, pad: 32, points: 5 }, { w: 60, h: 60, pad: 33, points: 5 },
+  { w: 60, h: 60, pad: 34, points: 5 }, { w: 60, h: 60, border: 40, points: 4 }, { w: 0, points: 1 },
+  { w: 60, h: 60, points: -1 }, { w: 60, h: 60, points: 1e6 }, { w: 60, h: 60, points: 2 ** 30 },
+];
+let crampedBox, crampedCharts;
+const drawing = lv.timer(100, () => {
+  if (!crampedBox) {
+    crampedBox = lv.obj(scr, { w: 320, h: 130, pad: 0, border: 0, scroll: false });
+    crampedCharts = cramped.map((props, i) => {
+      console.log("next: making a chart " + JSON.stringify(props) + " (a halt or a reset here is its points)");
+      const c = lv.chart(crampedBox, { border: 0, x: (i % 6) * 50, y: i < 6 ? 0 : 62, ...props });
+      for (const v of [10, 90, 40, 60]) c.push(v);
+      return c;
+    });
+    console.log("next: drawing charts with no room (a panic here means that LVGL got at one)");
+    return;
+  }
+  drawing.stop();
+  check("charts with no room or too many points are drawn and still answer", () => {
+    const boxes = crampedCharts.map(c => c.set({ w: 60, h: 60, pad: 0, border: 0 }).bounds());
+    crampedBox.delete();
+    return boxes.every(b => b.w === 60 && b.h === 60) || JSON.stringify(boxes);
+  });
   asyncDone();
 });
 

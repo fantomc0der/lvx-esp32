@@ -270,7 +270,7 @@ eq(kinds("visibleRows"), "roller", "a kind tested through a named bool");
 eq(kinds("infinite"), "roller", "a field used in a statement about another");
 eq(kinds("range"), "arc bar chart slider", "a chain of tests with no final else");
 eq(kinds("text"), "button checkbox label", "the kinds a helper handles");
-eq(kinds("value"), "arc bar checkbox dropdown led roller slider switch textarea",
+eq(kinds("value"), "arc bar checkbox dropdown led roller slider switch tabview textarea",
    "the kinds a helper handles, over two uses");
 eq(kinds("seriesColor"), "chart", "a key only the maker reads");
 ok(!props.set.has("seriesColor"), "and .set() does not");
@@ -412,10 +412,10 @@ badAttrs(`<tabview><tab label="a" /></tabview>`, ["label"], "an unknown attribut
 eq(inJsx(`<obj {...rest}\n  w={1}\n  gap={2}\n/>`).map(p => p.line), [3], "at the attribute's own line");
 
 eq(saidJsx(`<bar defaultValue={1} />`), `"defaultValue" does nothing on <bar>: only <slider>, <switch>, <arc>, ` +
-   `<checkbox>, <roller>, <dropdown>, <textarea> can use it`, "the runtime's defaultValue on something nobody can change");
+   `<checkbox>, <roller>, <dropdown>, <textarea>, <tabview> can use it`, "the runtime's defaultValue on something nobody can change");
 eq(saidJsx(`<slider defualtValue={1} />`), `"defualtValue" on <slider> is not a prop, did you mean "defaultValue"?`,
    "a mistyped defaultValue");
-badAttrs(["slider", "switch", "arc", "checkbox", "roller", "dropdown", "textarea"].map(t => `<${t} defaultValue={1} />`).join(";"),
+badAttrs(["slider", "switch", "arc", "checkbox", "roller", "dropdown", "textarea", "tabview"].map(t => `<${t} defaultValue={1} />`).join(";"),
          [], "defaultValue on every input");
 badKeys(`lv.slider(p, { defaultValue: 1 })`, ["defaultValue"], "defaultValue without the runtime");
 

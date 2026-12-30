@@ -117,7 +117,7 @@ Passing a fresh arrow function on every render is free and expected. The runtime
 
 ### Controlled inputs
 
-**An input that has a `value` prop goes back to it after every change a person makes; one that does not keeps what the person did.** That is React's rule, and it covers the seven inputs: `<slider>`, `<switch>`, `<arc>`, `<checkbox>`, `<roller>`, `<dropdown>` and `<textarea>`.
+**An input that has a `value` prop goes back to it after every change a person makes; one that does not keeps what the person did.** That is React's rule, and it covers the eight inputs: `<slider>`, `<switch>`, `<arc>`, `<checkbox>`, `<roller>`, `<dropdown>`, `<textarea>` and `<tabview>`, whose value is the index of the tab it shows.
 
 ```jsx
 <switch value={dim} onChange={e => setDim(e.value)} />                          // shows dim
@@ -137,7 +137,7 @@ A slider or an arc raises `change` at every step of a drag, and one that is put 
 
 A change that is stored costs a `.value()` call where there would be a write. One that is undone costs a `.value()` call and a write.
 
-A new `range` or new `options` can move the value by themselves, so the runtime sends `value` along with either, on a `<bar>` too. A `value` outside the range or past the last option shows as the nearest there is, while the prop goes on saying what it said.
+A new `range` or new `options` can move the value by themselves, so the runtime sends `value` along with either, on a `<bar>` too. It does so with a new `maxLength` if the field does not show its `value`, and after `<tab>`s came or went if the `<tabview>` is not on the tab that `value` names among those there are now. A `value` outside the range or past the last option shows as the nearest there is, while the prop goes on saying what it said.
 
 ### Options of a picker
 
@@ -230,7 +230,7 @@ Four limits are real and worth reading before you hit them:
 
 **A prop that disappears usually keeps its last value.** `.set()` ignores `undefined`, so "removed" and "never there" are indistinguishable at the binding layer. The runtime carries a small table of props whose neutral value is knowable (`hidden`, `text`, `placeholder`, `scroll`, `clickable`, and an arc's `knob`) and puts back what the widget was made with, which for `scroll` and `clickable` [depends on the tag](binding-api.md#touch-and-scrolling); everything else stays, `value` included ([what that means for an input](#controlled-inputs)). Pass a value rather than omitting the prop: `bg={active ? BLUE : GREY}`, not `{...(active && { bg: BLUE })}`.
 
-**A new `<tab>` can only go last.** LVGL adds a tab at the end of the bar and cannot move it. So a `<tab>` that goes takes its page and its place in the bar, the others keep their widgets and [the one that is shown stays](binding-api.md#widget-methods), and one that comes after all the others joins them. A `<tab>` that comes before one that stays, or two that change places, replace the whole `<tabview>`, which then shows its first tab. A `<tab>` with another `name` is another tab. Give tabs that come and go a `key`: without one they are matched by position, as any children are, so the tabs after a gap are made again. A `<tab>` that is rendered by a component of its own inside the `<tabview>` is not looked for there: when that component changes what it renders, a new tab goes last wherever the component stands.
+**A new `<tab>` can only go last.** LVGL adds a tab at the end of the bar and cannot move it. So a `<tab>` that goes takes its page and its place in the bar, the others keep their widgets and, without a `value`, [the one that is shown stays](binding-api.md#widget-methods), and one that comes after all the others joins them. A `<tab>` that comes before one that stays, or two that change places, replace the whole `<tabview>`, which then shows its first tab, or the one its [`value`](#controlled-inputs) or `defaultValue` names. A `<tab>` with another `name` is another tab. Give tabs that come and go a `key`: without one they are matched by position, as any children are, so the tabs after a gap are made again. A `<tab>` that is rendered by a component of its own inside the `<tabview>` is not looked for there: when that component changes what it renders, a new tab goes last wherever the component stands.
 
 **`seriesColor` is read once.** It is set when the chart's series is created, so changing it later does nothing. The runtime knows this and does not waste a `.set()` discovering it.
 
@@ -254,7 +254,7 @@ Part of the gain is the runtime using fewer calls per level, which on the old st
 
 ## Testing without a board
 
-The reconciler is pure bookkeeping over `lv` calls, so a fake `lv` proves the bookkeeping. [`tools/lv-mock.mjs`](../tools/lv-mock.mjs) is that fake, and it mirrors the C layer where the behaviour is load-bearing: a handle to a deleted widget throws the way `jsvm_arg_widget()` does, `.set()` ignores `undefined`, a button or list row given `text` puts it in the first label inside it or grows one, a label or checkbox given none shows LVGL's placeholder, a roller, a textarea and a tabview refuse a widget made inside them, a picker given new options keeps the option it has selected, `.value()` returns a number held to the range, a boolean or a string whatever was written, `.index(n)` ignores a position that is out of range, a deleted tab page takes its tab along, and nothing done from code raises `change`.
+The reconciler is pure bookkeeping over `lv` calls, so a fake `lv` proves the bookkeeping. [`tools/lv-mock.mjs`](../tools/lv-mock.mjs) is that fake, and it mirrors the C layer where the behaviour is load-bearing: a handle to a deleted widget throws the way `jsvm_arg_widget()` does, `.set()` ignores `undefined`, a button or list row given `text` puts it in the first label inside it or grows one, a label or checkbox given none shows LVGL's placeholder, a roller, a textarea and a tabview refuse a widget made inside them, a picker given new options keeps the option it has selected, `.value()` returns a number held to the range, a boolean or a string whatever was written, `.index(n)` ignores a position that is out of range, a deleted tab page takes its tab along, a tabview's `value` past its last tab waits for the tab, a field's text is cut to `maxLength`, and nothing done from code raises `change`.
 
 ```powershell
 node tools/test-jsx.mjs     # the transform

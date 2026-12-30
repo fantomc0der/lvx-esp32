@@ -60,7 +60,7 @@ const valueOfKey = key => (key in VALUES ? VALUES[key] : 1);
 const AS_IT_IS = ["bg", "color", "borderColor", "seriesColor", "scroll", "hidden", "clickable",
                   "knob", "infinite", "password", "oneLine", "flexAlign", "range", "angles",
                   "divs", "options"];
-const VALUED = ["slider", "bar", "arc", "roller", "dropdown", "textarea"];
+const VALUED = ["slider", "bar", "arc", "roller", "dropdown", "tabview", "textarea"];
 const isConverted = (kind, key) => (key === "value" ? VALUED.includes(kind) : !AS_IT_IS.includes(key));
 
 // Every way of putting script behind one key: [form, props(), whether it runs].
@@ -90,6 +90,7 @@ const build = kind => {
   lv.screen().clean();
   box = lv.obj(lv.screen(), { w: 200, h: 150 });
   w = kind && lv[kind](box, { w: 50, h: 50 });
+  if (kind === "tabview") for (const name of ["a", "b"]) w.addTab(name);   // for a value of 1
 };
 // Everything a method can change. inspect() is the C++ below.
 const state = () => JSON.stringify([w.bounds(), w.value(), inspect(w)]);
