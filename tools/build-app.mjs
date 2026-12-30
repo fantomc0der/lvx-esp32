@@ -24,7 +24,7 @@
 import { readFileSync, writeFileSync, readdirSync, existsSync, mkdirSync } from "node:fs";
 import { join, basename, sep } from "node:path";
 import { execFileSync } from "node:child_process";
-import { transformJsx } from "./jsx.mjs";
+import { stripComments, transformJsx } from "./jsx.mjs";
 
 const SRC = "app/src";
 const OUT = "app/apps";
@@ -55,65 +55,6 @@ const EXPORTS = ["h", "Fragment", "render", "useState", "useEffect", "useRef",
                  "useMemo", "useCallback", "useInterval"];
 
 // ---------------------------------------------------------------- packing
-
-// Drops comments while leaving strings, template literals and regex literals
-// alone. Same `/` ambiguity as the JSX scanner, resolved the same way: a slash
-// in an expression position starts a regex, anywhere else it is division.
-function stripComments(src) {
-  let out = "";
-  let i = 0;
-  let last = "";
-  const EXPR_AFTER = "([{,;:=+-*/%!&|^~?<>\n";
-  const KEYWORDS = /\b(return|case|in|of|typeof|instanceof|new|delete|void|do|else|yield|await|throw)$/;
-
-  const exprPos = () => last === "" || EXPR_AFTER.includes(last) || KEYWORDS.test(out);
-
-  while (i < src.length) {
-    const c = src[i];
-    if (c === "/" && src[i + 1] === "/") {
-      while (i < src.length && src[i] !== "\n") i++;
-      continue;
-    }
-    if (c === "/" && src[i + 1] === "*") {
-      i += 2;
-      while (i < src.length && !(src[i] === "*" && src[i + 1] === "/")) i++;
-      i += 2;
-      continue;
-    }
-    if (c === '"' || c === "'" || c === "`") {
-      const q = c;
-      out += src[i++];
-      while (i < src.length) {
-        const d = src[i];
-        out += d;
-        i++;
-        if (d === "\\") { out += src[i]; i++; continue; }
-        if (d === q) break;
-      }
-      last = "x";
-      continue;
-    }
-    if (c === "/" && exprPos()) {
-      out += src[i++];
-      let inClass = false;
-      while (i < src.length) {
-        const d = src[i];
-        out += d;
-        i++;
-        if (d === "\\") { out += src[i]; i++; continue; }
-        if (d === "[") inClass = true;
-        else if (d === "]") inClass = false;
-        else if (d === "/" && !inClass) break;
-      }
-      last = "x";
-      continue;
-    }
-    out += c;
-    if (!/\s/.test(c) || c === "\n") last = c;
-    i++;
-  }
-  return out;
-}
 
 // Every statement in the runtime ends in `;` or `}`, so joining lines with a
 // space is always valid — there is nothing here that relies on a newline to

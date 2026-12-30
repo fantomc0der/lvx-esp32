@@ -219,6 +219,10 @@ quiet(`const o = lv.obj(s, {});\no.push(1);  // check-js-api: wrong kind on purp
       "a line marked on purpose");
 flags(`const o = lv.obj(s, {});\no.push(1);\no.add("x");  // check-js-api: wrong kind on purpose`,
       ["o.push"], "the marker covers only its own line");
+flags(`const o = lv.obj(s, {});\no.push(1);  /* // check-js-api: wrong kind on purpose */`, ["o.push"], "a marker in a block comment");
+// The scan reads JavaScript as the JSX transform does (tools/test-jsx.mjs).
+flags(`const l = lv.label(s, {});\nx.return / 2; l.push(1); y = "/";`, ["l.push"], "after a division by a property called return");
+quiet(`const l = lv.label(s, {});\nexport default /l.push(1)/;`, "in a regex after default");
 
 // A name is the widget only if that is the whole of what it was given.
 quiet(`const page = lv.tabview(s, {}).addTab("a");\npage.clean();`, "a tab page is not the tabview");
@@ -327,6 +331,7 @@ function propsThrow(cSrc, what) {
     passed++;
   }
 }
+eq(kinds("w", derivePropModel(`static void re_apply_props(int x) {}\n${cSource}`, model)), "any", "a function whose name ends in another's is not it");
 propsThrow(cSource.replaceAll("apply_props", "set_props"), "apply_props() renamed");
 propsThrow(cSource.replaceAll("read_props", "get_props"), "read_props() renamed");
 propsThrow(cSource.replaceAll("js_lv_make", "js_make"), "the maker renamed");
