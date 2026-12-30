@@ -20,7 +20,7 @@ import { derivePropModel, deriveJsxModel, findBadProps, findBadJsxProps, findWro
 import { SYMBOLS, deriveSymbols, findUnknownSymbols, findUndrawable, describeUndrawable }
   from "./font-glyphs.mjs";
 import { transformJsx } from "./jsx.mjs";
-import { MADE_WITHOUT, MADE_FLEX } from "./lv-mock.mjs";
+import { MADE_WITHOUT, MADE_FLEX, RAISES, makeLv } from "./lv-mock.mjs";
 
 let passed = 0;
 const failures = [];
@@ -569,6 +569,10 @@ for (const name of ["NOT_A_PROP", "EVENTS", "PARENT_MADE", "INPUT", "addTab"]) {
     .map(([, tag, fires]) => [tag, fires?.split(" ") ?? []]);
   eq(handled.map(([tag]) => tag).filter(tag => model.classOfTag.has(tag)).sort(), [...model.classOfTag.keys()].sort(),
      "kHandled[] is read in full");
+  // The tabview's own touches need a gap that `pad` makes, so its row has "change" alone.
+  const touches = hostTest.match(/\bkTouchOnly = "([\w ]+)"/)[1].split(" ").sort();
+  eq(handled.filter(([tag, fires]) => tag !== "tabview" && fires.length && !touches.every(e => fires.includes(e)))
+       .map(([tag]) => tag), [], "the kinds in kHandled[] with a list of their own raise every touch as well");
   for (const [name, by] of rows) {
     if (by === "any clickable widget") continue;
     const event = name.replace(/^`"(.*)"`$/, "$1");
@@ -576,13 +580,24 @@ for (const name of ["NOT_A_PROP", "EVENTS", "PARENT_MADE", "INPUT", "addTab"]) {
        `docs/binding-api.md says which kinds raise ${event}`);
   }
   eq(rows.filter(([, by]) => by === "any clickable widget").map(([name]) => name.replace(/^`"(.*)"`$/, "$1")).sort(),
-     hostTest.match(/\bkTouchOnly = "([\w ]+)"/)[1].split(" ").sort(), "and which any widget raises that can be touched");
+     touches, "and which any widget raises that can be touched");
 
   const inRuntime = [...uiSource.match(/\bconst EVENTS = \{([\s\S]*?)\};/)[1].matchAll(/(\w+): "(\w+)"/g)];
   eq(inRuntime.map(m => m[2]).sort(), names, "EVENTS in app/lib/ui.js has a prop for every event");
+  eq(inRuntime.filter(([, prop, event]) => prop.slice(2).toLowerCase() !== event).map(m => m[1]), [], "and each is for the event it names");
   const listed = readFileSync("docs/ui-runtime.md", "utf8").split("### Event props\n")[1].split(" — ")[0];
   eq([...listed.matchAll(/`(\w+)`/g)].map(m => m[1]).sort(), inRuntime.map(m => m[1]).sort(),
      "docs/ui-runtime.md lists every event prop");
+
+  // The mock takes and raises the same ones, null being any widget that can be touched.
+  eq(Object.keys(RAISES).sort(), names, "RAISES in tools/lv-mock.mjs has every event");
+  eq(Object.keys(RAISES).filter(event => !RAISES[event]).sort(), touches, "and the touches are for any kind");
+  for (const event of names.filter(event => RAISES[event]))
+    eq([...RAISES[event]].sort(), handled.filter(([, fires]) => fires.includes(event)).map(([tag]) => tag).sort(),
+       `and the kinds that raise ${event}`);
+  let said = "";
+  try { makeLv().lv.screen().on("tap", () => {}); } catch (e) { said = e.message; }
+  eq(said, cSource.match(/"(unknown event [^"]+)"/)[1], "the mock's error for an unknown event is the board's");
 }
 
 // ---------------------------------------------------------------- symbols

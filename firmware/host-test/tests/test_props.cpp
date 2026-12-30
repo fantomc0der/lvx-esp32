@@ -327,6 +327,7 @@ void ranges_clamp() {
                 "v=407");
 
   // The second end comes nearer the first, whichever way round the two are.
+  // tools/test-lv-mock.mjs reads these rows and tries them on the mock.
   static const struct { const char *range, *value; int32_t held; } kWide[] = {
       {"[0, 4000000]", "9e6", 4000000},           {"[0, 4000001]", "9e6", 4000000},
       {"[0, 2147483647]", "2147483647", 4000000}, {"[-2147483648, 2147483647]", "2147483647", -2143483648},
@@ -393,6 +394,83 @@ void a_range_may_go_down() {
     check_text(("range: filled, " + js).c_str(), got.c_str(), (std::to_string(c.from) + " to " + std::to_string(c.to)).c_str());
     jsvm_stop();
     host_settle();
+  }
+}
+
+// A number past 32 bits is the nearest in them wherever a value is one, so it comes to the
+// same end of what the widget can hold as one that is only a little outside.
+// tools/test-lv-mock.mjs reads this table and tries it on the mock.
+const struct { const char *widget, *given; int32_t reads; } kPast32[] = {
+    {"lv.slider(s, { range: [5, 50], value: 20 })", "3e9", 50},
+    {"lv.slider(s, { range: [5, 50], value: 20 })", "-3e9", 5},
+    {"lv.slider(s, { range: [5, 50], value: 20 })", "2 ** 32 + 7", 50},
+    {"lv.slider(s, { range: [5, 50], value: 20 })", "Infinity", 50},
+    {"lv.slider(s, { range: [5, 50], value: 20 })", "-Infinity", 5},
+    {"lv.slider(s, { range: [5, 50], value: 20 })", "NaN", 5},
+    {"lv.slider(s, { range: [5, 50], value: 20 })", "7.9", 7},
+    {"lv.slider(s, { range: [5, 50], value: 20 })", "'9'", 9},
+    {"lv.slider(s, { range: [50, 5], value: 20 })", "3e9", 50},
+    {"lv.slider(s, { range: [-50, 50], value: 20 })", "-7.9", -7},
+    {"lv.bar(s, { range: [5, 50], value: 20 })", "3e9", 50},
+    {"lv.bar(s, { range: [5, 50], value: 20 })", "-3e9", 5},
+    {"lv.arc(s, { range: [5, 50], value: 20 })", "3e9", 50},
+    {"lv.arc(s, { range: [5, 50], value: 20 })", "-3e9", 5},
+    {"lv.arc(s, { range: [2147483000, 2147483647] })", "Infinity", 2147483647},
+    {"lv.roller(s, { options: ['a', 'b', 'c'], value: 1 })", "3e9", 2},
+    {"lv.roller(s, { options: ['a', 'b', 'c'], value: 1, infinite: true })", "2 ** 32", 2},
+    {"lv.roller(s, { options: ['a', 'b', 'c'], value: 1 })", "-(2 ** 32) + 1", 0},
+    {"lv.dropdown(s, { options: ['a', 'b', 'c'], value: 1 })", "3e9", 2},
+    {"lv.dropdown(s, { options: ['a', 'b', 'c'], value: 1 })", "-(2 ** 32) + 1", 0},
+    {"(t => { for (const n of 'abc') t.addTab(n); return t; })(lv.tabview(s, { value: 1 }))", "3e9", 2},
+    {"(t => { for (const n of 'abc') t.addTab(n); return t; })(lv.tabview(s, { value: 1 }))", "-(2 ** 32) + 1", 0},
+};
+
+void a_value_past_32_bits_is_the_nearest_in_them() {
+  for (const auto &c : kPast32) {
+    for (const char *how : {".set({ value: V })", ".value(V)"}) {
+      std::string call = std::string(c.widget) + how;
+      call.replace(call.rfind('V'), 1, c.given);
+      expect_output(("props: " + call).c_str(), ("const s = lv.screen(); console.log('v=' + " + call + ".value())").c_str(),
+                    ("v=" + std::to_string(c.reads)).c_str());
+    }
+  }
+  expect_output("props: a tabview made with one, before its tabs", R"JS(
+                  const t = lv.tabview(lv.screen(), { value: 3e9 });
+                  for (const n of 'abc') t.addTab(n);
+                  console.log('v=' + t.value());
+                )JS",
+                "v=2");
+  expect_output("props: a value that cannot be a number throws", R"JS(
+                  const w = lv.slider(lv.screen(), { value: 7 }), c = lv.chart(lv.screen(), {});
+                  let threw = 0;
+                  for (const v of [Symbol(), 5n])
+                    for (const f of [() => w.value(v), () => w.set({ value: v }), () => c.push(v), () => c.set({ points: v })])
+                      try { f(); } catch (e) { threw++; }
+                  console.log('threw=' + threw + ' ' + w.value());
+                )JS",
+                "threw=8 7");
+  static const struct { const char *given; int32_t lit; } kLamps[] = {
+      {"3e9", 255}, {"2 ** 32", 255}, {"Infinity", 255}, {"256", 255}, {"-3e9", 0}, {"-(2 ** 32) + 9", 0}, {"NaN", 0}, {"9.9", 9}};
+  for (const auto &c : kLamps) {
+    run_script((std::string("lv.led(lv.screen(), { brightness: ") + c.given + " })").c_str());
+    check_eq((std::string("props: an LED's brightness of ") + c.given).c_str(), lv_led_get_brightness(on_screen(0)), c.lit);
+    jsvm_stop();
+    host_settle();
+  }
+}
+
+// What each has without a `value` is 0, held to the range it is given then or later.
+void a_value_that_is_not_given_is_0_or_the_nearest_to_it() {
+  static const struct { const char *range; int32_t reads; } kRanges[] = {
+      {"[0, 100]", 0}, {"[0, 50]", 0}, {"[20, 60]", 20}, {"[-10, 10]", 0}, {"[-60, -20]", -20}, {"[100, 0]", 0},
+      {"[60, 20]", 20}, {"[-20, -60]", -20}, {"[-40000, 0]", 0}, {"[-40000, -100]", -100}, {"[0, 4000000]", 0}};
+  for (const char *tag : {"slider", "bar", "arc"}) {
+    const std::string make = std::string("lv.") + tag + "(lv.screen()";
+    expect_output(("no value: " + make + ")").c_str(), ("console.log('v=' + " + make + ").value())").c_str(), "v=0");
+    for (const auto &c : kRanges)
+      for (const std::string &js : {make + ", { range: " + c.range + " })", make + ").set({ range: " + c.range + " })"})
+        expect_output(("no value: " + js).c_str(), ("console.log('v=' + " + js + ".value())").c_str(),
+                      ("v=" + std::to_string(c.reads)).c_str());
   }
 }
 
@@ -837,6 +915,47 @@ void an_arc_takes_its_knob_off_and_puts_it_back() {
   check_eq("knob: an arc looks as if it had always been the way it was last set", looks, 0);
   check_eq("knob: and can be touched when it has one", touch, 0);
   check_eq("knob: and putting it back leaves no style behind", residue, 0);
+}
+
+// An arc made without a value is drawn as one with the value that it reads as.
+void an_arc_without_a_value_is_drawn_empty() {
+  lv_display_set_flush_cb(lv_display_get_default(), flush_to_panel);
+  const auto look = [](const std::string &props) {
+    run_script(("lv.arc(lv.screen(), { w: 120, h: 120, " + props + " })").c_str());
+    lv_obj_invalidate(lv_screen_active());
+    const ArcLook out = look_at(on_screen(0));
+    jsvm_stop();
+    host_settle();
+    return out;
+  };
+  for (const char *props : {"", "angles: [0, 360]", "angles: [180, 0], rotation: 20", "knob: false", "range: [0, 10]",
+                            "range: [20, 60]", "range: [100, 0]", "range: [-10, 10]"}) {
+    const ArcLook got = look(props);
+    check((std::string("no value: an arc with { ") + props + " } looks like one given it").c_str(),
+          same_look(got, look(std::string(props) + (*props ? ", " : "") + "value: " + std::to_string(got.value))));
+  }
+  check("no value: another can be seen", !(look("").panel == look("value: 50").panel));
+}
+
+// Whole turns are taken off an angle that is more than one away from the circle, before
+// LVGL takes off its own one. So an angle that only ever grows goes on pointing round.
+void an_arcs_angles_are_within_a_turn_or_two() {
+  static const struct { const char *angles; int32_t start, end; } kTurns[] = {
+      {"[0, 360]", 0, 360},     {"[0, 361]", 0, 1},       {"[0, 720]", 0, 360},        {"[0, 721]", 0, 1},
+      {"[0, 1080]", 0, 360},    {"[0, 1170]", 0, 90},     {"[1000, 1090]", 280, 10},   {"[725, 800]", 5, 80},
+      {"[-90, 90]", -90, 90},   {"[-360, 0]", -360, 0},   {"[-361, 0]", -1, 0},        {"[-1000, -900]", -280, -180},
+      {"[0, 3e9]", 0, 127},     {"[0, Infinity]", 0, 127}, {"[-Infinity, 0]", -128, 0}, {"[NaN, 90]", 0, 90},
+  };
+  for (const auto &c : kTurns) {
+    run_script((std::string("lv.arc(lv.screen(), { w: 120, h: 120, value: 50, angles: ") + c.angles + " })").c_str());
+    lv_obj_t *arc = on_screen(0);
+    const std::string got = std::to_string(static_cast<int32_t>(lv_arc_get_bg_angle_start(arc))) + " to " +
+                            std::to_string(static_cast<int32_t>(lv_arc_get_bg_angle_end(arc)));
+    check_text((std::string("angles: ") + c.angles).c_str(), got.c_str(),
+               (std::to_string(c.start) + " to " + std::to_string(c.end)).c_str());
+    jsvm_stop();
+    host_settle();
+  }
 }
 
 // An arc can be touched when it has a knob and `clickable` is not false, whichever was
@@ -1748,6 +1867,7 @@ void a_charts_points_are_held_to_what_fits() {
   static const struct { const char *given; uint32_t held; } kCases[] = {
       {"-2147483648", 1}, {"-1", 1}, {"0", 1}, {"1", 1}, {"2", 2}, {"400", 400}, {"1023", 1023}, {"1024", 1024},
       {"1025", 1024}, {"1e6", 1024}, {"2 ** 30", 1024}, {"2147483647", 1024},
+      {"3e9", 1024}, {"2 ** 32", 1024}, {"Infinity", 1024}, {"-3e9", 1}, {"-(2 ** 32) + 9", 1}, {"NaN", 1},
   };
   for (const auto &c : kCases) {
     for (const char *how : {"lv.chart(lv.screen(), { points: P })", "lv.chart(lv.screen(), { points: 8 }).set({ points: P })"}) {
@@ -1803,6 +1923,51 @@ void a_chart_given_other_points_keeps_its_newest_values() {
       }
     }
   }
+}
+
+// The largest number in 32 bits is LVGL's mark for a point with no value.
+// tools/test-lv-mock.mjs reads this table and tries it on the mock.
+const struct { const char *given, *drawn; } kPushed[] = {
+    {"3e9", "2147483646"}, {"2 ** 32", "2147483646"}, {"Infinity", "2147483646"}, {"2147483646", "2147483646"},
+    {"2147483647", "_"}, {"-3e9", "-2147483648"}, {"-(2 ** 32) + 9", "-2147483648"}, {"-Infinity", "-2147483648"},
+    {"NaN", "0"}, {"7.9", "7"}, {"-7.9", "-7"}, {"'9'", "9"}, {"", "0"},
+};
+
+void a_pushed_value_past_32_bits_is_the_nearest_in_them() {
+  for (const auto &c : kPushed) {
+    run_script((std::string("lv.chart(lv.screen(), { points: 1 }).push(") + c.given + ")").c_str());
+    check_text((std::string("chart: push(") + c.given + ")").c_str(), drawn_points(on_screen(0)).c_str(), c.drawn);
+    jsvm_stop();
+    host_settle();
+  }
+}
+
+// The buffer that a wide chart is drawn from has room for as many points as the prop
+// allows, and needs a series. No binding makes a chart that has more, or none.
+void a_wide_chart_that_no_binding_makes_can_be_drawn() {
+  const char *const kWideChart = "lv.chart(lv.screen(), { w: 300, h: 160, range: [-2147483648, 2147483647], points: 1024 })";
+  const auto draw = [] {
+    lv_obj_invalidate(lv_screen_active());
+    lv_refr_now(nullptr);
+  };
+  run_script(kWideChart);
+  lv_obj_t *chart = on_screen(0);
+  lv_chart_series_t *ser = lv_chart_get_series_next(chart, nullptr);
+  lv_chart_set_point_count(chart, 5000);
+  const int32_t *const values = lv_chart_get_series_y_array(chart, ser);
+  draw();
+  check("wide chart: 5000 points are left to LVGL", lv_chart_get_series_y_array(chart, ser) == values);
+  jsvm_stop();
+  host_settle();
+
+  run_script(kWideChart);
+  chart = on_screen(0);
+  lv_chart_remove_series(chart, lv_chart_get_series_next(chart, nullptr));
+  lv_obj_set_user_data(chart, nullptr);
+  draw();
+  check("wide chart: so is one without a series", reinterpret_cast<lv_chart_t *>(chart)->ymax[0] == INT32_MAX);
+  jsvm_stop();
+  host_settle();
 }
 
 // What a chart with these props and values shows. The values are given in units of `unit`, a
@@ -1872,10 +2037,14 @@ int main() {
   a_row_grows_with_its_text();
   ranges_clamp();
   a_range_may_go_down();
+  a_value_past_32_bits_is_the_nearest_in_them();
+  a_value_that_is_not_given_is_0_or_the_nearest_to_it();
   unknown_props_are_ignored();
   alignment_names_are_accepted();
   an_led_keeps_value_and_brightness_apart();
   an_arc_takes_its_knob_off_and_puts_it_back();
+  an_arc_without_a_value_is_drawn_empty();
+  an_arcs_angles_are_within_a_turn_or_two();
   an_arcs_knob_and_clickable_are_separate();
   every_maker_starts_as_the_table_says();
   every_maker_has_the_size_the_table_says();
@@ -1895,6 +2064,8 @@ int main() {
   every_symbol_is_in_every_font();
   a_charts_points_are_held_to_what_fits();
   a_chart_given_other_points_keeps_its_newest_values();
+  a_pushed_value_past_32_bits_is_the_nearest_in_them();
+  a_wide_chart_that_no_binding_makes_can_be_drawn();
   a_charts_line_is_in_place_however_wide_its_range();
 
   const int rc = report("test_props");
