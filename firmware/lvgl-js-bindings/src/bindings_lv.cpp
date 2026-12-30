@@ -1535,7 +1535,17 @@ static JSValue js_lv_timer(JSContext *ctx, JSValueConst, int argc, JSValueConst 
   double ms = 0;
   if (JS_ToFloat64(ctx, &ms, argv[0])) return JS_EXCEPTION;
   const int32_t period = ms >= INT32_MAX ? INT32_MAX : ms > 0 ? static_cast<int32_t>(ms) : 0;
-  return jsvm_create_timer(ctx, period, argv[1]);  // core owns the callback
+  bool once = false;
+  if (argc > 2 && !JS_IsUndefined(argv[2])) {
+    // Refused rather than ignored: lv.timer(600, save, true) would go on saving.
+    if (!JS_IsObject(argv[2]))
+      return JS_ThrowTypeError(ctx, "timer(ms, fn, options) needs an object, as in { once: true }");
+    JSValue v = JS_GetPropertyStr(ctx, argv[2], "once");
+    if (JS_IsException(v)) return JS_EXCEPTION;
+    once = JS_ToBool(ctx, v);
+    JS_FreeValue(ctx, v);
+  }
+  return jsvm_create_timer(ctx, period, once, argv[1]);  // core owns the callback
 }
 
 // ---------------------------------------------------------------- install

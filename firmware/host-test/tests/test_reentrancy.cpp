@@ -188,6 +188,7 @@ for (const [kind, name, call, good, done] of METHODS) {
 let t;
 const FUNCTIONS = [
   ["lv.timer", v => { t = lv.timer(v, () => {}); t.stop(); }, 50],
+  ["lv.timer, the options", v => { t = lv.timer(50, () => {}, { get once() { return v.valueOf(); } }); t.stop(); }, true],
   ["sys.launch", v => sys.launch(v), NEXT],
   ["sys.pin", v => sys.pin(v), "/a.js"],
   ["fs.read", v => fs.read(v), "/a"],
@@ -215,14 +216,17 @@ const CONVERTS_NOTHING = {
   lv: ["screen", "size", "symbol", ...KINDS],
   sys: ["heap", "battery", "uptime", "fps", "backlight", "info", "unpin", "pinned"],
   fs: ["available"],
+  timer: ["stop", "restart"],
 };
 build("obj");
 const covered = {
   widget: [...METHODS.map(m => m[1]), "set"],
+  timer: [],
   ...Object.fromEntries(["lv", "sys", "fs"].map(module =>
     [module, FUNCTIONS.map(f => f[0].split(/[.,]/)).filter(f => f[0] === module).map(f => f[1])])),
 };
-const surface = { widget: Object.getPrototypeOf(w), lv, sys, fs };
+const surface = { widget: Object.getPrototypeOf(w), lv, sys, fs,
+                  timer: Object.getPrototypeOf(lv.timer(20, () => {}, { once: true })) };
 const missed = Object.keys(surface).flatMap(module => Object.getOwnPropertyNames(surface[module])
   .filter(name => !covered[module].includes(name) && !CONVERTS_NOTHING[module].includes(name))
   .map(name => module + "." + name));
@@ -360,7 +364,7 @@ void a_set_inside_a_set() {
   )JS", "got=true true");
 }
 
-// A conversion that stops another timer, and one that throws, which makes none.
+// A conversion that stops another timer, and two that throw, which make none.
 void a_timer_period_that_runs_script() {
   const size_t mark = host_serial_mark();
   check("reentrancy: timer script evaluates", run_script(R"JS(
@@ -368,6 +372,7 @@ void a_timer_period_that_runs_script() {
     const t = lv.timer(20, () => first++);
     lv.timer({ valueOf() { t.stop(); return 20; } }, () => second++);
     try { lv.timer({ valueOf() { throw 1; } }, () => never++); } catch (e) {}
+    try { lv.timer(20, () => never++, { get once() { throw 1; } }); } catch (e) {}
     globalThis.report = () => console.log("got=" + first + " " + (second > 0) + " " + never);
   )JS"));
   host_tick(100);
