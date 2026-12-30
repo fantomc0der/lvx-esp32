@@ -667,6 +667,9 @@ async function run() {
     `${lateLog}; ${headless.ticks - ticksGone} ticks`);
   check("a function ref that takes its widget down is cleared once, and the next ref does not get it", () =>
     refLog.join() === "old set,old cleared" && count(hall) === 0 || `${refLog.join()}; ${count(hall)} widgets`);
+  const held = render(h("button", {text: "hold", onRelease: () => {}}), hall);
+  check("a widget takes onRelease", () => count(hall) === 1 || `${count(hall)} widgets`);
+  held.unmount();
   check("an .update() from inside another has the last word, from a body and from a ref", () =>
     overs.length === 0 || `not from ${overs.join(", ")}`);
   check("an .unmount() from a body too, and the next .update() mounts all in order", () =>
@@ -819,7 +822,7 @@ const {h, Fragment, render, useState, useEffect, useRef, useMemo, useCallback, u
 const HOST_TAGS = ["obj", "button", "label", "slider", "switch", "arc", "list", "chart", "tabview", "textarea", "keyboard", "bar", "checkbox",
 "roller", "dropdown", "spinner", "led"]; const PARENT_MADE = { row: "list", tab: "tabview" }; const FIXED_ORDER = { tabview: true };
 const TEXT_PROP = { label: true, button: true, row: true, checkbox: true }; const PLACEHOLDER = { label: true, checkbox: true }; const EVENTS = {
-onClick: "click", onChange: "change", onPress: "press", onPressing: "pressing", onLongPress: "longpress", onReady: "ready", onCancel: "cancel", };
+onClick: "click", onChange: "change", onPress: "press", onPressing: "pressing", onLongPress: "longpress", onRelease: "release", onReady: "ready", onCancel: "cancel", };
 const CREATE_ONLY = { seriesColor: true, name: true }; const RESET = { hidden: false, scroll: true, clickable: true, knob: true, flex: "none",
 flexAlign: "start", password: false, oneLine: false, infinite: false, maxLength: 0, brightness: 255, range: [0, 100], rotation: 0,
 angles: [135, 45], points: 10, divs: [3, 5], duration: 1000, sweep: 200, x: 0, y: 0 }; const NEVER_FALSE = { flex: true, flexAlign: true, align: true, range: true, angles: true,
