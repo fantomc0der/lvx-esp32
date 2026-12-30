@@ -109,9 +109,11 @@ Adding a tag is a firmware change, not a runtime one: a tag is only a name for a
 
 ### Event props
 
-`onClick`, `onChange`, `onPress`, `onPressing`, `onLongPress`, `onReady`, `onCancel` — the seven [`.on()` events](binding-api.md#events), which has when each is raised. The handler receives one object: `{ target, type, x, y }`, plus `value` on a change event, where `target` is the widget handle and `x`/`y` are the touch point in screen coordinates while an input device is dispatching.
+`onClick`, `onChange`, `onPress`, `onPressing`, `onLongPress`, `onRelease`, `onReady`, `onCancel` — the eight [`.on()` events](binding-api.md#events), which has when each is raised. The handler receives one object: `{ target, type, x, y }`, plus `value` on a change event, where `target` is the widget handle and `x`/`y` are the touch point in screen coordinates while an input device is dispatching.
 
 `onChange` is called for what a person does and never for what the app does, so a render that writes `value` back does not call it, and neither does `ref.current.value(v)`. [Who raises change](binding-api.md#who-raises-change) has the rule and what each widget reports.
+
+`onRelease` comes once for each `onPress`, when the finger lifts, even if a render has hidden or disabled the widget meanwhile. It does not come if a render took the widget away, so state that a press set and that outlives the widget needs clearing in an effect's cleanup too.
 
 Passing a fresh arrow function on every render is free and expected. The runtime registers one trampoline per widget per event and swaps the function it reads, so there is never a second `.on()` and never a stale closure.
 
@@ -309,7 +311,7 @@ The same fake runs a whole app: evaluate its built file with `lv`, `sys`, `fs` a
 
 - **Screen size.** The panel is 320x172, and `makeLv({ size: { w: 480, h: 320 } })` runs the app on another.
 - **Time.** `await advance(ms)` moves a virtual clock and fires each timer when its own period is up, with the 10 ms floor, in LVGL's order, and with promises (so renders) run in between. `wait(ms)` moves the clock with nothing firing, as a stall does. `tick()` fires every timer once and leaves the clock alone. Pass `makeSys({ uptime })`, with the `uptime` that `makeLv()` returned, and `sys.uptime()` follows the same clock; without it, the reading is frozen.
-- **Touch.** `fire(widget, event, x, y)` raises an event. `change(widget, value)` is a person dragging or typing: it sets the value, then raises `change`. `goToTab(tabview, index)` is one tapping a tab or swiping to it, and `shownTab(tabview)` is the page that is shown.
+- **Touch.** `fire(widget, event, x, y)` raises an event. `"release"` needs a `"press"` on the same widget before it, and a `"click"` or another `"press"` raises the one that is still due first, as on the board. `change(widget, value)` is a person dragging or typing: it sets the value, then raises `change`. `goToTab(tabview, index)` is one tapping a tab or swiping to it, and `shownTab(tabview)` is the page that is shown.
 - **Measurements.** There is no layout, so `.bounds()` is the whole panel unless a test says otherwise, with `setBounds(widget, rect)` or, for a component that measures as it mounts, `makeLv({ bounds: widget => rect })`.
 - **Charts.** `chart.pushed` holds every value `.push(n)` was given.
 - **Flex.** `flow(widget)` is the `flex` a widget lays its children out by, which a script cannot read.

@@ -270,7 +270,7 @@ void a_press_with_no_room_is_still_heard() {
       const s = lv.screen();
       globalThis.heard = {};
       globalThis.w = )JS") + c.make + R"JS(;
-      for (const e of ["press", "pressing", "change", "click"]) w.on(e, () => { heard[e] = 1; });
+      for (const e of ["press", "pressing", "change", "release", "click"]) w.on(e, () => { heard[e] = 1; });
     )JS").c_str());
     lv_obj_t *w = lv_obj_get_child(lv_screen_active(), 0);
     lv_obj_update_layout(w);
@@ -278,7 +278,7 @@ void a_press_with_no_room_is_still_heard() {
     move_by(c.dx, c.dy);
     lift();
     const std::string heard = js_value("Object.keys(heard).sort() + ' ' + w.value()");
-    check_same(name, heard, "click,press,pressing 30");
+    check_same(name, heard, "click,press,pressing,release 30");
     jsvm_stop();
     host_settle();
   }

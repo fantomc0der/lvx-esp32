@@ -209,7 +209,14 @@ struct EventHub {
 };
 static EventHub *g_hubs = nullptr;  // doubly-linked registry
 
+// The widget that has heard a "press" and not yet its "release", and the finger that
+// made it. One is enough: LVGL has a finger on one widget at a time, and a board has one
+// touch panel.
+static EventHub *g_pressed = nullptr;
+static lv_indev_t *g_pressed_by = nullptr;
+
 static void hub_release(EventHub *hub) {
+  if (g_pressed == hub) g_pressed = nullptr;
   if (hub->prev) hub->prev->next = hub->next; else g_hubs = hub->next;
   if (hub->next) hub->next->prev = hub->prev;
   while (EventBinding *b = hub->first) {
@@ -222,7 +229,7 @@ static void hub_release(EventHub *hub) {
   if (hub->running == 0) free(hub);
 }
 
-static void call_handler(const EventBinding *b) {
+static void call_handler(const EventBinding *b, const lv_indev_t *indev) {
   // A handler may destroy the very widget it is attached to (any ancestor's
   // .clean(), including lv.screen().clean()), which fires LV_EVENT_DELETE and
   // frees this binding mid-call. Hold both values ourselves for the duration.
@@ -234,7 +241,6 @@ static void call_handler(const EventBinding *b) {
   // where the finger is, which need not be on this widget: a textarea's "change"
   // comes with the place of the key that typed, and a slider's while the finger
   // has wandered off it.
-  lv_indev_t *indev = lv_indev_active();
   if (indev) {
     lv_point_t pt;
     lv_indev_get_point(indev, &pt);
@@ -250,6 +256,35 @@ static void call_handler(const EventBinding *b) {
   JS_FreeValue(jsvm_ctx, widget);
 }
 
+// A handler added by one of these waits for the next event. The bindings are freed only
+// with the widget, so `b` is good until the hub says otherwise.
+static void run_handlers(EventHub *hub, lv_event_code_t code, const lv_indev_t *indev) {
+  const EventBinding *const last = hub->last;
+  hub->running++;
+  for (const EventBinding *b = hub->first; b; b = b->next) {
+    if (b->code == code) call_handler(b, indev);
+    if (hub->deleted || b == last) break;
+  }
+  if (--hub->running == 0 && hub->deleted) free(hub);
+}
+
+// A script hears one "release" for each "press", when that finger lifts. LVGL sends
+// LV_EVENT_RELEASED to whatever widget the finger is on by then, which is the pressed one
+// unless a script ended the press or the finger slid off the screen object onto a widget.
+// Then LVGL tells the pressed one nothing at that moment, and this does.
+static void end_heard_press(const lv_indev_t *indev) {
+  EventHub *hub = g_pressed;
+  g_pressed = nullptr;
+  run_handlers(hub, LV_EVENT_RELEASED, indev);
+}
+
+static void end_press_if_lifted() {
+  if (!g_pressed) return;
+  lv_indev_t *in = lv_indev_get_next(nullptr);
+  while (in && in != g_pressed_by) in = lv_indev_get_next(in);
+  if (!in || in->state == LV_INDEV_STATE_RELEASED) end_heard_press(in);
+}
+
 static void event_trampoline(lv_event_t *e) {
   EventHub *hub = static_cast<EventHub *>(lv_event_get_user_data(e));
   const lv_event_code_t code = lv_event_get_code(e);
@@ -257,22 +292,30 @@ static void event_trampoline(lv_event_t *e) {
     hub_release(hub);
     return;
   }
+  if (code == LV_EVENT_RELEASED) {
+    if (hub == g_pressed) end_heard_press(lv_indev_active());
+    return;
+  }
+  // The finger can be down again before jsvm_pump() has seen it up, if a script kept
+  // LVGL waiting. The handlers of that "release" may delete this widget.
+  if (code == LV_EVENT_PRESSED && g_pressed) {
+    hub->running++;
+    end_heard_press(lv_indev_active());
+    const bool deleted = hub->deleted;
+    if (--hub->running == 0 && deleted) free(hub);
+    if (deleted) return;
+  }
   // LVGL raises a widget's "change" while it handles either of these, and a handler for
   // that may have ended the press (end_press() in bindings_lv.cpp), this event with it.
   if (code == LV_EVENT_PRESSED || code == LV_EVENT_PRESSING) {
     const lv_indev_t *in = lv_event_get_indev(e);
     if (in && in->wait_until_release) return;
   }
-
-  // A handler added by one of these waits for the next event. The bindings are
-  // freed only with the widget, so `b` is good until the hub says otherwise.
-  const EventBinding *const last = hub->last;
-  hub->running++;
-  for (const EventBinding *b = hub->first; b; b = b->next) {
-    if (b->code == code) call_handler(b);
-    if (hub->deleted || b == last) break;
+  if (code == LV_EVENT_PRESSED) {
+    g_pressed = hub;
+    g_pressed_by = lv_event_get_indev(e);
   }
-  if (--hub->running == 0 && hub->deleted) free(hub);
+  run_handlers(hub, code, lv_indev_active());
 }
 
 static EventHub *find_hub(lv_obj_t *obj) {
@@ -483,6 +526,7 @@ void jsvm_repl_line(const char *src) {
 
 void jsvm_pump() {
   if (!g_rt) return;
+  end_press_if_lifted();
   JSContext *jctx;
   int r;
   while ((r = JS_ExecutePendingJob(g_rt, &jctx)) > 0) {}

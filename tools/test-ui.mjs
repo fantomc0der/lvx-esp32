@@ -613,6 +613,26 @@ it("without a flex prop a widget is laid out as a new one with the same props wo
   }
 });
 
+it("onRelease ends what onPress began, though a render has hidden the widget", async () => {
+  const { ui, screen, fire } = fresh();
+  const { h, render, useState } = ui;
+  const seen = [];
+  function App() {
+    const [down, setDown] = useState(false);
+    seen.push(down);
+    return h("button", { hidden: down, onPress: () => setDown(true), onClick: () => seen.push("click"),
+                         onRelease: ({ target, type, x, y }) => { seen.push([target === screen.kids[0], type, x, y]); setDown(false); } });
+  }
+  render(h(App));
+  const [w] = screen.kids;
+  fire(w, "press", 1, 2);
+  await settle();
+  eq(w.props.hidden, true, "while it is held");
+  fire(w, "release", 3, 4);
+  await settle();
+  eq([seen, w.props.hidden], [[false, true, [true, "release", 3, 4], false], false]);
+});
+
 it("a handler, a ref or a key of null is none", () => {
   for (const none of [null, undefined]) {
     const heard = [], ref = { current: null };

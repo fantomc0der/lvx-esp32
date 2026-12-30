@@ -53,7 +53,7 @@ const PLACEHOLDER = { label: true, checkbox: true };
 // on<Event> prop -> the .on() event name.
 const EVENTS = {
   onClick: "click", onChange: "change", onPress: "press", onPressing: "pressing",
-  onLongPress: "longpress", onReady: "ready", onCancel: "cancel",
+  onLongPress: "longpress", onRelease: "release", onReady: "ready", onCancel: "cancel",
 };
 
 // Props only read when the widget is created. Changing one later does nothing,
