@@ -6,12 +6,13 @@ function __app() {   // line 4 here is line 1 of the .jsx
 // @out app/depth-probe.js
 //
 //   node tools/build-app.mjs depth-probe
-//   .\push.ps1 app\depth-probe.js -Dest /app.js
+//   .\push.ps1 app\depth-probe.js -Dest /app.js -Until 'DEPTHPROBE \d+ passed'
 //
 // Finds the deepest tree that mounts, updates and fills an empty slot, for each way
-// of nesting with each thing at the bottom, and prints one DEPTH line for each. The
-// table in docs/ui-runtime.md is this app's output. Run it after a change to the
-// runtime's recursion, the task's stack or the engine.
+// of nesting with each thing at the bottom, and prints one DEPTH line for each, which
+// takes about a minute and a half. The table in docs/ui-runtime.md is this app's
+// output. Run it after a change to the runtime's recursion, the task's stack or the
+// engine.
 //
 // A depth counts elements, from the one given to render() to the leaf, both
 // included, with a component, a fragment and a widget each as one.

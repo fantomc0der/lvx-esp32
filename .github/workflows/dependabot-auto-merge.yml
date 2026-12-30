@@ -4,7 +4,7 @@ name: Dependabot Auto-Merge
 #
 # A Dependabot PR cannot go through claude-review.yml: a workflow run that
 # Dependabot triggers is handed a read-only GITHUB_TOKEN and none of the
-# repository's Actions secrets, so the review would fail at the API key on
+# repository's Actions secrets, so the review would fail at the Claude token on
 # every one of them and hold every one of them shut. The review job therefore
 # skips itself for a pull request that is still only Dependabot's work, and
 # this workflow decides what happens instead.

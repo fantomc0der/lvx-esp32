@@ -806,7 +806,8 @@ void an_arcs_knob_and_clickable_are_separate() {
 
 // Every kind a script can hold, and what LVGL makes it with. This is the table in
 // docs/binding-api.md, MADE_WITHOUT in app/lib/ui.js and in tools/lv-mock.mjs.
-// `flex` is MADE_FLEX in both.
+// `flex` is MADE_FLEX in both. tools/test-check-js-api.mjs reads these rows as text, to
+// compare them with the mock's and to see that no maker is missing.
 struct Made { const char *tag, *make; bool clickable, scroll; const char *flex = "none"; };
 const Made kMade[] = {
     {"obj", "lv.obj(s, P)", true, true},           {"button", "lv.button(s, P)", true, false},

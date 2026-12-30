@@ -102,7 +102,7 @@ jobs:
     # satisfies a required check" is the intended effect rather than the trap the
     # steps below exist to avoid. A run that Dependabot triggers is given a
     # read-only GITHUB_TOKEN and no Actions secrets, so this job would fail at the
-    # API key on every Dependabot PR and hold every one of them shut. Skipping
+    # Claude token on every Dependabot PR and hold every one of them shut. Skipping
     # leaves a Dependabot PR gated by CI alone, and dependabot-auto-merge.yml
     # decides which of them may then land on their own.
     #
@@ -263,7 +263,7 @@ jobs:
           # review is posted.
           CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
         with:
-          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           base_branch: ${{ github.event.pull_request.base.ref }}
           # track_progress is required for use_sticky_comment to work alongside `prompt`.
           track_progress: true
@@ -417,7 +417,7 @@ jobs:
           # above to find. That looks identical to a review that never ran, and it is
           # not recoverable by re-running alone once the comment is gone. A run that
           # ends in seconds having spent nothing never reached the model at all
-          # (exhausted token budget or an API-side failure); a run that ends after
+          # (the plan's usage limit reached, or an API-side failure); a run that ends after
           # many turns crashed mid-review.
           #
           # One more way to land here, which the log will not explain: the review
