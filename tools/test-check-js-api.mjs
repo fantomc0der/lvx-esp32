@@ -517,6 +517,47 @@ for (const name of ["NOT_A_PROP", "EVENTS", "PARENT_MADE", "INPUT", "addTab"]) {
      made, "docs/binding-api.md says what every kind is made with, as the mock makes it");
 }
 
+// ---------------------------------------------------------------- events
+
+// kEvents[] is what .on() accepts. Everything else that lists the names is held to it,
+// and which kinds raise the events that not every kind does is held to kHandled[], which
+// test_ownership in the host build finds out with a finger.
+{
+  const rowsOf = (source, name) => source.match(new RegExp(`\\b${name}\\[\\] = \\{([\\s\\S]*?)\\};`))[1];
+  const names = [...rowsOf(cSource, "kEvents").matchAll(/\{"(\w+)", LV_EVENT_\w+\}/g)].map(m => m[1]).sort();
+  ok(names.length > 0, "kEvents[] has rows");
+  eq(cSource.match(/unknown event \(([\w/]+)\)/)[1].split("/").sort(), names, "the error for an unknown event lists kEvents[]");
+
+  const hostTest = readFileSync("firmware/host-test/tests/test_ownership.cpp", "utf8");
+  eq([...rowsOf(hostTest, "kEventNames").matchAll(/"(\w+)"/g)].map(m => m[1]).sort(), names,
+     "kEventNames[] in test_ownership.cpp lists kEvents[]");
+
+  const section = readFileSync("docs/binding-api.md", "utf8").split("### Events\n")[1].split("\n### ")[0];
+  const [head, , ...rows] = section.split("\n").filter(line => line.startsWith("|"))
+    .map(line => line.slice(1, -1).split("|").map(cell => cell.trim()));
+  eq(head, ["Event", "Raised by", "When"], "the columns of the events table in docs/binding-api.md");
+  eq(rows.map(([name]) => name.replace(/^`"(.*)"`$/, "$1")).sort(), names, "docs/binding-api.md lists every event in kEvents[]");
+
+  const handled = [...rowsOf(hostTest, "kHandled").matchAll(/\{"([\w ]+)", ".*", (?:kTouchOnly|"([\w ]+)")\}/g)]
+    .map(([, tag, fires]) => [tag, fires?.split(" ") ?? []]);
+  eq(handled.map(([tag]) => tag).filter(tag => model.classOfTag.has(tag)).sort(), [...model.classOfTag.keys()].sort(),
+     "kHandled[] is read in full");
+  for (const [name, by] of rows) {
+    if (by === "any clickable widget") continue;
+    const event = name.replace(/^`"(.*)"`$/, "$1");
+    eq(by.split(", ").sort(), handled.filter(([, fires]) => fires.includes(event)).map(([tag]) => tag).sort(),
+       `docs/binding-api.md says which kinds raise ${event}`);
+  }
+  eq(rows.filter(([, by]) => by === "any clickable widget").map(([name]) => name.replace(/^`"(.*)"`$/, "$1")).sort(),
+     hostTest.match(/\bkTouchOnly = "([\w ]+)"/)[1].split(" ").sort(), "and which any widget raises that can be touched");
+
+  const inRuntime = [...uiSource.match(/\bconst EVENTS = \{([\s\S]*?)\};/)[1].matchAll(/(\w+): "(\w+)"/g)];
+  eq(inRuntime.map(m => m[2]).sort(), names, "EVENTS in app/lib/ui.js has a prop for every event");
+  const listed = readFileSync("docs/ui-runtime.md", "utf8").split("### Event props\n")[1].split(" — ")[0];
+  eq([...listed.matchAll(/`(\w+)`/g)].map(m => m[1]).sort(), inRuntime.map(m => m[1]).sort(),
+     "docs/ui-runtime.md lists every event prop");
+}
+
 // ---------------------------------------------------------------- symbols
 
 const symbols = deriveSymbols(cSource);

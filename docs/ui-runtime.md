@@ -109,7 +109,7 @@ Adding a tag is a firmware change, not a runtime one: a tag is only a name for a
 
 ### Event props
 
-`onClick`, `onChange`, `onPress`, `onPressing`, `onLongPress`, `onReady`, `onCancel` — the seven `.on()` events. The handler receives one object: `{ target, type, x, y }`, plus `value` on a change event, where `target` is the widget handle and `x`/`y` are the touch point in screen coordinates while an input device is dispatching.
+`onClick`, `onChange`, `onPress`, `onPressing`, `onLongPress`, `onReady`, `onCancel` — the seven [`.on()` events](binding-api.md#events), which has when each is raised. The handler receives one object: `{ target, type, x, y }`, plus `value` on a change event, where `target` is the widget handle and `x`/`y` are the touch point in screen coordinates while an input device is dispatching.
 
 `onChange` is called for what a person does and never for what the app does, so a render that writes `value` back does not call it, and neither does `ref.current.value(v)`. [Who raises change](binding-api.md#who-raises-change) has the rule and what each widget reports.
 
