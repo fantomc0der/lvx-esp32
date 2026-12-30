@@ -455,6 +455,28 @@ it("a removed prop reverts to its neutral value", async () => {
   eq(screen.kids[0].props.hidden, false, "hidden after the prop went away");
 });
 
+it("a removed prop goes back to what that kind of widget is made with", async () => {
+  const { MADE_WITHOUT } = await import("./lv-mock.mjs");
+  const tags = ["obj", "button", "label", "slider", "switch", "arc", "list", "chart", "tabview", "textarea",
+                "keyboard", "bar", "checkbox", "roller", "dropdown", "spinner", "led", "row", "tab"];
+  for (const tag of tags)
+    for (const prop of ["scroll", "clickable", "hidden"]) {
+      const { ui, screen } = fresh();
+      const { h, render } = ui;
+      const under = { row: "list", tab: "tabview" }[tag];
+      const tree = props => under ? h(under, null, h(tag, { name: "n", ...props })) : h(tag, props);
+      const root = render(tree({}));
+      const w = under ? screen.kids[0].kids[0] : screen.kids[0];
+      const made = prop !== "hidden" && !MADE_WITHOUT[prop].includes(tag);
+      for (const value of [true, false]) {
+        root.update(tree({ [prop]: value }));
+        eq(w.props[prop], value, `${prop} on ${tag}, given ${value}`);
+        root.update(tree({}));
+        eq(w.props[prop], made, `${prop} on ${tag}, taken away`);
+      }
+    }
+});
+
 it("list rows are made by the list and deleted individually", async () => {
   const { ui, stats, dump } = fresh();
   const { h, render, useState } = ui;

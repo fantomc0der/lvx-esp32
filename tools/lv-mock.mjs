@@ -37,8 +37,10 @@
 //     to the range there is, a boolean or a string.
 //   * An LED's value and brightness are separate, and brightness does not change
 //     what .value() returns. What the two come to on the panel is lamp().
-//   * An arc's knob comes and goes with `knob`, and change() refuses an arc that has
-//     none or was given `clickable: false`, whichever was set first.
+//   * A finger reaches a widget that is clickable and is not hidden, nor inside one that
+//     is, and an arc needs its knob too. Most kinds are made clickable (MADE_WITHOUT has
+//     the rest). fire() of a touch, change() and goToTab() throw for one it cannot reach.
+//     A textarea is changed by a keyboard, which types into one however it is.
 //   * Timers run by advance() come due, and take their turns, the way LVGL's do.
 //
 // There is no layout engine here, so .bounds() is only ever what a test says it
@@ -245,6 +247,16 @@ function valueOf(tag, v, range) {
   return Math.max(Math.min(a, b), Math.min(v | 0, Math.max(a, b)));
 }
 
+// The kinds LVGL makes without a flag that a prop turns on, as test_props in the host
+// build finds them. Every other kind is made scrollable and clickable.
+export const MADE_WITHOUT = {
+  scroll: ["button", "row", "slider", "bar", "switch", "arc", "spinner", "checkbox", "roller"],
+  clickable: ["label", "spinner"],
+};
+
+// The events that a finger on the widget itself raises.
+const TOUCHES = ["press", "pressing", "longpress", "click"];
+
 // The widgets a person can change by touch, or by typing.
 const TOUCHABLE = ["slider", "switch", "arc", "checkbox", "roller", "dropdown", "textarea"];
 
@@ -443,7 +455,15 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
     label.props.text = text;
   }
 
+  const shown = w => !w || (!w.props.hidden && shown(w.parent));
+
+  function reachable(w) {
+    const { clickable = !MADE_WITHOUT.clickable.includes(w.tag), knob = true } = w.props;
+    return !!clickable && (w.tag !== "arc" || !!knob) && shown(w);
+  }
+
   function fire(w, event, x = 0, y = 0) {
+    if (TOUCHES.includes(event) && !reachable(w)) throw new Error(`a finger cannot reach this ${w.tag}`);
     for (const fn of w.handlers[event] || []) fn(w, x, y);
   }
 
@@ -560,8 +580,7 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
     // then `change` is raised.
     change: (w, value, x = 0, y = 0) => {
       if (w.dead) die();
-      const { knob = true, clickable = true } = w.props;
-      if (!TOUCHABLE.includes(w.tag) || (w.tag === "arc" && !(knob && clickable)))
+      if (!TOUCHABLE.includes(w.tag) || (w.tag !== "textarea" && !reachable(w)))
         throw new Error(`nobody can change this ${w.tag} by touching it`);
       w.props.value = value;
       fire(w, "change", x, y);
@@ -570,6 +589,7 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
     goToTab: (w, at, x = 0, y = 0) => {
       if (w.dead) die();
       if (w.tag !== "tabview" || !w.kids[at]) throw new Error(`this ${w.tag} has no tab ${at}`);
+      if (!shown(w)) throw new Error("a finger cannot reach this tabview");
       if (w.active === at) return;
       w.active = at;
       fire(w, "change", x, y);

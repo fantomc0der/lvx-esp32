@@ -802,6 +802,211 @@ void an_arcs_knob_and_clickable_are_separate() {
   check_eq("knob: an arc can be touched when it has a knob and is clickable", wrong, 0);
 }
 
+// ---- props that go both ways ------------------------------------------------
+
+// Every kind a script can hold, and what LVGL makes it with. This is the table in
+// docs/binding-api.md, MADE_WITHOUT in app/lib/ui.js and in tools/lv-mock.mjs.
+struct Made { const char *tag, *make; bool clickable, scroll; };
+const Made kMade[] = {
+    {"obj", "lv.obj(s, P)", true, true},           {"button", "lv.button(s, P)", true, false},
+    {"label", "lv.label(s, P)", false, true},      {"slider", "lv.slider(s, P)", true, false},
+    {"switch", "lv.switch(s, P)", true, false},    {"arc", "lv.arc(s, P)", true, false},
+    {"list", "lv.list(s, P)", true, true},         {"chart", "lv.chart(s, P)", true, true},
+    {"tabview", "lv.tabview(s, P)", true, true},   {"textarea", "lv.textarea(s, P)", true, true},
+    {"keyboard", "lv.keyboard(s, P)", true, true}, {"bar", "lv.bar(s, P)", true, false},
+    {"checkbox", "lv.checkbox(s, P)", true, false}, {"roller", "lv.roller(s, P)", true, false},
+    {"dropdown", "lv.dropdown(s, P)", true, true}, {"spinner", "lv.spinner(s, P)", false, false},
+    {"led", "lv.led(s, P)", true, true},
+    {"row", "lv.list(s, { w: 200, h: 100 }).add('row').set(P)", true, false},
+    {"tab", "lv.tabview(s, { w: 200, h: 120 }).addTab('tab').set(P)", true, true},
+};
+
+lv_obj_t *made(const Made &m) {
+  lv_obj_t *w = on_screen(0);
+  if (strcmp(m.tag, "row") == 0) return lv_obj_get_child(w, 0);
+  if (strcmp(m.tag, "tab") == 0) return lv_obj_get_child(lv_tabview_get_content(w), 0);
+  return w;
+}
+
+void make_one(const Made &m, const std::string &props) {
+  std::string js = m.make;
+  js.replace(js.find("P)"), 1, props);
+  run_script(("const s = lv.screen(); globalThis.w = " + js + ";" +
+              "try { for (const text of ['a', 'b']) lv.label(w, { text }); } catch {}").c_str());
+}
+
+void every_maker_starts_as_the_table_says() {
+  for (auto &m : kMade) {
+    make_one(m, "{}");
+    lv_obj_t *w = made(m);
+    check_eq((std::string("made: ") + m.tag + ", clickable").c_str(), lv_obj_has_flag(w, LV_OBJ_FLAG_CLICKABLE), m.clickable);
+    check_eq((std::string("made: ") + m.tag + ", scroll").c_str(), lv_obj_has_flag(w, LV_OBJ_FLAG_SCROLLABLE), m.scroll);
+    check((std::string("made: ") + m.tag + ", shown").c_str(), !lv_obj_has_flag(w, LV_OBJ_FLAG_HIDDEN));
+    jsvm_stop();
+    host_settle();
+  }
+}
+
+struct Look {
+  Panel panel;
+  lv_obj_flag_t flags;
+  int32_t w, h;
+  bool operator==(const Look &o) const { return panel == o.panel && flags == o.flags && w == o.w && h == o.h; }
+};
+
+Look see(const Made &m) {
+  lv_refr_now(nullptr);
+  lv_obj_t *w = made(m);
+  if (lv_obj_has_flag(w, LV_OBJ_FLAG_HIDDEN)) return {g_panel, w->flags, 0, 0};  // LVGL does not lay it out
+  return {g_panel, w->flags, lv_obj_get_width(w), lv_obj_get_height(w)};
+}
+
+// A prop, the kind that has it (null for all), and the values to go between. `made` is
+// the one that a widget never given the prop has, or null where that is not one for all.
+struct TwoWay { const char *key, *only, *values[3], *made; };
+const TwoWay kTwoWay[] = {
+    {"scroll", nullptr, {"true", "false"}, nullptr},
+    {"clickable", nullptr, {"true", "false"}, nullptr},
+    {"hidden", nullptr, {"false", "true"}, "false"},
+    {"flex", "obj", {"'none'", "'row'", "'column-wrap'"}, "'none'"},
+    {"flex", "button", {"'none'", "'row'"}, "'none'"},
+    {"flex", "list", {"'column'", "'none'", "'row'"}, "'column'"},
+    {"oneLine", "textarea", {"false", "true"}, "false"},
+    {"password", "textarea", {"false", "true"}, "false"},
+    {"infinite", "roller", {"false", "true"}, "false"},
+};
+
+// The rest of what a script can say, `h` and `flexAlign` included, which LVGL ties to
+// props above.
+const char *const kOthers =
+    "{ w: 150, h: 90, align: 'center', pad: 6, radius: 3, border: 2, borderColor: '#00ff00', bg: '#203040', "
+    "color: '#ff0000', font: 20, flexAlign: ['end', 'center'] }";
+
+// Any two values one after the other, from a maker given one or not, with the other
+// props given at each point along the way, come to what the last one alone does.
+void a_prop_can_be_set_and_set_back() {
+  lv_display_set_flush_cb(lv_display_get_default(), flush_to_panel);
+  for (auto &p : kTwoWay)
+    for (auto &m : kMade) {
+      if (p.only && strcmp(p.only, m.tag) != 0) continue;
+      const std::string name = std::string("two ways: ") + p.key + " on " + m.tag;
+      const std::string start = strcmp(m.tag, "textarea") == 0 ? "text: 'x', value: 'one two three', "
+                                : strcmp(m.tag, "roller") == 0 ? "options: ['a', 'b', 'c'], value: 1, "
+                                // Taller than the screen without, which then shows a scroll bar of its own.
+                                : strcmp(m.tag, "list") == 0 ? "h: 100, " : "";
+      const size_t n = p.values[2] ? 3 : 2;
+      auto given = [&](int v) {
+        return "{ " + start + (v < 0 ? "" : std::string(p.key) + ": " + p.values[v]) + " }";
+      };
+      auto only = [&](int v) { return std::string("{ ") + p.key + ": " + p.values[v] + " }"; };
+      auto then = [&](const std::string &props) { jsvm_repl_line(("w.set(" + props + ")").c_str()); };
+
+      Look want[3][2];
+      for (size_t v = 0; v < n; v++)
+        for (bool others : {false, true}) {
+          make_one(m, given(v));
+          if (others) then(kOthers);
+          want[v][others] = see(m);
+          jsvm_stop();
+          host_settle();
+        }
+      check((name + ", the values differ").c_str(), !(want[0][0] == want[1][0]));
+      const char *def = p.made ? p.made : strcmp(p.key, "scroll") == 0 ? (m.scroll ? "true" : "false")
+                                                                      : (m.clickable ? "true" : "false");
+      make_one(m, given(-1));
+      const Look plain = see(m);
+      jsvm_stop();
+      host_settle();
+      for (size_t v = 0; v < n; v++)
+        if (strcmp(p.values[v], def) == 0) check((name + ", what it is made with").c_str(), want[v][0] == plain);
+
+      int wrong = 0;
+      for (int first = -1; first < static_cast<int>(n); first++)
+        for (size_t a = 0; a < n; a++)
+          for (size_t b = 0; b < n; b++)
+            for (int at = -1; at <= 2; at++) {  // -1 is never
+              make_one(m, given(first));
+              if (at == 0) then(kOthers);
+              lv_refr_now(nullptr);
+              then(only(a));
+              if (at == 1) then(kOthers);
+              lv_refr_now(nullptr);
+              then(only(b));
+              if (at == 2) then(kOthers);
+              if (!(see(m) == want[b][at >= 0])) {
+                if (!wrong++)
+                  printf("%s: first %d, then %s, %s, others at %d\n", name.c_str(), first, p.values[a], p.values[b], at);
+              }
+              jsvm_stop();
+              host_settle();
+            }
+      check_eq((name + ", the last one is what counts").c_str(), wrong, 0);
+    }
+}
+
+std::string read_file(const char *path) {
+  std::string out;
+  if (FILE *f = fopen(path, "rb")) {
+    char buf[4096];
+    for (size_t n; (n = fread(buf, 1, sizeof(buf), f)) > 0;) out.append(buf, n);
+    fclose(f);
+  }
+  return out;
+}
+
+// The line decides while `oneLine` is on, and the `h` a script gave when it is off.
+void one_line_and_h_are_separate() {
+  auto tall = [](const char *js) {
+    run_script((std::string("lv.textarea(lv.screen(), { w: 100 })") + js).c_str());
+    lv_obj_t *ta = on_screen(0);
+    lv_obj_update_layout(ta);
+    const int32_t h = lv_obj_get_height(ta);
+    jsvm_stop();
+    host_settle();
+    return h;
+  };
+  const int32_t line = tall(".set({ oneLine: true })");
+  check("one line: is shorter than a field", line < tall("") && line > 0);
+  check_eq("one line: whatever its h", tall(".set({ h: 90, oneLine: true })"), line);
+  check_eq("one line: or one that comes later", tall(".set({ oneLine: true }).set({ h: 90 })"), line);
+  for (const char *h : {"90", "0", "'50%'", "'content'"}) {
+    const std::string set = std::string(".set({ h: ") + h + " })";
+    check_eq((std::string("one line: turned off, it has its h of ") + h).c_str(),
+             tall((".set({ oneLine: true })" + set + ".set({ oneLine: false })").c_str()), tall(set.c_str()));
+  }
+}
+
+// What the runtime puts back when a prop goes from one render to the next, on every tag.
+void the_runtime_puts_back_what_a_widget_was_made_with() {
+  const std::string ui = read_file(UI_RUNTIME_PATH);
+  for (auto &m : kMade) {
+    for (const char *prop : {"scroll", "clickable", "hidden", "knob"}) {
+      if (strcmp(prop, "knob") == 0 && strcmp(m.tag, "arc") != 0) continue;
+      const std::string name = std::string("reset: ") + prop + " on " + m.tag;
+      run_script("");
+      jsvm_repl_line((ui + "const under = { row: 'list', tab: 'tabview' }['" + m.tag + R"JS('];
+        const tree = props => {
+          const it = UI.h(')JS" + m.tag + R"JS(', { name: "n", ...props });
+          return under ? UI.h(under, { w: 200, h: 120 }, it) : it;
+        };
+        globalThis.root = UI.render(tree({}));
+      )JS").c_str());
+      host_settle();
+      lv_obj_t *w = made(m);
+      const lv_obj_flag_t flags = w->flags;
+      for (const char *value : {"true", "false"}) {
+        jsvm_repl_line((std::string("root.update(tree({ ") + prop + ": " + value + " }))").c_str());
+        host_settle();
+        jsvm_repl_line("root.update(tree({}))");
+        host_settle();
+        check((name + ", after " + value).c_str(), made(m) == w && w->flags == flags);
+      }
+      jsvm_stop();
+      host_settle();
+    }
+  }
+}
+
 // ---- the widget-kind guard --------------------------------------------------
 
 // A method called on the wrong kind of widget throws a TypeError from the C
@@ -1110,6 +1315,10 @@ int main() {
   an_led_keeps_value_and_brightness_apart();
   an_arc_takes_its_knob_off_and_puts_it_back();
   an_arcs_knob_and_clickable_are_separate();
+  every_maker_starts_as_the_table_says();
+  a_prop_can_be_set_and_set_back();
+  one_line_and_h_are_separate();
+  the_runtime_puts_back_what_a_widget_was_made_with();
   wrong_kind_method_throws();
   derived_makers_are_the_known_ones();
   a_picker_keeps_what_is_selected();

@@ -11,11 +11,14 @@
 
 #include "jsvm_internal.h"
 
-#include <lvgl_private.h>  // whether a layout pass is running
+#include <lvgl_private.h>  // whether a layout pass is running, and what a finger is on
 
 // ---------------------------------------------------------------- names for values
 
-static const struct { const char *name; lv_flex_flow_t code; } kFlexFlows[] = {
+static constexpr int32_t kNoFlex = -1;  // the rest are of lv_flex_flow_t
+
+static const struct { const char *name; int32_t code; } kFlexFlows[] = {
+    {"none", kNoFlex},
     {"row", LV_FLEX_FLOW_ROW},
     {"column", LV_FLEX_FLOW_COLUMN},
     {"row-wrap", LV_FLEX_FLOW_ROW_WRAP},
@@ -297,7 +300,7 @@ struct Props {
   Prop<Pair> range;
   Prop<WidgetValue> value;
   Prop<bool> scroll, hidden, clickable;
-  Prop<const lv_flex_flow_t *> flex;
+  Prop<const int32_t *> flex;
   Prop<FlexAlign> flex_align;
   Prop<int32_t> rotation;  // arc
   Prop<Pair> angles;
@@ -399,9 +402,9 @@ static void widget_set_text(lv_obj_t *obj, const char *text) {
 
 // No binding adds or removes a callback on a widget a script already holds, except
 // the one .on() may add first of all: see EventHub in jsvm_core.cpp. So everything
-// a textarea, a tabview, a keyboard, a dropdown or a slider needs is put on it by
-// js_lv_make().
-static lv_obj_t *g_muted = nullptr;  // the textarea being set, or the dropdown being refitted
+// a textarea, a tabview, a keyboard, a dropdown, a slider or a roller needs is put on
+// it by js_lv_make().
+static lv_obj_t *g_muted = nullptr;  // the textarea being set, the dropdown being refitted, or end_press()'s
 
 static void mute_event_cb(lv_event_t *e) {
   if (lv_event_get_current_target(e) == g_muted) lv_event_stop_processing(e);
@@ -508,15 +511,19 @@ static void arc_set_touch(lv_obj_t *arc, const Prop<bool> &knob, const Prop<bool
   }
   if (clickable.given) off = clickable.v ? off & ~kArcClickableOff : off | kArcClickableOff;
   lv_obj_set_user_data(arc, reinterpret_cast<void *>(off));
-  if (!off) {
-    lv_obj_add_flag(arc, LV_OBJ_FLAG_CLICKABLE);
-    return;
-  }
-  lv_obj_remove_flag(arc, LV_OBJ_FLAG_CLICKABLE);
-  // The flag only decides what a new touch lands on. A finger that is already dragging
-  // the arc would go on doing so, and is ignored from here until it is lifted.
-  if (!lv_obj_has_state(arc, LV_STATE_PRESSED)) return;
-  for (lv_indev_t *in = lv_indev_get_next(nullptr); in; in = lv_indev_get_next(in)) lv_indev_wait_release(in);
+  lv_obj_set_flag(arc, LV_OBJ_FLAG_CLICKABLE, !off);
+}
+
+// A one-line textarea is as tall as its line. LVGL does that by writing over the height,
+// and then forgets it when `oneLine` is turned off. So the last `h` a script gave is kept
+// in user_data, for the field to have when it is not one line, whichever was set first.
+static void textarea_set_height(lv_obj_t *ta, const Prop<int32_t> &h, const Prop<bool> &one_line) {
+  if (h.given)  // the low bit tells an `h` of 0 from none
+    lv_obj_set_user_data(ta, reinterpret_cast<void *>(static_cast<uintptr_t>(static_cast<uint32_t>(h.v) << 1 | 1)));
+  if (one_line.given) lv_textarea_set_one_line(ta, one_line.v);
+  const uint32_t kept = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(lv_obj_get_user_data(ta)));
+  if (lv_textarea_get_one_line(ta)) lv_obj_set_height(ta, LV_SIZE_CONTENT);
+  else if (kept) lv_obj_set_height(ta, static_cast<int32_t>(kept) >> 1);
 }
 
 // LVGL takes an index past the end of an infinite roller's options for a row further
@@ -530,6 +537,93 @@ static void roller_select(lv_obj_t *obj, int32_t row) {
 static void dropdown_select(lv_obj_t *obj, int32_t row) {
   lv_dropdown_set_selected(obj, row < 0 ? 0 : static_cast<uint32_t>(row));
 }
+
+// ---------------------------------------------------------------- a press in progress
+
+// The flags a script can take a widget's touch away with only decide what a new touch
+// lands on. LVGL goes on sending the widget under a finger what that finger does, and
+// scrolling what it scrolls. So the layer ends such a press itself: the widgets are left
+// as the finger last put them, and it is ignored by everything until it is lifted.
+
+// The widget a script holds that obj is a part of, or obj. These are the parts that a
+// finger can be on: a dropdown's list, and a tabview's content, bar and tab buttons.
+static lv_obj_t *whole_of(lv_obj_t *obj) {
+  if (lv_obj_check_type(obj, &lv_dropdownlist_class)) return reinterpret_cast<lv_dropdown_list_t *>(obj)->dropdown;
+  lv_obj_t *parent = lv_obj_get_parent(obj);
+  if (!parent) return obj;
+  if (lv_obj_check_type(parent, &lv_tabview_class)) return parent;
+  lv_obj_t *over = lv_obj_get_parent(parent);
+  const bool in_bar = over && lv_obj_check_type(over, &lv_tabview_class) && lv_tabview_get_tab_bar(over) == parent;
+  return in_bar ? over : obj;
+}
+
+static bool is_in(lv_obj_t *obj, const lv_obj_t *ancestor) {
+  while (obj && obj != ancestor) obj = lv_obj_get_parent(obj);
+  return obj != nullptr;
+}
+
+// Where along one axis to scroll to, from how far the content goes past the two edges,
+// so that it does not stop short of either.
+static int32_t scroll_within(int32_t before, int32_t after) {
+  return LV_MAX(0, after < 0 ? before + after : before);
+}
+
+// This is what LVGL does to a finger whose widget is deleted. lv_indev_wait_release()
+// is not enough alone: the press lasts until the finger lifts, and then a slider and a
+// roller take losing it for a release, and move.
+static void end_press(lv_indev_t *in) {
+  lv_obj_t *obj = in->pointer.act_obj, *scrolled = in->pointer.scroll_obj, *last = in->pointer.last_pressed;
+
+  // The kinds clean up on this event, all without raising anything but a "change".
+  const bool slider = lv_obj_check_type(obj, &lv_slider_class), roller = lv_obj_check_type(obj, &lv_roller_class);
+  const int32_t value = slider ? lv_slider_get_value(obj) : roller ? lv_roller_get_selected(obj) : 0;
+  g_muted = obj;
+  lv_obj_send_event(obj, LV_EVENT_PRESS_LOST, in);
+  g_muted = nullptr;
+  if (roller) roller_select(obj, value);
+  if (slider) {
+    lv_slider_set_value(obj, value, LV_ANIM_OFF);
+    // Taken off by a drag. LVGL puts it back only while it reads the finger.
+    lv_obj_add_flag(obj, lv_obj_get_width(obj) >= lv_obj_get_height(obj) ? LV_OBJ_FLAG_SCROLL_CHAIN_VER
+                                                                         : LV_OBJ_FLAG_SCROLL_CHAIN_HOR);
+  }
+  // Which a chart forgets only on a release, and raises "change" for a different one.
+  if (lv_obj_check_type(obj, &lv_chart_class)) reinterpret_cast<lv_chart_t *>(obj)->pressed_point_id = LV_CHART_POINT_NONE;
+
+  // Not from a handler of the release itself, where only "click" is still to come: the
+  // finger is up, and it would be the next one that is ignored.
+  if (in->state != LV_INDEV_STATE_RELEASED) lv_indev_wait_release(in);
+  lv_indev_reset(in, obj);
+  // Which would forget the widget that has the focus, and so never take it away.
+  in->pointer.last_pressed = last;
+
+  if (!scrolled) return;
+  lv_obj_t *whole = whole_of(scrolled);
+  if (lv_obj_check_type(whole, &lv_tabview_class)) {
+    lv_tabview_set_active(whole, lv_tabview_get_tab_active(whole), LV_ANIM_OFF);
+  } else {
+    lv_obj_scroll_to(scrolled, scroll_within(lv_obj_get_scroll_left(scrolled), lv_obj_get_scroll_right(scrolled)),
+                     scroll_within(lv_obj_get_scroll_top(scrolled), lv_obj_get_scroll_bottom(scrolled)), LV_ANIM_ON);
+  }
+}
+
+// Ends the presses that these props of obj, already applied, are to stop.
+static void end_presses(lv_obj_t *obj, const Prop<bool> &hide, const Prop<bool> &clickable, const Prop<bool> &knob,
+                        const Prop<bool> &scroll) {
+  const bool hidden = hide.given && hide.v, held = scroll.given && !scroll.v;
+  const bool untouchable = (clickable.given && !clickable.v) || (knob.given && !knob.v);
+  for (lv_indev_t *in = lv_indev_get_next(nullptr); in; in = lv_indev_get_next(in)) {
+    lv_obj_t *on = in->pointer.act_obj, *scrolled = in->pointer.scroll_obj;
+    if (!on) continue;
+    // Hiding covers what is inside. The rest is about obj alone: a child that can still
+    // be touched keeps its finger, though not to swipe a tabview that cannot.
+    if ((hidden && is_in(whole_of(on), obj)) || (untouchable && whole_of(on) == obj) ||
+        (untouchable && scrolled && scrolled != obj && whole_of(scrolled) == obj) || (held && scrolled == obj))
+      end_press(in);
+  }
+}
+
+// ---------------------------------------------------------------- setting values and options
 
 // Raises no "change": that is for what a person does.
 static void widget_set_value(lv_obj_t *obj, const WidgetValue &v) {
@@ -690,26 +784,27 @@ static void apply_props(lv_obj_t *obj, const Props &p) {
   if (p.value.given) widget_set_value(obj, p.value.v);
   if (p.pad.given) lv_obj_set_style_pad_all(obj, p.pad.v, 0);
   if (p.radius.given) lv_obj_set_style_radius(obj, p.radius.v, 0);
-  if (p.scroll.given && !p.scroll.v) lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
-
-  if (p.hidden.given) {
-    if (p.hidden.v) lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
-    else lv_obj_remove_flag(obj, LV_OBJ_FLAG_HIDDEN);
-  }
+  if (p.scroll.given) lv_obj_set_flag(obj, LV_OBJ_FLAG_SCROLLABLE, p.scroll.v);
+  if (p.hidden.given) lv_obj_set_flag(obj, LV_OBJ_FLAG_HIDDEN, p.hidden.v);
 
   // flex: children lay themselves out, so the parent adapts to any resolution
   // instead of the script hardcoding each child's position.
-  if (p.flex.v) lv_obj_set_flex_flow(obj, *p.flex.v);
-  if (p.flex_align.given)  // track alignment follows cross
+  if (p.flex_align.given) {
+    // This turns flex on, which is not for a widget that was told `flex: "none"`.
+    lv_style_value_t layout;
+    const bool none = lv_obj_get_local_style_prop(obj, LV_STYLE_LAYOUT, &layout, 0) == LV_STYLE_RES_FOUND &&
+                      layout.num == LV_LAYOUT_NONE;
+    // track alignment follows cross
     lv_obj_set_flex_align(obj, p.flex_align.v.main, p.flex_align.v.cross, p.flex_align.v.cross);
+    if (none) lv_obj_set_layout(obj, LV_LAYOUT_NONE);
+  }
+  if (p.flex.v && *p.flex.v == kNoFlex) lv_obj_set_layout(obj, LV_LAYOUT_NONE);
+  else if (p.flex.v) lv_obj_set_flex_flow(obj, static_cast<lv_flex_flow_t>(*p.flex.v));
 
   if (p.border.given) lv_obj_set_style_border_width(obj, p.border.v, 0);
   if (p.border_color.given) lv_obj_set_style_border_color(obj, p.border_color.v, 0);
 
-  if (p.clickable.given) {
-    if (p.clickable.v) lv_obj_add_flag(obj, LV_OBJ_FLAG_CLICKABLE);
-    else lv_obj_remove_flag(obj, LV_OBJ_FLAG_CLICKABLE);
-  }
+  if (p.clickable.given) lv_obj_set_flag(obj, LV_OBJ_FLAG_CLICKABLE, p.clickable.v);
 
   if (lv_obj_check_type(obj, &lv_arc_class)) {
     if (p.rotation.given) lv_arc_set_rotation(obj, p.rotation.v);
@@ -760,9 +855,13 @@ static void apply_props(lv_obj_t *obj, const Props &p) {
     if (p.placeholder.given) lv_textarea_set_placeholder_text(obj, p.placeholder.v.c_str());
     // Masks typed characters — the reason a password field is not just a label.
     if (p.password.given) lv_textarea_set_password_mode(obj, p.password.v);
-    if (p.one_line.given) lv_textarea_set_one_line(obj, p.one_line.v);
+    if (p.h.given || p.one_line.given) textarea_set_height(obj, p.h, p.one_line);
     if (p.max_length.given) lv_textarea_set_max_length(obj, p.max_length.v);
   }
+
+  // After every prop above that takes a widget's touch away, whichever it was.
+  if (p.hidden.given || p.clickable.given || p.knob.given || p.scroll.given)
+    end_presses(obj, p.hidden, p.clickable, p.knob, p.scroll);
 }
 
 // ---------------------------------------------------------------- widget methods
@@ -1110,6 +1209,7 @@ static JSValue js_lv_make(JSContext *ctx, JSValueConst, int argc, JSValueConst *
     lv_obj_add_event_cb(obj, mute_event_cb, LV_EVENT_VALUE_CHANGED, nullptr);
     lv_obj_add_event_cb(obj, textarea_deleted_cb, LV_EVENT_DELETE, nullptr);
   }
+  if (magic == W_ROLLER) lv_obj_add_event_cb(obj, mute_event_cb, LV_EVENT_VALUE_CHANGED, nullptr);  // likewise
   if (magic == W_TABVIEW) lv_obj_add_event_cb(obj, tabview_change_cb, LV_EVENT_VALUE_CHANGED, nullptr);
   if (magic == W_DROPDOWN || magic == W_SLIDER)  // ahead of any handler too, for the same reason
     lv_obj_add_event_cb(obj, postpone_event_cb, LV_EVENT_ALL, nullptr);

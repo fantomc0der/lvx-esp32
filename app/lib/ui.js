@@ -67,6 +67,13 @@ const CREATE_ONLY = { seriesColor: true, name: true };
 // pass a value rather than to omit the prop.
 const RESET = { hidden: false, scroll: true, clickable: true, knob: true };
 
+// The tags whose widget LVGL makes with one of those off, so that is what it goes back to.
+const MADE_WITHOUT = {
+  scroll: { button: true, row: true, slider: true, bar: true, switch: true, arc: true,
+            spinner: true, checkbox: true, roller: true },
+  clickable: { label: true, spinner: true },
+};
+
 // The tags a person changes the value of. With a `value` prop one is controlled: it
 // goes back to the prop after every change. `defaultValue` is what it starts at
 // without one, and is never looked at again.
@@ -709,7 +716,7 @@ function diffProps(inst, oldVnode, newVnode) {
   for (const k in oldProps) {
     if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k]) continue;
     if (k in newProps || !(k in RESET)) continue;
-    patchProps[k] = RESET[k];
+    patchProps[k] = RESET[k] && !(MADE_WITHOUT[k] && MADE_WITHOUT[k][inst.tag]);
     any = true;
   }
 
