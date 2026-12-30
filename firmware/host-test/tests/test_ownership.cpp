@@ -2579,13 +2579,16 @@ void a_scrolled_textarea_may_be_deleted() {
     check((name + ", it scrolls").c_str(), finger.indev->pointer.scroll_obj == w);
     jsvm_repl_line("take()");
     jsvm_repl_line(action);
-    draw_a_frame();
-    Finger::at = {250, 120};
-    host_tick(100);
-    lift();
-    check_js((name + ", and hears nothing more").c_str(), "take()", "");
-    // A finger that was up already is not waited for.
-    jsvm_repl_line("hear(lv.screen()); lv.screen().clean()");
+    jsvm_repl_line("lv.screen().clean(); hear(lv.screen())");
+    // A finger that is still down is not one on what was under the field, which would hear
+    // "longpress" from it even though it hears no "press". And one that
+    // was up already is not waited for.
+    if (held) {
+      draw_a_frame();
+      host_tick(500);
+      lift();
+      check_js((name + ", and nothing hears that finger again").c_str(), "take()", "");
+    }
     finger.tap(250, 120, 50);
     check_js((name + ", and the next touch counts").c_str(), "take()", "press release@250,120 click");
     jsvm_stop();
