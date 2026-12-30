@@ -16,6 +16,7 @@
 #include <src/core/lv_obj_draw_private.h>
 #include <src/core/lv_obj_private.h>
 #include <src/widgets/chart/lv_chart_private.h>
+#include <src/widgets/dropdown/lv_dropdown_private.h>
 
 using namespace host_test;
 
@@ -2024,6 +2025,490 @@ void a_charts_line_is_in_place_however_wide_its_range() {
         chart_look("[0, 1600]", 1, "w: 300, h: 160, points: 11") != chart_look("[0, 1610]", 1, "w: 300, h: 160, points: 11"));
 }
 
+// ---- a dropdown's list ------------------------------------------------------
+
+// What "A dropdown's list" in docs/binding-api.md says of the list a finger opens. LVGL
+// makes it, as a child of the screen, and places it each time it opens. What a script may
+// do to a dropdown whose list is open is in test_ownership.cpp.
+
+namespace {
+
+lv_point_t g_finger_at;
+bool g_finger_down = false;
+
+void put_down(int32_t x, int32_t y) {
+  g_finger_at = {x, y};
+  g_finger_down = true;
+  host_tick(50);
+}
+
+void slide(int32_t dx, int32_t dy) {
+  for (int i = 0; i < 8; i++) {
+    g_finger_at.x += dx;
+    g_finger_at.y += dy;
+    host_tick(20);
+  }
+}
+
+void lift() {
+  g_finger_down = false;
+  host_tick(50);
+}
+
+void tap(int32_t x, int32_t y) {
+  put_down(x, y);
+  lift();
+}
+
+void tap(lv_obj_t *w) {
+  lv_obj_update_layout(w);
+  tap((w->coords.x1 + w->coords.x2) / 2, (w->coords.y1 + w->coords.y2) / 2);
+}
+
+lv_obj_t *nth_dropdown(lv_obj_t *in, int &n) {
+  for (uint32_t i = 0; i < lv_obj_get_child_count(in); i++) {
+    lv_obj_t *c = lv_obj_get_child(in, static_cast<int32_t>(i));
+    if (lv_obj_check_type(c, &lv_dropdown_class) && n-- == 0) return c;
+    if (lv_obj_t *deeper = nth_dropdown(c, n)) return deeper;
+  }
+  return nullptr;
+}
+
+lv_obj_t *dropdown(int n = 0) { return nth_dropdown(lv_screen_active(), n); }
+lv_obj_t *list_of(lv_obj_t *dd) { return lv_dropdown_get_list(dd); }
+lv_obj_t *rows_of(lv_obj_t *dd) { return lv_obj_get_child(list_of(dd), 0); }
+
+int32_t row_height(lv_obj_t *dd) {
+  return lv_font_get_line_height(lv_obj_get_style_text_font(rows_of(dd), LV_PART_MAIN)) +
+         lv_obj_get_style_text_line_space(rows_of(dd), LV_PART_MAIN);
+}
+
+// The middle of the text of a row, wherever the list is scrolled to.
+int32_t middle_of_row(lv_obj_t *dd, int32_t row) { return rows_of(dd)->coords.y1 + row * row_height(dd) + 8; }
+
+// How many rows have their text inside the border of the list, from one end to the other.
+int32_t rows_in_view(lv_obj_t *dd) {
+  const lv_area_t &list = list_of(dd)->coords;
+  int32_t n = 0;
+  for (uint32_t i = 0; i < lv_dropdown_get_option_count(dd); i++) {
+    const int32_t top = rows_of(dd)->coords.y1 + static_cast<int32_t>(i) * row_height(dd);
+    n += top >= list.y1 + 2 && top + row_height(dd) - 16 <= list.y2 - 1;
+  }
+  return n;
+}
+
+std::string area_of(lv_obj_t *w) {
+  const lv_area_t &a = w->coords;
+  return std::to_string(a.x1) + "," + std::to_string(a.y1) + " " + std::to_string(lv_area_get_width(&a)) + "x" +
+         std::to_string(lv_area_get_height(&a));
+}
+
+// `s` is the screen, `O(n)` n short options, and `hear(w, name)` notes what w raises.
+void start_dropdown(const std::string &script) {
+  check(("list: " + script + ", evaluates").c_str(), run_script((R"JS(
+    const s = lv.screen(), O = n => Array.from({ length: n }, (_, i) => "o" + i);
+    globalThis.heard = [];
+    const hear = (w, name = "") => {
+      for (const e of ["press", "ready", "change", "cancel", "release", "click"]) w.on(e, () => heard.push(name + e + (w.value() ?? "")));
+      return w;
+    };
+  )JS" + script).c_str()));
+  lv_obj_update_layout(lv_screen_active());
+}
+
+void end_dropdown() {
+  lift();
+  jsvm_stop();
+  host_settle();
+}
+
+void check_says(const std::string &name, const char *expr, const char *want) {
+  const size_t mark = host_serial_mark();
+  jsvm_repl_line((std::string("console.log('says=' + (") + expr + "))").c_str());
+  check_printed(("list: " + name).c_str(), mark, "says", want);
+}
+
+void check_heard(const std::string &name, const char *want) { check_says(name, "heard.splice(0)", want); }
+
+void check_list_at(const std::string &name, const char *want) {
+  check_text(("list: " + name).c_str(), area_of(list_of(dropdown())).c_str(), want);
+}
+
+struct ListPlace { const char *props, *at; int32_t rows; };
+
+void check_places(const std::string &screen, const ListPlace *places, size_t count) {
+  for (size_t i = 0; i < count; i++) {
+    const std::string name = screen + ", { " + places[i].props + " }";
+    start_dropdown(std::string("lv.dropdown(s, { ") + places[i].props + " })");
+    tap(dropdown());
+    check(("list: " + name + ", is open").c_str(), lv_dropdown_is_open(dropdown()));
+    check_list_at(name + ", is at", places[i].at);
+    check_eq(("list: " + name + ", rows in view").c_str(), rows_in_view(dropdown()), places[i].rows);
+    end_dropdown();
+  }
+}
+
+// The dropdown is 36 high, and n options in full are 32n + 14.
+void a_dropdowns_list_opens_where_there_is_room() {
+  static const ListPlace kWide[] = {
+      {"options: O(1)", "0,36 130x46", 1},
+      {"options: O(3)", "0,36 130x110", 3},
+      {"options: O(4)", "0,36 130x136", 4},
+      {"options: O(30)", "0,36 130x136", 4},
+      // Below if all of it fits, or else on the side with more room, and no higher than that.
+      {"options: O(2), y: 56", "0,92 130x78", 2},
+      {"options: O(3), y: 56", "0,92 130x80", 2},
+      {"options: O(3), y: 68", "0,104 130x68", 2},
+      {"options: O(3), y: 70", "0,1 130x69", 2},
+      {"options: O(1), y: 80", "0,116 130x46", 1},
+      {"options: O(2), y: 80", "0,2 130x78", 2},
+      {"options: O(30), align: 'center'", "95,104 130x68", 2},
+      {"options: O(3), align: 'bottom-mid'", "95,26 130x110", 3},
+      {"options: O(30), align: 'bottom-mid'", "95,1 130x135", 4},
+      // As wide as the dropdown or its longest option, from the dropdown's left edge.
+      {"options: O(2), w: 60", "0,36 60x78", 2},
+      {"options: O(2), w: '100%'", "0,36 320x78", 2},
+      {"options: ['a longer one'], w: 60", "0,36 122x46", 1},
+      {"options: ['short', 'a little longer here'], align: 'top-right'", "190,36 165x78", 2},
+      // Its rows are the same with a dropdown in another font.
+      {"options: O(3), font: 28", "0,50 130x110", 3},
+  };
+  check_places("on 320x172", kWide, std::size(kWide));
+
+  // The other way up, which no board here has.
+  static const ListPlace kTall[] = {
+      {"options: O(7)", "0,36 130x238", 7},
+      {"options: O(30)", "0,36 130x260", 8},  // the most the theme allows
+      {"options: O(30), align: 'center'", "21,178 130x142", 4},
+      {"options: O(30), align: 'bottom-mid'", "21,24 130x260", 8},
+  };
+  lv_display_t *disp = lv_display_get_default();
+  lv_display_set_flush_cb(disp, [](lv_display_t *d, const lv_area_t *, uint8_t *) { lv_display_flush_ready(d); });
+  lv_display_set_resolution(disp, kPanelH, kPanelW);
+  check_places("on 172x320", kTall, std::size(kTall));
+  lv_display_set_resolution(disp, kPanelW, kPanelH);
+  lv_display_set_flush_cb(disp, flush_to_panel);
+}
+
+// The selected row is at the top, or as near to it as the end of the list lets it be.
+void a_dropdowns_list_shows_the_selected_row_and_scrolls() {
+  static const struct { int32_t selected, scroll; } kRows[] = {{0, 0}, {1, 32}, {20, 640}, {29, 838}};
+  for (const auto &r : kRows) {
+    start_dropdown("lv.dropdown(s, { options: O(30), value: " + std::to_string(r.selected) + " })");
+    tap(dropdown());
+    check_eq(("list: opened with row " + std::to_string(r.selected) + ", scrolled by").c_str(),
+             lv_obj_get_scroll_y(list_of(dropdown())), r.scroll);
+    end_dropdown();
+  }
+
+  start_dropdown("hear(lv.dropdown(s, { options: O(30) }))");
+  tap(dropdown());
+  jsvm_repl_line("heard = []");
+  put_down(60, 150);
+  slide(0, -10);
+  lift();
+  host_tick(800);
+  check("list: a drag scrolls it", lv_obj_get_scroll_y(list_of(dropdown())) > 32);
+  check("list: and leaves it open", lv_dropdown_is_open(dropdown()));
+  check_heard("and is not heard", "");
+  end_dropdown();
+}
+
+void a_dropdowns_list_is_on_the_screen() {
+  // Not cut off by a parent that is smaller, nor moved when that is scrolled.
+  start_dropdown(R"JS(
+    const p = lv.obj(s, { w: 200, h: 60, pad: 0, border: 0 });
+    globalThis.d = hear(lv.dropdown(p, { y: 300, options: O(3) }));
+    globalThis.after = lv.label(p, { y: 600 });
+  )JS");
+  lv_obj_t *box = on_screen(0);
+  lv_obj_scroll_to_y(box, 290, LV_ANIM_OFF);
+  check("list: its parent is the screen", lv_obj_get_parent(list_of(dropdown())) == lv_screen_active());
+  check_says("the box it is in has no more children for it", "[d.index(), after.index()]", "0,1");
+  tap(dropdown());
+  check_list_at("under a dropdown in a box that is scrolled", "0,46 130x110");
+  lv_obj_scroll_to_y(box, 270, LV_ANIM_OFF);
+  host_tick(50);
+  check_eq("list: the box is scrolled on, and the dropdown with it", dropdown()->coords.y1, 30);
+  check_list_at("but not the list", "0,46 130x110");
+  jsvm_repl_line("d.set({ options: O(2) })");
+  check_list_at("until it is given other options", "0,66 130x78");
+  jsvm_repl_line("d.set({ x: 50 })");
+  host_tick(50);
+  check_list_at("and it stays when the dropdown is moved", "0,66 130x78");
+  jsvm_repl_line("heard = []");
+  put_down(180, 50);
+  slide(0, -4);
+  check("list: a finger that scrolls the box closes it", !lv_dropdown_is_open(dropdown()));
+  check_heard("which is heard", "cancel0");
+  end_dropdown();
+
+  // On the screen itself the two move together.
+  start_dropdown("lv.dropdown(s, { y: 30, options: O(2) }); lv.obj(s, { y: 600 })");
+  tap(dropdown());
+  lv_obj_scroll_to_y(lv_screen_active(), 20, LV_ANIM_OFF);
+  host_tick(50);
+  check_eq("list: the screen is scrolled, and the dropdown with it", dropdown()->coords.y1, 10);
+  check_list_at("and so is the list", "0,46 130x78");
+  end_dropdown();
+
+  // It is one more child of the screen, right after a dropdown there, and last once opened.
+  start_dropdown("globalThis.d = lv.dropdown(s, {}); globalThis.a = lv.label(s, {}); globalThis.b = lv.obj(s, { x: 200 });");
+  check_says("counted before the widgets made after it", "[d, a, b].map(w => w.index())", "0,2,3");
+  tap(dropdown());
+  check_says("and after them once it has been open", "[d, a, b].map(w => w.index())", "0,1,2");
+  end_dropdown();
+
+  start_dropdown("globalThis.p = lv.obj(s, { h: 60 }); lv.dropdown(p, { options: O(3) });");
+  tap(dropdown());
+  check_eq("list: the screen has the box and the list", lv_obj_get_child_count(lv_screen_active()), 2);
+  jsvm_repl_line("p.clean()");
+  check_eq("list: which goes when the box is emptied", lv_obj_get_child_count(lv_screen_active()), 1);
+  end_dropdown();
+}
+
+void a_dropdowns_list_is_over_what_was_there() {
+  start_dropdown(R"JS(
+    hear(lv.dropdown(s, { align: "top-right", options: O(4) }));
+    hear(lv.button(s, { align: "top-right", y: 60, w: 130, h: 40 }), "early ");
+  )JS");
+  tap(dropdown());
+  jsvm_repl_line("heard = []");
+  tap(200, 80);
+  check_heard("a button under it does not get the touch", "cancel1,change1");
+  tap(dropdown());
+  jsvm_repl_line("heard = []; hear(lv.button(s, { align: 'top-right', y: 60, w: 130, h: 40 }), 'late ')");
+  host_tick(50);
+  tap(200, 80);
+  check_heard("but one made while it is open does", "late press,cancel1,late release,late click");
+
+  // The firmware's corner button is in LVGL's top layer, 34 wide and 3 from the edges.
+  static int home;
+  home = 0;
+  lv_obj_t *corner = lv_button_create(lv_layer_top());
+  lv_obj_set_size(corner, 34, 34);
+  lv_obj_align(corner, LV_ALIGN_BOTTOM_RIGHT, -3, -3);
+  lv_obj_add_event_cb(corner, [](lv_event_t *) { home++; }, LV_EVENT_CLICKED, nullptr);
+  tap(dropdown());
+  jsvm_repl_line("heard = []");
+  tap(300, middle_of_row(dropdown(), 3));
+  check_eq("list: nor does it cover the corner button", home, 1);
+  check_heard("which closes it", "cancel1");
+  lv_obj_delete(corner);
+  end_dropdown();
+}
+
+// The list without its corners, where what is behind it shows, and how round they are.
+std::vector<uint16_t> list_look(lv_obj_t *dd) {
+  host_tick(300);  // the theme fades some changes in
+  lv_obj_invalidate(lv_screen_active());
+  lv_refr_now(nullptr);
+  const lv_area_t &a = list_of(dd)->coords;
+  std::vector<uint16_t> out = {static_cast<uint16_t>(lv_obj_get_style_radius(list_of(dd), LV_PART_MAIN))};
+  for (int32_t y = a.y1; y <= a.y2; y++)
+    for (int32_t x = a.x1; x <= a.x2; x++)
+      if ((y >= a.y1 + 8 && y <= a.y2 - 8) || (x >= a.x1 + 8 && x <= a.x2 - 8)) out.push_back(g_panel[y * kPanelW + x]);
+  return out;
+}
+
+void a_dropdowns_list_has_a_look_of_its_own() {
+  lv_display_set_flush_cb(lv_display_get_default(), flush_to_panel);
+  const auto look = [](const std::string &before, const std::string &during = "") {
+    start_dropdown("globalThis.p = lv.obj(s, { w: '100%', h: '100%', pad: 0, border: 0 });"
+                   "globalThis.d = lv.dropdown(p, { options: O(3), value: 1 }); globalThis.s = s;" + before);
+    tap(dropdown());
+    jsvm_repl_line(during.c_str());
+    const auto out = list_look(dropdown());
+    end_dropdown();
+    return out;
+  };
+  const auto plain = look("");
+  for (const char *props : {"font: 28", "color: '#ff0000'", "bg: '#00ff00'", "radius: 0", "border: 5",
+                            "borderColor: '#ff00ff'", "pad: 2", "text: 'x'", "scroll: false", "flex: 'row'"})
+    for (const char *who : {"d", "p"}) {
+      const std::string set = std::string(who) + ".set({ " + props + " })";
+      check(("list: looks the same after " + set).c_str(), look(set) == plain);
+      check(("list: and while it is open, after " + set).c_str(), look("", set) == plain);
+    }
+  for (const char *props : {"color: '#ff0000'", "bg: '#00ff00'"})
+    check((std::string("list: looks the same on a screen with ") + props).c_str(),
+          look(std::string("s.set({ ") + props + " })") == plain);
+  check("list: a row that is selected can be told from the others", look("d.value(0)") != plain);
+  start_dropdown("lv.dropdown(s, {})");
+  check_eq("list: dark gray", rgb_of(lv_obj_get_style_bg_color(list_of(dropdown()), LV_PART_MAIN)), 0x282b30);
+  check_eq("list: with light text", rgb_of(lv_obj_get_style_text_color(rows_of(dropdown()), LV_PART_MAIN)), 0xfafafa);
+  end_dropdown();
+
+  static const struct { int32_t font, row; } kFonts[] = {{14, 32}, {16, 34}, {20, 38}, {28, 46}, {40, 60}};
+  for (const auto &f : kFonts) {
+    const std::string name = "list: with the screen in font " + std::to_string(f.font);
+    start_dropdown("s.set({ font: " + std::to_string(f.font) + " }); lv.dropdown(s, { options: O(30), font: 14 })");
+    tap(dropdown());
+    check_eq((name + ", a row is as high as").c_str(), row_height(dropdown()), f.row);
+    check_eq((name + ", and the dropdown keeps its own").c_str(), lv_obj_get_height(dropdown()), 36);
+    tap(20, middle_of_row(dropdown(), 1));
+    check_eq((name + ", a tap picks the row it is on").c_str(), lv_dropdown_get_selected(dropdown()), 1);
+    end_dropdown();
+  }
+}
+
+void what_a_dropdown_raises_and_reads() {
+  start_dropdown(R"JS(
+    hear(lv.dropdown(s, { options: O(3), value: 1 }));
+    hear(lv.dropdown(s, { x: 180, options: O(3) }), "2nd ");
+    hear(lv.button(s, { x: 200, y: 130, w: 60, h: 40 }), "button ");
+  )JS");
+  const auto open = [] {
+    tap(dropdown());
+    check("list: is open", lv_dropdown_is_open(dropdown()));
+    jsvm_repl_line("heard = []");
+  };
+  put_down(60, 18);
+  host_tick(600);
+  check("list: does not open while the finger is down", !lv_dropdown_is_open(dropdown()));
+  lift();
+  check_heard("opens as it lifts", "press1,ready1,release1,click1");
+  put_down(60, middle_of_row(dropdown(), 2));
+  check_heard("a finger on a row is not heard", "");
+  lift();
+  check_heard("until it lifts", "cancel2,change2");
+  open();
+  tap(60, middle_of_row(dropdown(), 2));
+  check_heard("the selected row again", "cancel2,change2");
+  open();
+  put_down(60, 18);
+  check_heard("a finger on the dropdown", "press2");
+  lift();
+  check_heard("closes it as it lifts", "cancel2,release2,click2");
+  open();
+  put_down(230, 150);
+  check("list: a finger elsewhere closes it as it comes down", !lv_dropdown_is_open(dropdown()));
+  lift();
+  check_heard("and the button there is pressed all the same", "button press,cancel2,button release,button click");
+  open();
+  tap(300, 100);
+  check_heard("a touch on the empty screen", "cancel2");
+  open();
+  tap(dropdown(1));
+  check_heard("a second dropdown", "2nd press0,cancel2,2nd ready0,2nd release0,2nd click0");
+  check("list: only the second is open", !lv_dropdown_is_open(dropdown()) && lv_dropdown_is_open(dropdown(1)));
+  end_dropdown();
+
+  start_dropdown(R"JS(
+    hear(lv.dropdown(s, { options: ["a"] }));
+    lv.keyboard(s, {}).on("press", () => heard.push("key"));
+  )JS");
+  open();
+  tap(200, 150);
+  check_heard("a touch on a keyboard", "key");
+  check("list: leaves it open", lv_dropdown_is_open(dropdown()));
+  end_dropdown();
+}
+
+// It has no room to scroll in, so nothing takes the finger off the row.
+void a_finger_that_slides_on_a_short_list_picks_where_it_lifts() {
+  static const struct { const char *name; int32_t dx, dy, row; } kSlides[] = {
+      {"two rows down", 0, 8, 2}, {"off its side", 20, 0, 0}, {"past its end", 0, 13, 2}};
+  for (const auto &c : kSlides) {
+    start_dropdown("hear(lv.dropdown(s, { options: O(3), value: 1 }))");
+    tap(dropdown());
+    put_down(60, middle_of_row(dropdown(), 0));
+    slide(c.dx, c.dy);
+    check_eq((std::string("list: a finger that slid ") + c.name + " has marked").c_str(),
+             reinterpret_cast<lv_dropdown_t *>(dropdown())->pr_opt_id, 0);
+    lift();
+    check_eq((std::string("list: and picks ") + c.name).c_str(), lv_dropdown_get_selected(dropdown()), c.row);
+    end_dropdown();
+  }
+
+  // A page that scrolls takes the finger, and the list with it.
+  start_dropdown("hear(lv.dropdown(s, { options: O(2) })); lv.obj(s, { y: 600 })");
+  tap(dropdown());
+  jsvm_repl_line("heard = []");
+  put_down(60, 100);
+  slide(0, -8);
+  check("list: on a screen that scrolls, it scrolls that", lv_obj_get_scroll_y(lv_screen_active()) > 32);
+  lift();
+  check_heard("and picks nothing", "");
+  check("list: and stays open", lv_dropdown_is_open(dropdown()));
+  end_dropdown();
+
+  start_dropdown("lv.dropdown(s, { align: 'top-right', options: ['a', 'one that is much too long to fit'] })");
+  tap(dropdown());
+  put_down(300, 60);
+  slide(-8, 0);
+  check("list: a drag brings the rest of a long option into view", lv_obj_get_scroll_x(lv_screen_active()) > 32);
+  end_dropdown();
+}
+
+void a_hidden_dropdown_leaves_its_list() {
+  static const struct { const char *name, *js; } kWays[] = {
+      {"the dropdown hidden", "d.set({ hidden: true })"}, {"its page hidden", "p.set({ hidden: true })"},
+      {"another tab shown", "t.value(1)"}};
+  for (const auto &c : kWays) {
+    start_dropdown(R"JS(
+      globalThis.t = lv.tabview(s, { bar: 30 });
+      globalThis.p = t.addTab("a");
+      t.addTab("b");
+      globalThis.d = hear(lv.dropdown(p, { options: O(3) }));
+    )JS");
+    tap(dropdown());
+    jsvm_repl_line("heard = []");
+    jsvm_repl_line(c.js);
+    host_tick(500);
+    check_heard(std::string(c.name) + ", is not heard", "");
+    check((std::string("list: with ") + c.name + " is still there").c_str(), lv_obj_is_visible(list_of(dropdown())));
+    tap(list_of(dropdown())->coords.x1 + 20, middle_of_row(dropdown(), 1));
+    check_heard(std::string(c.name) + ", and a row can be picked", "cancel1,change1");
+    end_dropdown();
+  }
+}
+
+// The runtime puts its widgets in the order of the tree with .index(), among which the list is.
+void a_render_leaves_an_open_list_on_top() {
+  start_dropdown("");
+  jsvm_repl_line((read_file(UI_RUNTIME_PATH) + R"JS(
+    globalThis.tree = more => UI.h(UI.Fragment, null,
+      more && UI.h("label", { key: "l", y: 140 }),
+      UI.h("dropdown", { key: "d", options: ["a", "b", "c"], onChange: e => heard.push(e.value) }),
+      more && UI.h("obj", { key: "o", w: 200, h: 100 }),
+      UI.h("dropdown", { key: "e", x: 200 }));
+    globalThis.root = UI.render(tree(false));
+  )JS").c_str());
+  tap(dropdown());
+  jsvm_repl_line("root.update(tree(true))");
+  host_tick(50);
+  check("list: a render that adds widgets leaves it open", lv_dropdown_is_open(dropdown()));
+  check("list: the widgets are in the order of the tree",
+        lv_obj_check_type(on_screen(0), &lv_label_class) && on_screen(1) == dropdown() &&
+            lv_obj_check_type(on_screen(2), &lv_obj_class) && on_screen(3) == dropdown(1));
+  check("list: and it is over them", on_screen(-1) == list_of(dropdown()));
+  tap(60, middle_of_row(dropdown(), 1));
+  check_heard("so a row of it can be picked", "1");
+  end_dropdown();
+}
+
+void a_dropdowns_list_is_as_the_docs_say() {
+  lv_indev_t *finger = lv_indev_create();
+  lv_indev_set_type(finger, LV_INDEV_TYPE_POINTER);
+  lv_indev_set_read_cb(finger, [](lv_indev_t *, lv_indev_data_t *d) {
+    d->point = g_finger_at;
+    d->state = g_finger_down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+  });
+  a_dropdowns_list_opens_where_there_is_room();
+  a_dropdowns_list_shows_the_selected_row_and_scrolls();
+  a_dropdowns_list_is_on_the_screen();
+  a_dropdowns_list_is_over_what_was_there();
+  a_dropdowns_list_has_a_look_of_its_own();
+  what_a_dropdown_raises_and_reads();
+  a_finger_that_slides_on_a_short_list_picks_where_it_lifts();
+  a_hidden_dropdown_leaves_its_list();
+  a_render_leaves_an_open_list_on_top();
+  lv_indev_delete(finger);
+}
+
+}  // namespace
+
 int main() {
   host_lvgl_begin();
 
@@ -2067,6 +2552,7 @@ int main() {
   a_pushed_value_past_32_bits_is_the_nearest_in_them();
   a_wide_chart_that_no_binding_makes_can_be_drawn();
   a_charts_line_is_in_place_however_wide_its_range();
+  a_dropdowns_list_is_as_the_docs_say();
 
   const int rc = report("test_props");
   host_lvgl_end();
