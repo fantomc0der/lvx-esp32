@@ -32,6 +32,7 @@
 #include <freertos/task.h>
 
 #include "jsvm_internal.h"
+#include <lvgl_private.h>  // whether a press is still in progress
 
 // ---------------------------------------------------------------- VM state
 
@@ -255,6 +256,12 @@ static void event_trampoline(lv_event_t *e) {
   if (code == LV_EVENT_DELETE) {
     hub_release(hub);
     return;
+  }
+  // LVGL raises a widget's "change" while it handles either of these, and a handler for
+  // that may have ended the press (end_press() in bindings_lv.cpp), this event with it.
+  if (code == LV_EVENT_PRESSED || code == LV_EVENT_PRESSING) {
+    const lv_indev_t *in = static_cast<const lv_indev_t *>(lv_event_get_param(e));
+    if (in && in->wait_until_release) return;
   }
 
   // A handler added by one of these waits for the next event. The bindings are

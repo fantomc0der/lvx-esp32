@@ -143,6 +143,18 @@ check("flex column stacks children downward", () => {
   return by > ay;
 });
 
+check("flex can be turned off again, whatever flexAlign says", () => {
+  const box = lv.obj(scr, { w: 120, h: 60, pad: 0, border: 0, scroll: false });
+  const a = lv.label(box, { text: "a", x: 30, y: 9 }), b = lv.label(box, { text: "b", x: 70, y: 25 });
+  const seen = () => [a, b].map(w => { const { x, y } = w.bounds(); return `${x},${y}`; }).join();
+  const before = seen();
+  const during = box.set({ flex: "column", flexAlign: "end" }) && seen();
+  const after = box.set({ flex: "none" }) && seen();
+  const still = box.set({ flexAlign: "center" }) && seen();
+  box.delete();
+  return during !== before && after === before && still === before || `${before} ${during} ${after} ${still}`;
+});
+
 check("flexAlign accepts a pair", () => {
   const box = lv.obj(scr, { w: 60, h: 30, flex: "row", flexAlign: ["center", "center"] });
   lv.label(box, { text: "c" });
@@ -532,6 +544,20 @@ check("textarea round-trips its text", () => {
   const got = ta.value();
   ta.set({ hidden: true });
   return got === "hello";
+});
+
+// `scroll`, `clickable` and `hidden` go both ways too, and end a press in progress, but
+// neither a flag nor a finger is something a script can see. test_props and test_ownership
+// in the host build cover those.
+check("a textarea has its height again after oneLine", () => {
+  const ta = lv.textarea(scr, { w: 80, h: 70 });
+  const tall = () => ta.bounds().h;
+  const before = tall();
+  const line = ta.set({ oneLine: true }) && tall();
+  const held = ta.set({ h: 90 }) && tall();
+  const after = ta.set({ oneLine: false }) && tall();
+  ta.delete();
+  return line < before && held === line && after === before + 20 || `${before} ${line} ${held} ${after}`;
 });
 
 check("keyboard targets a textarea", () => {

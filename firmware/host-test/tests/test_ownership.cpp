@@ -1224,7 +1224,9 @@ void while_open_case(const WhileOpen &a, ListIs is) {
       finger.tap(lv_dropdown_get_list(dd)->coords.x1 + 10, row_y(dd, row), 50);
       check_eq((name + ", a row can be picked").c_str(), lv_dropdown_get_selected(dd), row);
     }
-    check((name + ", which closes the list").c_str(), !lv_dropdown_is_open(dd));
+    // Taking its touch away takes the finger off the list, so lifting it picks nothing.
+    const bool let_go = is == ListIs::Pressed && (strstr(a.js, "hidden: true") || strstr(a.js, "clickable: false"));
+    check((name + ", which closes the list").c_str(), lv_dropdown_is_open(dd) == let_go);
     draw_a_frame();
   }
   jsvm_stop();
@@ -1603,8 +1605,8 @@ const char *const kDeletions[] = {
     "sys.launch('/next.js')",
 };
 
-// Makes w, runs `handlers` to give it some, and then the gesture on it.
-bool gesture_case(const Handled &k, const Gesture &g, bool jsx, const std::string &handlers) {
+// Makes w and runs `handlers` to give it some. Null if the script threw.
+lv_obj_t *make_handled(const Handled &k, bool jsx, const std::string &handlers) {
   static const std::string ui = read_file(UI_RUNTIME_PATH);
   // The runtime makes what lv[tag](box, props) would, from the same props.
   std::string made = std::string("globalThis.w = ") + k.make + ";";
@@ -1623,11 +1625,18 @@ bool gesture_case(const Handled &k, const Gesture &g, bool jsx, const std::strin
     if (tag === "tabview") tabs(w);
     if (tag === "textarea") lv.keyboard(outer, { w: "100%", h: 110, align: "bottom-mid" }).target(w);
     if (tag === "keyboard") w.target(lv.textarea(outer, { hidden: true }));
-  )JS" + handlers).c_str())) return false;
+  )JS" + handlers).c_str())) return nullptr;
 
   lv_obj_t *w = nth_child({0, 0, 0});
   if (strcmp(k.tag, "list row") == 0) w = lv_obj_get_child(w, 0);
   if (strcmp(k.tag, "tab page") == 0) w = lv_obj_get_child(lv_tabview_get_content(w), 0);
+  return w;
+}
+
+// The same, and then the gesture on it.
+bool gesture_case(const Handled &k, const Gesture &g, bool jsx, const std::string &handlers) {
+  lv_obj_t *w = make_handled(k, jsx, handlers);
+  if (!w) return false;
   Finger finger;
   draw_a_frame();
   fill_event_list(w);
@@ -2050,10 +2059,7 @@ void a_drag_ends_when_the_knob_goes() {
       Finger finger;
       lv_obj_update_layout(arc);
       const bool outside = strcmp(from, "outside") == 0;
-      // LVGL raises "change" while it handles the event that "pressing" is, so that one
-      // is on its way already, unless the arc is gone.
       const bool deleted = strstr(gone, "delete");
-      const char *rest = strcmp(from, "change") == 0 && !deleted ? "pressing" : "";
       if (!outside)
         jsvm_repl_line((std::string("act = ['") + from + "', () => { " + gone + "; heard.length = 0; }]").c_str());
       finger_on_ring(arc, 0);
@@ -2067,7 +2073,7 @@ void a_drag_ends_when_the_knob_goes() {
         Finger::at.x += 20;
         host_tick(600);
         lift();
-        check_js((name + ", nothing more is heard").c_str(), "heard.splice(0).join()", rest);
+        check_js((name + ", nothing more is heard").c_str(), "heard.splice(0).join()", "");
         finger.tap(8, 8, 50);
         check_js((name + ", and the next tap is").c_str(), "take()", "under press,under pressing,under click");
       } else {
@@ -2076,7 +2082,7 @@ void a_drag_ends_when_the_knob_goes() {
         host_tick(600);
         finger_on_ring(arc, -20);
         lift();
-        check_js((name + ", nothing more is heard").c_str(), "heard.splice(0).join()", rest);
+        check_js((name + ", nothing more is heard").c_str(), "heard.splice(0).join()", "");
         check_eq((name + ", the value stays").c_str(), lv_arc_get_value(arc), value);
         check((name + ", it is not left pressed").c_str(), !lv_obj_has_state(arc, LV_STATE_PRESSED));
         check((name + ", nor dragging").c_str(), !reinterpret_cast<lv_arc_t *>(arc)->dragging);
@@ -2104,6 +2110,330 @@ void a_drag_ends_when_the_knob_goes() {
   host_tick(50);
   check("arc: a finger on another widget keeps hold of it", lv_slider_get_value(slider) > before);
   lift();
+  jsvm_stop();
+  host_settle();
+}
+
+// ---- a press on a widget that stops taking them --------------------------------------
+
+// Where a finger goes down, and how far it moves at each of six steps. A tabview is
+// touched on the parts LVGL made for it, and so is a dropdown that is open.
+struct Hold { const char *tag, *on; int32_t dx, dy; };
+const Hold kHolds[] = {
+    {"", "itself", 0, 0}, {"", "itself", 12, 0}, {"", "itself", 0, -8},
+    {"tabview", "a tab button", 0, 0}, {"tabview", "its content", -30, 0}, {"tabview", "its content", 30, 0},
+    {"dropdown", "its list", 0, 0}, {"dropdown", "its list", 0, -8},
+};
+
+// Which events w hears from one touch. `act` is [event, fn], which runs once, from the
+// first event of that name, and what was heard before it is forgotten.
+const char *const kHearAll = R"JS(
+  globalThis.heard = [];
+  globalThis.first = w.value();
+  globalThis.act = null;
+  globalThis.take = () => [...new Set(heard.splice(0))].sort().join();
+  globalThis.run = () => { const [, fn] = act; act = null; heard.length = 0; globalThis.kept = w.value(); fn(); };
+  for (const e of ["press", "pressing", "longpress", "click", "change", "ready", "cancel"])
+    w.on(e, () => { heard.push(e); if (act && act[0] === e) run(); });
+)JS";
+
+// One touch, from putting the finger down to well after lifting it. `from` is the event
+// that act waits for, or "script" and "timer" for a call from outside in the middle.
+void hold(const Hold &h, lv_obj_t *w, const char *from) {
+  lv_obj_t *on = w;
+  if (strcmp(h.on, "a tab button") == 0) on = lv_tabview_get_tab_button(w, lv_tabview_get_tab_active(w) ? 0 : 1);
+  if (strcmp(h.on, "its content") == 0) on = lv_tabview_get_content(w);
+  if (strcmp(h.on, "its list") == 0) on = lv_dropdown_get_list(w);
+  lv_obj_update_layout(on);
+  const lv_area_t a = on->coords;
+  Finger::at = {(a.x1 + a.x2) / 2 - 3 * h.dx, (a.y1 + a.y2) / 2 - 3 * h.dy};
+  if (on != w && lv_obj_check_type(w, &lv_dropdown_class)) Finger::at.y = row_y(w, another_row(w));
+  Finger::down = true;
+  host_tick(h.dx || h.dy ? 40 : 500);
+  for (int i = 0; i < 6; i++) {
+    if (i == 3 && strcmp(from, "script") == 0) jsvm_repl_line("run()");
+    if (i == 3 && strcmp(from, "timer") == 0) {
+      jsvm_repl_line("const t = lv.timer(10, () => { t.stop(); run(); })");
+      host_tick(20);
+    }
+    Finger::at.x += h.dx;
+    Finger::at.y += h.dy;
+    host_tick(40);
+  }
+  lift();
+  host_tick(700);
+}
+
+// Taken off every kind of widget in the middle of a touch, from every handler of its own
+// that the touch runs and from outside.
+void a_press_ends_when_the_widget_stops_taking_them() {
+  const char *const kOff[] = {"w.set({ clickable: false })", "w.set({ hidden: true })", "box.set({ hidden: true })",
+                              "w.set({ clickable: false }).set({ clickable: true })",
+                              "w.set({ hidden: true }).set({ hidden: false })"};
+  for (auto &k : kHandled) {
+    for (auto &h : kHolds) {
+      if (*h.tag && strcmp(h.tag, k.tag) != 0) continue;
+      auto start = [&](Finger &finger) {
+        lv_obj_t *w = make_handled(k, false, kHearAll);
+        draw_a_frame();
+        if (strcmp(h.on, "its list") == 0) finger.tap_middle(w, 50);
+        jsvm_repl_line("take()");
+        return w;
+      };
+      // What a widget nothing was done to hears.
+      std::string plain;
+      {
+        Finger finger;
+        lv_obj_t *w = start(finger);
+        hold(h, w, "");
+        const size_t mark = host_serial_mark();
+        jsvm_repl_line("console.log('heard=' + take())");
+        plain = host_serial_since(mark);
+        plain = plain.substr(plain.find("heard=") + 6);
+        plain = plain.substr(0, plain.find('\n'));
+        jsvm_stop();
+        host_settle();
+      }
+      for (const char *from : {"press", "pressing", "longpress", "change", "ready", "cancel", "script", "timer"}) {
+        const bool outside = strcmp(from, "script") == 0 || strcmp(from, "timer") == 0;
+        if (!outside && ("," + plain + ",").find(std::string(",") + from + ",") == std::string::npos) continue;
+        for (const char *off : kOff) {
+          const std::string name = std::string("press ends: ") + k.tag + " touched on " + h.on + " by " +
+                                   std::to_string(h.dx) + "," + std::to_string(h.dy) + ", " + off + " from " + from;
+          Finger finger;
+          lv_obj_t *w = start(finger);
+          const lv_obj_flag_t flags = w->flags;
+          jsvm_repl_line((std::string("act = ['") + from + "', () => { " + off + "; }]").c_str());
+          hold(h, w, from);
+          // A row that is picked closes the list, which raises "cancel", and then "change":
+          // the finger has lifted by then, and the value it chose is in.
+          const bool picked = strcmp(h.on, "its list") == 0 && strcmp(from, "cancel") == 0;
+          check_js((name + ", nothing more is heard").c_str(), "act + '/' + take()", picked ? "null/change" : "null/");
+          check_js((name + ", the value stays").c_str(), "w.value() === kept", "true");
+          check((name + ", it is not left pressed").c_str(),
+                !lv_obj_has_state(w, static_cast<lv_state_t>(LV_STATE_PRESSED | LV_STATE_SCROLLED)));
+          jsvm_repl_line("w.set({ clickable: true, hidden: false }); box.set({ hidden: false }); "
+                         "if (first !== undefined) w.value(first)");
+          check((name + ", it is as it was made").c_str(), w->flags == flags);
+          if (lv_obj_check_type(w, &lv_tabview_class)) lv_tabview_set_active(w, 0, LV_ANIM_OFF);
+          if (lv_obj_check_type(w, &lv_dropdown_class) && lv_dropdown_is_open(w)) finger.tap_middle(w, 50);
+          if (lv_obj_check_type(w, &lv_roller_class)) {
+            const int32_t y = lv_obj_get_y(lv_obj_get_child(w, 0));
+            lv_roller_set_selected(w, lv_roller_get_selected(w), LV_ANIM_OFF);
+            check_eq((name + ", and stands on a row").c_str(), y, lv_obj_get_y(lv_obj_get_child(w, 0)));
+          }
+          draw_a_frame();
+          if (strcmp(h.on, "its list") == 0) finger.tap_middle(w, 50);
+          jsvm_repl_line("take()");
+          hold(h, w, "");
+          check_js((name + ", and a new touch is heard as ever").c_str(), "take()", plain.c_str());
+          jsvm_stop();
+          host_settle();
+        }
+      }
+    }
+  }
+}
+
+// A finger that scrolls a box by a button in it, or swipes a tabview.
+void a_scroll_ends_with_its_press() {
+  const char *const kBox = R"JS(
+    globalThis.heard = [];
+    globalThis.outer = lv.obj(lv.screen(), { w: 200, h: 120, pad: 0 });
+    globalThis.box = lv.obj(outer, { w: 180, h: 100, pad: 0, border: 0 });
+    globalThis.b = lv.button(box, { w: 160, h: 250 });
+    for (const e of ["press", "pressing", "longpress", "click"]) b.on(e, () => heard.push(e));
+  )JS";
+  const struct { const char *js; bool ends; } cases[] = {
+      {"box.set({ scroll: false })", true}, {"box.set({ scroll: false }).set({ scroll: true })", true},
+      {"box.set({ hidden: true }).set({ hidden: false })", true}, {"b.set({ clickable: false })", true},
+      {"outer.set({ hidden: true }).set({ hidden: false })", true},
+      {"box.set({ clickable: false })", false}, {"b.set({ scroll: false })", false},
+      {"outer.set({ scroll: false, clickable: false })", false}, {"box.set({ scroll: true })", false},
+  };
+  for (auto &c : cases)
+    for (const char *where : {"", ", past the top", ", past the end"}) {  // the last two spring back
+      const int32_t dy = strstr(where, "top") ? 6 : -6;
+      const std::string name = std::string("scroll ends: ") + c.js + where;
+      check((name + ", script evaluates").c_str(), run_script(kBox));
+      lv_obj_t *box = nth_child({0, 0});
+      lv_obj_update_layout(box);
+      const int32_t end = lv_obj_get_scroll_bottom(box);
+      if (strstr(where, "end")) lv_obj_scroll_to_y(box, end, LV_ANIM_OFF);
+      Finger finger;
+      Finger::at = {box->coords.x1 + 50, box->coords.y1 + 50};
+      Finger::down = true;
+      host_tick(40);
+      for (int i = 0; i < 6; i++) { Finger::at.y += dy; host_tick(20); }
+      const int32_t from = lv_obj_get_scroll_y(box);
+      check((name + ", it scrolls").c_str(), strstr(where, "top") ? from < 0 : strstr(where, "end") ? from > end : from > 0);
+      jsvm_repl_line((std::string(c.js) + "; heard.length = 0").c_str());
+      if (c.ends) host_tick(800);
+      const int32_t rest = lv_obj_get_scroll_y(box);
+      if (c.ends) check_eq((name + ", it rests").c_str(), rest, LV_CLAMP(0, from, end));
+      for (int i = 0; i < 4; i++) { Finger::at.y += dy; host_tick(20); }
+      check((name + ", and goes on only if it may").c_str(), (lv_obj_get_scroll_y(box) == rest) == c.ends);
+      check_js((name + ", as does the button under it").c_str(), "heard.length > 0", c.ends ? "false" : "true");
+      lift();
+      host_tick(800);
+      if (c.ends) check_eq((name + ", nothing is thrown").c_str(), lv_obj_get_scroll_y(box), rest);
+      jsvm_stop();
+      host_settle();
+    }
+
+  // A box that was thrown and is still gliding has no finger on it, so there is no press.
+  for (const char *js : {"box.set({ scroll: false })", "box.set({ clickable: false })", "b.set({ hidden: true })"}) {
+    const std::string name = std::string("scroll ends: gliding, ") + js;
+    check((name + ", script evaluates").c_str(), run_script(kBox));
+    lv_obj_t *box = nth_child({0, 0});
+    lv_obj_update_layout(box);
+    Finger finger;
+    Finger::at = {box->coords.x1 + 50, box->coords.y1 + 90};
+    Finger::down = true;
+    host_tick(40);
+    for (int i = 0; i < 3; i++) { Finger::at.y -= 15; host_tick(35); }
+    lift();
+    const int32_t from = lv_obj_get_scroll_y(box);
+    jsvm_repl_line(js);
+    host_tick(1000);
+    if (strstr(js, "box")) check((name + ", it glides on").c_str(), lv_obj_get_scroll_y(box) > from);
+    finger.tap(box->coords.x1 + 50, box->coords.y1 + 50, 50);
+    jsvm_stop();
+    host_settle();
+  }
+
+  for (const char *js : {"t.set({ clickable: false })", "t.set({ hidden: true }).set({ hidden: false })"}) {
+    const std::string name = std::string("scroll ends: a swipe, ") + js;
+    check((name + ", script evaluates").c_str(), run_script(R"JS(
+      globalThis.changes = 0;
+      globalThis.t = lv.tabview(lv.screen(), { w: 300, h: 160 }).on("change", () => changes++);
+      for (const n of ["a", "b", "c"]) t.addTab(n);
+    )JS"));
+    lv_obj_t *t = on_screen(&lv_tabview_class), *content = lv_tabview_get_content(t);
+    lv_tabview_set_active(t, 1, LV_ANIM_OFF);
+    draw_a_frame();
+    const int32_t at = lv_obj_get_scroll_x(content);
+    Finger finger;
+    Finger::at = {250, 110};
+    Finger::down = true;
+    host_tick(40);
+    for (int i = 0; i < 8; i++) { Finger::at.x -= 25; host_tick(20); }
+    check((name + ", it is on its way").c_str(), lv_obj_get_scroll_x(content) > at);
+    jsvm_repl_line(js);
+    draw_a_frame();
+    check_eq((name + ", it is back on its page").c_str(), lv_obj_get_scroll_x(content), at);
+    lift();
+    host_tick(800);
+    check_eq((name + ", and stays there").c_str(), lv_obj_get_scroll_x(content), at);
+    check_js((name + ", with nothing heard").c_str(), "changes", "0");
+    jsvm_stop();
+    host_settle();
+  }
+}
+
+// What ends with the press is the press: a field keeps the focus it was given until
+// something else is touched, and a child keeps a finger that its parent would refuse.
+void only_the_press_ends() {
+  check("press ends: script evaluates for a field", run_script(R"JS(
+    globalThis.f = lv.textarea(lv.screen(), { w: 120, h: 60 });
+    f.on("pressing", () => f.set({ clickable: false }));
+    lv.button(lv.screen(), { w: 80, h: 60, x: 200 });
+  )JS"));
+  lv_obj_t *field = on_screen(&lv_textarea_class);
+  Finger finger;
+  finger.tap_middle(field, 50);
+  check("press ends: the field has the focus", lv_obj_has_state(field, LV_STATE_FOCUSED));
+  finger.tap_middle(on_screen(&lv_button_class), 50);
+  check("press ends: and loses it to the next widget", !lv_obj_has_state(field, LV_STATE_FOCUSED));
+  jsvm_stop();
+  host_settle();
+
+  check("press ends: script evaluates for a child", run_script(R"JS(
+    globalThis.clicks = 0;
+    globalThis.box = lv.obj(lv.screen(), { w: 200, h: 120 });
+    lv.button(box, { w: 100, h: 60 }).on("press", () => box.set({ clickable: false })).on("click", () => clicks++);
+  )JS"));
+  finger.tap_middle(nth_child({0, 0}), 50);
+  check_js("press ends: a button in a box that stops taking touches is still clicked", "clicks", "1");
+  jsvm_stop();
+  host_settle();
+
+  // A drag keeps what is around a slider from scrolling along the other axis, only.
+  check("press ends: script evaluates for an upright slider", run_script(R"JS(
+    globalThis.w = lv.slider(lv.screen(), { w: 20, h: 120, x: 40, y: 20 });
+  )JS"));
+  lv_obj_t *slider = on_screen(&lv_slider_class);
+  lv_obj_update_layout(slider);
+  const lv_obj_flag_t flags = slider->flags;
+  Finger::at = {50, 120};
+  Finger::down = true;
+  host_tick(50);
+  for (int i = 0; i < 4; i++) { Finger::at.y -= 10; host_tick(40); }
+  check("press ends: an upright slider is dragged", slider->flags != flags && lv_slider_get_value(slider) > 0);
+  jsvm_repl_line("w.set({ clickable: false }).set({ clickable: true })");
+  check("press ends: and is as it was made", slider->flags == flags);
+  lift();
+  jsvm_stop();
+  host_settle();
+
+  // What gives a widget touch, or takes it from another, leaves the finger where it is.
+  for (const char *js : {"w.set({ clickable: true })", "w.set({ knob: true })", "w.set({ hidden: false })",
+                         "w.set({ scroll: true })", "w.set({ scroll: false })", "other.set({ hidden: true })",
+                         "other.set({ clickable: false, scroll: false, knob: false })"}) {
+    check("press ends: script evaluates for a drag that goes on", run_script(R"JS(
+      globalThis.w = lv.arc(lv.screen(), { w: 120, h: 120 });
+      globalThis.other = lv.arc(lv.screen(), { w: 80, h: 80, x: 200 });
+    )JS"));
+    lv_obj_t *arc = on_screen(&lv_arc_class);
+    lv_obj_update_layout(arc);
+    finger_on_ring(arc, 0);
+    finger_on_ring(arc, 5);
+    const int32_t before = lv_arc_get_value(arc);
+    jsvm_repl_line(js);
+    finger_on_ring(arc, 25);
+    check((std::string("press ends: not by ") + js).c_str(), lv_arc_get_value(arc) > before);
+    lift();
+    jsvm_stop();
+    host_settle();
+  }
+
+  // A press that is ended by a handler of its release has no finger to wait for, so one
+  // that is put down before LVGL has looked again is a new one.
+  check("press ends: script evaluates for a second touch", run_script(R"JS(
+    globalThis.heard = [];
+    globalThis.w = lv.switch(lv.screen(), { w: 100, h: 50 });
+    w.on("change", () => w.set({ clickable: false }).set({ clickable: true }));
+    for (const e of ["press", "change", "click"]) w.on(e, () => heard.push(e));
+  )JS"));
+  lv_obj_t *sw = on_screen(&lv_switch_class);
+  lv_obj_update_layout(sw);
+  Finger::at = {50, 25};
+  Finger::down = true;
+  host_tick(50);
+  Finger::down = false;
+  const bool was = lv_obj_has_state(sw, LV_STATE_CHECKED);
+  for (int i = 0; i < 100 && lv_obj_has_state(sw, LV_STATE_CHECKED) == was; i++) host_tick(1);
+  Finger::down = true;
+  host_tick(100);
+  check_js("press ends: a touch right after it is heard, and no click", "heard.join()", "press,change,press");
+  lift();
+  jsvm_stop();
+  host_settle();
+
+  // A key that is held repeats, and what it types runs the handler of another widget.
+  check("press ends: script evaluates for a keyboard", run_script(R"JS(
+    globalThis.f = lv.textarea(lv.screen(), { w: 200, h: 40 });
+    globalThis.kb = lv.keyboard(lv.screen(), { w: "100%", h: 110, align: "bottom-mid" }).target(f);
+    f.on("change", () => { if (f.value().length === 3) kb.set({ clickable: false }); });
+  )JS"));
+  lv_obj_t *kb = on_screen(&lv_keyboard_class);
+  lv_obj_update_layout(kb);
+  Finger::at = {kb->coords.x1 + 60, kb->coords.y1 + 15};
+  Finger::down = true;
+  host_tick(2000);
+  check_js("press ends: a key held down stops when the field's handler says so", "f.value().length", "3");
+  lift();
+  check_js("press ends: and lifting it types nothing", "f.value().length", "3");
   jsvm_stop();
   host_settle();
 }
@@ -2450,6 +2780,56 @@ void the_component_runtime_keeps_tabs_and_pages_together() {
   host_settle();
 }
 
+// `clickable` changed by a render, and gone from one, while a finger is on the widget. A
+// controlled input is on its prop from then on.
+void a_prop_of_the_runtime_ends_a_press() {
+  const struct { const char *tag, *props, *busy; } cases[] = {
+      {"slider", "{ w: 200, h: 30, value: v }", "{ clickable: false }"},
+      {"slider", "{ w: 200, h: 30, value: v }", "{ hidden: true }"},
+      {"arc", "{ w: 120, h: 120, value: v }", "{ clickable: false }"},
+      {"arc", "{ w: 120, h: 120, value: v }", "{ knob: false }"},
+      // It takes touches only while it is given the prop, and loses that.
+      {"label", "{ w: 200, h: 80, text: 'x', ...(!busy && { clickable: true }) }", "{}"},
+  };
+  for (auto &c : cases) {
+    const std::string name = std::string("press ends: jsx, ") + c.tag + " with " + c.busy;
+    run_script("");
+    jsvm_repl_line((read_file(UI_RUNTIME_PATH) + R"JS(
+      globalThis.heard = [];
+      UI.render(UI.h(function App() {
+        const [v, set] = UI.useState(30), [busy, setBusy] = UI.useState(false);
+        globalThis.v = v;
+        globalThis.off = () => setBusy(true);
+        const on = {};
+        for (const e of ["Press", "Pressing", "LongPress", "Click"]) on["on" + e] = () => heard.push(e);
+        on.onChange = e => { heard.push("Change"); set(e.value); };
+        return UI.h(")JS" + c.tag + "\", { ...on, ..." + c.props + ", ...(busy && " + c.busy + R"JS(),
+                                       ref: w => { if (w) globalThis.w = w; } });
+      }));
+    )JS").c_str());
+    host_settle();
+    draw_a_frame();
+    lv_obj_t *w = nth_child({0});
+    Finger finger;
+    const bool arc = strcmp(c.tag, "arc") == 0;
+    Finger::at = {(w->coords.x1 + w->coords.x2) / 2, arc ? w->coords.y1 + 6 : (w->coords.y1 + w->coords.y2) / 2};
+    Finger::down = true;
+    host_tick(50);
+    for (int i = 0; i < 3; i++) { Finger::at.x += 5; host_tick(40); }
+    check_js((name + ", it was heard").c_str(), "heard.length > 3", "true");
+    jsvm_repl_line("off()");
+    host_settle();
+    jsvm_repl_line("heard.length = 0; globalThis.kept = v");
+    for (int i = 0; i < 3; i++) { Finger::at.x += 5; host_tick(200); }
+    lift();
+    check_js((name + ", nothing more is").c_str(), "heard.join()", "");
+    if (strcmp(c.tag, "label") != 0)
+      check_js((name + ", and it shows its prop").c_str(), "v !== 30 && v === kept && w.value() === v", "true");
+    jsvm_stop();
+    host_settle();
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -2501,6 +2881,10 @@ int main() {
   typing_raises_one_change_a_key();
   only_an_arc_with_a_knob_can_be_dragged();
   a_drag_ends_when_the_knob_goes();
+  a_press_ends_when_the_widget_stops_taking_them();
+  a_scroll_ends_with_its_press();
+  only_the_press_ends();
+  a_prop_of_the_runtime_ends_a_press();
   a_controlled_input_shows_its_prop();
   typing_in_the_middle_of_a_controlled_field();
   a_declined_drag_is_never_drawn();
