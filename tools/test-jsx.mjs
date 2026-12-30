@@ -183,6 +183,51 @@ for (const [input, expected, what] of [
   else failures.push([what, JSON.stringify(expected), JSON.stringify(actual)]);
 }
 
+// Comments inside braces. Byte for byte, and each output also has to parse and to
+// have as many lines as its source.
+for (const [input, expected, what] of [
+  // Only comments: not a child, and the lines are kept.
+  ["<obj>{// a\n}<label/></obj>", 'h("obj", {},\nh("label", {}))', "a // comment child, first"],
+  ["<obj><label/>{// a\n}</obj>", 'h("obj", {}, h("label", {}))\n', "a // comment child, last"],
+  ["<obj>{// a\n}</obj>", 'h("obj", {})\n', "a // comment child, only"],
+  ["<obj>{m}{// a\n}{n}</obj>", 'h("obj", {}, m,\nn)', "a // comment child, between two others"],
+  ["<obj>m {// a\n} n</obj>", 'h("obj", {}, "m ",\n" n")', "a // comment child, beside text"],
+  ["<obj>{// a\r\n}{n}</obj>", 'h("obj", {},\nn)', "a // comment child, CRLF"],
+  ["<obj>{/* a\n */}<label/></obj>", 'h("obj", {},\nh("label", {}))', "a /* */ comment child, first"],
+  ["<obj><label/>{/* a */}</obj>", 'h("obj", {}, h("label", {}))', "a /* */ comment child, last"],
+  ["<obj>{m}{/* a */}{n}</obj>", 'h("obj", {}, m, n)', "a /* */ comment child, between two others"],
+  ["<obj>m {/* a */} n</obj>", 'h("obj", {}, "m ", " n")', "a /* */ comment child, beside text"],
+  ["<obj>{/* a */ // b\n /* c */ /**/\n // }\n}{n}</obj>", 'h("obj", {},\n\n\nn)', "several comments of both kinds"],
+  ["<obj>{}{ \n }{n}</obj>", 'h("obj", {},\nn)', "braces with nothing in them"],
+  // An expression with comments: they are kept, where they were.
+  ["<obj>{/* a */ m /* b */}</obj>", 'h("obj", {}, /* a */ m /* b */)', "a value between two comments"],
+  ["<obj>{m // a\n}<label/></obj>", 'h("obj", {}, m // a\n, h("label", {}))', "a value before a // comment"],
+  ["<obj>{// a\n m}</obj>", 'h("obj", {}, // a\n m)', "a value after a // comment"],
+  ["<obj a={m /* a */} b={/* b */ n} />", 'h("obj", {a: m /* a */, b: /* b */ n})', "/* */ comments in attribute values"],
+  ["<obj a={// a\n m} b={n // b\n} />", 'h("obj", {a: // a\n m, b: n // b\n})', "// comments in attribute values"],
+  ["<obj {.../* a */ m} {...n // b\n} />", 'h("obj", Object.assign({}, /* a */ m, n // b\n))', "comments in a spread"],
+  ["<obj {/* a */ // b\n ...m} />", 'h("obj", Object.assign({},\nm))', "comments before the dots of a spread"],
+  ["<obj>{...m /* a */}{/* b */ .../* c */ n}</obj>", 'h("obj", {}, ...m /* a */, /* b */ .../* c */ n)', "comments in a spread child"],
+  // Not comments, though they hold the characters of one.
+  ['<obj>{"/*" + m + "*/"}{"//"}</obj>', 'h("obj", {}, "/*" + m + "*/", "//")', "comment characters in a string"],
+  ["<obj>{`/* ${`// ${m /* a */}`} */`}</obj>", 'h("obj", {}, `/* ${`// ${m /* a */}`} */`)', "comment characters in a template"],
+  ["<obj>{m}{/[/*]/.test(n)}{/\\/*[*/]/}</obj>", 'h("obj", {}, m, /[/*]/.test(n), /\\/*[*/]/)', "comment characters in a regex child"],
+  ["<obj a={m} b={/[/*]/} {...n} {.../[//]/} />", 'h("obj", Object.assign({}, {a: m, b: /[/*]/}, n, /[//]/))', "comment characters in a regex attribute"],
+  ["<obj>{/* a */ m / n /* b */}{m /* a *// n}</obj>", 'h("obj", {}, /* a */ m / n /* b */, m /* a *// n)', "a division beside a comment"],
+  ["<obj a={m} b={<label />}>{n}{<label />}</obj>", 'h("obj", {a: m, b: h("label", {})}, n, h("label", {}))', "an element first in braces that follow a value"],
+]) {
+  let actual;
+  try {
+    actual = transformJsx(input);
+    new vm.Script(`(${actual})`);
+  } catch (e) {
+    failures.push([what, JSON.stringify(expected), `${e.message}, from ${JSON.stringify(actual)}`]);
+    continue;
+  }
+  if (actual === expected && actual.split("\n").length === input.split("\n").length) passed++;
+  else failures.push([what, JSON.stringify(expected), JSON.stringify(actual)]);
+}
+
 // Shapes an element can take over several lines. In each, a name like m1 is a
 // value or a piece of text the transform keeps, and it has to come out on the
 // line it went in on. The names are looked up while the output runs, so the line
@@ -211,6 +256,8 @@ for (const [input, expected, what] of [
     "comments between attributes": "<obj // x\n  /* x\n     x */ m1={m2} /* x */\n  // x\n  {...m3} /* x\n  */ m4={m5}\n  // x\n  m6={m7}\n  // x\n/>",
     "comments inside values": "<obj m1={/* x\n  */ m2 // x\n  } {...m3 /* x\n  */} m4={ // x\n  m5} m6={m7} />",
     "a comment as a child": "<obj>\n  {/* x\n      x */}\n  {m1}{/* x\n  */}{m2}\n  {/* x */}\n</obj>",
+    "// comments as children": "<obj>{// x\n  }\n  {m1 // x\n  }{// x\n  m2}\n  x {// x\n  } m3\n  <b />{// x\n  }\n</obj>",
+    "comments in spreads": "<obj {/* x\n  */ .../* x\n  */ m1 // x\n  } m2={m3}>\n  {/* x\n  */ ...[m4] // x\n  }{m5}\n</obj>",
     "text over several lines": "<label>\n\n  m1\n  x {m2} m3\n  x\n  {m4}\n  m5\n</label>",
     "text on the line of the tag": "<label>m1\n  x\n  <b>m2</b> m3\n</label>",
     "children after a spread": "<obj {...m1}\n  m2={m3}\n>\n  <label m4={m5} />\n\n  {[1].map(() => (\n    <label {...m6}\n      m7={m8}\n      m9={m10} />\n  ))}\n  {\n    m11\n  }\n</obj>",
@@ -282,6 +329,28 @@ throws(`<obj>`, "an unclosed element is an error");
 throws(`<obj></label>`, "a mismatched closing tag is an error");
 throws(`<obj a= />`, "an attribute with no value is an error");
 throws(`<obj a={} />`, "an attribute with an empty {} is an error");
+
+// The whole message. The line is the one the empty braces open on, or the one the
+// dots of an empty spread are on.
+for (const [input, expected] of [
+  ["<obj\n  a={} />", "x.jsx:2: attribute a has an empty {}"],
+  ["<obj\n  a={/* b */} />", "x.jsx:2: attribute a has an empty {}"],
+  ["<obj\n  a={// b\n  /* c */\n  } />", "x.jsx:2: attribute a has an empty {}"],
+  ["<obj\n  {...} />", "x.jsx:2: <obj> has an empty {...}"],
+  ["<obj\n  {.../* b */} />", "x.jsx:2: <obj> has an empty {...}"],
+  ["<obj {// b\n  ...// c\n  } />", "x.jsx:2: <obj> has an empty {...}"],
+  ["<obj\n  {/* b */} />", "x.jsx:2: only {...spread} is allowed in an attribute position"],
+  ["<obj>\n  {...}\n</obj>", "x.jsx:2: <obj> has an empty {...}"],
+  ["<obj>{// b\n  ...// c\n  }</obj>", "x.jsx:2: <obj> has an empty {...}"],
+  ["<obj a={/* b */", "x.jsx:1: unterminated {} in attribute a"],
+  ["<obj>{/* b */", "x.jsx:1: unterminated {} in children"],
+  ["<obj>{/* b }</obj>", "x.jsx:1: unterminated {} in children"],
+]) {
+  let actual = "no error";
+  try { transformJsx(input, "x.jsx"); } catch (e) { actual = e.message; }
+  if (actual === expected) passed++;
+  else failures.push([`the error for ${JSON.stringify(input)}`, expected, actual]);
+}
 
 // ---------------------------------------------------------------- report
 
