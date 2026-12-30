@@ -9,7 +9,7 @@
 //
 // It mirrors the C layer's behaviour where that behaviour is load-bearing:
 //
-//   * A handle to a deleted widget throws, the way jsvm_arg_widget() does with
+//   * A handle to a deleted widget throws, as a maker's parent too, the way jsvm_arg_widget() does with
 //     lv_obj_is_valid(). A runtime bug that writes through a stale handle fails
 //     here instead of corrupting the heap on the panel.
 //   * lv.screen() is a new handle on every call, so two of them are not ===. Any other
@@ -304,6 +304,7 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
 
   function makeWidget(tag, parent, props) {
     const given = props && readProps(props);
+    if (parent?.dead) die();
     if (tag !== "tab" && MADE_OF_PARTS.includes(parent?.tag))   // a tab is LVGL's own
       throw new TypeError(`an lv.${parent.tag} cannot have other widgets inside it`);
     const w = {

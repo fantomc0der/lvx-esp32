@@ -331,7 +331,7 @@ function flush() {
       acting = null;
       console.error("[ui] " + nameOf(inst.fn) + " failed to render:", e);
     } finally {
-      root.busy = false;
+      doneWith(root, false);
     }
   }
   leave(null);
@@ -400,11 +400,13 @@ function forgetEffects(inst, from) {
   pending.length = from;
 }
 
+// Never throws, which unmount() needs: a script can put a console.error of its own in
+// place of the board's, and that one can.
 function safely(fn, what) {
   try {
     return fn();
   } catch (e) {
-    console.error("[ui] " + what + " threw:", e);
+    try { console.error("[ui] " + what + " threw:", e); } catch (e2) { /* no way to say so */ }
     return null;
   }
 }
@@ -596,7 +598,7 @@ function unmount(top, bare) {
     if (inst.kind === "host") {
       todo.push(inst, true);
       const inner = roots.get(inst.w);
-      if (inner) todo.push(inner, false);
+      if (inner && !inner.busy) todo.push(inner, false);   // or else unmountLost() has it
     } else if (inst.kind === "comp") {
       for (const s of inst.hooks) {
         if (s && s.cleanup) { safely(s.cleanup, "effect cleanup"); s.cleanup = null; }
@@ -1018,15 +1020,27 @@ function takeOver(root) {
 
 // A root can be in a widget that the app made itself, inside one that goes. Nothing here
 // leads from the one to the other, so this asks each root whether its box is still there.
-// It has to be asked before anything new is made, which could get the same address.
+// It has to be asked before anything new is made, which could get the same address. A
+// TypeError is the answer that it is gone, and any other says nothing about it.
 function unmountLost() {
   for (const root of roots.values()) {
     try {
       root.box.index();
     } catch (e) {
-      unmount(root, true);
+      if (!(e instanceof TypeError)) continue;
+      if (root.busy) root.lost = true;
+      else unmount(root, true);
     }
   }
+}
+
+// Ends a piece of work on a tree, which was busy already if `was`. A tree that loses its
+// box part way through is only marked as lost, because a diff goes on with the children it
+// has matched and would mount again any that were taken down under it. All of it goes
+// here, what was mounted since included, before any effect of that has run.
+function doneWith(root, was) {
+  root.busy = was;
+  if (root.lost && !was) unmount(root, true);
 }
 
 // ---------------------------------------------------------------- entry point
@@ -1043,7 +1057,7 @@ function render(tree, parent) {
   const box = parent || lv.screen();
   const root = { kind: "frag", key: null, vnode: null, kids: [], box, owner: null,
                  gone: false, round, depth: acting ? acting.depth : 0, own: 0, fed: 0, mounted: !!acting,
-                 at: undefined, busy: false };
+                 at: undefined, busy: false, lost: false };
   root.owner = root;   // the root owns its own box, so reorder() has a start point
   const outer = enter(root);
   try {
@@ -1051,10 +1065,10 @@ function render(tree, parent) {
     for (const k of flatten(tree)) root.kids.push(mount(k, box, root));
     reorder(root);
   } catch (e) {
-    unmount(root);
+    unmount(root, root.lost);
     throw e;
   } finally {
-    root.busy = false;
+    doneWith(root, false);
     leave(outer);
   }
   const replaced = () => root.gone || (roots.has(root.at) && roots.get(root.at) !== root);
@@ -1066,7 +1080,7 @@ function render(tree, parent) {
       const outer = enter(root), was = root.busy;
       root.busy = true;
       roots.set(root.at, root);
-      try { diffKids(root, flatten(next)); } finally { root.busy = was; leave(outer); }
+      try { diffKids(root, flatten(next)); } finally { doneWith(root, was); leave(outer); }
     },
     // From inside a render of this tree, that render goes on, and may mount more, so the
     // root keeps its parent and its list of children.
@@ -1075,7 +1089,8 @@ function render(tree, parent) {
       room();
       const was = root.busy;
       root.busy = true;
-      try { for (const k of root.kids) unmount(k); } finally { root.busy = was; }
+      for (const k of root.kids) unmount(k);
+      root.busy = was;
       if (was) return;
       root.kids = [];
       roots.delete(root.at);

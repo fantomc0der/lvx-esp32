@@ -3185,7 +3185,7 @@ it("nor can one from a body in the first render of its tree, which then throws",
 });
 
 it("a render that fails, or a report that does, leaves the parent open to the next render()", () => reporting(async () => {
-  const { ui, dump } = fresh();
+  const { ui, lv, dump } = fresh();
   const { h, render, useEffect, useState } = ui;
   const report = console.error;
   let boom;
@@ -3207,12 +3207,144 @@ it("a render that fails, or a report that does, leaves the parent open to the ne
   next();
   const last = render(h(Bad));
   console.error = () => { throw new Error("no console"); };
-  let threw = false;
-  try { last.unmount(); } catch { threw = true; }
-  console.error = report;
-  ok(threw, "the report's own exception");
+  last.unmount();
   next();
+  render([h(Bad), h(Bad)]);
+  next();
+  render(h(Bad), lv.obj(lv.screen()));
+  next();
+  console.error = report;
 }));
+
+// What takes something down in the tree that lost its parent, and what is there after.
+const OWN_WORK = {
+  "a state write": async ({ show }) => { show(false); await settle(); },
+  "an .update()": ({ tree, kids }) => { try { tree.update(kids(false)); } catch { /* a widget that stays is gone */ } },
+};
+
+for (const [how, work] of Object.entries(OWN_WORK)) for (const stays of [false, true]) for (const next of ["", "the handle's .unmount()", "a render() elsewhere", "a render() onto the screen"]) {
+  it(`a tree whose parent the app deleted goes for good with its own next removal, by ${how}${stays ? ", with a widget that stays" : ""}${next && ", then " + next}`, () => reporting(async () => {
+    const { ui, lv, timers, advance } = fresh();
+    const { h, render, useState, useEffect, useInterval } = ui;
+    const log = [];
+    let show;
+    // No widget of its own, so nothing fails if it is mounted under a parent that is gone.
+    function Poll({ name }) {
+      useInterval(() => { log.push("tick " + name); }, 1000);
+      useEffect(() => { log.push("up " + name); return () => log.push("down " + name); }, []);
+      return null;
+    }
+    const kids = on => [h(Poll, { name: "a" }), stays && h("label", null, "stays"), on ? h("label", null, "toast") : h(Poll, { name: "b" })];
+    function App() { const [on, set] = useState(true); show = set; return kids(on); }
+    const box = lv.obj(lv.screen());
+    const tree = render(how === "a state write" ? h(App) : kids(true), box);
+    box.delete();
+    await work({ show, tree, kids });
+    if (next.includes("unmount")) tree.unmount();
+    else if (next.includes("elsewhere")) render(null, lv.obj(lv.screen()));
+    else if (next) render(null);
+    await advance(3000);
+    eq([log, timers.size], [["up a", "down a"], 0]);
+    tree.update(h(Poll, { name: "late" }));
+    eq(log.length, 2, "and its handle does nothing");
+  }));
+}
+
+it("a tree whose parent goes with a cleanup of its own, part way through its work, goes with it", () => reporting(async errors => {
+  const { ui, lv, timers } = fresh();
+  const { h, render, useEffect } = ui;
+  const { log, Part } = logged(ui);
+  const other = render(null, elsewhere());
+  function Deletes({ box }) { useEffect(() => () => { box.delete(); other.update(h("obj")); other.update(null); }, []); return null; }
+  function Headless({ name }) { useEffect(() => { log.push("up " + name); return () => log.push("down " + name); }, []); return null; }
+  const kids = (box, on) => [on && h(Deletes, { box }), h(Headless, { name: "a" }), !on && h(Headless, { name: "b" })];
+  const boxes = [1, 2].map(() => lv.obj(lv.screen()));
+  const updated = render(kids(boxes[0], true), boxes[0]);
+  updated.update(kids(boxes[0], false));
+  eq(log, ["up a", "down a"], "an .update()");
+  log.length = 0;
+  const unmounted = render(kids(boxes[1], true), boxes[1]);
+  unmounted.unmount();
+  eq(log, ["up a", "down a"], "an .unmount()");
+  unmounted.update(h(Headless, { name: "late" }));
+  eq([log.length, timers.size, errors], [2, 0, []]);
+}));
+
+it("a tree that loses its parent and is then updated from inside its own render goes once that render is over", () => reporting(async errors => {
+  const { ui, lv } = fresh();
+  const { h, render, useEffect } = ui;
+  const log = [];
+  const box = lv.obj(lv.screen()), other = render(h("label", null, "other"), elsewhere());
+  function Headless({ name }) { useEffect(() => { log.push("up " + name); return () => log.push("down " + name); }, []); return null; }
+  function Body({ go }) { if (go) { box.delete(); other.update(null); tree.update(kids(false)); } return null; }
+  const kids = go => [h(Body, { go }), h(Headless, { name: "a" })];
+  const tree = render(kids(false), box);
+  tree.update(kids(true));
+  eq([log, errors], [["up a", "down a"], []]);
+}));
+
+it("a report that throws for a state write leaves the parent open to the next render()", () => reporting(async () => {
+  const { ui, dump } = fresh();
+  const { h, render, useState } = ui;
+  let boom;
+  function Bad() { const [bad, set] = useState(false); boom = set; if (bad) throw new Error("nope"); return h("label", null, "bad"); }
+  render(h(Bad));
+  const rejected = [], hear = e => rejected.push(e.message);
+  process.on("unhandledRejection", hear);
+  console.error = () => { throw new Error("no console"); };
+  boom(true);
+  await settle();
+  await settle();
+  process.off("unhandledRejection", hear);
+  eq(rejected, ["no console"], "what the flush threw");
+  render(h("label", null, "next"));
+  eq(dump(), 'label "next"\n');
+}));
+
+// A render() into a container of the app's around the tree it is called from is not
+// refused. The inner tree's box is one the app made in there, or a widget of a tree.
+for (const boxIs of ["a container of the app's", "a widget of the tree there"]) for (const when of ["first render", "update", "state write"]) for (const after of ["nothing with a widget", "a widget"]) {
+  it(`a tree whose ${when} replaces what is around ${boxIs}, with ${after} still to mount, goes once that is over`, () => reporting(async errors => {
+    const { ui, lv, timers, dump } = fresh();
+    const { h, render, useState, useEffect, useInterval } = ui;
+    const log = [];
+    const pane = lv.obj(lv.screen());
+    let box;
+    if (boxIs === "a widget of the tree there") render(h("obj", { ref: w => { if (w) box = w; } }), pane);
+    else box = lv.obj(pane);
+    function Poll({ name }) { useInterval(() => {}, 1000); useEffect(() => { log.push("up " + name); return () => log.push("down " + name); }, []); return null; }
+    function Body({ go }) { if (go) render(h("label", null, "new"), pane); return null; }
+    const kids = go => [h(Poll, { name: "a" }), after === "a widget" && h("label", null, "first"), h(Body, { go }), go && h(Poll, { name: "b" }), go && after === "a widget" && h("label", null, "late")];
+    let write;
+    function App() { const [go, set] = useState(false); write = set; return kids(go); }
+    let caught = "";
+    try {
+      if (when === "first render") render(kids(true), box);
+      else if (when === "update") render(kids(false), box).update(kids(true));
+      else { render(h(App), box); write(true); await settle(); }
+    } catch (e) { caught = e.message; }
+    const fails = after === "a widget";
+    eq(caught, fails && when !== "state write" ? "widget has been deleted" : "");
+    eq(errors.length, fails && when === "state write" ? 1 : 0, "reports: " + errors);
+    eq([log, timers.size], [when === "first render" ? [] : ["up a", "down a"], 0]);
+    eq(dump(pane), 'label "new"\n');
+  }));
+}
+
+it("only a TypeError says that a tree's parent is gone", () => {
+  const { ui, lv } = fresh();
+  const { log, Part } = logged(ui);
+  const { h, render } = ui;
+  const box = lv.obj(lv.screen()), other = lv.obj(lv.screen());
+  render(h(Part, { name: "a" }), box);
+  const { index } = box;
+  box.index = () => { throw new RangeError("Maximum call stack size exceeded"); };
+  render(null, other);
+  eq(log, ["up a"]);
+  box.index = index;
+  render(null, box);
+  eq(log, ["up a", "down a 0"]);
+});
 
 it("a component that unmounts its own tree as it renders still has it replaced by the next render()", () => {
   const { ui, dump } = fresh();

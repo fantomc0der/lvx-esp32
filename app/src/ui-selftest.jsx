@@ -99,6 +99,19 @@ function Replaced() {
   return <label ref={w} text="replaced" />;
 }
 
+const headless = { log: [], ticks: 0, setOn: null };
+function Headless({ name }) {
+  useInterval(() => { headless.ticks++; }, 20);
+  useEffect(() => { headless.log.push("up " + name); return () => headless.log.push("down " + name); }, []);
+  return null;
+}
+const toasting = on => [<Headless name="a" />, on ? <label text="toast" /> : <Headless name="b" />];
+function Toasting() {
+  const [on, set] = useState(true);
+  headless.setOn = set;
+  return toasting(on);
+}
+
 // One of every tag that is not exercised above, so the JSX path to each maker
 // is covered rather than just the reconciler's bookkeeping. Hidden: this is
 // about the props arriving, not about what it looks like.
@@ -531,6 +544,25 @@ async function run() {
   render(null, hall);
   check("and one whose parent the app deleted", () => replaced.log.length === 4 || replaced.log.join());
   check("none of which reports an error", () => reports.length === 0 || reports.join());
+
+  // Nothing here needs a widget, so nothing fails if it is mounted under a parent that is
+  // gone.
+  headless.log.length = 0;
+  for (const how of ["a state write", "an .update()"]) {
+    const lostBox = lv.obj(hall);
+    const lost = render(how === "a state write" ? <Toasting /> : toasting(true), lostBox);
+    lostBox.delete();
+    if (how === "a state write") headless.setOn(false);
+    else lost.update(toasting(false));
+    await frame();
+    lost.unmount();
+  }
+  const ticksGone = headless.ticks;
+  await frame();
+  await frame();
+  check("a tree whose parent the app deleted goes for good when it is the one to take something down", () =>
+    headless.log.join() === "up a,down a,up a,down a" && headless.ticks === ticksGone ||
+    `${headless.log.join()}; ${headless.ticks - ticksGone} ticks`);
   console.error = report;
   hall.delete();
 
