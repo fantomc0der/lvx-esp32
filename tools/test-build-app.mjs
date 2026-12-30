@@ -12,6 +12,7 @@ import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { compileFunction } from "node:vm";
 import { scanJs } from "./jsx.mjs";
+import { KEYWORDS, PUNCTUATORS } from "./js-tokens.mjs";
 
 const BUILD = resolve("tools/build-app.mjs");
 const HEADER = "firmware/lvgl-js-bindings/src/js_bindings.h";
@@ -56,6 +57,19 @@ builds("a line exactly at the cap", ascii(cap));
 refuses("a line one byte over", ascii(cap + 1));
 refuses("a line over in bytes but not in characters", `const s = "${"é".repeat(cap / 2)}";`);
 refuses("a cap lowered in the header", ascii(1001), header.replace(/kJsvmMaxSerialLine = \d+;/, "kJsvmMaxSerialLine = 1000;"));
+
+// The line breaks that the board reads another way than Node, wherever they are.
+for (const [code, name] of [["\r", "000D"], ["\u2028", "2028"], ["\u2029", "2029"]]) {
+  for (const [what, before, after] of [["a comment", "let a = 1; // b", "a = 2;"], ["code", "let a = 1;", "a = 2;"],
+                                       ["a template", "let a = `b", "`;"], ["an element", "x = <label>a", "b</label>;"]]) {
+    const r = build(`let c;\r\nlet d;\n${before}${code}${after}`);
+    const want = `x.jsx:3:${before.length + 1}: line break U+${name} in the source.\n`;
+    if (!r.ok && r.err.includes(want)) passed++;
+    else failures.push(`U+${name} in ${what}: expected "${want}", got ${r.ok ? "a build" : r.err}`);
+  }
+}
+builds("a CRLF source", "let a = 1; // b\r\na = 2;");
+builds("an escape for a line break in a string", 'let a = "\\u2028\\r";');
 
 // The comments go and the code that looks like one stays. Run, since what a mangled
 // runtime does is the point.
@@ -272,14 +286,10 @@ const SLASHES = [
     if (!bad) passed++;
   }
 
-  // The keywords as the engine lists them, so that a new one needs a row.
-  const atoms = readFileSync("firmware/quickjs-ng/src/quickjs-atom.h", "utf8").split("/* empty string */")[0];
-  const keywords = [...atoms.matchAll(/^DEF\(\w+, "(\w+)"\)/gm)].map(m => m[1]);
-  const punctuators = `{ } ( ) [ ] . ... ; , < > <= >= == != === !== + - * / % ** ++ -- << >> >>> & | ^ ! ~ && || ?? ? ?. :
-    = += -= *= /= %= **= <<= >>= >>>= &= |= ^= &&= ||= ??= => # @`.split(/\s+/);
-  const missing = [...keywords, ...punctuators].filter(token => !SLASHES.some(([t]) => t === token));
-  if (keywords.length > 40 && !missing.length) passed++;
-  else failures.push(`${keywords.length} keywords in quickjs-atom.h, and no row for ${missing.join(" ")}`);
+  // A new keyword needs a row.
+  const missing = [...KEYWORDS, ...PUNCTUATORS].filter(token => !SLASHES.some(([t]) => t === token));
+  if (!missing.length) passed++;
+  else failures.push(`no row for ${missing.join(" ")}`);
 }
 
 // What to do about it, or why it matters.
@@ -337,6 +347,7 @@ for (const [what, runtime] of [
 }
 for (const [body, want] of [
   ["return `${1 +\n  2}\\n`;", "3\n"],
+  ["return `${{}}${/'/.source}`;", "[object Object]'"],   // a / that starts a substitution comes after none
   ["if (1) return 'a'\n", "a"],
   ["let a = [];\nfor (const x of [1, 2]) { if (x > 1) { break\n} a.push(x); }\nreturn a.length;", 1],
   ["for (;;) { break\n; }\nreturn 1;", 1],
