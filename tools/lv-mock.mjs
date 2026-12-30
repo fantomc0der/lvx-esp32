@@ -25,7 +25,11 @@
 //     whoever made that, or a new one if there is none, so widget counts match.
 //   * A label or checkbox given no text shows LVGL's placeholder.
 //   * Nothing done from code raises `change`, on any widget. A value a person changed
-//     is change() on the object makeLv() returns.
+//     is change() on the object makeLv() returns, and a tab they went to is goToTab().
+//   * A tab's name stays with its place in the bar when a page is moved with .index(),
+//     and goes when the page there is deleted. shownTab() is the page a tabview shows.
+//   * .index(n) counts a negative n from the end, and does nothing for one that is out
+//     of range.
 //   * New options for a roller or a dropdown keep the option that is selected, by its
 //     text, or else the row, and a value is held to the rows there are. `infinite`
 //     stays as it was last given, in w.props. An open list is not modelled.
@@ -285,6 +289,7 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
       rect: null,     // setBounds()
       pushed: [],     // every value a chart was given, including any scrolled off
       rows: null,     // a picker's options, one string each
+      active: 0,      // a tabview's active tab
     };
 
     widgets.add(w);
@@ -373,22 +378,27 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
     w.delete = () => {
       live();
       if (!w.parent) throw new TypeError("the screen cannot be deleted (use .clean())");
-      const at = w.parent.kids.indexOf(w);
-      if (at >= 0) w.parent.kids.splice(at, 1);
+      const { parent } = w, at = parent.kids.indexOf(w);
+      // As tab_delete() does in the C. Only a tabview has an active one other than 0.
+      if (at < parent.active || (parent.active === parent.kids.length - 1 && parent.active > 0)) parent.active--;
+      parent.kids.splice(at, 1);
       destroy(w);
       return undefined;
     };
 
-    w.index = n => {
+    // JS_ToInt32() and then lv_obj_move_to_index().
+    w.index = (...args) => {
+      let n = args.length ? args[0] | 0 : 0;
       live();
-      if (!w.parent) return 0;
-      const at = w.parent.kids.indexOf(w);
-      if (n === undefined) return at;
-      if (n !== at) {
-        stats.moves++;
-        w.parent.kids.splice(at, 1);
-        w.parent.kids.splice(n, 0, w);
-      }
+      const kids = w.parent?.kids ?? [], at = kids.indexOf(w);
+      if (!args.length) return at;
+      if (n < 0) n += kids.length;
+      if (n < 0 || n >= kids.length || n === at) return w;
+      stats.moves++;
+      const names = kids.map(k => k.props.name);
+      kids.splice(at, 1);
+      kids.splice(n, 0, w);
+      if (tag === "tab") kids.forEach((k, i) => { k.props.name = names[i]; });
       return w;
     };
 
@@ -555,6 +565,19 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
         throw new Error(`nobody can change this ${w.tag} by touching it`);
       w.props.value = value;
       fire(w, "change", x, y);
+    },
+    // A person taps a tab or swipes to it: `change` is raised if it is another one.
+    goToTab: (w, at, x = 0, y = 0) => {
+      if (w.dead) die();
+      if (w.tag !== "tabview" || !w.kids[at]) throw new Error(`this ${w.tag} has no tab ${at}`);
+      if (w.active === at) return;
+      w.active = at;
+      fire(w, "change", x, y);
+    },
+    // The page a tabview shows, or null if it has none.
+    shownTab: w => {
+      if (w.tag !== "tabview") throw new Error(`a ${w.tag} has no tabs`);
+      return w.kids[w.active] ?? null;
     },
     // How brightly the board draws an LED, 0 to 255, which no script can read: its
     // brightness while it is on, and 0 while it is off.

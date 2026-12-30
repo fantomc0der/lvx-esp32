@@ -206,6 +206,18 @@ function Inputs() {
   );
 }
 
+const pages = {};
+let setTabs;
+function Tabs() {
+  const [names, set] = useState("ABC");
+  setTabs = set;
+  return (
+    <tabview w="100%" h="100%" bar={30}>
+      {[...names].map(n => <tab key={n} name={n} ref={w => { if (w) pages[n] = w; }} />)}
+    </tabview>
+  );
+}
+
 // As deep as docs/ui-runtime.md promises: this and 14 cards of two elements each, and
 // the label.
 const DEEP = 14;
@@ -424,6 +436,35 @@ async function run() {
   await frame();
   await frame();
   check("useInterval stopped with its component", () => intervalTicks === ticksAtStop);
+
+  // Which tab is active cannot be read back, but its page is the one in the tabview's
+  // place, and the next is a width further on.
+  const stage = lv.obj(lv.screen(), { w: 200, h: 100, border: 0, pad: 0, scroll: false });
+  const inPlace = (...names) => {
+    const { x, w } = stage.bounds();
+    return names.every((n, i) => {
+      const at = pages[n].bounds().x - x;
+      return pages[n].index() === i && at >= i * w && at < (i + 1) * w;
+    });
+  };
+  render(<Tabs />, stage);
+  const { A, B, C } = pages;
+  check("tabs are side by side, the first one shown", () => inPlace("A", "B", "C"));
+  setTabs("AC");
+  await frame();
+  check("a <tab> that goes takes its page and leaves the others", () =>
+    threw(() => B.index()) && pages.A === A && pages.C === C && inPlace("A", "C"));
+  setTabs("C");
+  await frame();
+  check("the next one is shown in place of the first", () => pages.C === C && inPlace("C"));
+  setTabs("CD");
+  await frame();
+  check("a <tab> after the others joins them", () => pages.C === C && inPlace("C", "D"));
+  setTabs("BCD");
+  await frame();
+  check("one before them makes the tabview again", () =>
+    threw(() => C.index()) && count(stage) === 1 && inPlace("B", "C", "D"));
+  stage.delete();
 
   // The stack is the board's own, so only a board can say what fits on it.
   const pane = lv.obj(lv.screen(), { w: 1, h: 1, border: 0, pad: 0, scroll: false });
