@@ -268,7 +268,7 @@ Reload correctness was checked on hardware with five consecutive cycles: interna
 
 - **Each is taken off the list before it is called**, so it runs at most once. The list has the newest first. That order lets the component runtime register before the app does and still unmount after the app's own handlers, and it lets a handler that an effect registered, and that effect's cleanup takes back, run at all.
 - **A deadline bounds them.** Nothing else in the layer interrupts script, and a loop in a click handler still hangs the board until a reset. Here `JS_SetInterruptHandler()` gives the engine a function to ask every 10,000 loop turns or calls, and once 2 seconds are over that answers with an error that script cannot catch. The engine can: a `Promise` turns what its executor throws into a rejection, so a loop that makes promises whose executors never return would go on for ever. The function therefore also takes the stack limit down to nothing, after which any call throws, and a loop with no calls in it is ended by the next answer.
-- **Nothing else goes on meanwhile.** The one task is busy with the handlers, so what arrives over serial waits in the receive buffer, and a burst that fills it is refused with the message any overflow gets.
+- **Nothing else goes on meanwhile.** The one task is busy with the handlers, so what arrives over serial waits in the [receive buffer](build-and-deploy.md#serial-commands--the-repl), and a burst that fills it is refused with a message, as at any other time.
 - **A launch is refused while they run**, since `g_pending_launch` outlives the script and the request would be carried out against the next one.
 - **`jsvm_start()` drops them when the evaluation threw**, before `runApp()` stops what is left of the script.
 
