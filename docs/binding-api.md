@@ -43,7 +43,7 @@ Accepted at creation and via `.set(props)`. Unknown keys are ignored (scripts sh
 
 | Key | Value |
 |---|---|
-| `w`, `h` | pixels (`120`), a percentage of the parent's content area (`"50%"`), or `"content"` to shrink-wrap children |
+| `w`, `h` | pixels (`120`), a percentage of the parent's content area (`"50%"`), or `"content"` to shrink-wrap children. What each kind is without them is [in this table](#default-sizes) |
 | `flex` | `"row"`, `"column"`, `"row-wrap"`, `"column-wrap"` — children position themselves instead of being placed by hand. `"none"` turns that off again, and they go back to their own `x`, `y` and `align`. What each kind is made with is [in this table](#touch-and-scrolling) |
 | `flexAlign` | `"center"`, or `["main", "cross"]`; each of `start`, `end`, `center`, `between`, `around`, `evenly`. On a widget with no `flex` it turns that on, as `"row"`, unless the widget was told `"none"` |
 | `align` | `center`, `top-left`, `top-mid`, `top-right`, `left-mid`, `right-mid`, `bottom-left`, `bottom-mid`, `bottom-right`; `x`/`y` are offsets from it. A name that is none of these is ignored |
@@ -155,6 +155,36 @@ Each name is LVGL's own `LV_SYMBOL_*` name in lower case with its underscores ke
 Firmware built before `lv.symbol` existed has the same icons in its fonts but not the table, and `lv.symbol.ok` throws a `TypeError` there. A script that has to run on it can write the character itself: `const OK = lv.symbol?.ok ?? "\uF00C"`.
 
 [`tools/check-js-api.mjs`](../tools/check-js-api.mjs) fails on a name that is not in the table. It also looks for characters the fonts lack in string literals, escapes included. One that is certainly a widget's text is an error: a `text`, `placeholder` or `options` value given to a maker, to a JSX element or to `.set()` on a widget it can follow, a `<tab>`'s `name`, an element's text children, and the argument of `.add()` and `.addTab()`. Anywhere else it is a warning, because a constant may end up in a label or may never leave the script. What `console.log()` and `console.error()` are given is not checked, and text that arrives at run time cannot be. A line that means it opts out with a `// check-js-api: undrawable character on purpose` comment.
+
+### Default sizes
+
+How large each widget is, in pixels and with its padding and border, until a `w` or an `h` overrides it, as measured in [the host build](host-test.md), which runs the board's LVGL version, `lv_conf.h`, theme and default font on a 320x172 display:
+
+| Widget | Width | Height | What it follows |
+|---|---|---|---|
+| obj | 130 | 130 | nothing, whatever is in it. `"content"` makes it follow its children |
+| button | 26 | 16 | its `text`, or the widgets in it. With neither it is only its padding. `text: "OK"` is 48 x 32, `text: "Start"` is 61 x 32 |
+| label | 29 | 16 | its `text`, which is the word `Text` until it is given one. It stays on one line, past the edge of the screen too, unless it has a `w` to wrap at. `text: "Hello"` is 37 x 16, `text: "a\nb"` is 10 x 32, `text: "Hello", font: 28` is 74 x 30 |
+| slider | 260 | 13 | nothing |
+| switch | 52 | 30 | nothing |
+| arc | 130 | 130 | nothing |
+| list | 195 | 260 | nothing, however many rows it has |
+| chart | 320 (`"100%"`) | 260 | its parent's width |
+| tabview | 320 (`"100%"`) | 172 (`"100%"`) | its parent |
+| textarea | 260 | 130 | nothing, whatever is typed. With `oneLine`, its height is that of a line in its font. `oneLine: true` is 260 x 36, `oneLine: true, font: 28` is 260 x 50 |
+| keyboard | 320 (`"100%"`) | 86 (`"50%"`) | its parent |
+| bar | 260 | 13 | nothing |
+| checkbox | 105 | 20 | its `text`, which is `Check box` until it is given one. `text: "Wi-Fi"` is 66 x 20, `text: "Sound"` is 76 x 20 |
+| roller | 94 | 130 | its longest option for the width, the first of its own being `Option 1`. The height follows `visibleRows` once that is given, and never the number of options. `options: ["Monday", "Tuesday"]` is 90 x 130, `options: ["Monday", "Tuesday"], visibleRows: 3` is 90 x 100 |
+| dropdown | 130 | 36 | its font for the height. The width is the same for any options. `options: ["a long option that goes on and on"]` is 130 x 36, `font: 28` is 130 x 50 |
+| spinner | 130 | 130 | nothing |
+| led | 26 | 26 | nothing |
+| the row `.add()` returns | 165 (`"100%"`) | 33 | the width inside its list, and the lines of its caption. `text: "a\nb"` is 165 x 49 |
+| the page `.addTab()` returns | 320 (`"100%"`) | 107 (the rest) | its tabview, less the 65 of the tab bar, which `bar` sets |
+
+So a list, a chart and a label with much to say are larger than this screen until they are given a size, and a slider, a bar and a textarea leave 60 pixels of its width. A percentage is one of the parent's content area: a chart in a plain `lv.obj`, which has 100 pixels inside its padding and border, is 100 wide. `.bounds()` returns that inner area of a widget, so for a kind with padding or a border it is smaller than the size here.
+
+Another board can have other numbers. All but the label's and the percentages come at least in part from `LV_DPI_DEF` in its `lv_conf.h`, 130 here, and not from its resolution: with 260 there, a switch is 104 x 61. The padding that is part of the size of a button, a checkbox, a roller, a dropdown, a list row and a textarea with `oneLine` comes from LVGL's theme, which has more of it for a larger display: on one of 480x320, a button with nothing in it is 32 x 20.
 
 ### Writing for more than one screen
 

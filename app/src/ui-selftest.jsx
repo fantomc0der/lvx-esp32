@@ -110,6 +110,17 @@ function Quits({ go }) {
   if (go) quitting.tree.unmount();
   return <Headless name="a" />;
 }
+// The same keyed children in another order, and others, in each render. The "outer" render
+// is the one that `again` is called from, to update the tree to the "inner".
+const over = { again: null, kids: { first: "abc", outer: "cad", inner: "edbc" }, at: {} };
+function Letters({ name }) {
+  return [...over.kids[name]].map(k => <label key={k} ref={over.at[k] = over.at[k] || { current: null }} text={k} />);
+}
+function Again({ name }) {
+  if (name === "outer") over.again();
+  return <obj><Letters name={name} /></obj>;
+}
+const isInner = () => [...over.kids.inner].every((k, i) => over.at[k].current && over.at[k].current.index() === i) && !over.at.a.current;
 const Late = () => { useEffect(() => () => quitting.tree.update(<Headless name="late" />), []); return null; };
 const toasting = on => [<Headless name="a" />, on ? <label text="toast" /> : <Headless name="b" />];
 function Toasting() {
@@ -613,6 +624,32 @@ async function run() {
   const newRef = w => { refLog.push(w ? "new set" : "new cleared"); };
   quitting.tree = render(<obj ref={oldRef} />, hall);
   quitting.tree.update(<obj ref={newRef} />);
+  const reported = reports.length;
+  const givenRef = w => { if (w) over.again(); }, lostRef = w => { if (!w) over.again(); };
+  const overtaking = {
+    "a body": name => <Again name={name} />,
+    "a ref that is given its widget": name => <obj ref={name === "outer" ? givenRef : null}><Letters name={name} /></obj>,
+    "a ref that loses its widget": name => <obj ref={name === "first" ? lostRef : null}><Letters name={name} /></obj>,
+  };
+  const overs = [];
+  for (const how in overtaking) {
+    let calls = 0;
+    quitting.tree = render(overtaking[how]("first"), hall);
+    over.again = () => { if (!calls++) quitting.tree.update(overtaking[how]("inner")); };
+    quitting.tree.update(overtaking[how]("outer"));
+    if (calls === 0 || !isInner() || count(hall) !== 1) overs.push(how);
+  }
+  const midway = [];
+  const first = { current: null }, second = { current: null };
+  const Goer = ({ go }) => { if (go) quitting.tree.unmount(); return <label ref={first} text="first" />; };
+  const pair = go => [<Goer go={go} />, <label ref={second} text="second" />];
+  quitting.tree = render(pair(false), hall);
+  quitting.tree.update(pair(true));
+  midway.push(count(hall));
+  quitting.tree.update(pair(false));
+  midway.push(first.current.index(), second.current.index(), count(hall));
+  render(null, hall);
+  const overReports = reports.slice(reported);
   const ticksGone = headless.ticks;
   await frame();
   await frame();
@@ -630,6 +667,11 @@ async function run() {
   const held = render(<button text="hold" onRelease={() => {}} />, hall);
   check("a widget takes onRelease", () => count(hall) === 1 || `${count(hall)} widgets`);
   held.unmount();
+  check("an .update() from inside another has the last word, from a body and from a ref", () =>
+    overs.length === 0 || `not from ${overs.join(", ")}`);
+  check("an .unmount() from a body too, and the next .update() mounts all in order", () =>
+    midway.join() === "0,0,1,2" || midway.join());
+  check("neither of which reports an error", () => overReports.length === 0 || overReports.join());
   console.error = report;
   hall.delete();
 
