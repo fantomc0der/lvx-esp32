@@ -138,6 +138,8 @@ const State kStates[] = {
     {"bar", "", "range: [-2147483648, 2147483647], value: 0"}, {"bar", "", "range: [2147483647, -2147483648], value: 0"},
     {"arc", "", "range: [0, 2147483647], value: 3999999, angles: [0, 360]"},
     {"arc", "", "range: [-2147483648, 2147483647], value: 0"}, {"arc", "", "range: [2147483647, -2147483648], value: 0"},
+    {"arc", "", "range: [10, 0], value: 4"}, {"arc", "", "range: [3e9, 4e9], value: 0"},
+    {"slider", "", "range: [3e9, 4e9], value: 0, w: 6, h: 4"},
     {"arc", "", "angles: [90, 90]"}, {"arc", "", "angles: [0, 360]"}, {"arc", "", "angles: [0, 0], range: [5, 5]"},
     {"arc", "", "w: 21, h: 21, pad: 10"}, {"arc", "", "w: 22, h: 22, pad: 10"},
     {"chart", "", "range: [5, 5]"}, {"chart", "", "range: [10, 0]"}, {"chart", "", "points: 0"}, {"chart", "", "points: 1"},
@@ -149,6 +151,8 @@ const State kStates[] = {
     {"chart", "", "points: 5, w: 60, h: 60, pad: 31, border: 0"},
     {"chart", "", "divs: [0, 0]"}, {"chart", "", "divs: [1, 1]"}, {"chart", "", "divs: [-1, -1]"},
     {"chart", "", "divs: [2, 2], w: 0, h: 0"},
+    {"chart", "", "range: [-2147483648, 2147483647]"}, {"chart", "", "range: [2147483647, -2147483648]"},
+    {"chart", "", "range: [-2147483648, 2147483647], h: 100000"}, {"chart", "", "range: [-2147483648, 2147483647], w: 0, h: 0"},
     {"roller", "", "visibleRows: 0"}, {"roller", "", "visibleRows: -3"}, {"roller", "", "visibleRows: 200"},
     {"roller", "", "options: []"}, {"roller", "", "options: [], infinite: true, w: 0"}, {"roller", "", "h: 0, visibleRows: 1"},
     {"dropdown", "", "options: []"}, {"dropdown", "", "options: [], w: 0, h: 0"},
@@ -365,6 +369,78 @@ void a_wide_range_follows_the_finger() {
   }
 }
 
+// However short a slider is, a finger far off its end holds it at that end.
+void a_short_slider_stays_at_its_end() {
+  static const struct { const char *props; bool upright; int32_t way; const char *end; } kCases[] = {
+      {"w: 3, h: 2, range: [2147483647, 2143483647]", false, -1, "2147483647"},
+      {"w: 3, h: 2, range: [2143483647, 2147483647]", false, 1, "2147483647"},
+      {"w: 3, h: 2, range: [2000000000, 2004000000]", false, 1, "2004000000"},
+      {"w: 3, h: 2, range: [-2147483648, -2143483648]", false, -1, "-2147483648"},
+      {"w: 3, h: 2, range: [-2147483648, -2143483648]", false, 1, "-2143483648"},
+      {"w: 2, h: 3, range: [2143483647, 2147483647]", true, -1, "2147483647"},
+      {"w: 2, h: 3, range: [-2147483648, -2143483648]", true, 1, "-2147483648"},
+  };
+  for (auto &c : kCases) {
+    const std::string name = std::string("short slider: ") + c.props + (c.way < 0 ? ", back" : ", on");
+    printf("RUN  %s\n", name.c_str());
+    fflush(stdout);
+    run_script((std::string("globalThis.w = lv.slider(lv.screen(), { x: 150, y: 80, pad: 0, ") + c.props +
+                " }); globalThis.heard = []; w.value((" + std::string(c.props).substr(std::string(c.props).find('[')) +
+                ").reduce((a, b) => a + b) / 2).on('change', () => heard.push(w.value()));").c_str());
+    lv_obj_t *w = lv_obj_get_child(lv_screen_active(), 0);
+    lv_obj_update_layout(w);
+    put_down(w->coords.x1 + 1, w->coords.y1 + 1);
+    move_by(c.upright ? 0 : 45 * c.way, c.upright ? 24 * c.way : 0);
+    lift();
+    check_same(name, js_value("w.value() + ' ' + heard.at(-1)"), std::string(c.end) + " " + c.end);
+    jsvm_stop();
+    host_settle();
+  }
+}
+
+// What one slider's range is moved by while a finger is on it is not left for the next one.
+void a_slider_with_no_room_keeps_its_range_after_another() {
+  run_script(R"JS(
+    globalThis.a = lv.slider(lv.screen(), { x: 20, y: 20, w: 200, h: 20, range: [1000, 2000], value: 1500 });
+    globalThis.b = lv.slider(lv.screen(), { x: 20, y: 80, w: 100, h: 60, pad: 50, range: [10, 20], value: 13 });
+  )JS");
+  put_down(60, 30);
+  move_by(5, 0);
+  lift();
+  put_down(70, 110);
+  move_by(5, 0);
+  lift();
+  check_js_is("no room: a slider touched after one that starts at 1000", "a.value() < 1500 && [b.value(), b.value(0).value(), b.value(99).value()].join()",
+              "13,10,20");
+  jsvm_stop();
+  host_settle();
+}
+
+// The same place on two widgets, one with the ends of its range the other way round.
+void a_range_that_goes_down_follows_the_finger() {
+  static const struct { const char *make; int32_t x, y; } kCases[] = {
+      {"lv.slider(s, { x: 10, y: 20, w: 300, h: 30, pad: 0, range: R, value: 0 })", 85, 35},
+      {"lv.arc(s, { x: 10, y: 10, w: 150, h: 150, pad: 0, range: R, angles: [180, 360], value: 0 })", 45, 28},
+  };
+  for (auto &c : kCases) {
+    int at[2];
+    for (const int down : {0, 1}) {
+      std::string make = c.make;
+      make.replace(make.find("R,"), 1, down ? "[1000, 0]" : "[0, 1000]");
+      run_script(("const s = lv.screen(); globalThis.w = " + make + ";").c_str());
+      put_down(c.x, c.y);
+      move_by(4, 0);
+      host_tick(1000);
+      lift();
+      at[down] = atoi(js_value("w.value()").c_str());
+      jsvm_stop();
+      host_settle();
+    }
+    const std::string name = std::string("range down: ") + c.make + " at " + std::to_string(at[0]) + " and " + std::to_string(at[1]);
+    check(name.c_str(), at[0] > 200 && at[0] < 450 && LV_ABS(1000 - at[0] - at[1]) <= 4);  // a pixel is 3
+  }
+}
+
 // One that is touched has not been drawn since the other was.
 void charts_with_no_room_keep_their_own_grid() {
   run_script(R"JS(
@@ -393,6 +469,9 @@ int main() {
   a_press_with_no_room_can_be_ended();
   a_thin_slider_still_slides();
   a_wide_range_follows_the_finger();
+  a_short_slider_stays_at_its_end();
+  a_slider_with_no_room_keeps_its_range_after_another();
+  a_range_that_goes_down_follows_the_finger();
   charts_with_no_room_keep_their_own_grid();
   lv_indev_delete(g_finger);
   const int rc = report("test_degenerate");

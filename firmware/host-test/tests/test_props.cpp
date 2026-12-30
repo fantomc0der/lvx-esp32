@@ -329,9 +329,15 @@ void ranges_clamp() {
   // The second end comes nearer the first, whichever way round the two are.
   static const struct { const char *range, *value; int32_t held; } kWide[] = {
       {"[0, 4000000]", "9e6", 4000000},           {"[0, 4000001]", "9e6", 4000000},
-      {"[0, 2147483647]", "2147483647", 4000000}, {"[-2147483648, 2147483647]", "2147483647", -1996000000},
+      {"[0, 2147483647]", "2147483647", 4000000}, {"[-2147483648, 2147483647]", "2147483647", -2143483648},
       {"[-3e6, 3e6]", "3e6", 1000000},            {"[-2000000, 2000000]", "3e6", 2000000},
-      {"[1790000000, 1790086400]", "0", 1790000000}, {"[2147483000, 2147483647]", "0", 2000000000},
+      {"[1790000000, 1790086400]", "0", 1790000000}, {"[2147483000, 2147483647]", "0", 2147483000},
+      {"[2147483647, -2147483648]", "-2147483648", 2143483647}, {"[2147483647, -2147483648]", "2147483647", 2147483647},
+      // An end past 32 bits is the nearest number in them, and what is no number is 0.
+      {"[0, 3e9]", "2147483647", 4000000}, {"[0, 3e9]", "-1", 0}, {"[-3e9, 0]", "0", -2143483648},
+      {"[-3e9, 0]", "-2147483648", -2147483648}, {"[3e9, 4e9]", "0", 2147483647}, {"[0, Infinity]", "9e6", 4000000},
+      {"[0, -Infinity]", "-9e6", -4000000}, {"[NaN, 10]", "-5", 0}, {"[5]", "-5", 0}, {"[null, 10]", "-5", 0},
+      {"[1.9, 10.9]", "-5", 1}, {"[1.9, 10.9]", "50", 10}, {"[-1.9, 10]", "-5", -1}, {"['5', '10']", "0", 5},
   };
   for (const char *tag : {"slider", "bar", "arc"}) {
     for (const auto &c : kWide) {
@@ -340,10 +346,53 @@ void ranges_clamp() {
       expect_output(("props: " + script).c_str(), script.c_str(), ("v=" + std::to_string(c.held)).c_str());
     }
   }
-  for (const char *tag : {"slider", "bar"}) {
-    const std::string script = std::string("console.log('v=' + lv.") + tag +
-                               "(lv.screen(), { range: [2147483647, -2147483648], value: -2147483648 }).value())";
-    expect_output(("props: " + script).c_str(), script.c_str(), "v=1996000000");
+  expect_output("props: an end of a range that cannot be a number throws",
+                R"JS(
+                  const s = lv.slider(lv.screen(), { range: [5, 10], value: 7 });
+                  let threw = 0;
+                  for (const range of [[Symbol(), 1], [1, 5n]]) try { s.set({ range }); } catch (e) { threw++; }
+                  console.log('threw=' + threw + ' ' + s.value());
+                )JS",
+                "threw=2 7");
+  // The other props that take a pair read it the same way.
+  run_script("lv.chart(lv.screen(), { divs: [3e9, 4] })");
+  check_eq("props: a pair for something else", reinterpret_cast<lv_chart_t *>(on_screen(0))->hdiv_cnt, 2147483647u);
+  jsvm_stop();
+  host_settle();
+}
+
+// The first end is where a widget starts and the second where it ends, whichever is larger.
+void a_range_may_go_down() {
+  for (const char *tag : {"slider", "bar", "arc"}) {
+    const std::string script = std::string("const w = lv.") + tag + R"JS((lv.screen(), { range: [10, 0] });
+      const seen = [w.value()];
+      for (const v of [7, 20, -1, 10, 0, 3]) seen.push(w.value(v).value(), w.set({ value: v }).value());
+      seen.push(w.set({ range: [0, 10] }).value(), w.set({ range: [8, 5] }).value(), w.set({ range: [10, 0] }).value());
+      console.log('down=' + seen);)JS";
+    expect_output((std::string("range: down, on lv.") + tag).c_str(), script.c_str(),
+                  "down=0,7,7,10,10,0,0,10,10,0,0,3,3,3,5,5");
+  }
+  // The angles an arc is filled between, of 100 degrees from 0. As in a slider and a bar, it
+  // is filled from the smaller end. LVGL takes -1 for a value it need not draw.
+  static const struct { const char *js; int32_t from, to; } kFilled[] = {
+      {"{ range: [0, 10], value: 3 }", 0, 30},     {"{ range: [10, 0], value: 3 }", 70, 100},
+      {"{ range: [10, 0], value: 10 }", 0, 100},   {"{ range: [10, 0], value: 0 }", 100, 100},
+      {"{ range: [10, 0] }", 100, 100},
+      {"{ range: [10, 0], value: 3 }).set({ range: [0, 10] }", 0, 30},
+      {"{ range: [0, 10], value: 3 }).set({ range: [10, 0] }", 70, 100},
+      {"{ range: [0, 100], value: 3 }).set({ range: [10, 0] }", 70, 100},
+      {"{ range: [-10, 10], value: -1 }).set({ range: [10, -10] }", 55, 100},
+      {"{ range: [10, -10], value: -1 }).set({ range: [-10, 10] }", 0, 45},
+  };
+  for (const auto &c : kFilled) {
+    const std::string js = std::string("lv.arc(lv.screen(), { angles: [0, 100] }).set(") + c.js + ")";
+    run_script(js.c_str());
+    lv_obj_t *arc = on_screen(0);
+    const std::string got = std::to_string(static_cast<int32_t>(lv_arc_get_angle_start(arc))) + " to " +
+                            std::to_string(static_cast<int32_t>(lv_arc_get_angle_end(arc)));
+    check_text(("range: filled, " + js).c_str(), got.c_str(), (std::to_string(c.from) + " to " + std::to_string(c.to)).c_str());
+    jsvm_stop();
+    host_settle();
   }
 }
 
@@ -1111,8 +1160,8 @@ std::string state_of(lv_obj_t *w) {
   if (lv_obj_has_class(w, &lv_bar_class))  // a slider too
     out += numbers("range", {lv_bar_get_min_value(w), lv_bar_get_max_value(w)});
   if (lv_obj_check_type(w, &lv_arc_class))
-    out += numbers("range, rotation and angles",
-                   {lv_arc_get_min_value(w), lv_arc_get_max_value(w), lv_arc_get_rotation(w),
+    out += numbers("range, mode, rotation and angles",
+                   {lv_arc_get_min_value(w), lv_arc_get_max_value(w), lv_arc_get_mode(w), lv_arc_get_rotation(w),
                     static_cast<int32_t>(lv_arc_get_bg_angle_start(w)), static_cast<int32_t>(lv_arc_get_bg_angle_end(w))});
   if (lv_obj_check_type(w, &lv_chart_class)) {
     const lv_chart_t *chart = reinterpret_cast<const lv_chart_t *>(w);
@@ -1143,8 +1192,8 @@ const Reset kResets[] = {
     {"password", "textarea", {"true", "false"}}, {"oneLine", "textarea", {"true", "false"}},
     {"infinite", "roller", {"true", "false"}},   {"maxLength", "textarea", {"2", "0"}},
     {"brightness", "led", {"120", "0", "255"}},
-    {"range", "slider", {"[5, 9]", "[-10, 200]"}}, {"range", "arc", {"[5, 9]", "[-10, 200]"}},
-    {"range", "bar", {"[5, 9]", "[-10, 200]"}},    {"range", "chart", {"[5, 9]", "[-10, 200]"}},
+    {"range", "slider", {"[5, 9]", "[-10, 200]", "[100, 0]"}}, {"range", "arc", {"[5, 9]", "[-10, 200]", "[100, 0]"}},
+    {"range", "bar", {"[5, 9]", "[-10, 200]", "[100, 0]"}},    {"range", "chart", {"[5, 9]", "[-10, 200]", "[100, 0]"}},
     {"rotation", "arc", {"90", "-30"}},          {"angles", "arc", {"[0, 270]", "[90, 91]"}},
     {"points", "chart", {"4", "50"}},            {"divs", "chart", {"[0, 0]", "[4, 6]"}},
     {"duration", "spinner", {"300", "5000"}},    {"sweep", "spinner", {"60", "300"}},
@@ -1587,12 +1636,14 @@ std::string drawn_points(lv_obj_t *chart) {
   return out;
 }
 
-// One that is given more points draws what it would if it had always had them, but for
-// the values that had already scrolled off, and goes on like that. The number of values
-// decides where in LVGL's ring the newest is, so every number up to twice round is tried.
-void a_chart_given_more_points_keeps_its_values() {
-  static const struct { int from, to; } kGrows[] = {{1, 2}, {1, 5}, {4, 5}, {4, 6}, {4, 8}, {4, 9}, {4, 4}};
-  for (const auto &g : kGrows) {
+// One that is given another number of points draws what it would if it had always had
+// them, but for the values that had already scrolled off, and goes on like that. The number
+// of values decides where in LVGL's ring the newest is, so every number up to twice round
+// is tried.
+void a_chart_given_other_points_keeps_its_newest_values() {
+  static const struct { int from, to; } kChanges[] = {{1, 2}, {1, 5}, {4, 5}, {4, 6}, {4, 8}, {4, 9}, {4, 4},
+                                                      {4, 3}, {4, 2}, {4, 1}, {2, 1}, {8, 2}, {8, 5}};
+  for (const auto &g : kChanges) {
     for (int pushed = 0; pushed <= 2 * g.from; pushed++) {
       for (int after : {0, 1, 3}) {
         const std::string name = "props: a chart of " + std::to_string(g.from) + " points given " + std::to_string(g.to) +
@@ -1616,6 +1667,60 @@ void a_chart_given_more_points_keeps_its_values() {
   }
 }
 
+// What a chart with these props and values shows. The values are given in units of `unit`, a
+// null for one that is empty, and are repeated until there is one for every point.
+Panel chart_look(const std::string &range, int64_t unit, const std::string &props) {
+  const std::string script = "const unit = " + std::to_string(unit) + ", c = lv.chart(lv.screen(), { pad: 0, border: 0, range: " +
+                             range + ".map(n => n * unit), " + props + R"JS( });
+    for (let i = 0; i < POINTS; i++) {
+      const v = [0, 400, 1600, 900, -50, 1700, 1250, null, 1, 1599, 800][i % 11];
+      c.push(v === null ? 2147483647 : v * unit);
+    })JS";
+  const std::string points = props.substr(props.find("points: ") + 8);
+  run_script(("const POINTS = " + std::to_string(atoi(points.c_str())) + ";" + script).c_str());
+  lv_obj_t *chart = on_screen(0);
+  const lv_chart_t *c = reinterpret_cast<lv_chart_t *>(chart);
+  const std::string name = "wide chart: " + range + " times " + std::to_string(unit) + ", " + props;
+  const std::string values = drawn_points(chart);
+  const int32_t *const where = lv_chart_get_series_y_array(chart, lv_chart_get_series_next(chart, nullptr));
+  const int32_t min = c->ymin[0], max = c->ymax[0];
+  lv_obj_invalidate(lv_screen_active());
+  lv_refr_now(nullptr);
+  check((name + ", is as it was once it is drawn").c_str(),
+        drawn_points(chart) == values && c->ymin[0] == min && c->ymax[0] == max && min != max &&
+            lv_chart_get_series_y_array(chart, lv_chart_get_series_next(chart, nullptr)) == where);
+  jsvm_stop();
+  host_settle();
+  return g_panel;
+}
+
+// The picture depends on where the values are in the range, and not on how large they are.
+void a_charts_line_is_in_place_however_wide_its_range() {
+  lv_display_set_flush_cb(lv_display_get_default(), flush_to_panel);
+  for (const char *range : {"[0, 1600]", "[1600, 0]", "[-100, 2000]", "[-2000, 1700]"})
+    for (const char *props : {"w: 300, h: 160, points: 11", "w: 300, h: 160, points: 400", "w: 200, h: 7, points: 11",
+                              "w: 300, h: 2000, y: -900, points: 11"}) {
+      const Panel plain = chart_look(range, 1, props);
+      for (int64_t unit : {10000, 100000, 1000000})
+        check((std::string("wide chart: ") + range + " times " + std::to_string(unit) + ", " + props + ", looks the same").c_str(),
+              chart_look(range, unit, props) == plain);
+    }
+  // A value as far outside the range as there is, on a chart so tall that only its top shows.
+  const auto tall = [](const char *value) {
+    run_script((std::string("lv.chart(lv.screen(), { w: 300, h: 100000, pad: 0, border: 0, points: 2, "
+                            "range: [-2147483648, -2147460000] }).push(") + value + ").push(" + value + ")").c_str());
+    lv_obj_invalidate(lv_screen_active());
+    lv_refr_now(nullptr);
+    jsvm_stop();
+    host_settle();
+    return g_panel;
+  };
+  check("wide chart: a value far above the range is at the top", tall("2147483646") == tall("-2147460000"));
+  check("wide chart: which can be seen", tall("-2147460000") != tall("-2147483648"));
+  check("wide chart: another value can be seen",
+        chart_look("[0, 1600]", 1, "w: 300, h: 160, points: 11") != chart_look("[0, 1610]", 1, "w: 300, h: 160, points: 11"));
+}
+
 int main() {
   host_lvgl_begin();
 
@@ -1628,6 +1733,7 @@ int main() {
   set_text_reaches_the_label();
   a_row_grows_with_its_text();
   ranges_clamp();
+  a_range_may_go_down();
   unknown_props_are_ignored();
   alignment_names_are_accepted();
   an_led_keeps_value_and_brightness_apart();
@@ -1648,7 +1754,8 @@ int main() {
   a_rollers_mode_is_remembered();
   every_symbol_is_in_every_font();
   a_charts_points_are_held_to_what_fits();
-  a_chart_given_more_points_keeps_its_values();
+  a_chart_given_other_points_keeps_its_newest_values();
+  a_charts_line_is_in_place_however_wide_its_range();
 
   const int rc = report("test_props");
   host_lvgl_end();
