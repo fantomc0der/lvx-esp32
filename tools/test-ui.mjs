@@ -2104,9 +2104,7 @@ it("a cleanup that takes the tree down does not take its own component down twic
   tree.update(h("arc", null));
   eq(downs, 1, "times the cleanup ran");
   eq(errors, [], "reports");
-  eq(dump(), "arc\n", "the update went on to mount its replacement");
-  tree.unmount();
-  eq(alive(stats), 0, "and still owns it");
+  eq([dump(), alive(stats)], ["", 0], "the update does not mount its replacement");
 }));
 
 it("a function ref hears about its widget while the widget is still there, and the old ref before the new", () => {
@@ -3659,8 +3657,8 @@ it("a component that unmounts its own tree as it renders still has it replaced b
   const tree = render(null);
   function Kid() { tree.unmount(); return h(Part, { name: "kid" }); }
   tree.update(h(Kid));
+  eq([dump(), log], ["", []], "what it returned is not mounted");
   render(h("label", null, "next"));
-  eq(log, ["up kid", "down kid 0"]);
   eq(dump(), 'label "next"\n');
 });
 
@@ -3698,7 +3696,7 @@ const PART_WAY = {
       const Goes = () => { ui.useEffect(() => act, []); return null; };
       return go => h("obj", null, go ? h("button", null, "text") : h("button", null, h(Goes)), !go && h(Part, { name: "a" }));
     } },
-  "a body that calls .unmount() between widgets that come and go": { act: tree => tree.unmount(), left: "b",
+  "a body that calls .unmount() between widgets that come and go": { act: tree => tree.unmount(), left: "",
     kids: ({ h, act, Part }) => {
       const Kid = ({ go }) => { if (go) act(); return null; };
       return go => [h("label", { key: "l" }, "first"), h(Kid, { key: "k", go }), go && h(Part, { key: "b", name: "b", shows: true })];
@@ -3733,9 +3731,7 @@ for (const [what, { act, kids: make, left }] of Object.entries(PART_WAY)) for (c
     if (state) { write(true); await settle(); } else tree.update(kids(true));
     ok(acted, "it was reached");
     const names = () => Object.keys(up).filter(k => up[k]).sort().join("");
-    // Under a component that went itself, there is nothing for the render to go on with.
-    const stays = state && act.toString().includes("unmount") ? "" : left;
-    eq([names(), timers.size], [stays, stays.length], "up after the render");
+    eq([names(), timers.size], [left, left.length], "up after the render");
     end(ui, tree);
     over = true;
     await advance(2000);
@@ -3816,6 +3812,373 @@ for (const [what, [act, heard, left]] of Object.entries(REF_GIVES_WAY)) {
     eq(errors, [], "errors");
   }));
 }
+
+// What calls the handle's .update() from inside another .update() of the tree. Each returns
+// the element that does so, for the render called `name` and with `kids` in it: it is the
+// "outer" render, on top of the "first", that comes to call `by`.
+const Pass = ({ children }) => children;
+const GOES_OVER = {
+  "a body": ({ h }, by) => {
+    const Acts = ({ name, children }) => { if (name === "outer") by(); return h("obj", null, children); };
+    return (name, kids) => h(Acts, { name }, kids);
+  },
+  "a body with no widget of its own": ({ h }, by) => {
+    const Acts = ({ name, children }) => { if (name === "outer") by(); return children; };
+    return (name, kids) => h(Acts, { name }, kids);
+  },
+  "a function ref that is given its widget": ({ h }, by) => {
+    const refs = { outer: w => { if (w) by(); } };
+    return (name, kids) => h("obj", { ref: refs[name] }, kids);
+  },
+  "a function ref that loses its widget": ({ h }, by) => {
+    const refs = { first: w => { if (!w) by(); } };
+    return (name, kids) => h("obj", { ref: refs[name] }, kids);
+  },
+  "the cleanup of a child that goes": ({ h, useEffect }, by) => {
+    const Goes = () => { useEffect(() => by, []); return h("label", null, "goes"); };
+    return (name, kids) => h("obj", null, name === "outer" ? null : h(Goes), kids);
+  },
+  "the cleanup of a child that makes way for a text": ({ h, useEffect }, by) => {
+    const Goes = () => { useEffect(() => by, []); return null; };
+    return (name, kids) => h("obj", null, h("checkbox", null, name === "outer" ? "a text" : h("obj", null, h(Goes))), kids);
+  },
+};
+
+const HOW_DEEP = {
+  "at the root": (h, el) => el,
+  "beside others": (h, el, name) => [h("label", null, name), el, h("label", null, name)],
+  "a few levels down": (h, el, name) => h("obj", null, h(Pass, null, h("label", null, name), h("obj", null, h("obj", null, el)))),
+};
+
+for (const [what, make] of Object.entries(GOES_OVER)) for (const [where, wrap] of Object.entries(HOW_DEEP)) for (const keyed of [true, false]) {
+  it(`${what}, ${where} and with ${keyed ? "keyed" : "unkeyed"} children, has the last word with an .update()`, () => reporting(async errors => {
+    const KIDS = { first: "abc", outer: "cad", inner: "edbc" };
+    const world = by => {
+      const env = fresh(), { h, render } = env.ui;
+      const Kid = ({ name }) => h("label", null, name);
+      const el = make(env.ui, by);
+      const tree = name => wrap(h, el(name, [...KIDS[name]].map(k => h(Kid, { key: keyed ? k : null, name: k + " of " + name }))), name);
+      return { ...env, tree, render };
+    };
+    const afresh = name => { const w = world(() => {}); w.render(w.tree(name)); return w.dump(); };
+    let calls = 0;
+    const { tree, render, dump, stats } = world(() => { if (!calls++) root.update(tree("inner")); });
+    const root = render(tree("first"));
+    root.update(tree("outer"));
+    ok(calls, "it was reached");
+    eq(dump(), afresh("inner"));
+    root.update(tree("first"));
+    eq(dump(), afresh("first"), "after another .update()");
+    root.unmount();
+    eq([alive(stats), errors], [0, []], "widgets left and errors");
+  }));
+}
+
+it("a body that calls .unmount() has the last word too, and an .update() after it renders all in order", () => reporting(async errors => {
+  const { ui, dump } = fresh();
+  const { h, render } = ui;
+  const A = ({ go }) => { if (go) tree.unmount(); return h("label", null, "A"); };
+  const kids = go => [h(A, { go }), h("label", null, "B")];
+  const tree = render(kids(false));
+  tree.update(kids(true));
+  eq(dump(), "");
+  tree.update(kids(false));
+  eq([dump(), errors], ['label "A"\nlabel "B"\n', []]);
+}));
+
+it("an .update() from the cleanup of a child that goes mounts that child again in its place", () => reporting(async errors => {
+  const { ui, dump } = fresh();
+  const { h, render, useEffect } = ui;
+  let calls = 0;
+  const A = () => { useEffect(() => () => { if (!calls++) tree.update(kids(true)); }, []); return h("label", null, "A"); };
+  const kids = on => [on ? h(A) : h("arc"), h("label", null, "B")];
+  const tree = render(kids(true));
+  tree.update(kids(false));
+  eq([dump(), errors], ['label "A"\nlabel "B"\n', []]);
+}));
+
+it("a child whose mount was gone over by an .update() that throws is mounted in its place by the next", () => reporting(async errors => {
+  const { ui, dump } = fresh();
+  const { h, render } = ui;
+  let caught = "";
+  const Bad = ({ bad }) => { if (bad) throw new Error("nope"); return null; };
+  const New = ({ go }) => { if (go) { try { tree.update(kids(true, true)); } catch (e) { caught = e.message; } } return h("label", null, "new"); };
+  const kids = (on, bad, go) => [h(Bad, { bad }), h("obj", null, on ? h(New, { go }) : h("arc"), h("label", null, "stays"))];
+  const tree = render(kids(false));
+  tree.update(kids(true, false, true));
+  eq([caught, dump()], ["nope", 'obj\n  label "stays"\n'], "after the throw");
+  tree.update(kids(true));
+  eq([dump(), errors], ['obj\n  label "new"\n  label "stays"\n', []]);
+}));
+
+for (const [when, from] of [["given", "outer"], ["cleared", "first"]]) {
+  it(`a text that an .update() gives a button is not lost with a label whose ref, ${when}, made that call`, () => reporting(async errors => {
+    const { ui, screen } = fresh();
+    const { h, render } = ui;
+    let calls = 0;
+    const ref = w => { if (!!w === (when === "given") && !calls++) tree.update(h("button", null, "text")); };
+    const at = name => h("button", null, name === from ? h("label", { ref }, name) : h("arc"));
+    const tree = render(at("first"));
+    tree.update(at("outer"));
+    eq([calls, screen.kids[0].kids.map(k => k.props.text), errors], [1, ["text"], []]);
+  }));
+}
+
+it("a <tabview> is on the tab its value names after an .update() from a tab that goes", () => reporting(async errors => {
+  const { ui, dump } = fresh();
+  const { h, render } = ui;
+  const calls = [];
+  let view;
+  const ref = w => { if (!w && !calls.length) { calls.push(1); tree.update(tabs(1, "x", "y")); } };
+  const tabs = (value, ...names) => h("tabview", { value, ref: w => { if (w) view = w; } }, names.map(name => h("tab", { name, ref: name === "x" && !calls.length ? ref : null })));
+  const tree = render(tabs(0, "x"));
+  tree.update(tabs(0));
+  eq([dump(), view.value(), errors], ['tabview\n  tab name="x"\n  tab name="y"\n', 1, []]);
+}));
+
+// A component in the middle of a render that .update() has gone over, from inside it. `n` is
+// the prop it was given.
+function overtaken(ui, inner, body) {
+  const { h, render } = ui;
+  const Comp = ({ n }) => body(n, () => { if (n === 1) inner(tree, h(Comp, { n: 2 })); });
+  const tree = render(h(Comp, { n: 0 }));
+  return { update: n => tree.update(h(Comp, { n })), tree };
+}
+
+it("a render that an .update() has gone over asks for no effect after that, and leaves the interval alone", () => reporting(async errors => {
+  const { ui, advance } = fresh();
+  const { useEffect, useInterval } = ui;
+  const log = [];
+  const { update } = overtaken(ui, (tree, el) => tree.update(el), (n, act) => {
+    act();
+    useEffect(() => { log.push("up " + n); return () => log.push("down " + n); }, [n]);
+    useInterval(() => log.push("tick " + n), 1000);
+    return null;
+  });
+  update(1);
+  await advance(1000);
+  eq(log, ["up 0", "down 0", "up 2", "tick 2"]);
+  update(3);
+  eq([log.slice(4), errors], [["down 2", "up 3"], []]);
+}));
+
+it("the effects of an .update() run even if the render it went over throws", () => reporting(async errors => {
+  const { ui } = fresh();
+  const { useEffect } = ui;
+  const log = [];
+  const { update } = overtaken(ui, (tree, el) => tree.update(el), (n, act) => {
+    act();
+    useEffect(() => { log.push("up " + n); }, [n]);
+    if (n === 1) throw new Error("nope");
+    return null;
+  });
+  let caught = "";
+  try { update(1); } catch (e) { caught = e.message; }
+  eq([caught, log, errors], ["nope", ["up 0", "up 2"], []]);
+}));
+
+it("an effect that two renders asked for, one inside the other and neither done, is asked for again", () => reporting(async errors => {
+  const { ui } = fresh();
+  const { useEffect } = ui;
+  const log = [];
+  let bad = true;
+  const { update } = overtaken(ui, (tree, el) => { try { tree.update(el); } catch { /* as it should */ } }, (n, act) => {
+    useEffect(() => { log.push("up " + n); }, [n]);
+    if (bad) act();
+    if (bad && n === 2) throw new Error("nope");
+    return null;
+  });
+  update(1);
+  eq(log, ["up 0"]);
+  bad = false;
+  update(1);
+  eq([log, errors], [["up 0", "up 1"], []]);
+}));
+
+// A render that has been gone over makes nothing more, not even to take it down again.
+const NO_MORE = {
+  "a body as it mounts": ({ h }, by, made) => { const New = () => { by(); return made("a child"); }; return h(New); },
+  "a component's first child as it mounts": ({ h }, by, made) => { const New = () => { by(); return null; }; return h(Pass, null, h(New), made("the next")); },
+  "a widget's first child as it mounts": ({ h }, by, made) => { const New = () => { by(); return null; }; return h("obj", null, h(New), made("the next")); },
+  "a function ref as its widget is made": ({ h }, by, made) => h("obj", { ref: w => { if (w) by(); } }, made("a child")),
+};
+
+for (const [what, make] of Object.entries(NO_MORE)) {
+  it(`after an .update() from ${what} the render it went over mounts nothing more`, () => reporting(async errors => {
+    const { ui, dump, stats } = fresh();
+    const { h, render } = ui;
+    const log = [], ref = { current: null };
+    const Made = ({ name }) => { log.push(name); return h("label", { ref }, name); };
+    const tree = render(null);
+    tree.update([make(ui, () => tree.update(h(Made, { name: "inner" })), name => h(Made, { name })), h(Made, { name: "a sibling" })]);
+    eq([log, dump(), alive(stats), errors], [["inner"], 'label "inner"\n', 1, []]);
+    eq(ref.current && ref.current.index(), 0, "the ref has its widget");
+  }));
+}
+
+it("only the tree that was updated has been gone over, whatever is rendered from inside what", () => reporting(async errors => {
+  const { ui, lv, dump } = fresh();
+  const { h, render } = ui;
+  const boxes = [1, 2].map(() => lv.obj(lv.screen()));
+  const Runs = ({ go, name }) => { if (go) go(); return h("label", null, name); };
+  const at = (name, go) => [h(Runs, { name, go }), h("label", null, name)];
+  const both = () => boxes.map(b => dump(b)).join("");
+  const shows = (a, b) => [a, a, b, b].map(t => `label "${t}"\n`).join("");
+  const a = render(at("a"), boxes[0]), b = render(at("b"), boxes[1]);
+  a.update(at("a1", () => b.update(at("b1"))));
+  eq(both(), shows("a1", "b1"), "another tree's");
+  a.update(at("a2", () => b.update(at("b2", () => a.update(at("a3"))))));
+  eq(both(), shows("a3", "b2"), "the first tree's, from inside another's");
+  a.update(at("a4", () => { a.update(at("a5")); b.update(at("b3")); }));
+  eq(both(), shows("a5", "b3"), "its own, then another's");
+  a.update(at("a6", () => { a.update(at("a7")); a.update(at("a8")); }));
+  eq(both(), shows("a8", "b3"), "its own, twice");
+  eq(errors, []);
+}));
+
+it("a state write renders after one that an .update() went over, and so does an .update()", () => reporting(async errors => {
+  const { ui, dump } = fresh();
+  const { h, render, useState } = ui;
+  let write;
+  const App = ({ name }) => {
+    const [n, set] = useState(0);
+    write = set;
+    if (n === 1 && name === "a") tree.update(h(App, { name: "b" }));
+    return h("label", null, name + n);
+  };
+  const tree = render(h(App, { name: "a" }));
+  write(1);
+  await settle();
+  eq(dump(), 'label "b1"\n', "gone over");
+  write(2);
+  await settle();
+  eq(dump(), 'label "b2"\n', "a state write");
+  tree.update(h(App, { name: "c" }));
+  write(0);
+  await settle();
+  tree.update(h(App, { name: "a" }));
+  write(1);
+  await settle();
+  tree.update(h(App, { name: "d" }));
+  eq([dump(), errors], ['label "d1"\n', []], "an .update()");
+}));
+
+it("a function ref that takes down what its widget is in, as that widget goes, reports nothing", () => reporting(async errors => {
+  const { ui, dump, stats } = fresh();
+  const { h, render } = ui;
+  const ref = w => { if (!w) tree.update(h("arc")); };
+  const tree = render(h("obj", null, h("label", { ref }, "goes")));
+  tree.update(h("obj"));
+  eq([dump(), alive(stats), errors], ["arc\n", 1, []]);
+}));
+
+// Trees at random, whose bodies, effects, cleanups and function refs call .update() with
+// another such tree, or .unmount(), each once. After every step the screen has to show what
+// a new mount of the last tree that was asked for does, with the same effects up and the
+// same refs held. A seed is all there is to a case, so one that fails can be run again.
+function randomly(seed) {
+  let at = seed;
+  return n => {
+    at = at + 0x6D2B79F5 | 0;
+    let t = Math.imul(at ^ at >>> 15, 1 | at);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) % n;
+  };
+}
+
+// A list of specs, `depth` levels of them. `refs` is the refs that are still to give away,
+// and `acts` how many calls can come to be inside each other.
+function randomKids(pick, depth, acts, refs = [0, 1, 2, 3]) {
+  const kinds = depth ? ["label", "obj", "One", "Two", "Fragment", "button", "tabview"] : ["label", "obj"];
+  const keys = pick(3) ? ["k0", "k1", "k2", "k3"] : [];
+  return Array.from({ length: pick(4) }, () => {
+    const s = { kind: kinds[pick(kinds.length)], name: "t" + pick(5), hidden: !pick(3), kids: [] };
+    if (keys.length && pick(4)) s.key = keys.splice(pick(keys.length), 1)[0];
+    if (s.kind === "tabview") {
+      s.kids = ["x", "y", "z"].filter(() => pick(3)).map(name => ({ kind: "tab", name, kids: randomKids(pick, depth - 1, acts, refs) }));
+      s.value = pick(s.kids.length || 1);
+    } else if (s.kind !== "label" && depth && (s.kind !== "button" || pick(2))) s.kids = randomKids(pick, depth - 1, acts, refs);
+    if (refs.length && !pick(3)) s.ref = refs.splice(pick(refs.length), 1)[0];
+    const whens = s.kind === "One" || s.kind === "Two" ? ["body", "again", "effect", "cleanup"] : s.kind === "Fragment" ? [] : ["set", "cleared"];
+    if (acts && whens.length && !pick(4))
+      s.act = { when: whens[pick(whens.length)], next: pick(5) ? randomKids(pick, 2, acts - 1) : null };
+    return s;
+  });
+}
+
+function randomWorld(acts) {
+  const env = fresh(), { h, Fragment, render, useState, useEffect } = env.ui;
+  const up = {}, held = [0, 1, 2, 3].map(() => ({ current: null })), again = new Set(), done = new Set();
+  let tree, last, quitting = 0, calls = 0;
+  const reach = ({ act }, when) => {
+    if (!acts || !act || act.when !== when || done.has(act)) return;
+    done.add(act);
+    calls++;
+    if (act.next) { if (!quitting) last = act.next; tree.update(act.next.map(el)); return; }
+    last = [];
+    quitting++;
+    tree.unmount();
+    quitting--;
+  };
+  const component = () => ({ s }) => {
+    const [n, set] = useState(0);
+    reach(s, "body");
+    if (n) reach(s, "again");
+    useEffect(() => {
+      const render = () => set(x => x + 1);
+      up[s.name] = (up[s.name] || 0) + 1;
+      again.add(render);
+      reach(s, "effect");
+      return () => { up[s.name]--; again.delete(render); reach(s, "cleanup"); };
+    }, [s.name]);
+    return s.kids.map(el);
+  };
+  const types = { One: component(), Two: component(), Fragment };
+  const refs = new Map();
+  function el(s) {
+    const { kind, key, name } = s;
+    if (kind === "One" || kind === "Two") return h(types[kind], { key, s });
+    if (kind === "Fragment") return h(Fragment, { key }, s.kids.map(el));
+    if (s.act && !refs.has(s)) refs.set(s, w => reach(s, w ? "set" : "cleared"));
+    const props = { key, ref: s.act ? refs.get(s) : held[s.ref], hidden: s.hidden || undefined };
+    if (kind === "label" || kind === "button" && !s.kids.length) return h(kind, props, name);
+    if (kind === "tab") props.name = name;
+    if (kind === "tabview") props.value = s.value;
+    return h(kind, props, s.kids.map(el));
+  }
+  // A button that has had text keeps an empty label.
+  const shape = w => [w.tag, w.props.text || w.props.name, !!w.props.hidden, w.tag === "tabview" && w.value(),
+                      w.kids.filter(k => !(w.tag === "button" && k.tag === "label" && !k.props.text)).map(shape)];
+  return {
+    ...env, again,
+    calls: () => calls, last: () => last,
+    show(specs) { last = specs; if (tree) tree.update(specs.map(el)); else tree = render(specs.map(el)); },
+    quit() { acts = false; tree.unmount(); },
+    state: () => JSON.stringify([shape(env.screen), Object.entries(up).filter(([, n]) => n).sort(), held.map(r => r.current && shape(r.current))]),
+  };
+}
+
+it("whatever calls .update() or .unmount() in a random tree, the last call has the last word", () => reporting(async errors => {
+  let calls = 0;
+  for (let seed = 0; seed < 600; seed++) {
+    const pick = randomly(seed), world = randomWorld(true);
+    world.show(randomKids(pick, 3, 0));
+    for (let step = 0; step < 4; step++) {
+      const again = [...world.again];
+      if (again.length && pick(4)) for (let i = pick(2); i >= 0; i--) again[pick(again.length)]();
+      else world.show(randomKids(pick, 3, 2));
+      await settle();
+      const want = randomWorld(false);
+      want.show(world.last());
+      eq(world.state(), want.state(), `seed ${seed}, step ${step}`);
+      eq(errors, [], `errors with seed ${seed}, step ${step}`);
+    }
+    calls += world.calls();
+    world.quit();
+    eq([alive(world.stats), world.again.size], [0, 0], `left with seed ${seed}`);
+  }
+  ok(calls > 500, `only ${calls} calls`);
+}));
 
 for (const around of [true, false]) it(`a widget that goes takes ${around ? "one inside it, with a tree in there," : "a tree in it"} along in one go`, () => reporting(async errors => {
   const { ui, lv, timers } = fresh();
