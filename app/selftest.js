@@ -333,6 +333,8 @@ check("a deleted tab page leaves the others side by side", () => {
 // up with them: firmware that leaves the button halts in this check, out of memory.
 check("a deleted tab page takes its button along", () => {
   const tabs = lv.tabview(scr, { w: 100, h: 60, bar: 20, hidden: true });
+  // check() prints once this returns, so a board that halts here would only fall silent.
+  console.log("next: a deleted tab page takes its button along (a halt here means it did not)");
   for (let i = 0; i < 300; i++) tabs.addTab("tab " + i).delete();
   const at = tabs.addTab("last").index();
   tabs.delete();
