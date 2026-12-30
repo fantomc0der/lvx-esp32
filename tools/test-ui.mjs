@@ -2084,6 +2084,125 @@ for (const [where, place] of Object.entries(GROWERS)) for (const [how, drive] of
   }));
 }
 
+// What a component can do with a prop that it copies into state of its own. Each makes
+// one more render per level for a write at the top, and then settles.
+const COPIES = {
+  "from an effect": ({ useState, useEffect }, x) => {
+    const [own, set] = useState(x);
+    useEffect(() => { set(x); }, [x]);
+    return own;
+  },
+  "from the render body": ({ useState }, x) => {
+    const [seen, see] = useState(x);
+    const [own, set] = useState(x);
+    if (seen !== x) { see(x); set(x); }
+    return own;
+  },
+  // Passes each change on twice, so a level renders once more than the one above it.
+  "and passes on with the prop": ({ useState, useEffect }, x) => {
+    const [own, set] = useState(x);
+    useEffect(() => { set(x); }, [x]);
+    return x + own;
+  },
+  // Two or three more.
+  "in two steps and passes on with the prop": ({ useState, useEffect }, x) => {
+    const [a, setA] = useState(x);
+    const [b, setB] = useState(x);
+    useEffect(() => { setA(x); }, [x]);
+    useEffect(() => { setB(a); }, [a]);
+    return (x + a + b) % 1009;
+  },
+};
+
+// With the component at the top and the label, 28 makes the 30 levels that the docs promise.
+for (const [how, copy] of Object.entries(COPIES)) for (const levels of [NEST, NEST + 1, NEST + 2, 28]) {
+  it(`state that each of ${levels} levels copies from a prop ${how} settles`, () => reporting(async errors => {
+    const { ui, dump } = fresh();
+    const { h, render, useState } = ui;
+    const want = x => ({ and: x * 2 ** levels, in: Number(BigInt(x) * 3n ** BigInt(levels) % 1009n) })[how.split(" ")[0]] ?? x;
+    let write;
+    function Level({ n, x }) {
+      const own = copy(ui, x);
+      return n > 1 ? h(Level, { n: n - 1, x: own }) : h("label", { text: own });
+    }
+    function Top() { const [x, set] = useState(0); write = set; return h(Level, { n: levels, x }); }
+    render(h(Top));
+    for (const x of [1, 2]) {
+      write(x);
+      await settle();
+      eq(errors, []);
+      eq(dump(), `label "${want(x)}"\n`);
+    }
+  }));
+}
+
+it("a component that writes its parent's state along with its own is stopped before the parent is", () => reporting(async errors => {
+  const { ui, dump } = fresh();
+  const { h, render, useState, useEffect } = ui;
+  const blow = fuse();
+  function Loop({ tell }) {
+    blow();
+    const [n, set] = useState(0);
+    useEffect(() => { set(n + 1); tell(n); });
+    return null;
+  }
+  function App() { const [n, set] = useState(0); return [h("label", { text: "n" + n }), h(Loop, { tell: set })]; }
+  render(h(App));
+  await settle();
+  eq(runaways(errors), [
+    `[ui] runaway render: <Loop> stopped after ${LIMIT} renders in a row, its state set by <Loop>`,
+    `[ui] runaway render: <App> stopped after ${2 * LIMIT} renders in a row, its state set by <Loop>`]);
+}));
+
+it("components that all run away inside each other are each stopped", () => reporting(async errors => {
+  const { ui } = fresh();
+  const { h, render, useState, useEffect } = ui;
+  const blow = fuse();
+  function Loop({ depth }) {
+    blow();
+    const [n, set] = useState(0);
+    useEffect(() => { set(n + 1); });
+    return depth > 1 ? h(Loop, { depth: depth - 1 }) : null;
+  }
+  render(h(Loop, { depth: 3 }));
+  await settle();
+  eq(runaways(errors).length, 3, "reports");
+}));
+
+it("what a deep level mounts anew on each change is not taken for a runaway", () => reporting(async errors => {
+  const { ui, dump } = fresh();
+  const { h, render, useState, useEffect } = ui;
+  let write;
+  function Leaf({ x }) { const [seen, set] = useState(""); useEffect(() => { set("seen " + x); }, []); return h("label", { text: seen }); }
+  function Level({ n, x }) {
+    const own = COPIES["from an effect"](ui, x);
+    return n > 1 ? h(Level, { n: n - 1, x: own }) : h(Leaf, { key: own, x: own });
+  }
+  function Top() { const [x, set] = useState(0); write = set; return h(Level, { n: 28, x }); }
+  render(h(Top));
+  await settle();
+  write(1);
+  await settle();
+  eq(errors, []);
+  eq(dump(), 'label "seen 1"\n');
+}));
+
+it("a tree that grows because each copy tells the one above to is stopped", () => reporting(async errors => {
+  const { ui } = fresh();
+  const { h, render, useState, useEffect } = ui;
+  const blow = fuse();
+  function Node({ more, tell }) {
+    blow();
+    const [on, set] = useState(false);
+    useEffect(() => { if (tell) tell(true); }, []);
+    return more ? h(Node, { more: on, tell: set }) : null;
+  }
+  render(h(Node, { more: true }));
+  await settle();
+  eq(runaways(errors).length, 1, "reports");
+  ok(blow.count < 6 * NEST, "renders: " + blow.count);
+}));
+
 it("a tree that grows through new roots is stopped", () => reporting(async errors => {
   const { ui } = fresh();
   const { h, Fragment, render, useState, useEffect } = ui;

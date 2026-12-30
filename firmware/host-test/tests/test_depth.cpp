@@ -46,6 +46,19 @@ int eval(const std::string &src) {
   return n;
 }
 
+// Calls a global function with no arguments. Returns whether it came back without
+// throwing. Unlike eval(), it needs no stack for the parser.
+bool call_global(const char *name) {
+  JSValue global = JS_GetGlobalObject(jsvm_ctx), fn = JS_GetPropertyStr(jsvm_ctx, global, name);
+  JSValue r = JS_Call(jsvm_ctx, fn, JS_UNDEFINED, 0, nullptr);
+  const bool ok = !JS_IsException(r);
+  if (!ok) JS_FreeValue(jsvm_ctx, JS_GetException(jsvm_ctx));
+  JS_FreeValue(jsvm_ctx, r);
+  JS_FreeValue(jsvm_ctx, fn);
+  JS_FreeValue(jsvm_ctx, global);
+  return ok;
+}
+
 // Gives scripts `bytes` below the caller, whatever jsvm_start() gave them.
 __attribute__((always_inline)) inline void limit(size_t bytes) {
   JS_UpdateStackTop(rt());
@@ -83,6 +96,15 @@ size_t closest_call() {
   return g_deepest - pxTaskGetStackStart(nullptr);
 }
 
+// The same from `down` further down the stack.
+__attribute__((noinline)) size_t closest_call_from(size_t down) {
+  volatile char *used = static_cast<volatile char *>(__builtin_alloca(down + 1));
+  used[0] = 0;
+  const size_t at = closest_call();
+  used[down] = used[0];
+  return at;
+}
+
 __attribute__((noinline)) size_t closest_call_from_further_down() {
   volatile char used[60 * 1024];
   used[0] = 0;
@@ -107,6 +129,15 @@ void a_script_gets_the_task_s_stack_less_the_reserve() {
   }
   host_set_task_stack(256 * 1024);
   stops_at_the_reserve("started from further down", closest_call_from_further_down());
+
+  // Those would let the reserve be a few KB off. Starting from every position within a
+  // call, the closest is where the engine's check is, less the frame of what it calls,
+  // which is 752 bytes with GCC 13 and 15.
+  size_t closest = SIZE_MAX;
+  for (size_t down = 0; down < call; down += 64) closest = std::min(closest, closest_call_from(down));
+  char name[96];
+  snprintf(name, sizeof(name), "the reserve is what it says: %d bytes from it", (int)(closest - kReserve));
+  check(name, closest + 1024 >= kReserve && closest <= kReserve);
 }
 
 void a_task_with_too_little_stack_is_refused() {
@@ -129,12 +160,12 @@ void a_task_with_too_little_stack_is_refused() {
 
 // Plain calls that a script gets on the board, with kJsvmTaskStackBytes: what
 // app/depth-probe.js prints as "plain calls while the file is evaluated".
-constexpr double kBoardCalls = 94;
+constexpr double kBoardCalls = 93;
 
 // How many of them a tree takes there for each one it takes here. An interpreter frame
 // is a smaller part C and a larger part variables on the board, and the runtime's
 // functions have more variables than `f` does. Measured where the board's probe finds
-// its deepest tree, 32 elements in those 94 calls, which take 84 here, and rounded up.
+// its deepest tree, 32 elements in those 93 calls, which take 84 here, and rounded up.
 constexpr double kBoardFactor = 1.15;
 
 // Mounts one of the probe's trees, with only `bytes` of stack for the operation asked
@@ -235,7 +266,11 @@ const char *const kTree = R"JS(
     }
     return t;
   }
-  globalThis.mount = () => { try { globalThis.root = render(h(App)); return 1; } catch (e) { return 0; } };
+  function Other() { globalThis.other = useState(0)[1]; return null; }
+  globalThis.mount = () => { try { globalThis.root = render([h(App), h(Other)]); return 1; } catch (e) { return 0; } };
+  globalThis.write = () => go(1);
+  globalThis.update = () => root.update([h(App), h(Other)]);
+  globalThis.drop = () => root.unmount();
   0
 )JS";
 
@@ -314,21 +349,66 @@ void a_render_that_runs_out_of_stack_leaves_a_tree_to_go_on_from() {
       if (wrong.empty() && (eval("refs") != 0 || eval("effects") != 0 || !dump().empty())) wrong = when + ", then unmounted";
     }
   }
-  // The same for a state write.
-  int writes_failed = 0;
-  for (size_t bytes = call / 2; bytes < flushes && wrong.empty(); bytes += by) {
+  // A state write that throws can be made again, and does not keep later ones from
+  // rendering, whether or not a flush was already on its way.
+  int writes_failed[2] = {};
+  for (int queued = 0; queued < 2; queued++) {
+    for (size_t bytes = by; bytes < flushes && wrong.empty(); bytes += by) {
+      eval("first = 0; mount()");
+      jsvm_pump();
+      if (queued) eval("other(n => n + 1); 0");
+      limit(bytes);
+      const bool written = call_global("write");
+      limit(kPlenty);
+      const std::string when = std::string("a write ") + (queued ? "after another's " : "") + "with " + std::to_string(bytes) + " bytes";
+      if (!written) {
+        writes_failed[queued]++;
+        call_global("write");
+      }
+      jsvm_pump();
+      expect(1, when + (written ? "" : ", then again"));
+      eval("go(2); 0");
+      jsvm_pump();
+      if (wrong.empty()) expect(2, when + ", then another");
+      eval("root.unmount(); 0");
+    }
+  }
+  check("runs out: the writes did", writes_failed[0] > 20 && writes_failed[1] > 20);
+
+  // Nor does an .update() that throws leave anything behind that later renders trip on.
+  int updates_failed = 0;
+  for (size_t bytes = by; bytes < enough && wrong.empty(); bytes += by) {
     eval("first = 0; mount()");
     jsvm_pump();
     limit(bytes);
-    if (eval("go(1); 1") != 1) writes_failed++;
+    if (!call_global("update")) updates_failed++;
     limit(kPlenty);
+    const std::string when = "an update with " + std::to_string(bytes) + " bytes";
+    expect(0, when);
+    call_global("write");
     jsvm_pump();
-    eval("go(2); 0");
-    jsvm_pump();
-    expect(2, "a write with " + std::to_string(bytes / call) + " calls' worth, then another");
+    if (wrong.empty()) expect(1, when + ", then a write");
     eval("root.unmount(); 0");
   }
-  check("runs out: the writes did", writes_failed > 5);
+  check("runs out: the updates did", updates_failed > 100);
+
+  // An unmount that throws has taken nothing down, and can be made again.
+  int unmounts_failed = 0;
+  for (size_t bytes = by; bytes < call * 20 && wrong.empty(); bytes += by) {
+    eval("first = 0; mount()");
+    jsvm_pump();
+    limit(bytes);
+    const bool gone = call_global("drop");
+    limit(kPlenty);
+    const std::string when = "an unmount with " + std::to_string(bytes) + " bytes";
+    if (!gone) {
+      unmounts_failed++;
+      expect(0, when);
+      call_global("drop");
+    }
+    if (wrong.empty() && (eval("refs") != 0 || eval("effects") != 0 || !dump().empty())) wrong = when + ": " + dump();
+  }
+  check("runs out: the unmounts did", unmounts_failed > 20);
   if (wrong.empty()) ok("runs out: at every point, the next render has it right");
   else bad("runs out: at every point, the next render has it right", wrong);
   check("runs out: the mounts did", mounts_failed > 100);

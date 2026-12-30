@@ -150,8 +150,8 @@ function useState(initial) {
       // Bailing out on an unchanged value is what lets a poll loop write the
       // same reading every second and render nothing.
       if (Object.is(v, c.v)) return;
+      invalidate(inst);   // first, so that a write that throws can be made again
       c.v = v;
-      invalidate(inst);
     };
     return c;
   });
@@ -225,9 +225,12 @@ let scheduled = false;
 //   own    renders in a row for state the component set itself, or on a root,
 //          render() and .update() calls from inside a render, ref or effect
 //   fed    renders for state something else set
-//   depth  how many instances above it have rendered for state of their own.
-//          A tree that mounts a new copy of itself per write never renders the
-//          same instance often, but it does go deeper
+//   depth  how many mounts led to it, each by a component from the one before. It
+//          is one more than that of the component that mounted it, or the same if
+//          that was still being mounted itself. A tree that mounts a new copy of
+//          itself per write never renders the same instance often, but this goes
+//          up. Rendering again does not count, however many levels pass it on.
+//          A root that is made from inside a render or an effect counts as mounted
 //
 // The limit on `depth` is lower, because the JavaScript stack bounds it too: this one
 // has to be reached first, or the runaway is reported as a stack overflow each time it
@@ -239,22 +242,21 @@ let scheduled = false;
 // does, and more often if it works something out from each write. It has to
 // outlast the runaway to show the last write and not be taken for the culprit.
 //
-// Renders passed down by a parent are not counted: the parent's own were.
+// Renders passed down by a parent are not counted: the parent's own were. One that comes
+// from state an ancestor set itself also starts `own` again, since it brings a new prop
+// to settle on: where every level copies what it is given into state, the levels further
+// down render more often. In a loop, whatever is highest up never has that happen.
 const LIMIT = 50;
 const NEST = 10;
 let round = 0;
 let acting = null;   // whose render, ref or effect is running, or the root
+let passing = false; // whether what flush() last rendered had set its state itself
 
 function joinRound(inst) {
   if (inst.round === round) return;
   inst.round = round;
   inst.depth = inst.own = inst.fed = 0;
   inst.stopped = false;
-}
-
-// The depth of whatever is made or rendered by the instance that is acting.
-function depthHere() {
-  return acting ? acting.depth + (acting.own || acting.fed ? 1 : 0) : 0;
 }
 
 function nameOf(fn) {
@@ -270,11 +272,12 @@ function invalidate(inst) {
     inst.by = acting && nameOf(acting.fn);
   }
   if (inst.dirty) return;
-  // First, and with its own flag last, because this can run out of stack: a flag that
-  // is set with no flush to come would keep every later write from rendering.
+  // Each of these calls can run out of stack, so a flag is only set once what it stands
+  // for is done, here and in schedule(). One that is set for a flush that is not coming,
+  // or for an instance that is not in the list, would keep later writes from rendering.
   schedule();
-  inst.dirty = true;
   dirty.push(inst);
+  inst.dirty = true;
 }
 
 function schedule() {
@@ -308,6 +311,7 @@ function flush() {
                     (inst.by ? ", its state set by " + inst.by : ""));
       continue;
     }
+    passing = !inst.outside;
     try {
       renderComponent(inst);
     } catch (e) {
@@ -418,8 +422,9 @@ function safely(fn, what) {
 //          element or five without the parent knowing the difference.
 
 // The stack can run out at any call, and one that runs out in the middle of taking a
-// tree down would leave part of it on the screen. So a mount and a diff first go as
-// deep as taking down needs, which throws while there is nothing to undo.
+// tree down would leave part of it on the screen. So a mount, a diff and the handle's
+// .unmount() first go as deep as taking down needs, which throws while there is nothing
+// to undo.
 const ROOM = 10;
 function room(n = ROOM) { if (n) room(n - 1); }
 
@@ -513,7 +518,7 @@ function renderComponent(inst) {
   const asked = inst.pending.length;
   const outer = acting;
   joinRound(inst);
-  inst.depth = Math.max(inst.depth, depthHere());
+  if (!inst.mounted) inst.depth = outer.depth + (outer.mounted ? 1 : 0);
   acting = inst;
   try {
     const prevInst = current, prevHook = hookAt;
@@ -530,8 +535,8 @@ function renderComponent(inst) {
     if (inst.mounted) {
       diffKids(inst, kids);
     } else {
-      inst.mounted = true;
       for (const k of kids) inst.kids.push(mount(k, inst.box, inst.owner));
+      inst.mounted = true;
     }
   } catch (e) {
     forgetEffects(inst, asked);
@@ -815,6 +820,7 @@ function diffKids(ownerInst, newKids) {
       else if (inst.kind === "comp") {
         inst.vnode = newKids[i];
         inst.dirty = false;
+        if (passing) inst.own = 0;
         renderComponent(inst);
       } else patch(inst, newKids[i]);
     }
@@ -930,7 +936,7 @@ function collect(owner) {
 function render(tree, parent) {
   const box = parent || lv.screen();
   const root = { kind: "frag", key: null, vnode: null, kids: [], box, owner: null,
-                 gone: false, round, depth: depthHere(), own: 0, fed: 0 };
+                 gone: false, round, depth: acting ? acting.depth : 0, own: 0, fed: 0, mounted: !!acting };
   root.owner = root;   // the root owns its own box, so reorder() has a start point
   const outer = enter(root);
   try {
@@ -949,7 +955,11 @@ function render(tree, parent) {
       const outer = enter(root);
       try { diffKids(root, flatten(next)); } finally { leave(outer); }
     },
-    unmount() { for (const k of root.kids) unmount(k); root.kids = []; },
+    unmount() {
+      room();
+      for (const k of root.kids) unmount(k);
+      root.kids = [];
+    },
   };
 }
 

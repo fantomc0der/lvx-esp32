@@ -217,6 +217,27 @@ function Deep() {
   return <Card n={DEEP} text={text} />;
 }
 
+// A tree of the same depth where each level copies a prop into state of its own, so a
+// write at the top goes down one render at a time.
+const LEVELS = 28;
+function InEffect({ n, x }) {
+  const [own, set] = useState(x);
+  useEffect(() => { set(x); }, [x]);
+  return n > 1 ? <InEffect n={n - 1} x={own} /> : <label text={own} ref={w => { settled = own; }} />;
+}
+function InRender({ n, x }) {
+  const [seen, see] = useState(x);
+  const [own, set] = useState(x);
+  if (seen !== x) { see(x); set(x); }
+  return n > 1 ? <InRender n={n - 1} x={own} /> : <label text={own} ref={w => { settled = own; }} />;
+}
+let settled, writeTop;
+function Top({ of: Level }) {
+  const [x, set] = useState("before");
+  writeTop = set;
+  return <Level n={LEVELS} x={x} />;
+}
+
 // Grows one copy of itself deeper on every state write, for ever.
 function Self() {
   const [open, set] = useState(false);
@@ -233,7 +254,8 @@ function Grove({ n, tag }) {
   ];
 }
 
-// Calls that take a little more of the stack each, 56 bytes on the board.
+// Calls that take a little more of the stack each, 56 bytes on the board. All of them
+// together make up for one more call of from()'s, so every position is tried.
 const PADS = [0, 7, 14, 21, 28, 35, 42, 49].map(n =>
   new Function("fn", Array.from({ length: n }, (_, i) => `var v${i};`).join("") + "fn();"));
 
@@ -247,7 +269,7 @@ function from(calls, pad, fn) {
 // it did run out somewhere and did not somewhere else.
 function wherever(fn, right) {
   let out = 0, fine = 0;
-  for (let calls = 35; calls < 95; calls += 2) for (const pad of PADS) {
+  for (let calls = 35; calls < 95; calls++) for (const pad of PADS) {
     const e = from(calls, pad, fn);
     if (e && !(e instanceof RangeError)) return `${calls}+${PADS.indexOf(pad)}: ${e}`;
     if (e) out++; else fine++;
@@ -415,6 +437,15 @@ async function run() {
   check("and updates", () => errors.length === 0 || errors.join());
 
   deep.unmount();
+  for (const [how, Level] of [["an effect", InEffect], ["its render", InRender]]) {
+    const levels = render(<Top of={Level} />, pane);
+    writeTop("after");
+    await frame();
+    check(`a prop that every level copies into state from ${how} reaches the bottom of such a tree`, () =>
+      errors.length === 0 && settled === "after" || `${settled}: ${errors.join()}`);
+    levels.unmount();
+  }
+
   render(<Self />, pane);
   await frame();
   check("a component that grows copies of itself is stopped once, before the stack is", () =>

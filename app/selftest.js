@@ -718,7 +718,7 @@ check("sys.heap reports both pools", () => {
   const h = sys.heap();
   return h.internal > 0 && h.psram > 0;
 });
-// 94 with the stack kJsvmTaskStackBytes gives, and fewer on a board that gives less.
+// Some 94 with the stack kJsvmTaskStackBytes gives, and fewer on a board that gives less.
 check("a script can call 80 deep, and past the limit gets a RangeError", () => {
   let calls = 0;
   const f = () => { calls++; return f() + 1; };

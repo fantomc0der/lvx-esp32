@@ -65,6 +65,7 @@ const OPS = ["mount", "update", "fill"];
 
 let failed = null;
 let setStep;
+let tree = null;
 
 // Holds the tree at `depth`. Step 0 is what is there before an update or a fill.
 function Probe({ shape, bottom, op, depth }) {
@@ -77,7 +78,9 @@ function Probe({ shape, bottom, op, depth }) {
 function mountProbe(shape, bottom, op, depth) {
   failed = null;
   try {
-    render(<Probe shape={shape} bottom={bottom} op={op} depth={depth} />);
+    if (tree) tree.unmount();   // which stops the timers of the last one
+    tree = null;
+    tree = render(<Probe shape={shape} bottom={bottom} op={op} depth={depth} />);
   } catch (e) {
     failed = e;
   }
@@ -154,7 +157,7 @@ async function searchUpdates() {
     least = Math.min(least, ...row);
     console.log(`${ok ? "PASS" : "FAIL"} DEPTH ${shape} ${bottom} mount ${row[0]} update ${row[1]} fill ${row[2]}`);
   }
-  lv.screen().clean();
+  if (tree) tree.unmount();
   console.error = say;
   console.log("heap " + JSON.stringify(sys.heap()));
   console.log(`DEPTHPROBE ${pass} passed, ${fail} failed, shallowest ${least}, promised ${PROMISED}`);
