@@ -602,7 +602,7 @@ void a_dial_scrolls_nothing() {
       {"knob: true", "press,change,click", false}, {"knob: false", "", true}};
   for (const auto &c : kCases) {
     for (const int32_t from : {59, 0}) {
-      const std::string name = std::string("dial: ") + c.knob + ", dragged from " + (from ? "the ring" : "the middle");
+      const std::string name = std::string("dial: ") + c.knob + ", dragged from " + (from ? "the gap" : "the middle");
       lv_obj_t *arc = make_dial(130, std::string("value: 0, ") + c.knob,
                                 "const p = lv.obj(s, { w: '100%', h: '100%', pad: 0, border: 0 }); lv.obj(p, { y: 400 });");
       lv_obj_t *page = lv_obj_get_parent(arc);

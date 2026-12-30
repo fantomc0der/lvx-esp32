@@ -317,7 +317,7 @@ function Dial() {
 render(<Dial />);
 ```
 
-Give a dial a `value` from the start, `w` and `h` that are the same, and a `range` at least 20 wide. The rest of this section says why, and what else a finger does. The numbers in it are for this board, as measured in [the host build](host-test.md).
+Give a dial a `value` from the start, `w` and `h` that are the same, and a `range` at least 20 wide. An arc made without a `value` reads back -32768 until a script sets it or a finger turns it. The rest of this section says why the box is square and the range that wide, and what else a finger does. The numbers in it are for this board, as measured in [the host build](host-test.md).
 
 #### Where a finger turns it
 
