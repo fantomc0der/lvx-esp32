@@ -238,7 +238,7 @@ Four limits are real and worth reading before you hit them:
 | `hidden`, `password`, `oneLine`, `infinite` | `false` |
 | `knob` | `true` |
 | `scroll`, `clickable` | what [the tag](binding-api.md#touch-and-scrolling) starts as |
-| `flex` | `"column"` for a `<list>` and a `<tabview>`, `"row"` for a `<row>`, and `"none"` for the rest, or `"row"` if there is a `flexAlign`, which turns flex on by itself |
+| `flex` | what [the tag](binding-api.md#touch-and-scrolling) starts as. Where that is `"none"`, it is `"row"` if there is a `flexAlign`, which turns flex on by itself |
 | `maxLength` | `0`, for any number of characters |
 
 Every other prop stays as it was last given, `value` included ([what that means for an input](#controlled-inputs)), because `.set()` has nothing that takes a prop back, and the runtime only knows what the ones above start as. A `flexAlign` that goes leaves on the flex it turned on. For those, pass a value both ways: `bg={active ? BLUE : GREY}`, not `bg={active ? BLUE : null}`.
