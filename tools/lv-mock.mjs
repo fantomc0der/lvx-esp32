@@ -38,7 +38,8 @@
 //     text, or else the row, and a value is held to the rows there are. `infinite`
 //     stays as it was last given, in w.props. An open list is not modelled.
 //   * .value() returns what the board does, whatever was written: a whole number, held
-//     to the range there is, a boolean or a string.
+//     to the range there is, a boolean or a string. A range is held to the width the
+//     board allows, from its first end.
 //   * An LED's value and brightness are separate, and brightness does not change
 //     what .value() returns. What the two come to on the panel is lamp().
 //   * A finger reaches a widget that is clickable and is not hidden, nor inside one that
@@ -247,12 +248,18 @@ const MAX_CHART_POINTS = 1024;
 // The widgets whose value is a number within a `range`.
 const RANGED = ["slider", "bar", "arc"];
 
+// kMaxRangeSpan and kMaxRangeStart in the C.
+const MAX_RANGE_SPAN = 4000000;
+const MAX_RANGE_START = 2000000000;
+
 // What a value comes to on a widget, as widget_set_value() converts it.
 function valueOf(tag, v, range) {
   if (tag === "switch" || tag === "checkbox" || tag === "led") return !!v;
   if (tag === "textarea") return String(v);
   if (!RANGED.includes(tag)) return undefined;
-  const [a, b] = range ?? [0, 100];
+  const [from, to] = range ?? [0, 100];
+  const a = Math.max(-MAX_RANGE_START, Math.min(from, MAX_RANGE_START));
+  const b = a + Math.max(-MAX_RANGE_SPAN, Math.min(to - a, MAX_RANGE_SPAN));
   return Math.max(Math.min(a, b), Math.min(v | 0, Math.max(a, b)));
 }
 

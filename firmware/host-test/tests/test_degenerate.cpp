@@ -127,6 +127,17 @@ const State kStates[] = {
     {"slider, upright", "", "range: [10, 0]"}, {"slider, upright", "", "pad: 50, border: 0"},
     {"bar", "", "range: [5, 5]"}, {"bar", "", "range: [0, 0], w: 0"}, {"bar", "", "range: [10, 0]"},
     {"arc", "", "range: [5, 5]"}, {"arc", "", "range: [0, 0], w: 0, h: 0"}, {"arc", "", "range: [10, 0]"},
+    // LVGL multiplies the range by a length in pixels, or by an angle.
+    {"slider", "", "range: [0, 2147483647], value: 2147483647, w: 536"},
+    {"slider", "", "range: [-2147483648, 2147483647], value: 0"},
+    {"slider", "", "range: [2147483647, -2147483648], value: 0"},
+    {"slider", "", "range: [2147483646, 2147483647]"}, {"slider", "", "range: [-2147483647, -2147483648]"},
+    {"slider, upright", "", "range: [0, 2147483647], value: 2147483647, h: 536"},
+    {"slider, upright", "", "range: [-2147483648, 2147483647], value: 0"},
+    {"bar", "", "range: [0, 2147483647], value: 2147483647, w: 536"},
+    {"bar", "", "range: [-2147483648, 2147483647], value: 0"}, {"bar", "", "range: [2147483647, -2147483648], value: 0"},
+    {"arc", "", "range: [0, 2147483647], value: 3999999, angles: [0, 360]"},
+    {"arc", "", "range: [-2147483648, 2147483647], value: 0"}, {"arc", "", "range: [2147483647, -2147483648], value: 0"},
     {"arc", "", "angles: [90, 90]"}, {"arc", "", "angles: [0, 360]"}, {"arc", "", "angles: [0, 0], range: [5, 5]"},
     {"arc", "", "w: 21, h: 21, pad: 10"}, {"arc", "", "w: 22, h: 22, pad: 10"},
     {"chart", "", "range: [5, 5]"}, {"chart", "", "range: [10, 0]"}, {"chart", "", "points: 0"}, {"chart", "", "points: 1"},
@@ -328,6 +339,32 @@ void a_thin_slider_still_slides() {
   }
 }
 
+// At the widest range there is, a finger still puts the value where it is.
+void a_wide_range_follows_the_finger() {
+  static const struct { const char *make; int32_t dx, dy; } kCases[] = {
+      {"lv.slider(s, { x: 10, y: 20, w: 300, h: 30, pad: 0, range: [0, 16777215], value: 0 })", 25, 0},
+      {"lv.slider(s, { x: 10, y: 10, w: 30, h: 150, pad: 0, range: [0, 16777215], value: 0 })", 0, -12},
+      {"lv.arc(s, { x: 10, y: 10, w: 150, h: 150, pad: 0, range: [0, 16777215], angles: [180, 360], value: 0 })", 12, 0},
+  };
+  for (auto &c : kCases) {
+    run_script((std::string("const s = lv.screen(); globalThis.w = ") + c.make + ";").c_str());
+    lv_obj_t *w = lv_obj_get_child(lv_screen_active(), 0);
+    lv_obj_update_layout(w);
+    const lv_area_t a = w->coords;
+    // From the middle of a slider, and of the top of an arc, on by a quarter or less.
+    put_down((a.x1 + a.x2) / 2, c.dy || lv_area_get_height(&a) < 100 ? (a.y1 + a.y2) / 2 : a.y1 + 8);
+    move_by(c.dx, c.dy);
+    host_tick(1000);  // an arc turns only so fast
+    lift();
+    const std::string at = js_value("w.value()");
+    const long v = atol(at.c_str());
+    if (v > 2400000 && v < 3200000) ok((std::string("wide range: ") + c.make).c_str());
+    else bad((std::string("wide range: ") + c.make).c_str(), at);
+    jsvm_stop();
+    host_settle();
+  }
+}
+
 // One that is touched has not been drawn since the other was.
 void charts_with_no_room_keep_their_own_grid() {
   run_script(R"JS(
@@ -355,6 +392,7 @@ int main() {
   a_slider_that_loses_its_room_scrolls_its_parent_again();
   a_press_with_no_room_can_be_ended();
   a_thin_slider_still_slides();
+  a_wide_range_follows_the_finger();
   charts_with_no_room_keep_their_own_grid();
   lv_indev_delete(g_finger);
   const int rc = report("test_degenerate");
