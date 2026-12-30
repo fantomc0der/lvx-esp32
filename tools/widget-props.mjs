@@ -153,9 +153,9 @@ const unfollowed = (fnName, tokens, k) => new Error(
   `${fnName}() uses its props in a way tools/widget-props.mjs cannot follow, near "` +
   tokens.slice(Math.max(0, k - 4), k + 5).map(t => t.str ?? t.v).join(" ") + `"`);
 
-// Every key a function reads off its props object, as { key, field, kinds }: the
-// member of a Props the value goes to, if it goes to one, and the classes the read
-// is made for, or null for all. `source` is the C spelling of the object, `passes`
+// Every key a function reads off its props object, as { key, field, kinds, as }: the
+// member of a Props the value goes to, if it goes to one, the classes the read is made
+// for, or null for all, and the PropReader method that reads it. `source` is the C spelling of the object, `passes`
 // the calls that may take it whole. Any other use of it, or of the PropReader made
 // on it, could read keys unseen, and so fail valid scripts, which is why it throws.
 function keysRead(fnName, { tokens }, source, passes, ctx) {
@@ -182,7 +182,7 @@ function keysRead(fnName, { tokens }, source, passes, ctx) {
         !isPunc(tokens[k + 5], ","))
       throw unfollowed(fnName, tokens, k);
     const args = tokens.slice(k + 5, matchGroup(tokens, k + 3)).map(t => t.v).join(" ");
-    reads.push({ key, field: args.match(/, & \w+ - > (\w+)$/)?.[1] ?? null, kinds: at[k] });
+    reads.push({ key, field: args.match(/, & \w+ - > (\w+)$/)?.[1] ?? null, kinds: at[k], as: tokens[k + 2].v });
   }
   return reads;
 }
@@ -203,7 +203,8 @@ function fieldsApplied(fnName, { tokens }, props, ctx) {
 }
 
 // { set, create, all }: what .set() reads, what only a maker reads, and both,
-// each a Map of key -> Set of LVGL classes, or null for every widget. Throws
+// each a Map of key -> Set of LVGL classes, or null for every widget. `readAs` is a
+// Map of every key -> the PropReader method that reads it. Throws
 // rather than returning a table too thin to be right, as deriveModel() does.
 export function derivePropModel(cSource, model) {
   const ctx = obj => ({ cSource, obj, classOfKind: model.classOfKind, aliases: new Map(), visiting: new Set() });
@@ -217,8 +218,9 @@ export function derivePropModel(cSource, model) {
   if (!obj || !values) throw new Error("no props found — apply_props() moved");
 
   const applied = fieldsApplied("apply_props", apply, values, ctx(obj));
-  const set = new Map();
-  for (const { key, field, kinds } of keysRead("read_props", read, props, [], ctx(null))) {
+  const set = new Map(), readAs = new Map();
+  for (const { key, field, kinds, as } of keysRead("read_props", read, props, [], ctx(null))) {
+    readAs.set(key, as);
     if (!applied.has(field)) throw new Error(`read_props() reads "${key}" and apply_props() does not use it`);
     const known = both(kinds, applied.get(field));
     // Tests that contradict each other say this is misread, not that no widget
@@ -231,10 +233,11 @@ export function derivePropModel(cSource, model) {
 
   const make = cFunction(cSource, "js_lv_make");
   if (!make) throw new Error("no maker props found — js_lv_make moved");
-  const create = new Map(keysRead("js_lv_make", make, "argv[1]", ["read_props"], ctx("obj"))
-    .filter(({ key }) => !set.has(key)).map(({ key, kinds }) => [key, kinds]));
+  const makers = keysRead("js_lv_make", make, "argv[1]", ["read_props"], ctx("obj")).filter(({ key }) => !set.has(key));
+  const create = new Map(makers.map(({ key, kinds }) => [key, kinds]));
+  for (const { key, as } of makers) readAs.set(key, as);
 
-  return { set, create, all: new Map([...set, ...create]), tagOfClass: model.tagOfClass };
+  return { set, create, all: new Map([...set, ...create]), readAs, tagOfClass: model.tagOfClass };
 }
 
 // ---------------------------------------------------------------- from the runtime
