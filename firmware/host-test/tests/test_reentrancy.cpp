@@ -214,7 +214,7 @@ for (const [name, call, good] of FUNCTIONS) {
 const CONVERTS_NOTHING = {
   widget: ["clean", "delete", "bounds", "target"],
   lv: ["screen", "size", "symbol", ...KINDS],
-  sys: ["heap", "battery", "uptime", "fps", "backlight", "info", "unpin", "pinned"],
+  sys: ["heap", "battery", "uptime", "fps", "backlight", "info", "onExit", "unpin", "pinned"],
   fs: ["available"],
   timer: ["stop", "restart"],
 };
@@ -382,6 +382,32 @@ void a_timer_period_that_runs_script() {
   host_settle();
 }
 
+// Anything that is not a function is refused without being asked what it is, and a Proxy
+// of one is a function, whose trap runs at the exit and not before.
+void an_exit_handler_that_is_not_plain() {
+  const size_t base = host_heap_live_bytes();
+  const size_t mark = host_serial_mark();
+  check("reentrancy: exit script evaluates", run_script(R"JS(
+    let ran = "";
+    const hostile = { toString() { ran += "toString "; return ""; }, valueOf() { ran += "valueOf "; return 1; },
+                      get [Symbol.toPrimitive]() { ran += "toPrimitive "; } };
+    const why = (...args) => { try { sys.onExit(...args); return "taken"; } catch (e) { return e.name + ": " + e.message; } };
+    console.log("hostile=" + why(hostile));
+    console.log("others=" + [[], [undefined], [null], ["f"], [{ call() {} }]].filter(a => why(...a) === "TypeError: onExit(fn) needs a function").length);
+    console.log("proxy=" + why(new Proxy(() => {}, { apply: () => console.log("trap=ran"), get() { ran += "get "; } })));
+    console.log("ran=" + ran);
+  )JS"));
+  check_printed("reentrancy: an object is no exit handler", mark, "hostile", "TypeError: onExit(fn) needs a function");
+  check_printed("reentrancy: nor is anything else", mark, "others", "5");
+  check_printed("reentrancy: a Proxy of a function is one", mark, "proxy", "taken");
+  check_printed("reentrancy: and none of them was asked anything", mark, "ran", "");
+  check("reentrancy: the trap waits for the exit", !host_serial_contains_since(mark, "trap="));
+  jsvm_stop();
+  check_printed("reentrancy: and runs then", mark, "trap", "ran");
+  host_settle();
+  check_eq("reentrancy: exit handlers leak nothing", host_heap_live_bytes(), base);
+}
+
 // The path is converted before the text is, and the file opened after both.
 void a_file_removed_while_it_is_written() {
   expect_output("reentrancy: fs.write whose text removes the file", R"JS(
@@ -434,6 +460,7 @@ int main() {
   options_that_change_their_mind();
   a_set_inside_a_set();
   a_timer_period_that_runs_script();
+  an_exit_handler_that_is_not_plain();
   a_file_removed_while_it_is_written();
   a_setter_on_the_prototype();
   text_read_twice();

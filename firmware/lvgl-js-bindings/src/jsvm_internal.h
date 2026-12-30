@@ -80,8 +80,8 @@ class JsvmText {
 };
 
 // ---------------------------------------------------------------- owned bindings
-// Both of these hand a JS callback to the core, which dups it, dispatches it
-// through a trampoline, and frees it at exactly one release point. A module
+// Each of these hands a JS callback to the core, which dups it, calls it, and frees
+// it at exactly one release point. A module
 // never stores a JSValue itself.
 
 // Registers fn for `code` on obj. `widget` is the wrapper handed back to the
@@ -99,19 +99,25 @@ bool jsvm_prepare_events(lv_obj_t *obj);
 // core keeps for as long as the timer is running.
 JSValue jsvm_create_timer(JSContext *ctx, int32_t ms, bool once, JSValueConst fn);
 
+// Has jsvm_stop() call fn before it takes anything down. Returns a JS function that
+// takes that back, or an exception. fn is released once it has run, when it is taken
+// back, or when the script turns out not to evaluate.
+JSValue jsvm_on_exit(JSContext *ctx, JSValueConst fn);
+
 // ---------------------------------------------------------------- app switching
 // Records a launch request for the host to pick up after the current call
 // unwinds. See jsvm_take_pending_launch() in js_bindings.h for why it cannot
 // happen synchronously. Returns false, and records nothing, for a path too
 // long to store: the same answer jsvm_set_pinned_app() gives, since a
-// truncated path is a request for a file nobody asked for.
+// truncated path is a request for a file nobody asked for. From an exit handler it
+// records nothing either, and says so on Serial.
 bool jsvm_request_launch(const char *name);
 
 // ---------------------------------------------------------------- modules
 // Each module installs its globals on a fresh context at every jsvm_start(),
 // since a reload destroys the previous one. A module holding state across the
-// call also provides a teardown, which the core runs first, before any widget
-// is deleted.
+// call also provides a teardown, which the core runs after the exit handlers and
+// before any widget is deleted.
 void js_install_lv(JSContext *ctx);
 
 #if JSVM_WITH_SYS

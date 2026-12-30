@@ -258,6 +258,7 @@ const outer = enter(root); try { takeOver(root); for (const k of flatten(tree)) 
 if (replaced() || root.leaving) return; const outer = enter(root), was = root.busy; root.busy = true; root.over = false; roots.set(root.at, root);
 try { diffKids(root, flatten(next)); } finally { root.over = true; doneWith(root, was); leave(outer); } }, unmount() { if (replaced()) return; room();
 const was = root.busy, leaving = root.leaving; root.busy = root.leaving = true; for (const k of root.kids) unmount(k); root.busy = was; root.over = true; root.leaving = leaving;
-if (was) return; root.kids = []; roots.delete(root.at); }, }; } const UI = { h, Fragment, render, useState, useEffect, useRef, useMemo, useCallback, useInterval };
+if (was) return; root.kids = []; roots.delete(root.at); }, }; } if (typeof sys === "object" && sys.onExit) sys.onExit(() => {
+for (const root of [...roots.values()]) unmount(root, true); }); const UI = { h, Fragment, render, useState, useEffect, useRef, useMemo, useCallback, useInterval };
 return UI; })();
 __app();

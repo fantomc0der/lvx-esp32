@@ -58,7 +58,11 @@ static inline int64_t jsvm_uptime_ms() { return esp_timer_get_time() / 1000; }
 // only labels exceptions and log lines.
 bool jsvm_start(const char *src, const char *filename);
 
-// Tears the JS world down in the only safe order: the WiFi scan and JS-owned
+// First calls what the script registered with sys.onExit(), for up to 2 seconds in
+// all, so a call can take that long. A script whose evaluation threw has nothing left
+// registered.
+//
+// Then tears the JS world down in the only safe order: the WiFi scan and JS-owned
 // lv_timers first (they can re-enter the VM), then lv_obj_clean(screen) so the
 // LV_EVENT_DELETE hooks release per-widget callbacks while the context is
 // still alive, then any bindings left on the screen object itself, then the
