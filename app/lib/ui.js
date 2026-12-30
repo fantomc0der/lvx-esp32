@@ -66,7 +66,14 @@ const CREATE_ONLY = { seriesColor: true, name: true };
 // value are listed, which is why the docs say to pass a value for any other.
 // madeWith() has what depends on the tag.
 const RESET = { hidden: false, scroll: true, clickable: true, knob: true, flex: "none",
-                password: false, oneLine: false, infinite: false, maxLength: 0 };
+                flexAlign: "start", password: false, oneLine: false, infinite: false,
+                maxLength: 0, brightness: 255, range: [0, 100], rotation: 0,
+                angles: [135, 45], points: 10, divs: [3, 5], duration: 1000, sweep: 200 };
+
+// The props that take a word or a pair, which false is not, so there it is no value either
+// and flex={wrap && "row"} is safe to write. A number takes false for 0.
+const NEVER_FALSE = { flex: true, flexAlign: true, align: true, range: true, angles: true,
+                      divs: true };
 
 // The tags whose widget LVGL makes with one of those off, so that is what it goes back to.
 const MADE_WITHOUT = {
@@ -125,6 +132,9 @@ const isText = v => typeof v === "string" || typeof v === "number";
 // call String() themselves, because they run at the bottom of the mount recursion, and
 // what they need of the stack comes off the depth a tree can have.
 function noText(v) { return v === undefined || v === null || typeof v === "boolean"; }
+
+// Whether a tag was given the prop k. One that is null or undefined is one that is not there.
+function has(props, k) { return props[k] != null && !(props[k] === false && NEVER_FALSE[k]); }
 
 const tabName = props => noText(props.name) ? "" : String(props.name);
 
@@ -480,7 +490,7 @@ function mount(vnode, box, owner) {
 function createProps(tag, props, text) {
   const create = {};
   for (const k in props) {
-    if (NOT_A_PROP[k] || EVENTS[k] || AS_TEXT[k]) continue;
+    if (NOT_A_PROP[k] || EVENTS[k] || AS_TEXT[k] || !has(props, k)) continue;
     create[k] = props[k];
   }
   if (INPUT[tag] && create.value == null) create.value = props.defaultValue;
@@ -732,14 +742,13 @@ function textOf(vnode) {
 // What a prop in RESET comes to on a tag when `props` does not have it. Without a `flex`
 // a `flexAlign` lays out in a row, because the C layer turns flex on for it.
 function madeWith(k, tag, props) {
-  if (k === "flex") return MADE_FLEX[tag] || (props.flexAlign == null ? RESET.flex : "row");
+  if (k === "flex") return MADE_FLEX[tag] || (has(props, "flexAlign") ? "row" : RESET.flex);
   return MADE_WITHOUT[k] && MADE_WITHOUT[k][tag] ? false : RESET[k];
 }
 
 // Only props that actually changed reach .set(). This is the difference between
 // a re-render and a rebuild: a label whose colour and size are written on every
-// render still costs one lv_label_set_text and nothing else. A prop that is null or
-// undefined is one that is not there.
+// render still costs one lv_label_set_text and nothing else.
 function diffProps(inst, oldVnode, newVnode) {
   const oldProps = oldVnode.props, newProps = newVnode.props;
   const patchProps = {};
@@ -747,7 +756,7 @@ function diffProps(inst, oldVnode, newVnode) {
 
   for (const k in newProps) {
     if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k] || AS_TEXT[k]) continue;
-    if (newProps[k] == null || eq(newProps[k], oldProps[k])) continue;
+    if (!has(newProps, k) || eq(newProps[k], oldProps[k])) continue;
     if (k === "value" && INPUT[inst.tag]) {
       inst.touched = false;
       if (shows(inst.w, newProps.value)) continue;   // the usual case: a person put it there
@@ -757,12 +766,13 @@ function diffProps(inst, oldVnode, newVnode) {
   }
   for (const k in oldProps) {
     if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k]) continue;
-    if (newProps[k] != null || oldProps[k] == null || !(k in RESET)) continue;
+    if (has(newProps, k) || !has(oldProps, k) || !(k in RESET)) continue;
     patchProps[k] = madeWith(k, inst.tag, newProps);
     any = true;
   }
-  // It does not turn flex on for a widget that was told "none", as the loop above may have.
-  if (patchProps.flexAlign != null && newProps.flex == null) patchProps.flex = madeWith("flex", inst.tag, newProps);
+  // It does not turn flex on for a widget that was told "none", as the loop above may have,
+  // and does for any other, which one that goes back to "start" is not to leave on.
+  if (patchProps.flexAlign != null && !has(newProps, "flex")) patchProps.flex = madeWith("flex", inst.tag, newProps);
 
   if (patchProps.options) patchProps.options = rowsOf(patchProps.options);
 
@@ -771,8 +781,9 @@ function diffProps(inst, oldVnode, newVnode) {
   // A new range goes with the value for a like reason: the last one may have cut it.
   if ((patchProps.options != null || patchProps.range != null) && newProps.value != null)
     patchProps.value = newProps.value;
-  // So may the last maxLength, but writing a text the field has would move its cursor.
-  if (patchProps.maxLength != null && newProps.value != null && !shows(inst.w, newProps.value))
+  // So may the last maxLength, which with oneLine takes the line breaks out too, but writing
+  // a text the field has would move its cursor.
+  if ((patchProps.maxLength != null || patchProps.oneLine != null) && newProps.value != null && !shows(inst.w, newProps.value))
     patchProps.value = newProps.value;
 
   const oldText = textOf(oldVnode), newText = textOf(newVnode);

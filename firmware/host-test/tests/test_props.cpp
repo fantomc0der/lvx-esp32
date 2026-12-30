@@ -15,6 +15,7 @@
 #include "lvgl.h"
 #include <src/core/lv_obj_draw_private.h>
 #include <src/core/lv_obj_private.h>
+#include <src/widgets/chart/lv_chart_private.h>
 
 using namespace host_test;
 
@@ -871,6 +872,13 @@ const char *flex_of(lv_obj_t *w) {
   }
 }
 
+// How it places them once it does: along the flow, across it, and the tracks.
+std::string placed_by(lv_obj_t *w) {
+  return std::to_string(lv_obj_get_style_flex_main_place(w, LV_PART_MAIN)) + " " +
+         std::to_string(lv_obj_get_style_flex_cross_place(w, LV_PART_MAIN)) + " " +
+         std::to_string(lv_obj_get_style_flex_track_place(w, LV_PART_MAIN));
+}
+
 void every_maker_starts_as_the_table_says() {
   for (auto &m : kMade) {
     make_one(m, "{}");
@@ -879,6 +887,8 @@ void every_maker_starts_as_the_table_says() {
     check_eq((std::string("made: ") + m.tag + ", scroll").c_str(), lv_obj_has_flag(w, LV_OBJ_FLAG_SCROLLABLE), m.scroll);
     check((std::string("made: ") + m.tag + ", shown").c_str(), !lv_obj_has_flag(w, LV_OBJ_FLAG_HIDDEN));
     check_text((std::string("made: ") + m.tag + ", flex").c_str(), flex_of(w), m.flex);
+    static_assert(LV_FLEX_ALIGN_START == 0, "what \"start\" is below");
+    check_text((std::string("made: ") + m.tag + ", flexAlign").c_str(), placed_by(w).c_str(), "0 0 0");
     jsvm_stop();
     host_settle();
   }
@@ -1091,7 +1101,28 @@ void update_one(const std::string &props) {
 
 // What the props in kResets come to on a widget, as LVGL has it.
 std::string state_of(lv_obj_t *w) {
-  std::string out = "flags " + std::to_string(w->flags) + ", flex " + flex_of(w);
+  auto numbers = [](const char *name, std::vector<int32_t> all) {
+    std::string text = std::string(", ") + name;
+    for (int32_t n : all) text += " " + std::to_string(n);
+    return text;
+  };
+  std::string out = "flags " + std::to_string(w->flags) + ", flex " + flex_of(w) + " " + placed_by(w);
+  if (lv_obj_has_class(w, &lv_bar_class))  // a slider too
+    out += numbers("range", {lv_bar_get_min_value(w), lv_bar_get_max_value(w)});
+  if (lv_obj_check_type(w, &lv_arc_class))
+    out += numbers("range, rotation and angles",
+                   {lv_arc_get_min_value(w), lv_arc_get_max_value(w), lv_arc_get_rotation(w),
+                    static_cast<int32_t>(lv_arc_get_bg_angle_start(w)), static_cast<int32_t>(lv_arc_get_bg_angle_end(w))});
+  if (lv_obj_check_type(w, &lv_chart_class)) {
+    const lv_chart_t *chart = reinterpret_cast<const lv_chart_t *>(w);
+    out += numbers("range, points and divs",
+                   {chart->ymin[0], chart->ymax[0], static_cast<int32_t>(lv_chart_get_point_count(w)),
+                    static_cast<int32_t>(chart->hdiv_cnt), static_cast<int32_t>(chart->vdiv_cnt)});
+  }
+  if (lv_obj_check_type(w, &lv_spinner_class))
+    out += numbers("duration and sweep", {static_cast<int32_t>(lv_spinner_get_anim_duration(w)),
+                                          static_cast<int32_t>(lv_spinner_get_arc_sweep(w))});
+  if (lv_obj_check_type(w, &lv_led_class)) out += numbers("brightness", {lv_led_get_brightness(w)});
   if (lv_obj_check_type(w, &lv_textarea_class))
     out += ", password " + std::to_string(lv_textarea_get_password_mode(w)) + ", one line " +
            std::to_string(lv_textarea_get_one_line(w)) + ", at most " + std::to_string(lv_textarea_get_max_length(w));
@@ -1101,14 +1132,21 @@ std::string state_of(lv_obj_t *w) {
 }
 
 // Every prop in RESET in app/lib/ui.js, in its order, the kind that has it (null for
-// all), and values to go away from.
+// all, and a row for each of several), and values to go away from.
 struct Reset { const char *key, *only, *values[3]; };
 const Reset kResets[] = {
     {"hidden", nullptr, {"true", "false"}},      {"scroll", nullptr, {"true", "false"}},
     {"clickable", nullptr, {"true", "false"}},   {"knob", "arc", {"true", "false"}},
     {"flex", nullptr, {"'none'", "'row'", "'column-wrap'"}},
+    {"flexAlign", nullptr, {"'center'", "['end', 'center']", "'start'"}},
     {"password", "textarea", {"true", "false"}}, {"oneLine", "textarea", {"true", "false"}},
     {"infinite", "roller", {"true", "false"}},   {"maxLength", "textarea", {"2", "0"}},
+    {"brightness", "led", {"120", "0", "255"}},
+    {"range", "slider", {"[5, 9]", "[-10, 200]"}}, {"range", "arc", {"[5, 9]", "[-10, 200]"}},
+    {"range", "bar", {"[5, 9]", "[-10, 200]"}},    {"range", "chart", {"[5, 9]", "[-10, 200]"}},
+    {"rotation", "arc", {"90", "-30"}},          {"angles", "arc", {"[0, 270]", "[90, 91]"}},
+    {"points", "chart", {"4", "50"}},            {"divs", "chart", {"[0, 0]", "[4, 6]"}},
+    {"duration", "spinner", {"300", "5000"}},    {"sweep", "spinner", {"60", "300"}},
 };
 
 // What the runtime puts back when a prop goes from one render to the next, on every tag
@@ -1116,7 +1154,11 @@ const Reset kResets[] = {
 void the_runtime_puts_back_what_a_widget_was_made_with() {
   const std::string ui = read_file(UI_RUNTIME_PATH);
   std::string keys;
-  for (auto &p : kResets) keys += (keys.empty() ? "" : ",") + std::string(p.key);
+  const char *last = "";
+  for (auto &p : kResets) {
+    if (strcmp(p.key, last) != 0) keys += (keys.empty() ? "" : ",") + std::string(p.key);
+    last = p.key;
+  }
   const size_t mark = host_serial_mark();
   mount_one(ui, kMade[0], "{}");
   check_printed("reset: every prop the runtime puts back is tried", mark, "resets", keys.c_str());
@@ -1134,7 +1176,9 @@ void the_runtime_puts_back_what_a_widget_was_made_with() {
       bool differs = false;
       for (const char *value : p.values) {
         if (!value) continue;
-        for (const std::string &gone : {std::string("{}"), "{ " + key + ": null }", "{ " + key + ": undefined }"}) {
+        std::vector<std::string> ways = {"{}", "{ " + key + ": null }", "{ " + key + ": undefined }"};
+        if (*value == '\'' || *value == '[') ways.push_back("{ " + key + ": false }");  // no word or pair
+        for (const std::string &gone : ways) {
           update_one("{ " + key + ": " + value + " }");
           differs |= state_of(w) != plain;
           update_one(gone);
@@ -1194,6 +1238,24 @@ void the_runtime_lays_out_by_flex_align_alone() {
         host_settle();
       }
   }
+}
+
+// And a `flex` whose `flexAlign` went lays out as on a new widget too.
+void the_runtime_lays_out_by_flex_alone() {
+  const std::string ui = read_file(UI_RUNTIME_PATH);
+  for (auto &m : kMade)
+    for (const std::string flex : {"'none'", "'row'", "'column-wrap'"}) {
+      const std::string alone = "{ flex: " + flex + " }";
+      mount_one(ui, m, alone);
+      const std::string want = state_of(made(m));
+      update_one("{ flex: " + flex + ", flexAlign: ['end', 'center'] }");
+      check((std::string("flex alone: ") + m.tag + ", " + flex + ", a flexAlign makes a difference").c_str(),
+            state_of(made(m)) != want);
+      update_one(alone);
+      check_text((std::string("flex alone: ") + m.tag + ", " + flex).c_str(), state_of(made(m)).c_str(), want.c_str());
+      jsvm_stop();
+      host_settle();
+    }
 }
 
 // ---- the widget-kind guard --------------------------------------------------
@@ -1570,6 +1632,7 @@ int main() {
   one_line_and_h_are_separate();
   the_runtime_puts_back_what_a_widget_was_made_with();
   the_runtime_lays_out_by_flex_align_alone();
+  the_runtime_lays_out_by_flex_alone();
   wrong_kind_method_throws();
   derived_makers_are_the_known_ones();
   a_picker_keeps_what_is_selected();
