@@ -626,10 +626,15 @@ function unmount(top, bare) {
   if (!bare) unmountLost();
 }
 
-// inst.ref is the ref that was last given this widget, and so the one to clear.
+// inst.ref is the ref that was last given this widget, and so the one to clear. It lets go
+// before it is called, because a function ref can take the widget down, which would clear it
+// again, or render its element with another ref, which then stays.
 function moveRef(inst, ref) {
-  if (inst.ref === ref) return;
-  clearRef(inst.ref, inst.w);
+  const old = inst.ref;
+  if (old === ref) return;
+  inst.ref = null;
+  clearRef(old, inst.w);
+  if (inst.gone || inst.ref !== null || inst.vnode.props.ref !== ref) return;
   inst.ref = ref;
   setRef(ref, inst.w);
 }
@@ -1088,7 +1093,7 @@ function render(tree, parent) {
   const box = parent || lv.screen();
   const root = { kind: "frag", key: null, vnode: null, kids: [], box, owner: null,
                  gone: false, round, depth: acting ? acting.depth : 0, own: 0, fed: 0, mounted: !!acting,
-                 at: undefined, busy: false, lost: false };
+                 at: undefined, busy: false, leaving: false, lost: false };
   root.owner = root;   // the root owns its own box, so reorder() has a start point
   const outer = enter(root);
   try {
@@ -1105,9 +1110,10 @@ function render(tree, parent) {
   const replaced = () => root.gone || (roots.has(root.at) && roots.get(root.at) !== root);
   return {
     // A child that did render gets its effects even if a later one throws. After an
-    // .unmount() this mounts the tree again.
+    // .unmount() this mounts the tree again. From a cleanup or a ref that an .unmount() is
+    // calling it does nothing, because that one takes down only what was there at its start.
     update(next) {
-      if (replaced()) return;
+      if (replaced() || root.leaving) return;
       const outer = enter(root), was = root.busy;
       root.busy = true;
       roots.set(root.at, root);
@@ -1118,10 +1124,11 @@ function render(tree, parent) {
     unmount() {
       if (replaced()) return;
       room();
-      const was = root.busy;
-      root.busy = true;
+      const was = root.busy, leaving = root.leaving;
+      root.busy = root.leaving = true;
       for (const k of root.kids) unmount(k);
       root.busy = was;
+      root.leaving = leaving;
       if (was) return;
       root.kids = [];
       roots.delete(root.at);
