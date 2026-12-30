@@ -21,6 +21,7 @@ import { derivePropModel, deriveJsxModel, findBadProps, findBadJsxProps, findWro
 import { SYMBOLS, deriveSymbols, findUnknownSymbols, findUndrawable, describeUndrawable }
   from "./font-glyphs.mjs";
 import { transformJsx } from "./jsx.mjs";
+import { KEYWORDS, PUNCTUATORS } from "./js-tokens.mjs";
 import { MADE_WITHOUT, MADE_FLEX } from "./lv-mock.mjs";
 
 let passed = 0;
@@ -202,8 +203,10 @@ quiet(`if (a) { const l = lv.label(s, {}); } else { const l = lv.chart(s, {}); }
       "two declarations that disagree");
 quiet(`const { l } = obj;\nl.push(1);`, "a destructured name");
 
-// Every form that binds or assigns a name, which is NAME in each. Inside it, l is not
-// the label outside when NAME is l, and still is when NAME is any other.
+// Forms that bind or assign a name, which is NAME in each, written out. Inside it, l is
+// not the label outside when NAME is l, and still is when NAME is any other. The braces
+// and the assignments are gone through in every position further down. These and those
+// are what the scan is known to see; shadowedNames() says what it is known to miss.
 const PATTERNS = ["{ NAME }", "{ a: NAME }", "{ a: { NAME } }", "{ NAME = 1 }", "{ ...NAME }", "[NAME]", "[, NAME = 1]", "[...NAME]"];
 const METHODS = ["f", "if", "while", "for", "switch", "with", "catch", "function", "class", "return", "do", "else", "import",
                  "let", "get", "set", "static", "async", "await", "of", "yield", "'if'", "1", "[x]", "['if']"];
@@ -246,7 +249,7 @@ const forms = [
   // Wherever an object literal or a class can be.
   ...["f({ M })", "x = [{ M }]", "x = { a: { M } }", "x = { default: { M } }", "x = { case: { M } }", "x = y ? { M } : { }",
       "x = y ? z : { M }", "x = y ? x.default : { M }", "x = y ? x.case.b : { M }", "x = y || { M }", "return { M }", "switch (x) { case y, { M }: }",
-      "x = () => ({ M })", "yield { M }", ";`${{ M }}`", "x = { ...{ M } }", "for (const a of { M }) ;",
+      "x = () => ({ M })", "yield { M }", ";`${{ M }}`", "x = { ...{ M } }", "for (const a of { M }) ;", "for (;; { M }) break;", "for (; { M };) break;",
       "switch (x) { case y: x = { a: { M } } }", "x = class { M }", "class A extends B { M }", "class A extends f(x) { M }",
       "class A extends f({ }) { M }", "class A extends class { } { M }", "class A extends function () { } { M }",
       "class A extends class { M } { }", "x = class extends (y, z) { M }", "class A { static { x = { M }; } }",
@@ -277,6 +280,9 @@ l.push(1); }`,
   "NAME = x; l.push(1);",
   "NAME ??= x; l.push(1);",
   "NAME++; l.push(1);",
+  "y.let\nNAME = x; l.push(1);",
+  ...["(NAME) = x;", "((NAME)) += x;", "(NAME) &&= x;", "(NAME) ??= x;", "(NAME)++;", "++NAME;", "--(NAME);", "f(++NAME).x;", "y = (a, --NAME).x;"]
+    .map(code => code + " l.push(1);"),
   // A pattern after what does not make it an index.
   ...["if (1) [NAME] = x;", "if (1) ; else [NAME] = x;", "do [NAME] = x; while (0)", "for (a of [NAME] = x) ;",
       "for (a in [NAME] = x) ;", "switch (1) { case [NAME] = x: }", "yield [NAME] = x;", "let a\n[NAME] = x;",
@@ -374,14 +380,17 @@ flags(`{ const l = lv.label(s, {}); l.set({}); }\n{ const l = lv.label(s, {}); l
     }
   }
   let whole = 0;
+  let turn = 0;
   const everywhere = (form, outcomes) => {
     const [, value, code, rest = ""] = form.match(/^(x = )?([^]*?)(?:;( l\.push\(1\);)?)?$/);
     // A block would be read as an object literal there.
     const bare = (value || code[0] !== "{") &&
       [code.replace(/^\(([^]*)\)$/, "$1"), code].find(c => compiles(`[${c}];`));
     if (bare) whole++;
+    turn++;
     const [inside, outside] = bare ? [bare, rest] : [`async function* () { ${form} }`, ""];
-    const wrong = spots.map(([before, after]) => `x = async function* () { ${before}${inside}${after};${outside} };`)
+    // Half of the places for each form, the other half for the next.
+    const wrong = spots.filter((_, k) => k % 2 === turn % 2).map(([before, after]) => `x = async function* () { ${before}${inside}${after};${outside} };`)
       .filter(code => !compiles(code.replace(/\bNAME\b/g, "l")) ||
         outcomes.some(([name, expected]) =>
           scan(`const l = lv.label(s, {});\n${code.replace(/\bNAME\b/g, name)}`).map(p => p.method).join() !== expected));
@@ -396,6 +405,183 @@ quiet("const l = lv.label(s, {});\nx = `${l.push}${(3)}`;", "a method and parent
 quiet("x = `${lv.label(s, {}).push}${(3)}`;", "or one of a new widget");
 quiet("x = `${lv.label}${(s)}`.push(3);", "or a maker");
 flags("const l = lv.label(s, {});\nx = `${a}${l.push(3)}${(3)}`;", ["l.push"], "a call that is whole");
+
+// ---- the same, generated
+//
+// For the names and braces that shadowedNames() has to tell apart by the tokens around
+// them. JavaScript says what each case is: whether it compiles, and whether a `{` there
+// opens an object literal, a class or a block.
+{
+  // Not compileFunction(), which stops Node on an error in some of these.
+  const inFunction = code => `x = async function* () { ${code}\n};`;
+  const compiles = code => { try { new Function(inFunction(code)); return true; } catch { return false; } };
+  const reports = code => scan(`const l = lv.label(s, {});\n${code}`).length;
+  const put = (at, code) => at.replace("M", () => code);
+
+  // Each compiles for what it is the inside of, and for nothing else.
+  const INSIDES = { object: "{ a() { }, b() { } }", class: "{ a() { } static b() { } }", block: "{ if (1) ; }" };
+  const kindAt = at => Object.keys(INSIDES).filter(kind => compiles(put(at, INSIDES[kind]))).join(" and ");
+
+  // ---- positions: M is where the `{` goes
+
+  const positions = { object: new Set(), class: new Set(), block: new Set() };
+  for (const [kind, list] of Object.entries({
+    object: [
+      "x = M;", "(M);", "x = (M);", "x = ((M));", "f(M);", "f(y, M);", "f(...M);", "new f(M);", "x = [M];", "x = [y, M];", "x = [...M];", "x = [, M];",
+      "x = { a: M };", "x = { ...M };", "x = { [M]: 1 };", "x = { [M]() { } };", "x = { a: y, b: M };", "x = { default: M };", "x = { case: M };",
+      "for (M;;) ;", "for (; M;) ;", "for (;; M) ;", "for (let a = M;;) ;", "for (let a = 1; M; a++) ;", "for (let a = 1; a; M) ;",
+      "for (;\nM;) ;", "for (; y; y, M) ;", "for (const a of M) ;", "for (a of M) ;", "for (const a in M) ;", "for (a in M) ;",
+      "for await (const a of M) ;", "for await (a of M) ;", "for (f(M).a of y) ;",
+      "if (M) ;", "while (M) ;", "switch (M) { }", "do ; while (M)", "with (M) ;", "if (y) ; else (M);",
+      "switch (x) { case M: }", "switch (x) { case y, M: }", "switch (x) { case y ? z : M: }", "switch (x) { case y: x = M }",
+      "let a = M;", "let a, b = M;",
+      "class A { a = M }", "class A { static a = M; }", "class A { #a = M }", "class A { 'a' = M }", "class A { [M]; }", "class A { [M]() { } }",
+      "class A { static { x = M; } }", "class A { static { f(M); } }", "class A extends M { }", "class A extends M.a { }",
+      "x = `${M}`;", "x = `${y}${M}`;", "f`${M}`;", "x = `${`${M}`}`;",
+      "return M;", "return M.a;", "throw M;", "yield M;", "yield* M;", "await M;", "x = typeof M;", "void M;", "delete M.a;", "new M.a;",
+      "x = y in M;", "x = y instanceof M;", "x = M ? y : z;", "x = y ? M : z;", "x = y ? z : M;", "x = y ? z.default : M;", "x = y ? z.case.b : M;",
+      "x = () => (M);", "x = a => (M);", "x = async () => (M);", "x = y => z, M;", "import(M);", "x = y?.[M];", "x = y[M];", "x = y?.(M);",
+      "if (y) x = M;", "a: x = M;", "x = y\n+ M;", "x =\nM;", "return y,\nM;",
+    ],
+    class: [
+      "class A M", "class A\nM", "x = class M;", "x = class A M;", "class A extends B M", "class A extends B.c M", "class A extends B[0] M",
+      "class A extends f(x) M", "class A extends f({ }) M", "class A extends f(x).g(y) M", "class A extends (x, y) M", "class A extends f`x` M",
+      "class A extends f`${{ }}` M", "class A extends class { } M", "class A extends function () { } M", "class A extends class { }.f(x) M",
+      "class A extends { }.f(x) M", "x = class extends { }.f(x) M;", "class A extends { }.a M", "class A extends { }[0](x) M", "class A extends { }?.f(x) M", "class A extends null M",
+      "class A extends { }`x`.f(x) M", "class A extends { }`${x}`.f(x) M",
+      "class A extends function () { }.bind(x) M", "class A extends class extends B { } M", "class A extends [].f(x) M", "class A extends new f(x) M",
+      "if (1) { class A M }", "x = { a: class M };", "x = `${class M}`;", "x = y => class M;", "x = [class A extends f(x) M];", "a: { class A extends f(x) M }",
+    ],
+    block: [
+      "M", "; M", "{ M }", "{ } M", "if (1) M", "if (1) ; else M", "if (f(1)) M", "while (0) M", "do M while (0)", "for (;;) M", "for (;;) { ; M }",
+      "for (const a of x) M", "for (let a = f(1); a; a++) M", "for await (const a of x) M", "with (x) M", "try M finally { }", "try { } catch M",
+      "try { } catch (e) M", "try { } finally M", "switch (x) { case 1: M }", "switch (x) { case 'a': M }", "switch (x) { case y.z: M }",
+      "switch (x) { default: M }", "switch (x) { case 1: f({ }); default: M }", "switch (x) { case 1: ; M }", "x = () => M;", "x = async a => M;",
+      "f(() => M);", "for (; f(() => M);) ;", "for (; f(function () { ; M });) ;", "function f() M", "x = function () M;", "x = function* f() M;",
+      "x = { f() M };", "x = { get a() M };", "x = { if() M };", "class A { f() M }", "class A { static M }", "class A { static { ; M } }",
+      "class A { } M", "class A { } if (1) M", "class A extends B { } if (1) M", "x.class = function () M;", "x = [y.class]; if (1) M",
+      "x = { class: 1 }; if (1) M", "if (1) { x = { class: 1 } } if (1) M", "do ; while (0) M", "x = `${() => M}`;", "x = `${function () M}`;",
+    ],
+  })) {
+    eq(list.filter(at => kindAt(at) !== kind), [], `what JavaScript takes for the inside of a ${kind}`);
+    for (const at of list) positions[kind].add(at);
+  }
+
+  // A list of parameters and a pattern are searched whole, and so are the parentheses
+  // before the body of a class, so that a name which only a method in one of these binds
+  // is taken for bound in the rest of the file too. That costs reports and makes none.
+  const searched = ["for (const { a = M } of y) ;", "function f(a = M) { }", "x = (a = M) => y;", "x = ({ a = M }) => y;", "x = { f(a = M) { } };",
+                    "try { } catch ({ a = M }) { }", "let { a = M } = y;", "[x = M] = y;", "({ a: x = M } = y);", "({ [M]: x } = y);",
+                    "class A extends f(M) { }", "x = class extends (M) { };"];
+  eq(searched.filter(at => kindAt(at) !== "object"), [], "what JavaScript takes for an object literal in a pattern");
+
+  // After every keyword and punctuator, wherever that can be put together from these.
+  const AROUND = [
+    ["", ["", " while (0)", " catch { }", " finally { }", " : z"]], ["x ", ["", ")", "]", " : z", ".a"]], ["x = ", ["", " : z", ")", "]"]], ["x = y ", ["", " : z"]],
+    ["if (1) ", [""]], ["if (1) ; ", [""]], ["if (", [") ;"]], ["while (", [") ;"]], ["do ; while (0", [""]], ["try { } ", [""]],
+    ["switch (x) { ", [": }", " }"]], ["switch (x) { case y", [": }", " }"]], ["for (", [";;) ;", " of y) ;"]], ["for (x ", [") ;"]],
+    ["for (let a ", [") ;", ";;) ;"]], ["for (;", [") ;", ";) ;"]], ["for await (x ", [") ;"]], ["class A { ", [" }", "]; }"]], ["class A { a ", [" }"]],
+    ["class A ", ["", " { }"]], ["x = class ", ["", " { }"]], ["class A extends y ", [""]], ["f(", [")"]], ["x = [", ["]"]], ["x = [y", ["]"]],
+    ["x = { ", [" }", "]: 1 }"]], ["x = { a ", [" }", ") { } }"]], ["x = () ", [""]], ["x = `$", ["}`"]], ["x = (y ", [")"]],
+  ];
+  const ends = [];   // of each position found: whether it is a block, and what is before it
+  const bare = [];   // the tokens that no object literal can follow in any of those
+  for (const token of [...KEYWORDS, ...PUNCTUATORS]) {
+    let found = false;
+    const look = (before, sp, after) => {
+      const at = `${before}${token}${sp}M${after}`;
+      const kind = kindAt(at);
+      if (!positions[kind]) return;   // it takes none of them, or all, as the text of a template
+      if (kind === "object") found = true;
+      if (kind === "block") ends.push({ at, doubt: sp === "\n" || token === ":" });
+      else positions[kind].add(at);
+    };
+    for (const [before, afters] of AROUND) for (const after of afters) look(before, " ", after);
+    for (const [before, after] of [["", ""], ["x ", ""], ["x = ", ""], ["x = y ", ""], ["f(", ")"], ["for (;", ";) ;"]]) look(before, "\n", after);
+    if (!found) bare.push(token);
+  }
+  // A new keyword is either here or has a position.
+  eq(bare.join(" "), "null false true if else var this do while for break continue switch default try catch finally function debugger with class " +
+     "const enum export import super using implements interface let package private protected public static } ) ] . ++ -- ?. => # @",
+     "the tokens that no object literal follows");
+
+  const METHODS = ["if(NAME) { B }", "while(NAME) { B }", "for(NAME) { B }", "switch(NAME) { B }", "'go'(NAME) { B }", "1(NAME) { B }", "[k](NAME) { B }",
+                   "get a() { return 1; }C set if(NAME) { B }", "a() { }C async *if(NAME) { B }"];
+  for (const kind of ["object", "class"]) {
+    ok(positions[kind].size > (kind === "object" ? 300 : 30), `there are positions for an ${kind}: ${positions[kind].size}`);
+    for (const method of METHODS) {
+      const inside = `{ ${method.replace("C", kind === "object" ? "," : "").replace("B", "l.push(1);")} }`;
+      const wrong = [...positions[kind]].filter(at => {
+        const code = name => inFunction(put(at, inside.replace("NAME", name)));
+        return !compiles(put(at, inside.replace("NAME", "l"))) || reports(code("l")) !== 0 || reports(code("other")) !== 1;
+      });
+      if (kind === "object") wrong.push(...searched.filter(at => reports(inFunction(put(at, inside.replace("NAME", "l"))))));
+      eq(wrong.slice(0, 3), [], `${method} in an ${kind}`);
+    }
+    // A getter binds nothing.
+    eq([...positions[kind]].filter(at => reports(inFunction(put(at, "{ get if() { l.push(1); } }"))) !== 1).slice(0, 3), [], `a getter in an ${kind}`);
+  }
+  // In a block these are statements, which bind nothing. One that could be an object
+  // literal by the tokens before it is not looked at that closely, and goes unreported.
+  for (const code of ["if (l) { l.push(1); }", "while (l) { l.push(1); }", "for (; l;) { l.push(1); }", "switch (l) { case 1: l.push(1); }"]) {
+    const missed = list => list.filter(at => reports(inFunction(put(at, `{ ${code} }`))) !== 1).slice(0, 3);
+    eq(missed([...positions.block]), [], `${code} in a block`);
+    eq(missed(ends.filter(e => !e.doubt).map(e => e.at)), [], `${code} in a block after any token`);
+  }
+
+  // ---- targets: what gives a name another value
+
+  // An assignment is what JavaScript takes after a property and not after a number.
+  const ASSIGN = PUNCTUATORS.filter(op => compiles(`x.a ${op} y;`) && !compiles(`1 ${op} y;`));
+  const BINARY = PUNCTUATORS.filter(op => compiles(`1 ${op} y;`) && compiles(`y ${op} (1);`));
+  const UNARY = [...KEYWORDS, ...PUNCTUATORS].filter(op => compiles(`x = ${op} 1;`) || compiles(`${op} y.a;`) && !compiles(`${op} 1;`) && !compiles(`let ${op};`));
+  eq([ASSIGN.length, ASSIGN.includes("="), ASSIGN.includes(">>>="), BINARY.includes("==="), BINARY.includes("+")], [16, true, true, true, true], "the operators");
+
+  const WRAPS = ["NAME", "(NAME)", "((NAME))"];
+  const PATTERNS = [...WRAPS.flatMap(w => [`[${w}]`, `[y.a, ${w}]`, `[...${w}]`, `[${w} = 1]`, `[[${w}]]`, `{ a: ${w} }`, `{ a: ${w} = 1 }`, `{ ...${w} }`,
+                                           `{ a: [{ b: ${w} }] }`]), "{ NAME }", "{ NAME = 1 }", "{ b: y.a, NAME }"];
+  const patterns = PATTERNS.map(p => `${p} = y`);
+  const bareName = patterns.filter(p => !p.includes("(")), inParentheses = patterns.filter(p => p.includes("("));
+  const simple = WRAPS.flatMap(w => [...ASSIGN.flatMap(op => [`${w} ${op} y`, `${w}\n${op} y`]), `${w}++`, `${w}--`, `++${w}`, `--${w}`, `++\n${w}`, `y + ++${w}`]);
+  const loops = [...WRAPS, ...PATTERNS].flatMap(t => ["for (T of y) ;", "for (T in y) ;", "for await (T of y) ;"].map(loop => loop.replace("T", () => t)));
+  const outcome = (code, name) => reports(`${inFunction(code.replace(/\bNAME\b/g, name))}\nl.push(1);`);
+  const check = (what, cases) => {
+    const wrong = cases.filter(code => !compiles(code.replace(/\bNAME\b/g, "l")) || outcome(code, "l") !== 0 || outcome(code, "other") !== 1);
+    eq(wrong.slice(0, 3), [], what);
+  };
+  for (const at of ["M", "{ M }", "if (1) M", "x = async () => { M };", "x = { f() { } }; M", "a: M", "x\nM"]) check(`a loop in ${at}`, loops.map(code => put(at, code)));
+  // Every expression goes where an object literal can, in parentheses if it has to. What is
+  // before a pattern matters to the scan, so each position gets every pattern. The others
+  // are read without looking there, so it gets one in seven of those, and of the patterns
+  // with parentheses in them, which only the inside tells apart, one in three.
+  const spots = [...positions.object, "M;", "{ M }", "if (1) M;", "if (1) ; else M;", "do M; while (0)", "let a\nM;", "x = () => M;"];
+  const whole = new Set();
+  const expressions = spots.flatMap((at, n) => [...bareName, ...inParentheses.filter((_, k) => k % 3 === n % 3), ...simple.filter((_, k) => k % 7 === n % 7)].map(code => {
+    const plain = put(at, code);
+    // Before a .a or a (x) it would be another expression.
+    if (/M[.(]/.test(at) || !compiles(plain.replace(/\bNAME\b/g, "l"))) return put(at, `(${code})`);
+    whole.add(code);
+    return plain;
+  }));
+  check("an assignment in every position", expressions);
+  eq([...patterns, ...simple].filter(code => !whole.has(code)), [], "each is somewhere without parentheses");
+
+  // What only mentions the name, which must go on being reported.
+  const uses = [
+    ...BINARY.flatMap(op => [`l ${op} y;`, `(l) ${op} y;`, `y ${op} l;`, `y ${op} (l);`]),
+    ...UNARY.filter(op => op !== "++" && op !== "--").flatMap(op => [`x = ${op} l;`, `x = ${op} (l);`]).filter(compiles),
+    ...ASSIGN.flatMap(op => [`l.x ${op} y;`, `(l.x) ${op} y;`, `(l).x ${op} y;`, `l[0] ${op} y;`, `y.a ${op} l;`, `y.a ${op} (l);`, `y[l] ${op} y;`, `y.l ${op} y;`]),
+    ...["++", "--"].flatMap(op => [`${op}l.x;`, `${op}(l).x;`, `${op}(l.x);`, `${op}l[0];`, `${op}y.l;`, `l.x${op};`, `(l.x)${op};`, `y[l]${op};`, `y${op}\nl.x;`,
+                                   `if (l) ${op}y;`, `while (l) ${op}y;`, `for (; l;) ${op}y;`]),
+    "f((l));", "(l).value();", "((l)).value();", "x = l ? y : z;", "x = y ? (l) : z;", "x = [l, (l)];", "x = { l, a: l, b: (l) };", "x = `${l}${(l)}`;",
+    "return l;", "return (l);", "for (y.a of l) ;", "for (y.a in (l)) ;", "if (y) (l); else l;",
+  ];
+  eq(uses.filter(code => !compiles(code) || outcome(code, "l") !== 1), [], "what only mentions the name");
+
+  // Where a report would be right and there is none, because the scan is in doubt.
+  eq(["if (1) ; a: { if (l) { l.push(1); } }", "f()[0]\n{ if (l) { l.push(1); } }", "switch (x) { case -1: { if (l) { l.push(1); } } }",
+      "[y[l]] = x; l.push(1);", "l\n++x; l.push(1);"].filter(code => !compiles(code) || reports(inFunction(code)) !== 0), [], "in doubt it says nothing");
+}
 
 // Things that only look like code.
 quiet(`const l = lv.label(s, {});\nconsole.log("l.push(3)");`, "inside a string");

@@ -12,8 +12,8 @@
 //
 // The JS side is deliberately shallow. A bare identifier is followed only when
 // the file leaves no doubt about it: every declaration of that name is a direct
-// `lv.<tag>(...)` call, they all agree on the tag, and nothing else in the file
-// can rebind it. A widget from `.add()`, a function parameter, a property, a
+// `lv.<tag>(...)` call, they all agree on the tag, and nothing that this scan can
+// see rebinds it (shadowedNames() says what it cannot). A widget from `.add()`, a function parameter, a property, a
 // reassigned variable — all stay unchecked. The value of this check is that a
 // red result always means something, and a guess would cost exactly that.
 
@@ -291,20 +291,26 @@ const closes = t => t?.kind === "punc" && /^[)\]}]$/.test(t.v);
 
 // The indexes of the `{`s that can open an object literal or the body of a class,
 // where a `) {` always ends the parameters of a method, whatever its name: `if(x) {`
-// too. One that is not certain to open a block is among them.
+// too. Without a parser this goes by the tokens before the `{`, and one after anything
+// that opensBlock() does not list is among them: a block after a label or after a line
+// with no semicolon too, which costs coverage and no false report. The test generates
+// the positions that this is checked in.
 function memberBraces(tokens) {
   const out = new Set();
   // The body of a class can come after what a block could come after as well: a call,
   // or the body of a class or function that it extends.
   tokens.forEach((t, k) => {
     if (!isName(t) || t.dotted || t.v !== "class") return;
+    const extended = tokens[k + 1]?.v === "extends" || tokens[k + 2]?.v === "extends";
     for (let at = k + 1; tokens[at] && !closes(tokens[at]); at++) {
       if (!opens(tokens[at])) continue;
       const close = matchGroup(tokens, at);
       if (close === -1) return;
       if (isPunc(tokens[at], "{")) {
         out.add(at);
-        if (!isPunc(tokens[close + 1], "{")) return;
+        // What it extends can have braces itself, and go on after them: extends {}.f(x) {
+        const next = tokens[close + 1];
+        if (!extended || !(opens(next) || isAccess(next) || next?.kind === "edge" || next?.pieces)) return;
       }
       at = close;
     }
@@ -315,7 +321,9 @@ function memberBraces(tokens) {
     const before = tokens[k - 1];
     if (!before) return true;
     if (isName(before)) return /^(else|do|try|finally|catch|static)$/.test(before.v);
-    if (/^([){};]|=>)$/.test(before.v)) return true;
+    // In the head of a for, a `;` ends no statement.
+    if (before.v === ";") return !isPunc(tokens[around.at(-1)], "(");
+    if (/^([){}]|=>)$/.test(before.v)) return true;
     if (before.v !== ":") return false;
     // After a label of a switch. A property, a conditional and other labels end in the
     // same way, and are told apart no further.
@@ -337,9 +345,17 @@ function memberBraces(tokens) {
 // value, a `[` there starts an index.
 const BEFORE_PATTERN = new Set(["return", "throw", "case", "default", "in", "of", "do", "else", "yield"]);
 
-// Every bare identifier the file rebinds in a way this scan cannot follow.
-// Being generous here only costs coverage; missing one would cost a false
-// report, which is the more expensive mistake.
+// Whether `t` gives what is before it another value: =, +=, ??= and the like, ++ and --.
+const assigns = t => t?.kind === "punc" &&
+  (t.v === "++" || t.v === "--" || (t.v.endsWith("=") && !/^([=!]==?|[<>]=)$/.test(t.v)));
+
+// The bare identifiers the file rebinds in a way this scan cannot follow. Being
+// generous here only costs coverage; missing one would cost a false report, which is
+// the more expensive mistake, so a name in doubt is among them. It is no parser, and
+// what it is known to see are the forms and positions in tools/test-check-js-api.mjs.
+// Known to be missed: a name written with a unicode escape, one that a `with`, an
+// eval() or globalThis changes, and what tools/jsx.mjs says its scanner can misread. A
+// line that is reported for one of those can opt out with SKIP.
 function shadowedNames(tokens) {
   const out = new Set();
   const members = memberBraces(tokens);
@@ -396,16 +412,23 @@ function shadowedNames(tokens) {
       // x => ...
       if (isPunc(next, "=>")) out.add(t.v);
       // x = ..., x += ..., x++ — anything that can replace what x holds.
-      const declared = isName(tokens[k - 1]) && /^(const|let|var)$/.test(tokens[k - 1].v);
-      if (!declared && next && next.kind === "punc" &&
-          (next.v === "=" || next.v === "++" || next.v === "--" || /^[^=!<>]+=$/.test(next.v))) {
-        out.add(t.v);
-      }
+      const word = tokens[k - 1];
+      const declared = isName(word) && !word.dotted && /^(const|let|var)$/.test(word.v);
+      if (!declared && assigns(next)) out.add(t.v);
       // const {a, b} = ... / const [a] = ... — a binding this scan cannot read.
       if (/^(const|let|var)$/.test(t.v)) {
         if (isPunc(next, "{") || isPunc(next, "[")) claimGroup(k + 1);
         claimLaterNames(k);
       }
+    }
+
+    // ++x, --(x), and not ++x.y or the x.y on the line after a y++.
+    if (isPunc(t, "++") || isPunc(t, "--")) {
+      let at = k + 1;
+      while (isPunc(tokens[at], "(")) at++;
+      let end = at + 1;
+      while (end - at < at - k && isPunc(tokens[end], ")")) end++;
+      if (!isAccess(tokens[end]) && !isPunc(tokens[end], "[")) claim(tokens[at]);
     }
 
     if (closes(t)) around.pop();
@@ -421,6 +444,12 @@ function shadowedNames(tokens) {
     if (t.v !== "(") {
       if (isPunc(after, "=") && patternAt(k)) claimGroup(k);
       continue;
+    }
+    // (x) = ..., ((x))++, but not if (x) ++y.
+    if (assigns(after) && !(isName(before) && CONTROL.has(before.v))) {
+      let from = k + 1, to = close - 1;
+      while (isPunc(tokens[from], "(")) from++, to--;
+      if (from === to) claim(tokens[from]);
     }
     if (isName(before) && /^(for|await)$/.test(before.v)) claimLoop(k + 1, close);
     const params =

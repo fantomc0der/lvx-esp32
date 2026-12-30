@@ -12,6 +12,7 @@ import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { compileFunction } from "node:vm";
 import { scanJs } from "./jsx.mjs";
+import { KEYWORDS, PUNCTUATORS } from "./js-tokens.mjs";
 
 const BUILD = resolve("tools/build-app.mjs");
 const HEADER = "firmware/lvgl-js-bindings/src/js_bindings.h";
@@ -285,14 +286,10 @@ const SLASHES = [
     if (!bad) passed++;
   }
 
-  // The keywords as the engine lists them, so that a new one needs a row.
-  const atoms = readFileSync("firmware/quickjs-ng/src/quickjs-atom.h", "utf8").split("/* empty string */")[0];
-  const keywords = [...atoms.matchAll(/^DEF\(\w+, "(\w+)"\)/gm)].map(m => m[1]);
-  const punctuators = `{ } ( ) [ ] . ... ; , < > <= >= == != === !== + - * / % ** ++ -- << >> >>> & | ^ ! ~ && || ?? ? ?. :
-    = += -= *= /= %= **= <<= >>= >>>= &= |= ^= &&= ||= ??= => # @`.split(/\s+/);
-  const missing = [...keywords, ...punctuators].filter(token => !SLASHES.some(([t]) => t === token));
-  if (keywords.length > 40 && !missing.length) passed++;
-  else failures.push(`${keywords.length} keywords in quickjs-atom.h, and no row for ${missing.join(" ")}`);
+  // A new keyword needs a row.
+  const missing = [...KEYWORDS, ...PUNCTUATORS].filter(token => !SLASHES.some(([t]) => t === token));
+  if (!missing.length) passed++;
+  else failures.push(`no row for ${missing.join(" ")}`);
 }
 
 // What to do about it, or why it matters.
