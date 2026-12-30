@@ -209,7 +209,17 @@ struct EventHub {
 };
 static EventHub *g_hubs = nullptr;  // doubly-linked registry
 
+// The widget that has heard a "press" and not yet its "release", and the finger that
+// made it. One is enough: LVGL has a finger on one widget at a time, and a board has one
+// touch panel.
+static EventHub *g_pressed = nullptr;
+static lv_indev_t *g_pressed_by = nullptr;
+// Where that finger was last. LVGL may have a new touch on the device, or the device may
+// be gone, by the time the "release" is raised.
+static lv_point_t g_pressed_at;
+
 static void hub_release(EventHub *hub) {
+  if (g_pressed == hub) g_pressed = nullptr;
   if (hub->prev) hub->prev->next = hub->next; else g_hubs = hub->next;
   if (hub->next) hub->next->prev = hub->prev;
   while (EventBinding *b = hub->first) {
@@ -222,7 +232,7 @@ static void hub_release(EventHub *hub) {
   if (hub->running == 0) free(hub);
 }
 
-static void call_handler(const EventBinding *b) {
+static void call_handler(const EventBinding *b, const lv_point_t *at) {
   // A handler may destroy the very widget it is attached to (any ancestor's
   // .clean(), including lv.screen().clean()), which fires LV_EVENT_DELETE and
   // frees this binding mid-call. Hold both values ourselves for the duration.
@@ -230,15 +240,13 @@ static void call_handler(const EventBinding *b) {
   JSValue widget = JS_DupValue(jsvm_ctx, b->widget);
 
   // While an input device is dispatching, the handler gets the current touch
-  // point: fn(widget, x, y). Anything raised outside that gets fn(widget). It is
+  // point: fn(widget, x, y), and a "release" always gets one. Anything else raised
+  // outside that gets fn(widget). It is
   // where the finger is, which need not be on this widget: a textarea's "change"
   // comes with the place of the key that typed, and a slider's while the finger
   // has wandered off it.
-  lv_indev_t *indev = lv_indev_active();
-  if (indev) {
-    lv_point_t pt;
-    lv_indev_get_point(indev, &pt);
-    JSValue args[3] = {widget, JS_NewInt32(jsvm_ctx, pt.x), JS_NewInt32(jsvm_ctx, pt.y)};
+  if (at) {
+    JSValue args[3] = {widget, JS_NewInt32(jsvm_ctx, at->x), JS_NewInt32(jsvm_ctx, at->y)};
     jsvm_call_reporting(fn, 3, args);
     JS_FreeValue(jsvm_ctx, args[1]);
     JS_FreeValue(jsvm_ctx, args[2]);
@@ -250,6 +258,37 @@ static void call_handler(const EventBinding *b) {
   JS_FreeValue(jsvm_ctx, widget);
 }
 
+// A handler added by one of these waits for the next event. The bindings are freed only
+// with the widget, so `b` is good until the hub says otherwise.
+static void run_handlers(EventHub *hub, lv_event_code_t code, const lv_point_t *at) {
+  const EventBinding *const last = hub->last;
+  hub->running++;
+  for (const EventBinding *b = hub->first; b; b = b->next) {
+    if (b->code == code) call_handler(b, at);
+    if (hub->deleted || b == last) break;
+  }
+  if (--hub->running == 0 && hub->deleted) free(hub);
+}
+
+// A script hears one "release" for each "press", when that finger lifts. LVGL sends
+// LV_EVENT_RELEASED to whatever widget the finger is on by then, which is the pressed one
+// unless a script ended the press or the finger slid off the screen object onto a widget.
+// Then LVGL tells the pressed one nothing at that moment, and this does.
+static void end_heard_press() {
+  EventHub *hub = g_pressed;
+  const lv_point_t at = g_pressed_at;
+  g_pressed = nullptr;
+  run_handlers(hub, LV_EVENT_RELEASED, &at);
+}
+
+static void follow_heard_press() {
+  if (!g_pressed) return;
+  lv_indev_t *in = lv_indev_get_next(nullptr);
+  while (in && in != g_pressed_by) in = lv_indev_get_next(in);
+  if (in) lv_indev_get_point(in, &g_pressed_at);
+  if (!in || in->state == LV_INDEV_STATE_RELEASED) end_heard_press();
+}
+
 static void event_trampoline(lv_event_t *e) {
   EventHub *hub = static_cast<EventHub *>(lv_event_get_user_data(e));
   const lv_event_code_t code = lv_event_get_code(e);
@@ -257,22 +296,36 @@ static void event_trampoline(lv_event_t *e) {
     hub_release(hub);
     return;
   }
+  lv_point_t pt;
+  const lv_indev_t *const active = lv_indev_active();
+  if (active) lv_indev_get_point(active, &pt);
+  // An event of a child that LVGL passes on to this widget is no press on this one.
+  const bool own = lv_event_get_target(e) == lv_event_get_current_target(e);
+  if (code == LV_EVENT_RELEASED) {
+    if (hub == g_pressed) {
+      if (active) g_pressed_at = pt;
+      end_heard_press();
+      return;
+    }
+    if (own) return;
+  }
+  // The finger can be down again before jsvm_pump() has seen it up, if a script kept
+  // LVGL waiting.
+  if (code == LV_EVENT_PRESSED && own && g_pressed) end_heard_press();
   // LVGL raises a widget's "change" while it handles either of these, and a handler for
-  // that may have ended the press (end_press() in bindings_lv.cpp), this event with it.
+  // that, or for the "release" above, may have ended the press (end_press() in
+  // bindings_lv.cpp), this event with it. One that deleted the widget, and `hub` with it,
+  // did as well: LVGL then waits for the finger to lift.
   if (code == LV_EVENT_PRESSED || code == LV_EVENT_PRESSING) {
     const lv_indev_t *in = lv_event_get_indev(e);
     if (in && in->wait_until_release) return;
   }
-
-  // A handler added by one of these waits for the next event. The bindings are
-  // freed only with the widget, so `b` is good until the hub says otherwise.
-  const EventBinding *const last = hub->last;
-  hub->running++;
-  for (const EventBinding *b = hub->first; b; b = b->next) {
-    if (b->code == code) call_handler(b);
-    if (hub->deleted || b == last) break;
+  if (code == LV_EVENT_PRESSED && own) {
+    g_pressed = hub;
+    g_pressed_by = lv_event_get_indev(e);
+    if (active) g_pressed_at = pt;
   }
-  if (--hub->running == 0 && hub->deleted) free(hub);
+  run_handlers(hub, code, active ? &pt : nullptr);
 }
 
 static EventHub *find_hub(lv_obj_t *obj) {
@@ -483,6 +536,7 @@ void jsvm_repl_line(const char *src) {
 
 void jsvm_pump() {
   if (!g_rt) return;
+  follow_heard_press();
   JSContext *jctx;
   int r;
   while ((r = JS_ExecutePendingJob(g_rt, &jctx)) > 0) {}
