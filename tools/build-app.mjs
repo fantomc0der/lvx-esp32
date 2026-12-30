@@ -26,7 +26,7 @@ import { readFileSync, writeFileSync, readdirSync, existsSync, mkdirSync } from 
 import { join, basename, sep } from "node:path";
 import { execFileSync } from "node:child_process";
 import { compileFunction } from "node:vm";
-import { scanJs, stripComments, transformJsx } from "./jsx.mjs";
+import { findOddLineEnd, scanJs, stripComments, transformJsx } from "./jsx.mjs";
 
 const SRC = "app/src";
 const OUT = "app/apps";
@@ -89,7 +89,7 @@ function checkLineBreaks(src) {
     throw new Error(`${RUNTIME}:${src.slice(0, at).split("\n").length}: ${what}.\n  ${why}`);
   };
   const either = joins + "\n  If a statement ends there, write its semicolon. If not, take the line break out.";
-  // Each ends a line for JavaScript, and a comment with it, but not for the scanner.
+  // Each ends a line for JavaScript, but reflow() joins only the lines that end in \n.
   const other = src.search(/[\r\u2028\u2029]/);
   if (other >= 0) refuse(other, "a line break that is not \\n", "The build takes nothing else for the end of a line.");
   tokens.forEach(({ kind, from, to, pieces = [[from, to]], property }, k) => {
@@ -185,6 +185,8 @@ const BANNER_LINES = 3;
 function buildOne(name) {
   const srcPath = join(SRC, name + ".jsx");
   const jsx = readText(srcPath);
+  const odd = findOddLineEnd(jsx);
+  if (odd) throw new Error(`${srcPath}:${odd.line}:${odd.column}: ${odd.message}`);
   const directive = jsx.slice(0, 2000).match(/^\s*\/\/\s*@out\s+(\S+)\s*$/m);
   const outPath = directive ? directive[1].split("/").join(sep) : join(OUT, name + ".js");
   return { outPath, text: bundle(transformJsx(jsx, srcPath), name) };
