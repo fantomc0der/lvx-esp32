@@ -271,8 +271,10 @@ function Book() {
 }
 
 // Props that come and go. What they come to is read off places, sizes and a text, so the
-// ones that change none of those (scroll, clickable, knob, password, infinite) are not here.
-const GONE = { "left out": () => ({}), "null": k => ({ [k]: null }), "undefined": k => ({ [k]: undefined }) };
+// ones that change none of those (scroll, clickable, knob, password, infinite, brightness, and
+// how an arc, a chart and a spinner are drawn) are not here.
+const GONE = { "left out": () => ({}), "null": k => ({ [k]: null }), "undefined": k => ({ [k]: undefined }),
+               "false": k => ({ [k]: false }) };
 const going = {};
 function Going() {
   const [how, set] = useState("null");
@@ -283,6 +285,10 @@ function Going() {
     <obj w="100%" h="100%" border={0} pad={0} scroll={false}>
       <obj flex="row"><label text="one" {...prop("hidden", true)} /><label ref={hold("hidden")} text="two" /></obj>
       <obj {...prop("flex", "row")}><label text="one" /><label ref={hold("flex")} text="two" /></obj>
+      <obj {...prop("flexAlign", "end")}><label text="one" /><label ref={hold("flexAlign")} text="two" /></obj>
+      <slider ref={hold("slider")} value={150} {...prop("range", [0, 200])} />
+      <arc ref={hold("arc")} value={150} {...prop("range", [0, 200])} />
+      <bar ref={hold("bar")} value={150} {...prop("range", [0, 200])} />
       <list w={150} h={90} {...prop("flex", "row")}><row text="one" /><row ref={hold("list")} text="two" /></list>
       <textarea ref={hold("oneLine")} w={100} h={90} {...prop("oneLine", true)} />
       <textarea ref={hold("maxLength")} value="three" {...prop("maxLength", 2)} />
@@ -291,8 +297,16 @@ function Going() {
 }
 const goingAre = () => ({
   hidden: going.hidden.bounds().x, flex: going.flex.bounds().x, list: going.list.bounds().y,
+  flexAlign: going.flexAlign.bounds().x, slider: going.slider.value(), arc: going.arc.value(), bar: going.bar.value(),
   oneLine: going.oneLine.bounds().h, maxLength: going.maxLength.value(),
 });
+
+const lines = {};
+function Lines() {
+  const [props, set] = useState({ oneLine: true });
+  lines.set = set;
+  return <textarea ref={w => { if (w) lines.w = w; }} value={"a\nb"} maxLength={9} {...props} />;
+}
 
 // As deep as docs/ui-runtime.md promises: this and 14 cards of two elements each, and
 // the label.
@@ -637,6 +651,14 @@ async function run() {
       Object.keys(made).filter(k => given[k] === made[k] || now[k] !== made[k]).join() ||
       made.maxLength === "three" && given.maxLength === "th");
   }
+
+  render(<Lines />, stage);
+  const texts = [lines.w.value()];
+  lines.set({});
+  await frame();
+  texts.push(lines.w.value());
+  check("a field that is not one line any more has the line breaks of its value again", () =>
+    texts.join() === "ab,a\nb" || JSON.stringify(texts));
   stage.delete();
 
   // The stack is the board's own, so only a board can say what fits on it.
