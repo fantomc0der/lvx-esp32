@@ -7,9 +7,15 @@
 // drawn, touched and deleted. UBSan ends the suite at the first division by zero, and
 // ASan where a size that is negative makes LVGL write past a buffer. The case that was
 // running is the last RUN line.
+//
+// The last part is about an arc with plenty of room: what a finger does to it, and where
+// it is drawn, as docs/binding-api.md describes them.
 
 #include <lvgl.h>
 #include <lvgl_private.h>
+
+#include <algorithm>
+#include <vector>
 
 #include "host_test.h"
 
@@ -458,6 +464,317 @@ void charts_with_no_room_keep_their_own_grid() {
   host_settle();
 }
 
+// ---- an arc as a dial -------------------------------------------------------
+
+// What "An arc as a dial" in docs/binding-api.md says a finger does to an arc and where
+// the ring and the knob are drawn. Most of it is LVGL's doing and not the layer's.
+
+void hold(int32_t x, int32_t y, uint32_t ms) {
+  g_at = {x, y};
+  g_down = true;
+  host_tick(ms);
+}
+
+// The middle of every dial here.
+constexpr int32_t kDialX = 160, kDialY = 86;
+
+lv_obj_t *arc_in(lv_obj_t *obj) {
+  if (lv_obj_check_type(obj, &lv_arc_class)) return obj;
+  for (uint32_t i = 0; i < lv_obj_get_child_count(obj); i++)
+    if (lv_obj_t *arc = arc_in(lv_obj_get_child(obj, static_cast<int32_t>(i)))) return arc;
+  return nullptr;
+}
+
+// `around` is what the arc goes in, called `p` to the script. `heard` has each event once
+// in a row, without "pressing".
+lv_obj_t *make_dial(int32_t size, const std::string &props, const char *around = "const p = s;", const char *after = "") {
+  const std::string script = std::string("const s = lv.screen(); s.set({ scroll: false }); globalThis.heard = [];") + around +
+                             "globalThis.a = lv.arc(p, { w: " + std::to_string(size) + ", h: " + std::to_string(size) +
+                             ", align: 'center', " + props + R"JS( });
+    for (const e of ["press", "change", "click"]) a.on(e, () => { if (heard.at(-1) !== e) heard.push(e); });)JS" + after;
+  check("dial: script evaluates", run_script(script.c_str()));
+  lv_obj_t *arc = arc_in(lv_screen_active());
+  lv_obj_update_layout(arc);
+  return arc;
+}
+
+void end_dial() {
+  jsvm_stop();
+  host_settle();
+}
+
+void check_heard(const std::string &name, const char *want) { check_js_is(name, "heard.splice(0)", want); }
+
+// Puts the finger at `angle` degrees, clockwise from the right, and `r` pixels out.
+void finger_at(int32_t angle, int32_t r, uint32_t ms) {
+  hold(kDialX + (r * lv_trigo_cos(angle) >> LV_TRIGO_SHIFT), kDialY + (r * lv_trigo_sin(angle) >> LV_TRIGO_SHIFT), ms);
+}
+
+// Straight left is 45 degrees of 270 from the start.
+void a_dial_turns_from_anywhere_but_its_middle() {
+  // `hole` is how far from the middle a finger still turns nothing.
+  static const struct { int32_t size, hole; } kSizes[] = {{160, 51}, {130, 40}, {100, 26}, {80, 16}, {60, 6}, {50, 1}, {30, 1}};
+  for (const auto &c : kSizes) {
+    const std::string size = std::to_string(c.size);
+    const int32_t outside = c.size / 2 + 13;
+    const struct { int32_t r; const char *where, *heard; int32_t value; } kTouches[] = {
+        {c.hole, "the edge of the middle", "press,click", 0},
+        {c.hole + 1, "just past the middle", "press,change,click", 17},
+        {outside, "13 pixels outside", "press,change,click", 17},
+        {outside + 1, "14 pixels outside", "", 0},
+    };
+    for (const auto &t : kTouches) {
+      const std::string name = "dial: " + size + " wide, touched at " + t.where;
+      lv_obj_t *arc = make_dial(c.size, "value: 0");
+      finger_at(180, t.r, 800);
+      lift();
+      check_eq(name.c_str(), lv_arc_get_value(arc), t.value);
+      check_heard(name + ", heard", t.heard);
+      end_dial();
+    }
+  }
+
+  // The corners of the box are no part of the ring, and turn it all the same.
+  lv_obj_t *arc = make_dial(130, "value: 50");
+  hold(arc->coords.x1 + 1, arc->coords.y1 + 1, 800);
+  lift();
+  check_eq("dial: a corner of the box turns it", lv_arc_get_value(arc), 33);
+  end_dial();
+
+  // One that starts in the middle turns it once it is out, and then from anywhere.
+  arc = make_dial(130, "value: 0");
+  hold(kDialX, kDialY, 100);
+  hold(kDialX, kDialY - 59, 800);
+  check_eq("dial: a finger that slides out of the middle turns it", lv_arc_get_value(arc), 50);
+  hold(kDialX + 5, kDialY, 800);
+  check_eq("dial: and goes on doing so back in there", lv_arc_get_value(arc), 83);
+  hold(kDialX - 159, kDialY, 800);
+  check_eq("dial: and off the widget", lv_arc_get_value(arc), 17);
+  lift();
+  end_dial();
+
+  // A label in the middle lets the touch through. Of two buttons beside the box, the arc
+  // takes the touch from the one that was made before it.
+  arc = make_dial(130, "value: 0", R"JS(
+    const p = s;
+    const button = x => lv.button(s, { x, y: 70, w: 60, h: 30 }).on("press", () => heard.push("button"));
+    button(230);
+  )JS", "button(30); lv.label(a, { text: '50', font: 28, align: 'center' });");
+  hold(kDialX, kDialY, 100);
+  lift();
+  check_heard("dial: a touch on a label in it", "press,click");
+  hold(232, kDialY, 100);
+  lift();
+  check_heard("dial: a touch just outside, on a button made before it", "press,change,click");
+  hold(88, kDialY, 100);
+  lift();
+  check_heard("dial: and on one made after it", "button");
+  end_dial();
+}
+
+// It follows the finger at 720 degrees a second at most, and stays where it is when the
+// finger lifts.
+void a_dial_turns_towards_the_finger() {
+  lv_obj_t *arc = make_dial(130, "value: 0", "const p = s;",
+                            "globalThis.seen = []; a.on('change', () => seen.push(a.value())); a.on('pressing', () => seen.push('p'));");
+  finger_at(0, 59, 100);
+  lift();
+  const int32_t tapped = lv_arc_get_value(arc);
+  check("dial: a tap turns it part of the way", tapped >= 10 && tapped <= 27);  // 72 degrees of 270 are 26.7
+  host_tick(500);
+  check_eq("dial: and no further once the finger is up", lv_arc_get_value(arc), tapped);
+  check_js_is("dial: a change comes before the pressing of the same moment, and none with the first",
+              "[seen[0], seen[1] > 0, seen[2], seen.at(-1)]", "p,true,p,p");
+  finger_at(0, 59, 600);
+  check_eq("dial: a finger that is held still brings it all the way", lv_arc_get_value(arc), 83);
+  jsvm_repl_line("a.value(10); heard.length = 0");
+  check_eq("dial: a script may set it under the finger", lv_arc_get_value(arc), 10);
+  host_tick(600);
+  check_eq("dial: and the finger turns it back", lv_arc_get_value(arc), 83);
+  check_heard("dial: which raises a change", "change");
+  lift();
+  end_dial();
+}
+
+// A drag moves nothing else, and so always ends in a click.
+void a_dial_scrolls_nothing() {
+  static const struct { const char *knob, *heard; bool scrolls; } kCases[] = {
+      {"knob: true", "press,change,click", false}, {"knob: false", "", true}};
+  for (const auto &c : kCases) {
+    for (const int32_t from : {59, 0}) {
+      const std::string name = std::string("dial: ") + c.knob + ", dragged from " + (from ? "the gap" : "the middle");
+      lv_obj_t *arc = make_dial(130, std::string("value: 0, ") + c.knob,
+                                "const p = lv.obj(s, { w: '100%', h: '100%', pad: 0, border: 0 }); lv.obj(p, { y: 400 });");
+      lv_obj_t *page = lv_obj_get_parent(arc);
+      hold(kDialX, kDialY + from, 60);
+      hold(kDialX, kDialY - 30, 100);
+      hold(kDialX, kDialY - 80, 500);
+      check_eq((name + ", scrolls the page").c_str(), lv_obj_get_scroll_y(page) > 0, c.scrolls);
+      lift();
+      check_heard(name + ", heard", c.heard);
+      end_dial();
+      make_dial(130, std::string("value: 0, ") + c.knob, R"JS(
+        globalThis.tabs = lv.tabview(s, { w: "100%", h: "100%", bar: 0 });
+        const p = tabs.addTab("a").set({ pad: 0 });
+        tabs.addTab("b");
+      )JS");
+      hold(kDialX, kDialY + from, 60);
+      for (const int32_t x : {40, 80, 120, 155}) hold(kDialX - x, kDialY + from, 60);
+      lift();
+      host_tick(600);
+      check_js_is(name + ", swipes the tabs", "tabs.value()", c.scrolls ? "1" : "0");
+      end_dial();
+    }
+  }
+}
+
+// Where the finger is, in degrees clockwise from the right, and the value there.
+void a_dials_values_go_clockwise() {
+  static const struct { const char *props; int32_t angle, value; } kCases[] = {
+      {"", 135, 0}, {"", 180, 17}, {"", 270, 50}, {"", 0, 83}, {"", 45, 100},
+      {"range: [100, 0]", 135, 100}, {"range: [100, 0]", 180, 83}, {"range: [100, 0]", 45, 0},
+      {"angles: [0, 180]", 0, 0}, {"angles: [0, 180]", 90, 50}, {"angles: [0, 180]", 180, 100},
+      {"rotation: 90", 0, 50}, {"rotation: 90", 270, 17}, {"rotation: -270", 0, 50}, {"rotation: 450", 0, 50},
+      {"angles: [0, 360], rotation: 270", 0, 25}, {"angles: [0, 360], rotation: 270", 90, 50},
+      {"angles: [0, 360]", 90, 25},
+      // Two angles that are the same, as these are once 360 is taken off the second.
+      {"angles: [90, 90]", 270, 40}, {"angles: [90, 450]", 270, 40},
+      // The gap, and the two ends, which reach about 16 pixels into it.
+      {"", 90, 40}, {"", 65, 40}, {"", 55, 100}, {"", 115, 40}, {"", 125, 0},
+  };
+  for (const auto &c : kCases) {
+    lv_obj_t *arc = make_dial(130, std::string("value: 40, ") + c.props);
+    finger_at(c.angle, 59, 800);
+    lift();
+    const int32_t got = lv_arc_get_value(arc);
+    const std::string name = std::string("dial: { ") + c.props + " } touched at " + std::to_string(c.angle) + " degrees";
+    if (c.value == 40 ? got == 40 : LV_ABS(got - c.value) <= 1) ok(name.c_str());
+    else bad(name.c_str(), "got " + std::to_string(got) + ", want " + std::to_string(c.value));
+    end_dial();
+  }
+}
+
+// It waits at the end while the finger is in the gap. Once that is on the other side it goes
+// to the other end, and with no gap it does so at once.
+void a_dial_goes_round_to_the_other_end() {
+  static const struct { const char *props; int32_t from, end, on, until; } kCases[] = {
+      {"value: 80", -9, 45, 90, 160},
+      {"value: 80, angles: [0, 360], rotation: 270", 198, 268, 268, 300},
+  };
+  for (const auto &c : kCases) {
+    const std::string name = std::string("dial: { ") + c.props + " }";
+    lv_obj_t *arc = make_dial(130, c.props);
+    int32_t angle = c.from;
+    for (; angle <= c.end; angle += 5) finger_at(angle, 59, 60);
+    finger_at(c.end, 59, 100);
+    check((name + " is at its end").c_str(), lv_arc_get_value(arc) >= 99);
+    finger_at(c.on, 59, 500);
+    check((name + " waits there").c_str(), lv_arc_get_value(arc) >= 99);
+    for (; angle <= c.until; angle += 5) finger_at(angle, 59, 60);
+    finger_at(c.until, 59, 800);
+    check((name + " goes to the other end").c_str(), lv_arc_get_value(arc) < 20);
+    lift();
+    end_dial();
+  }
+}
+
+// LVGL looks at the finger at most every 16 ms and lets the arc turn 11 degrees in that
+// time. At either end it does not save up what is too little for the next value.
+void a_dial_with_few_values_stays_at_its_ends() {
+  static const struct { const char *range, *angles; int32_t last; bool turns; } kCases[] = {
+      {"[0, 5]", "[135, 45]", 5, false}, {"[0, 5]", "[0, 360]", 5, false},
+      {"[0, 20]", "[135, 45]", 20, true}, {"[0, 20]", "[0, 360]", 20, true},
+  };
+  for (const auto &c : kCases) {
+    for (const int32_t from : {0, c.last}) {
+      lv_obj_t *arc = make_dial(130, std::string("range: ") + c.range + ", angles: " + c.angles + ", value: " + std::to_string(from));
+      // At 250 degrees both are well away from either end.
+      finger_at(250, 59, 16);
+      for (int i = 0; i < 100; i++) host_tick(16);
+      check_eq((std::string("dial: range: ") + c.range + ", angles: " + c.angles + ", leaves " + std::to_string(from)).c_str(),
+               lv_arc_get_value(arc) != from, c.turns);
+      lift();
+      end_dial();
+    }
+  }
+
+  // Whole degrees are all there is between two values.
+  make_dial(130, "range: [0, 1000], value: 0", "const p = s;",
+            "globalThis.got = new Set([0]); a.on('change', () => got.add(a.value()));");
+  for (int32_t angle = 135; angle <= 405; angle++) finger_at(angle, 84, 60);
+  lift();
+  check_js_is("dial: 270 degrees have no more than 271 values", "got.size > 200 && got.size <= 271 && got.has(1000)", "true");
+  end_dial();
+}
+
+constexpr int32_t kPanelW = 320, kPanelH = 172;
+using Panel = std::vector<uint16_t>;
+Panel g_panel(kPanelW * kPanelH);
+
+// The smallest area that holds every pixel in which the panel differs from `without`.
+lv_area_t drawn_over(const Panel &without) {
+  lv_area_t a = {kPanelW, kPanelH, -1, -1};
+  for (int32_t y = 0; y < kPanelH; y++)
+    for (int32_t x = 0; x < kPanelW; x++)
+      if (g_panel[y * kPanelW + x] != without[y * kPanelW + x])
+        a = {LV_MIN(a.x1, x), LV_MIN(a.y1, y), LV_MAX(a.x2, x), LV_MAX(a.y2, y)};
+  return a;
+}
+
+void check_area(const std::string &name, const lv_area_t &a, const lv_area_t &want) {
+  const auto text = [](const lv_area_t &r) {
+    return std::to_string(r.x1) + "," + std::to_string(r.y1) + " to " + std::to_string(r.x2) + "," + std::to_string(r.y2);
+  };
+  check_same(name, text(a), text(want));
+}
+
+void a_dials_ring_and_knob_are_as_large_as_the_docs_say() {
+  lv_display_set_flush_cb(lv_display_get_default(), [](lv_display_t *disp, const lv_area_t *a, uint8_t *px) {
+    const uint16_t *from = reinterpret_cast<const uint16_t *>(px);
+    const int32_t w = lv_area_get_width(a);
+    for (int32_t y = a->y1; y <= a->y2; y++, from += w) std::copy(from, from + w, g_panel.begin() + y * kPanelW + a->x1);
+    lv_display_flush_ready(disp);
+  });
+
+  // The knob is at the top, where x is 160 and y is 21 for the edge of the arc of 130.
+  static const struct { const char *name, *props, *around; int32_t size; lv_area_t ring, knob; } kCases[] = {
+      {"130", "angles: [0, 360], rotation: 270", "const p = s;", 130, {95, 21, 224, 150}, {149, 16, 171, 38}},
+      {"60", "angles: [0, 360], rotation: 270", "const p = s;", 60, {130, 56, 189, 115}, {149, 51, 171, 73}},
+      {"130, pad: 5", "angles: [0, 360], rotation: 270, pad: 5", "const p = s;", 130, {100, 26, 219, 145}, {149, 21, 171, 43}},
+      {"130, in a box of its size", "angles: [0, 360], rotation: 270",
+       "const p = lv.obj(s, { w: 130, h: 130, align: 'center', pad: 0, border: 0, radius: 0, bg: '#000000' });", 130,
+       {95, 21, 224, 150}, {149, 21, 171, 38}},
+  };
+  for (const auto &c : kCases) {
+    const std::string name = std::string("dial: drawn, ") + c.name;
+    make_dial(c.size, std::string("knob: false, value: 0, ") + c.props, c.around);
+    jsvm_repl_line("a.set({ hidden: true })");
+    draw_a_frame();
+    const Panel behind = g_panel;
+    jsvm_repl_line("a.set({ hidden: false })");
+    draw_a_frame();
+    const Panel ring = g_panel;
+    check_area(name + ", the ring", drawn_over(behind), c.ring);
+    int32_t wide = 0;  // along the row through the middle
+    while (g_panel[kDialY * kPanelW + c.ring.x1 + wide] != behind[kDialY * kPanelW + c.ring.x1 + wide]) wide++;
+    check_eq((name + ", the ring's width").c_str(), wide, 12);
+    jsvm_repl_line("a.set({ knob: true })");
+    draw_a_frame();
+    check_area(name + ", the knob", drawn_over(ring), c.knob);
+    end_dial();
+  }
+
+  // The ring goes to the top left of a box that is not square.
+  run_script("");
+  draw_a_frame();
+  const Panel empty = g_panel;
+  end_dial();
+  run_script("lv.arc(lv.screen(), { x: 20, y: 20, w: 200, h: 130, knob: false, angles: [0, 360], value: 50 })");
+  draw_a_frame();
+  check_area("dial: drawn, 200 x 130", drawn_over(empty), {20, 20, 149, 149});
+  end_dial();
+}
+
 }  // namespace
 
 int main() {
@@ -473,6 +790,13 @@ int main() {
   a_slider_with_no_room_keeps_its_range_after_another();
   a_range_that_goes_down_follows_the_finger();
   charts_with_no_room_keep_their_own_grid();
+  a_dial_turns_from_anywhere_but_its_middle();
+  a_dial_turns_towards_the_finger();
+  a_dial_scrolls_nothing();
+  a_dials_values_go_clockwise();
+  a_dial_goes_round_to_the_other_end();
+  a_dial_with_few_values_stays_at_its_ends();
+  a_dials_ring_and_knob_are_as_large_as_the_docs_say();
   lv_indev_delete(g_finger);
   const int rc = report("test_degenerate");
   host_lvgl_end();
