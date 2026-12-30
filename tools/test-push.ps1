@@ -5,8 +5,8 @@
 #
 # CI does not run it. The whole of push.ps1 runs here: New-Object is replaced for
 # the serial port alone, and Start-Sleep by nothing. The fake prints the
-# firmware's own lines, each checked to be in the firmware's source, and answers
-# the checksum by running the expression it was sent in Node.
+# firmware's own lines, read out of its source, and answers the checksum by
+# running the expression it was sent in Node.
 
 $ErrorActionPreference = 'Stop'
 
@@ -17,12 +17,14 @@ $Firmware = [IO.File]::ReadAllText((Join-Path $Src 'jsvm_app.cpp')) + [IO.File]:
 $null = [IO.File]::ReadAllText((Join-Path $Src 'js_bindings.h')) -match 'kJsvmMaxSerialLine = (\d+);'
 $MaxLine = [int]$Matches[1]
 
+# How each line starts. The rest of it comes from the source, so a line that
+# push.ps1 no longer recognises fails the cases that need it.
 $Says = @{
-    receiving = '[app] receiving into %s; finish with app-end'
+    receiving = '[app] receiving into %s'
     wrote     = '[app] wrote %u bytes to %s'
     unwritten = '[app] write to %s FAILED'
-    aborted   = '[app] upload aborted: %s; '
-    tooLong   = '[app] path too long (max %u): %s'
+    aborted   = '[app] upload aborted: %s'
+    tooLong   = '[app] path too long '
     running   = '[app] running %s'
     notFound  = '[app] %s not found'
     fallback  = '[app] falling back to the launcher'
@@ -31,8 +33,13 @@ $Says = @{
     eval      = '[js] %s: eval %s in %lu ms'
     repl      = '[repl] %s'
 }
-foreach ($line in $Says.Values) {
-    if (-not $Firmware.Contains('"' + $line)) { throw "the firmware does not print: $line" }
+foreach ($name in @($Says.Keys)) {
+    # One literal that is a whole line: it ends in \n, or println() ends it.
+    $start = [regex]::Escape($Says[$name])
+    $rest = '(?:[^"\\]|\\[^n])*'
+    $found = [regex]::Matches($Firmware, "`"(?<line>$start$rest)\\n`"|println\(`"(?<line>$start$rest)`"\)")
+    if ($found.Count -ne 1) { throw "$($found.Count) lines in the firmware start with: $($Says[$name])" }
+    $Says[$name] = $found[0].Groups['line'].Value
 }
 
 function Say([string]$Name) {
@@ -137,7 +144,7 @@ $app = Join-Path ([IO.Path]::GetTempPath()) "test-push-$PID.js"
 function Test-Push([string]$Name, [hashtable]$Does, [int]$Code, [string[]]$Prints, [string]$Took, [hashtable]$With = @{}, [string]$Not) {
     $script:board = [FakeBoard]::new($Does, $Sum, $MaxLine)
     $global:LASTEXITCODE = -1
-    $given = @{ Path = $app; Dest = '/apps/x.js'; Port = 'COM0'; TimeoutSec = 20 }
+    $given = @{ Path = $app; Dest = '/apps/x.js'; Port = 'COM0'; TimeoutSec = 5 }
     foreach ($k in $With.Keys) { $given[$k] = $With[$k] }
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $out = & { try { & $Push @given } catch { "THREW $_" } } 6>&1 | Out-String -Width 1000
@@ -171,6 +178,7 @@ try {
     Test-Push 'a push that goes well is verified' @{} 0 '[js] /apps/x.js: eval ok in 12 ms', 'verified: 36 chars, checksum ' $Whole
     Test-Push 'an evaluation that takes long is waited for' @{ eval = { param($b) $b.Quiet = 3000; Say eval $b.Dest ok 9000 } } 0 'eval ok in 9000 ms', 'verified: ' $Whole
     Test-Push 'and so is the checksum' @{ sum = { param($b) $b.Quiet = 3000; "PASS late SUM 1 1`n", (& $Sum $b) } } 0 'PASS late', 'verified: ' $Whole
+    Test-Push 'a line that starts like the checksum is not it' @{ sum = { param($b) "[repl] SUM 1 1 more`n", (& $Sum $b) } } 0 'SUM 1 1 more', 'verified: ' $Whole
     Test-Push '-NoVerify does not ask for the checksum' @{} 0 'eval ok', 'NoVerify set' 'app-begin app-end' @{ NoVerify = $true } 'verified'
     Test-Push 'the time before app-begin and the upload do not count' @{ settle = { [Threading.Thread]::Sleep(1100) }; upload = { [Threading.Thread]::Sleep(1100) } } 0 'verified: ' $Whole $Quick
 

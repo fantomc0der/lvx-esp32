@@ -75,7 +75,7 @@ The exit code says what happened, and so does the last thing printed:
 
 After 3 and 4 the copy is still verified, because a file damaged on the way is one reason a script does not parse; if it is damaged the code is 2. An exit code of 0 with `-Until` says that the line came and not what is in it, so read the count of a selftest.
 
-A change to `push.ps1` has a test that needs no board, [`tools/test-push.ps1`](../tools/test-push.ps1). It runs the whole script against a fake one that prints the firmware's lines, and fails if the firmware's source no longer has them. It needs Node and is worth running in both Windows PowerShell and PowerShell 7. CI does not run it.
+A change to `push.ps1` has a test that needs no board, [`tools/test-push.ps1`](../tools/test-push.ps1). It runs the whole script against a fake one that prints the firmware's lines, read out of its source, so it also fails when one of them changes into something `push.ps1` does not recognise. It needs Node and is worth running in both Windows PowerShell and PowerShell 7. CI does not run it.
 
 Note that the stored copy always ends with exactly one more newline than the file on disk: the protocol writes `line + "\n"` for every line, including the last. That is expected and is what the checksum accounts for.
 
