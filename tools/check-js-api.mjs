@@ -33,6 +33,9 @@
 // in a constant from a string that never leaves the script. Opt out with
 // `check-js-api: undrawable character on purpose`. See tools/font-glyphs.mjs.
 //
+// A line break that the board reads another way than Node (a lone CR, U+2028 or U+2029)
+// fails in any script, since not every one of them comes out of the build.
+//
 // Still unchecked: other prop values, props reached through a spread, a variable or a
 // computed key, and hand-written h("tag", {...}) calls.
 
@@ -42,7 +45,7 @@ import { deriveModel, findWrongKindCalls, findWrongParents } from "./widget-meth
 import { derivePropModel, deriveJsxModel, findBadProps, findBadJsxProps, findWrongJsxParents,
          describeBadProp, describeWrongJsxParent } from "./widget-props.mjs";
 import { deriveSymbols, findUnknownSymbols, findUndrawable, describeUndrawable } from "./font-glyphs.mjs";
-import { transformJsx } from "./jsx.mjs";
+import { findOddLineEnd, splitLines, transformJsx } from "./jsx.mjs";
 
 const SRC = "firmware/lvgl-js-bindings/src";
 // The scripts that ship, unless a directory is named — which is how the tests
@@ -163,6 +166,12 @@ try {
 for (const file of scripts(SCRIPTS)) {
   const text = readFileSync(file, "utf8");
 
+  const odd = findOddLineEnd(text);
+  if (odd) {
+    console.error(`${file}:${odd.line}:${odd.column}  ${odd.message}`);
+    problems++;
+  }
+
   // Props and characters are read from the source: calls are checked in the built .js.
   if (file.endsWith(".jsx")) {
     if (!jsxProps) continue;
@@ -186,7 +195,7 @@ for (const file of scripts(SCRIPTS)) {
   for (const m of text.matchAll(/\b(lv|sys|fs|wifi)\.(\w+)\s*\(/g)) {
     const [, ns, name] = m;
     if (!surface[ns].has(name)) {
-      const line = text.slice(0, m.index).split("\n").length;
+      const line = splitLines(text.slice(0, m.index)).length;
       console.error(`${file}:${line}  ${ns}.${name}() is not a binding`);
       problems++;
     }
