@@ -35,7 +35,7 @@ const SKIP = /\/\/.*\bcheck-js-api:\s*wrong kind on purpose\b/;
 // Returns { tokens, skipLines }. A token is { v, kind, line, dotted, sub }, where
 // `kind` is "name", "punc" or "value" (a string, number, template or regex —
 // anything that ends an expression), `dotted` marks an identifier reached
-// through `.` or `?.`, i.e. a property rather than a variable, and `sub` counts
+// through `.`, `?.` or `#`, i.e. a property rather than a variable, and `sub` counts
 // the template substitutions the token is inside. A string token also has `str`,
 // what is between its quotes, escapes left as written. A string or a template has
 // `pieces`, its own text without the substitutions, each { text, line }.
@@ -54,15 +54,14 @@ export function tokenize(src, firstGroup = false) {
   };
   const piece = ([from, to]) => ({ text: src.slice(from, to), line: lineAt(from) });
 
-  scanJs(src, ({ kind, from, to, sub, pieces }) => {
+  scanJs(src, ({ kind, from, to, sub, pieces, property }) => {
     const text = src.slice(from, to);
     if (kind === "comment") {
       if (text.startsWith("//") && SKIP.test(text)) skipLines.add(lineAt(from));
       return;
     }
-    const prev = tokens.at(-1);
     const t = { v: "", kind: "value", line: 0, dotted: false, sub };
-    if (kind === "word") Object.assign(t, { v: text, kind: "name", dotted: isPunc(prev, ".") || isPunc(prev, "?.") });
+    if (kind === "word") Object.assign(t, { v: text, kind: "name", dotted: property });
     else if (kind === "operator") Object.assign(t, { v: text, kind: "punc" });
     else if (kind === "number") t.v = text;
     else if (kind === "string") { t.pieces = [piece([from + 1, to - 1])]; t.str = t.pieces[0].text; }
@@ -326,8 +325,10 @@ function shadowedNames(tokens) {
         isPunc(after, "=>") ||                                   // (a, b) => ...
         (isName(before) && (before.v === "function" || before.v === "catch")) ||
         // f(a, b) { ... } — a method shorthand. `if (x) { ... }` has the same
-        // shape, so the control keywords are excluded rather than checked.
-        (isName(before) && !before.dotted && !CONTROL.has(before.v) && isPunc(after, "{"));
+        // shape, so the control keywords are excluded rather than checked. A
+        // private method's name is dotted, and can be one of those keywords.
+        (isName(before) && isPunc(after, "{") &&
+         (isPunc(tokens[k - 2], "#") || (!before.dotted && !CONTROL.has(before.v))));
       if (params) claimGroup(k);
     }
   }

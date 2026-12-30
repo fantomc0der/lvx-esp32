@@ -15,7 +15,8 @@
 //   not for bytes, it is for the serial path: push.ps1 sleeps between lines and
 //   the host reads one character per loop(), so line count is what a push
 //   costs. It also keeps the app's own line numbers close to the .jsx, so a
-//   stack trace off the board still points somewhere useful.
+//   stack trace off the board still points somewhere useful. The build refuses a
+//   runtime in which a line break means something.
 //
 //   Lines stay under the host's 4 KB cap (kJsvmMaxSerialLine in js_bindings.h),
 //   past which the board refuses the upload. The runtime is reflowed to fit; an
@@ -24,7 +25,8 @@
 import { readFileSync, writeFileSync, readdirSync, existsSync, mkdirSync } from "node:fs";
 import { join, basename, sep } from "node:path";
 import { execFileSync } from "node:child_process";
-import { stripComments, transformJsx } from "./jsx.mjs";
+import { compileFunction } from "node:vm";
+import { scanJs, stripComments, transformJsx } from "./jsx.mjs";
 
 const SRC = "app/src";
 const OUT = "app/apps";
@@ -56,10 +58,80 @@ const EXPORTS = ["h", "Fragment", "render", "useState", "useEffect", "useRef",
 
 // ---------------------------------------------------------------- packing
 
-// Every statement in the runtime ends in `;` or `}`, so joining lines with a
-// space is always valid — there is nothing here that relies on a newline to
-// terminate it. The build verifies that claim with `node --check` rather than
-// trusting it.
+// Words that JavaScript reads differently when what follows is on a later line,
+// with no syntax error either way: `return\nx` returns nothing, and `async\nf()`
+// is not an async method.
+const BREAK_AFTER = new Set(["return", "break", "continue", "yield", "async", "using"]);
+
+// The error from parsing `code` as the body of a function, which is what the bundle
+// makes of the runtime, or null.
+function syntaxError(code) {
+  try { compileFunction(code, [], { filename: RUNTIME }); return null; } catch (e) { return e; }
+}
+
+// Fails unless the runtime means the same with its lines joined by spaces. It has to
+// parse as written, since some code parses only once it is joined: `throw\nx`. The
+// scan finds what would change silently. Every other line break that matters is one
+// where JavaScript puts in a semicolon because the code does not parse without it,
+// so there the joined code does not parse either. All the lines are joined for that,
+// so the answer does not depend on where reflow() ends its own.
+function checkLineBreaks(src) {
+  const wrong = syntaxError(src);
+  if (wrong) {
+    const line = wrong.stack.match(/:(\d+)\n/)?.[1];
+    throw new Error(`${RUNTIME}:${line}: ${wrong.message}. The runtime does not parse as written.`);
+  }
+
+  const tokens = [];
+  scanJs(src, t => { if (t.kind !== "comment") tokens.push(t); });
+  const joins = "The build joins the runtime's lines with spaces, which could change what this does.";
+  const refuse = (at, what, why = joins) => {
+    throw new Error(`${RUNTIME}:${src.slice(0, at).split("\n").length}: ${what}.\n  ${why}`);
+  };
+  const either = joins + "\n  If a statement ends there, write its semicolon. If not, take the line break out.";
+  // Each ends a line for JavaScript, and a comment with it, but not for the scanner.
+  const other = src.search(/[\r\u2028\u2029]/);
+  if (other >= 0) refuse(other, "a line break that is not \\n", "The build takes nothing else for the end of a line.");
+  tokens.forEach(({ kind, from, to, pieces = [[from, to]], property }, k) => {
+    const text = src.slice(from, to);
+    const next = tokens[k + 1];
+    if (pieces.some(([a, b]) => src.slice(a, b).includes("\n"))) refuse(from, `a line break inside a ${kind}`);
+    if (!property && BREAK_AFTER.has(text) && next && !/[;}]/.test(src[next.from]) &&
+        src.slice(to, next.from).includes("\n")) refuse(from, `a line break after ${text}`, either);
+    const prev = tokens[k - 1];
+    const startsLine = !prev || src.slice(prev.to, from).includes("\n");
+    // Old JavaScript's other comments, which run to the end of the line.
+    if (src.startsWith("<!--", from) || (startsLine && src.startsWith("-->", from))) refuse(from, "an HTML comment");
+    // Here the scanner can take a division for a regular expression or the other way
+    // round, and then a comment for code. A ++ or a -- in between does not help it.
+    const word = t => t && src.slice(t.from, t.to);
+    const before = /^(\+\+|--)$/.test(word(prev)) ? tokens[k - 2] : prev;
+    if (text[0] === "/" && !before?.property && /^(\}|yield|await|of)$/.test(word(before)))
+      refuse(from, `a / after ${word(before)}`, "The build cannot tell whether it divides. Write that another way.");
+    // On a later line than a value it goes with what follows, and on the same line with
+    // the value. Only a `;` or a brace is taken to say that no value comes before it.
+    if ((text === "++" || text === "--") && prev && startsLine && !/[;{}]/.test(src[prev.from]))
+      refuse(from, `a line break before ${text}`, either);
+  });
+
+  const lines = stripComments(src).split("\n").map(l => l.trim()).filter(Boolean);
+  // With the first `joined` line breaks as spaces and the rest as they are.
+  const parses = joined =>
+    !syntaxError(lines.slice(0, joined + 1).join(" ") + "\n" + lines.slice(joined + 1).join("\n"));
+  if (parses(lines.length)) return;
+  if (!parses(0)) {
+    throw new Error(
+      `${RUNTIME}: does not parse with its comments taken out.\n` +
+      `  tools/jsx.mjs says which code its scanner can misread. Write that another way.`);
+  }
+  let ends = 1;
+  while (parses(ends)) ends++;
+  throw new Error(
+    `${RUNTIME}: the line break after this line ends a statement: ${lines[ends - 1]}\n` +
+    `  The build joins the runtime's lines with spaces. End the statement with a semicolon.`);
+}
+
+// Joining lines with a space is only valid for code checkLineBreaks() has passed.
 function reflow(src) {
   const lines = src.split("\n").map(l => l.trim()).filter(Boolean);
   const out = [];
@@ -85,7 +157,9 @@ function reflow(src) {
 // app's variables — true of the runtime's internals either way, and the reason
 // a built app is a build artifact rather than something to debug in place.
 function bundle(appSource, appName) {
-  const runtime = reflow(stripComments(readText(RUNTIME)));
+  const source = readText(RUNTIME);
+  checkLineBreaks(source);
+  const runtime = reflow(stripComments(source));
   return [
     `// GENERATED by tools/build-app.mjs from app/src/${appName}.jsx — do not edit.`,
     `// Edit the source and rebuild:  node tools/build-app.mjs ${appName}`,
