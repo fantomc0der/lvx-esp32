@@ -26,6 +26,7 @@
 #include <lvgl.h>
 
 #include "js_bindings.h"
+#include "jsvm_internal.h"
 
 // The script run when nothing else loads. Doubles as a minimal self-test:
 // it builds widgets, wires a click handler and logs, so a working fallback
@@ -312,6 +313,12 @@ static bool writeScript(const char *path, const String &text) {
 //   app-begin [path]           start receiving a script; defaults to whatever
 //     ...lines...              is running now, so the usual edit loop is just
 //   app-end                    app-begin / paste / app-end, then it reloads
+//
+// An upload has a sender that can be gone at any point of it, and nothing is
+// written before app-end. So app-begin starts over inside an upload too, which is
+// how the next sender gets past one that is gone, and an upload that hears
+// nothing for kUploadIdleMs ends by itself, which is how the commands come back
+// when there is no next sender.
 static void pollSerialRepl() {
   static String line;
   static String upload;
@@ -330,16 +337,20 @@ static void pollSerialRepl() {
   // Discarding starts when the driver has dropped bytes, since a newline may be
   // among them, and when an upload is aborted, since its sender does not know
   // and the rest of the file must not run as REPL input. It has one exit: the
-  // buffer is empty and nothing has arrived for discard_quiet_ms. Everything
+  // buffer is empty and nothing has been read for discard_quiet_ms. Everything
   // sent before the pause is gone by then, so a drop while discarding needs no
   // tracking. An app-end seen on the way only shortens the wait, because bytes
   // behind it in the same burst may already have a gap in them.
   static uint32_t discard_quiet_ms = 0;  // 0 while interpreting
-  static uint32_t last_discard = 0;
+  static int64_t last_read = 0;          // when a byte was last read, whatever became of it
   constexpr uint32_t kPauseMs = 50;
   // With no app-end yet, the pause has to outlast the gaps in a slowly paced
   // upload.
   constexpr uint32_t kUploadGoneMs = 2000;
+  // Long enough for a person who types app-begin and then goes to copy the file,
+  // because what arrives after this is commands again and not the file. The
+  // longest gap push.ps1 leaves has to stay well below it.
+  constexpr uint32_t kUploadIdleMs = 30000;
   // Caps so a hostile/broken sender can't grow these Strings until the
   // internal heap dies: REPL lines beyond 4 KB are refused, uploads beyond
   // 256 KB abort the transfer. Both Strings live in internal RAM, so an upload
@@ -351,7 +362,6 @@ static void pollSerialRepl() {
     line = "";
     line_lost = false;
     discard_quiet_ms = quiet_ms;
-    last_discard = millis();
   };
   const auto abortUpload = [&](const char *why) {
     uploading = false;
@@ -361,12 +371,16 @@ static void pollSerialRepl() {
                   why);
   };
 
-  if (discard_quiet_ms && !Serial.available() && millis() - last_discard >= discard_quiet_ms) {
-    if (discard_quiet_ms == kUploadGoneMs) {
+  const uint32_t quiet_ms = uploading ? kUploadIdleMs : discard_quiet_ms;
+  if (quiet_ms && !Serial.available() && jsvm_uptime_ms() - last_read >= quiet_ms) {
+    if (quiet_ms != kPauseMs) {
       Serial.println("[app] no app-end, accepting input again");
     }
+    uploading = false;
+    upload = "";
     discard_quiet_ms = 0;
     line = "";
+    line_lost = false;
   }
   while (const int waiting = Serial.available()) {
     if (waiting < 0) break;  // the port has no buffer at all
@@ -382,8 +396,8 @@ static void pollSerialRepl() {
       }
     }
     const char ch = static_cast<char>(Serial.read());
+    last_read = jsvm_uptime_ms();
     if (discard_quiet_ms) {
-      last_discard = millis();
       if (ch == '\n') {
         if (line == "app-end") discard_quiet_ms = kPauseMs;
         line = "";
@@ -414,7 +428,15 @@ static void pollSerialRepl() {
       continue;
     }
 
-    if (uploading) {
+    if (line == "app-begin" || line.startsWith("app-begin ")) {
+      // No path given means "replace what is running", which is the common
+      // case while iterating on one app.
+      upload_path = (line.length() > 10) ? line.substring(10)
+                                         : String(g_current_app[0] ? g_current_app : g_cfg.launcher);
+      uploading = true;
+      upload = "";
+      Serial.printf("[app] receiving into %s; finish with app-end\n", upload_path.c_str());
+    } else if (uploading) {
       if (line == "app-end") {
         uploading = false;
         if (writeScript(upload_path.c_str(), upload)) {
@@ -467,14 +489,6 @@ static void pollSerialRepl() {
       const char *p; fs::FS *f = resolveFs(target.c_str(), &p);
       Serial.printf("[fs] rm %s %s\n", target.c_str(),
                     (f && f->remove(p)) ? "ok" : "FAILED");
-    } else if (line == "app-begin" || line.startsWith("app-begin ")) {
-      // No path given means "replace what is running", which is the common
-      // case while iterating on one app.
-      upload_path = (line.length() > 10) ? line.substring(10)
-                                         : String(g_current_app[0] ? g_current_app : g_cfg.launcher);
-      uploading = true;
-      upload = "";
-      Serial.printf("[app] receiving into %s; finish with app-end\n", upload_path.c_str());
     } else if (line.length()) {
       jsvm_repl_line(line.c_str());
     }

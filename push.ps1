@@ -26,6 +26,9 @@
 #   the same gap, and the result is read back and checksummed rather than
 #   trusted.
 #
+# A file with a lone CR, a U+2028, a U+2029 or a NUL is refused before the port is
+# opened: the board does not read it as Node does, and the checksum would match.
+#
 # The board runs the pushed file on the one task that also reads serial, and a
 # selftest keeps it busy for longer than any fixed wait. So each step waits for
 # the board's own line about it, printing what it says meanwhile:
@@ -38,18 +41,20 @@
 #      for the board to run, which would hold up the timers of a selftest.
 #
 # A push that was stopped can leave the board discarding what it is sent. If
-# that takes app-begin, it goes out again once the board takes input.
+# that takes app-begin, it goes out again once the board takes input. One that was
+# killed can leave the board in the middle of an upload or of a line. The new line
+# before app-begin ends that line, and app-begin starts the upload over.
 #
 # -TimeoutSec is how long the board gets to take app-begin, and then how long it
 # gets for everything after app-end.
 #
-# Exit codes: 0 all of that went well, 1 nothing was sent (a bad argument, no
-# such port) or the port failed, 2 the board's copy differs or cannot be read
-# back, 3 the script threw while it was evaluated, 4 the file was written and
-# not run, 5 the file was not written, 6 the board did not answer in time, 7 the
-# -Until line did not come in time, 8 the board restarted. After 3 and 4 the
-# copy is still checked, since a damaged file is one reason for them, and 2 is
-# the code if it is damaged.
+# Exit codes: 0 all of that went well, 1 nothing was sent (a bad argument, a
+# file the board would misread, no such port) or the port failed, 2 the board's
+# copy differs or cannot be read back, 3 the script threw while it was
+# evaluated, 4 the file was written and not run, 5 the file was not written, 6
+# the board did not answer in time, 7 the -Until line did not come in time, 8
+# the board restarted. After 3 and 4 the copy is still checked, since a damaged
+# file is one reason for them, and 2 is the code if it is damaged.
 
 # No type here that a value could fail to convert to, and nothing mandatory:
 # PowerShell would turn the call down before the first line of this script, and
@@ -76,8 +81,12 @@ trap {
 
 if ($Rest) { throw "push.ps1 has no use for: $Rest" }
 if (-not $Path) { throw 'Say which script to push: .\push.ps1 app\apps\weather.js' }
-if (($LineDelayMs -as [int]) -notin 0..60000) { throw '-LineDelayMs is a whole number of milliseconds from 0 to 60000.' }
-if (($TimeoutSec -as [int]) -notin 1..86400) { throw '-TimeoutSec is a whole number of seconds from 1 to 86400.' }
+# The board gives up on an upload that pauses for kUploadIdleMs (jsvm_app.cpp), so
+# the longest gap is well below that.
+$LineDelayMs = $LineDelayMs -as [int]
+if ($LineDelayMs -notin 0..10000) { throw '-LineDelayMs is a whole number of milliseconds from 0 to 10000.' }
+$TimeoutSec = $TimeoutSec -as [int]
+if ($TimeoutSec -notin 1..86400) { throw '-TimeoutSec is a whole number of seconds from 1 to 86400.' }
 try { $Until = [regex]$Until } catch { throw "-Until is not a regular expression: $_" }
 
 $Local = Resolve-Path $Path
@@ -107,10 +116,29 @@ function Find-Port {
     throw "Multiple ports found ($($ports -join ', ')). Pick one with -Port COMx."
 }
 
-# Read as text and normalise line endings: the host strips \r and re-appends \n
-# per line, so CRLF on disk would otherwise make the readback length disagree
-# with the file for reasons that have nothing to do with a bad transfer.
-$text = [System.IO.File]::ReadAllText($Local) -replace "`r", ''
+$text = [System.IO.File]::ReadAllText($Local)
+
+# The build refuses some of these in a .jsx, but a script written by hand gets here
+# without it, and node --check has nothing to say about any of them.
+$odd = [regex]::Match($text, '\r(?!\n)|[\u2028\u2029\0]')
+if ($odd.Success) {
+    $before = $text.Substring(0, $odd.Index) -split '\n'
+    $u = '{0:X4}' -f [int][char]$odd.Value
+    $why = switch ($u) {
+        '000D' { "line break U+$u in the script. The board does not read it as Node does: the upload drops a \r, " +
+                 "so the next line joins this one. End the line with \n, or write \u$u in a string." }
+        '0000' { "control character U+$u in the script. Node accepts it, and the board takes it for the end of " +
+                 "the script. Write \u$u in a string." }
+        default { "line break U+$u in the script. The board does not read it as Node does: QuickJS takes one that " +
+                  "ends a // comment as part of the comment. End the line with \n, or write \u$u in a string." }
+    }
+    throw "${Path}:$($before.Count):$($before[-1].Length + 1): $why"
+}
+
+# Normalise line endings: the host strips \r and re-appends \n per line, so CRLF
+# on disk would otherwise make the readback length disagree with the file for
+# reasons that have nothing to do with a bad transfer.
+$text = $text -replace "`r", ''
 $lines = $text -split "`n"
 
 # What the board will actually hold. It writes "line + \n" for every line, so
@@ -131,6 +159,10 @@ for ($i = 0; $i -lt $lines.Count; $i++) {
     $bytes = $utf8.GetByteCount($lines[$i])
     if ($bytes -gt $MaxLineBytes) {
         throw "${Path}:$($i + 1): line is $bytes bytes, and the board refuses a serial line over $MaxLineBytes. Break the line up."
+    }
+    # The protocol's own lines, inside a comment or a template literal.
+    if ($lines[$i] -cmatch '^(app-end$|app-begin( |$))') {
+        throw "${Path}:$($i + 1): the board takes a line that is '$($lines[$i])' as a command about the upload. Indent the line."
     }
 }
 
@@ -214,6 +246,7 @@ $sp.Open()
 # jsvm_app.cpp and the "eval" lines in jsvm_core.cpp). "eval FAILED" may follow the
 # end of a stack trace on the same line, hence no ^ on that one.
 $to = [regex]::Escape($Dest)
+$Again = '^\[app\] no app-end, accepting input again$'
 $Fallback = '^\[app\] (falling back to the launcher|no launcher, using the built-in screen)$'
 
 $heard = ''          # received and not yet printed
@@ -236,12 +269,12 @@ try {
     # when that is over. If the leftovers filled its receive buffer it discards
     # until 50 ms of silence, and only says so at the start.
     do {
-        Send-Line "app-begin $Dest"
+        Send-Line "`napp-begin $Dest"
         $sent = $clock.Elapsed.TotalSeconds
         do {
             $answer = Wait-Board @{
                 ready   = "^\[app\] receiving into $to; "
-                again   = '^\[app\] no app-end, accepting input again$'
+                again   = $Again
                 ignored = '^\[app\] input ignored: '
             }
             if ($answer -eq 'ready') {
@@ -264,6 +297,7 @@ try {
                      'It is busy with a script, or stuck; press RESET if it stays that way.')
     }
 
+    $gaveUp = "NOT WRITTEN - the push paused for so long that the board gave up on the upload, and left $Dest as it was."
     $n = 0
     foreach ($l in $lines) {
         Send-Line $l
@@ -271,6 +305,12 @@ try {
         if ($n % 20 -eq 0) { Write-Host -NoNewline "`r  sent $n/$($lines.Count) lines" }
         Start-Sleep -Milliseconds $LineDelayMs
         $heard += $sp.ReadExisting()
+        # A click in a console window can hold this script up for any time. What
+        # it sent from here on would run in the REPL.
+        if ($heard -cmatch "(?m)$($Again.TrimEnd('$'))") {
+            $uploading = $false
+            Stop-Push 5 $gaveUp
+        }
     }
     Write-Host "`r  sent $($lines.Count)/$($lines.Count) lines`n"
     Start-Sleep -Milliseconds 300
@@ -282,9 +322,11 @@ try {
         written = "^\[app\] wrote \d+ bytes to $to$"
         failed  = "^\[app\] write to $to FAILED$"
         aborted = '^\[app\] upload aborted: '
+        again   = $Again
     }
     switch ($answer) {
         'failed' { Stop-Push 5 "NOT WRITTEN - the board could not write $Dest." }
+        'again' { Stop-Push 5 $gaveUp }
         'aborted' { Stop-Push 5 "NOT WRITTEN - the board gave up on the upload and left $Dest as it was." }
         'restarted' { Stop-Push 8 "RESTARTED - the board restarted before it said that it wrote $Dest." }
         'timeout' { Stop-Push 6 "NO ANSWER - the board did not say in $TimeoutSec s whether it wrote $Dest." }

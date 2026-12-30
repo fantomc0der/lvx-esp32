@@ -55,18 +55,31 @@ The board runs the pushed file on the one task that also reads serial, so it ans
 
 A push that was stopped, with Ctrl+C or because the board was busy for too long, can leave the board discarding what it is sent until it has heard nothing for 2 seconds. If the `app-begin` of the next push is discarded that way, `push.ps1` sends it again once the board takes input, within the time that `-TimeoutSec` allows.
 
+A push that was killed, or whose cable was pulled while the board has other power, says nothing to the board. The board then goes on taking what it is sent as lines of the file. The next push gets past that at once, because `app-begin` starts over inside an upload too, and `push.ps1` sends a line break before it in case the last line was cut short. With no next push, the board ends the upload when it has heard nothing for 30 seconds, says `[app] no app-end, accepting input again`, and takes commands. The running script is not disturbed by any of this, and the file on the card stays as it was: an upload is held in memory and nothing is written before `app-end`. If it is the push that pauses for that long (a click in a console window holds the script up until a key is pressed), it stops with exit code 5 instead of sending the rest of the file to the REPL.
+
+`push.ps1` also refuses, before it opens the port, a file with a character that the board reads differently from Node. `node --check` accepts each of them, and the checksum matches, since the copy is what was sent. The message has the path, the line and the column of the first one:
+
+| Character | What the board makes of it |
+|---|---|
+| A CR with no LF after it | The upload drops every CR, so the next line joins this one. After a `//` comment it becomes part of the comment |
+| U+2028, U+2029 | QuickJS takes one that ends a `//` comment as part of the comment, so no semicolon goes in there: `return // c`, a U+2028 and then `7` returns 7, where Node returns `undefined` |
+| NUL | The script ends there. In a string that is a syntax error, and in a comment the rest of the file is left out with no error at all |
+
+In a string, write the escape instead (`\u2028`). Other control characters reach the script as they are. A line that is exactly `app-end` or `app-begin`, or starts with `app-begin` and a space, is refused as well, because the board takes it as a command even inside a comment or a template literal. Indenting it is enough.
+
 | Option | What it does |
 |---|---|
 | `-Until '<regex>'` | Keep listening until a line the script prints matches, for a script that goes on after it has been evaluated. Lines count from the moment the script starts, and case matters. The checksum comes after that line, because working it out holds the board up for as much as 0.7 s for a file the size of the selftests, and that would hold up the script's timers too |
 | `-TimeoutSec N` | How long the board gets to take `app-begin`, and then for everything after `app-end`, `-Until` included. 300 if not given |
 | `-NoVerify` | Leave the checksum out |
+| `-LineDelayMs N` | The gap after each line and between the pieces of a long one, 0 to 10000. 25 if not given |
 
 The exit code says what happened, and so does the last thing printed. It is `$LASTEXITCODE` after `.\push.ps1` in a session, and the exit code of the process with `pwsh -File`; `pwsh -Command` makes 1 of every code but 0.
 
 | Code | Meaning |
 |---|---|
 | 0 | It was evaluated, the `-Until` line came, and the copy is verified (`-Until` and the copy only as far as asked for) |
-| 1 | Nothing was sent because an argument is wrong or the port did not open, or the port failed on the way, which includes a write that it did not take in 5 seconds |
+| 1 | Nothing was sent because an argument is wrong, the file has something in it that the board would misread, or the port did not open, or the port failed on the way, which includes a write that it did not take in 5 seconds |
 | 2 | The board's copy is not the file that was pushed, or it could not be read back |
 | 3 | The script threw while it was evaluated, and the message repeats the error. The file is on the board |
 | 4 | The file was written and did not run: its path is over 127 characters, it could not be loaded, the engine did not start, or another script was launched in its place |
@@ -156,7 +169,7 @@ While the firmware runs, the serial port accepts one line at a time:
 | `unpin` | back to booting the launcher |
 | `ls [dir]` | list a directory, default `/` |
 | `rm <path>` | delete a file |
-| `app-begin [path]` … `app-end` | receive a script and write it, then run it. With no path it replaces whatever is running, which is the usual edit loop; give a path to add a new app, e.g. `app-begin /apps/clock.js`. The whole transfer is capped at 256 KB, but the transfer buffer is internal RAM, so a large upload fails on allocation long before that. Either one, a line over the 4 KB cap, or input arriving faster than it is read aborts the upload rather than writing a truncated script, and the board then ignores input until the sender pauses for 50 ms after `app-end`, or for 2 seconds without one, so the rest of the file does not run in the REPL. Anything sent straight after that `app-end` with no pause is ignored too |
+| `app-begin [path]` … `app-end` | receive a script and write it, then run it. With no path it replaces whatever is running, which is the usual edit loop; give a path to add a new app, e.g. `app-begin /apps/clock.js`. The whole transfer is capped at 256 KB, but the transfer buffer is internal RAM, so a large upload fails on allocation long before that. Either one, a line over the 4 KB cap, or input arriving faster than it is read aborts the upload rather than writing a truncated script, and the board then ignores input until the sender pauses for 50 ms after `app-end`, or for 2 seconds without one, so the rest of the file does not run in the REPL. Anything sent straight after that `app-end` with no pause is ignored too. An upload that hears nothing for 30 seconds ends by itself and writes nothing, so what is sent after that is a command again. `app-begin` inside an upload starts over, with the path it gives |
 | anything else | evaluated as JavaScript in the running app; result or exception prints back |
 
 Paths are on the SD card, or on the flash partition with a `flash:` prefix.
