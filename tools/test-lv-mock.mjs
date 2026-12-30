@@ -773,6 +773,58 @@ it("a finger reaches what is clickable and shown, and nothing else", () => {
   no(() => goToTab(tabs, 0), "tabview");
 });
 
+it("each press has one release, ahead of the click, whatever became of the widget", () => {
+  const { lv, fire } = makeLv();
+  const heard = [];
+  const hear = (w, name) => {
+    for (const e of ["press", "release", "click"]) w.on(e, (at, x, y) => heard.push([name, e, x, y].join(" ")));
+    return w;
+  };
+  const take = () => heard.splice(0);
+  const a = hear(lv.button(lv.screen()), "a"), b = hear(lv.button(lv.screen()), "b");
+  const none = w => throws(() => fire(w, "release"), Error, "there is no press on this");
+
+  none(a);
+  fire(a, "press", 1, 1);
+  none(b);
+  fire(a, "release", 2, 2);
+  none(a);
+  fire(a, "click", 2, 2);
+  eq(take(), ["a press 1 1", "a release 2 2", "a click 2 2"], "said by the test");
+
+  fire(a, "press", 1, 1);
+  fire(a, "click", 2, 2);
+  fire(a, "press", 3, 3);
+  fire(b, "press", 4, 4);
+  eq(take(), ["a press 1 1", "a release 2 2", "a click 2 2", "a press 3 3", "a release 4 4", "b press 4 4"], "or left out");
+
+  b.set({ clickable: false }).set({ clickable: true, hidden: true }).index(0);
+  lv.label(b, { text: "new" });
+  eq(take(), [], "none inside a call that a script makes");
+  fire(b, "release", 5, 5);
+  eq(take(), ["b release 5 5"], "of a hidden widget");
+  b.set({ hidden: false });
+
+  fire(a, "press");
+  a.delete();
+  none(a);
+  fire(b, "press", 6, 6);
+  eq(take(), ["a press 0 0", "b press 6 6"], "none for a deleted one");
+
+  b.on("release", () => b.set({ clickable: false }));
+  fire(b, "click", 7, 7);
+  eq(take(), ["b release 7 7"], "a handler of it can call off the click");
+  const c = hear(lv.button(lv.screen()), "c").on("release", () => c.delete());
+  fire(c, "press");
+  fire(c, "click");
+  eq(take(), ["c press 0 0", "c release 0 0"], "by deleting the widget too");
+
+  hear(lv.screen(), "screen");
+  fire(lv.screen(), "press");
+  fire(lv.screen(), "release");
+  eq(take(), ["screen press 0 0", "screen release 0 0"], "the screen, by any handle");
+});
+
 it("a person can change an arc while it has a knob and is clickable", () => {
   const { lv, change } = makeLv();
   const arc = lv.arc(lv.screen(), { value: 1 });
