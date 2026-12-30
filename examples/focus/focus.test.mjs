@@ -95,7 +95,7 @@ async function boot({ files = {}, storage = () => {} } = {}) {
       await run(breakMs + 2 * TICK_MS);
     },
     // The main button on the timer screen: the only one in the right-hand column.
-    button: () => find("button").find(b => b.handlers.pressing),
+    button: () => find("button").find(b => b.handlers.release),
     tickTimers: () => [...env.timers].filter(t => !t.stopped && t.ms === TICK_MS).length,
   };
 }
@@ -141,8 +141,12 @@ it("a read that throws at start is survived with defaults", async () => {
 
 it("settings survive a restart, and a bad field costs only itself", async () => {
   const a = await boot();
-  a.hook.do("set", { focusMs: 22 * 60000, breakMs: 10 * 60000, autoBreak: false, dim: true, brightness: 40 });
   await a.run(1000);
+  eq([a.fs.files[SETTINGS], a.hook.dump().savePending], [undefined, false], "nothing is written before a setting changes");
+  a.hook.do("set", { focusMs: 22 * 60000, breakMs: 10 * 60000, autoBreak: false, dim: true, brightness: 40 });
+  eq(a.hook.dump().savePending, true, "a change is waiting to be written");
+  await a.run(1000);
+  eq(a.hook.dump().savePending, false, "and then is not");
   eq(a.fs.files[SETTINGS], '{"focusMin":22,"breakMin":10,"autoBreak":false,"dim":true,"brightness":40}', "the file");
 
   const b = await boot({ files: { ...a.fs.files } });
@@ -419,20 +423,22 @@ it("a one-second hold abandons and claims the click; a shorter press is a tap", 
   b.hook.do("start");
   await b.run(200);
 
-  const fire = (event, n = 1) => { for (let i = 0; i < n; i++) b.env.fire(b.button(), event); };
+  const fire = event => b.env.fire(b.button(), event);
 
-  // 600 ms: past LVGL's long press, short of the hold.
-  fire("press"); fire("pressing", 5); b.wait(450); fire("longpress"); b.wait(150); fire("pressing"); fire("click");
+  // 600 ms: past LVGL's long press, short of the hold. The click lifts the finger.
+  fire("press"); await b.run(450); fire("longpress"); await b.run(150); fire("click");
   eq([b.hook.dump().phase, b.hook.dump().running], ["focus", false], "a 600 ms press paused the block");
+  await b.run(1000);
+  eq(b.hook.dump().phase, "focus", "and the lift stopped the hold, which does not come later");
 
-  fire("press"); fire("pressing", 5); b.wait(400); fire("longpress");
+  fire("press"); await b.run(400); fire("longpress");
   eq(b.hook.dump().phase, "focus", "the long press alone does not abandon");
-  b.wait(650); fire("pressing");
+  await b.run(650);
   eq(b.hook.dump().phase, "idle", "the hold abandoned while the finger was down");
   fire("click");
   await settle();
   eq(b.hook.dump().phase, "idle", "the click on lift did not start a new block");
-  eq(b.hook.dump().lastPress.abandonedBy, "hold", "which path abandoned");
+  eq(b.hook.dump().lastPress.abandoned, true, "and the press is recorded as the one that abandoned");
 
   fire("press"); fire("click");
   eq(b.hook.dump().phase, "focus", "the next tap starts normally");
@@ -443,11 +449,12 @@ it("a hold whose lift never reports a click cannot swallow the next tap", async 
   b.hook.do("set", { focusMs: 60000 });
   b.hook.do("start");
   await b.run(200);
-  const fire = (event, n = 1) => { for (let i = 0; i < n; i++) b.env.fire(b.button(), event); };
+  const fire = event => b.env.fire(b.button(), event);
 
-  // The finger slides away after the abandon, so no click arrives for it.
-  fire("press"); fire("pressing", 5); b.wait(1100); fire("pressing");
+  // The finger scrolls away after the abandon, so its lift is a release with no click.
+  fire("press"); await b.run(1100);
   eq(b.hook.dump().phase, "idle", "abandoned");
+  fire("release");
 
   fire("press"); fire("click");
   eq(b.hook.dump().phase, "focus", "a fresh press and its click start a block");
@@ -455,27 +462,38 @@ it("a hold whose lift never reports a click cannot swallow the next tap", async 
 
 it("holding Start while idle is a slow tap: it starts on lift", async () => {
   const b = await boot();
-  const fire = (event, n = 1) => { for (let i = 0; i < n; i++) b.env.fire(b.button(), event); };
-  fire("press"); fire("pressing", 5); b.wait(1500); fire("longpress"); fire("pressing");
+  const fire = event => b.env.fire(b.button(), event);
+  fire("press"); await b.run(400); fire("longpress"); await b.run(1100);
   eq(b.hook.dump().phase, "idle", "nothing happens while it is held");
   fire("click");
   eq(b.hook.dump().phase, "focus", "the lift starts the block");
   ok(!b.lines.some(l => l.includes("ignored")), "and no action was attempted and refused meanwhile");
 });
 
-it("if pressing does not repeat, the long press abandons instead", async () => {
+it("the hint says to keep holding from the long press until the finger lifts", async () => {
   const b = await boot();
   b.hook.do("set", { focusMs: 60000 });
   b.hook.do("start");
   await b.run(200);
-  const btn = b.button();
-  b.env.fire(btn, "press");
-  b.env.fire(btn, "pressing");
-  b.wait(400);
-  b.env.fire(btn, "longpress");
-  eq(b.hook.dump().phase, "idle", "abandoned at the long press");
-  b.env.fire(btn, "click");
-  eq([b.hook.dump().phase, b.hook.dump().lastPress.abandonedBy], ["idle", "longpress"], "claimed, and recorded");
+  const fire = event => b.env.fire(b.button(), event);
+  const hint = () => b.find("label").map(l => l.props.text).find(t => /hold|Drag/i.test(t));
+
+  eq(hint(), "Hold to stop", "before a press");
+  fire("press"); await b.run(400); fire("longpress");
+  await settle();
+  eq(hint(), "Keep holding", "once LVGL calls it a long press");
+  // A lift with no click: the finger scrolled away.
+  fire("release");
+  await settle();
+  eq(hint(), "Hold to stop", "and no longer when the finger has gone, click or not");
+  await b.run(1000);
+  eq(b.hook.dump().phase, "focus", "nor does the hold abandon afterwards");
+
+  // Leaving the screen with the finger down takes the hold along.
+  fire("press"); await b.run(300);
+  b.hook.do("screen", "log");
+  await b.run(1500);
+  eq(b.hook.dump().phase, "focus", "a hold does not outlive the screen it was on");
 });
 
 it("the idle ring is a dial, and geom() follows the ring through a start and a stop", async () => {

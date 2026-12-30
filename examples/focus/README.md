@@ -46,8 +46,6 @@ These are there because of a gap in the platform, not because they are good patt
 | A hand-written store and reducer | There is no shipped store or `useReducer` | [#68](https://github.com/fantomc0der/lvx-esp32/issues/68) |
 | `__focus` itself | A built app cannot be inspected or driven over serial | [#55](https://github.com/fantomc0der/lvx-esp32/issues/55) |
 | One label per clock character | The fonts' digits differ in width, so a single label shifts as it ticks | [#76](https://github.com/fantomc0der/lvx-esp32/issues/76) |
-| The hold-to-abandon counts `pressing` events, falling back to LVGL's 400 ms long press | There is no release event, and the long-press time is fixed | [#48](https://github.com/fantomc0der/lvx-esp32/issues/48), [#65](https://github.com/fantomc0der/lvx-esp32/issues/65) |
-| `saveSoon()`, a timer that stops itself | There is no one-shot timer to debounce with | [#72](https://github.com/fantomc0der/lvx-esp32/issues/72) |
 | The log is rewritten from memory at twice its cap | Nothing can trim a file or report its size | [#64](https://github.com/fantomc0der/lvx-esp32/issues/64) |
 | `Box`, a container with five props turned off | A plain `obj` arrives with the theme's card styling | [#69](https://github.com/fantomc0der/lvx-esp32/issues/69) |
 | Log entries are numbered, not dated | There is no wall clock | [#49](https://github.com/fantomc0der/lvx-esp32/issues/49) |

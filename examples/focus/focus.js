@@ -137,27 +137,28 @@ function writeSettings() {
   console.log("focus: settings " + (ok ? "saved " : "not saved ") + JSON.stringify(stored));
 }
 
-// A slider reports every step of a drag and nothing says when the finger
-// lifts, so the write waits for the changes to stop instead of following them.
+// A slider reports every step of a drag, so the write waits for the changes to
+// stop instead of following them: one timer, put off by each change.
 const SAVE_MS = 600;
-let saveTimer = null;
+let savePending = false;
+const saveTimer = lv.timer(SAVE_MS, () => {
+  savePending = false;
+  writeSettings();
+}, { once: true });
+saveTimer.stop();
 
 function saveSoon() {
-  if (saveTimer) saveTimer.stop();
-  saveTimer = lv.timer(SAVE_MS, () => {
-    saveTimer.stop();
-    saveTimer = null;
-    writeSettings();
-  });
+  savePending = true;
+  saveTimer.restart();
 }
 
 // What the last render put on the time label, which cannot be read back from
 // the board.
 const drawn = { time: "" };
 
-// The last press on the main button, as the handlers saw it: how many
-// "pressing" events arrived, how long it lasted, and what ended the block if
-// anything did. A finger is the only thing that can produce these.
+// The last press on the main button, as the handlers saw it: how long the
+// finger was down, and whether the hold ended the block. A finger is the only
+// thing that can produce these.
 let lastPress = null;
 
 function backlight(level) {
@@ -478,7 +479,7 @@ globalThis.__focus = {
       seq: state.seq,
       settings: { ...state.cfg },
       stored: { ...stored },
-      savePending: saveTimer !== null,
+      savePending,
       storage: fs.available(),
       uptime: now,
     };
@@ -550,43 +551,39 @@ function Clock({ text }) {
 
 function TimerScreen({ s, left }) {
   // Holding the button abandons the block, and that must not be reachable by a
-  // slow tap. "pressing" repeats for as long as the finger is down, so the hold
-  // is timed from the press rather than taken from LVGL's 400 ms long press,
-  // which normally only changes the hint. LVGL still sends a click when the
-  // finger lifts, so a hold that did abandon has to claim it; the record is
-  // made afresh as each press starts, so a press that slid away cannot swallow
-  // the next tap.
-  const press = useRef({ at: 0, held: false, seen: 0, by: null });
+  // slow tap. So the hold is a timer of its own, started by the press and
+  // stopped by the release, and LVGL's 400 ms long press only changes the hint.
+  // LVGL still sends a click when the finger lifts, so a hold that did abandon
+  // has to claim it; the record is made afresh as each press starts, so a press
+  // that slid away cannot swallow the next tap.
+  const press = useRef({ at: 0, held: false });
+  const hold = useRef(null);
   const [arming, setArming] = useState(false);
 
-  const abandon = (p, by) => {
-    p.held = dispatch("abandon");
-    if (p.held) p.by = by;
-    setArming(false);
-  };
+  useEffect(() => {
+    const t = lv.timer(HOLD_MS, () => {
+      const p = press.current;
+      if (state.phase !== "idle") p.held = dispatch("abandon");
+      setArming(false);
+    }, { once: true });
+    t.stop();
+    hold.current = t;
+    return () => t.stop();
+  }, []);
+
   const onPress = () => {
-    press.current = { at: sys.uptime(), held: false, seen: 0, by: null };
+    press.current = { at: sys.uptime(), held: false };
     setArming(false);
+    if (hold.current) hold.current.restart();
   };
-  const onPressing = () => {
-    const p = press.current;
-    p.seen++;
-    if (p.held || state.phase === "idle" || sys.uptime() - p.at < HOLD_MS) return;
-    abandon(p, "hold");
-  };
-  const onLongPress = () => {
-    const p = press.current;
-    if (p.held || state.phase === "idle") return;
-    // The timed hold is built on "pressing" repeating. If it has not been, the
-    // hold could never complete and there would be no way to abandon at all,
-    // so LVGL's own long press does the job instead.
-    if (p.seen < 3) abandon(p, "longpress");
-    else setArming(true);
+  const onLongPress = () => setArming(true);
+  const onRelease = () => {
+    if (hold.current) hold.current.stop();
+    setArming(false);
   };
   const onClick = () => {
     const p = press.current;
-    lastPress = { pressing: p.seen, ms: sys.uptime() - p.at, abandonedBy: p.by };
-    setArming(false);
+    lastPress = { ms: sys.uptime() - p.at, abandoned: p.held };
     if (!p.held) dispatch("toggle");
   };
 
@@ -622,7 +619,7 @@ text: idle ? "Drag the ring" : arming ? "Keep holding" : "Hold to stop"}),
 h("button", {ref: mark.button, w: COL_W, h: 36, align: "bottom-left",
 bg: ACTIVE, color: INK, font: 16,
 text: idle || s.waiting ? "Start" : s.running ? "Pause" : "Resume",
-onPress: onPress, onPressing: onPressing, onLongPress: onLongPress,
+onPress: onPress, onLongPress: onLongPress, onRelease: onRelease,
 onClick: onClick}))
 )
 
