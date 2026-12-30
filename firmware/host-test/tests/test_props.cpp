@@ -1107,6 +1107,7 @@ std::string state_of(lv_obj_t *w) {
     return text;
   };
   std::string out = "flags " + std::to_string(w->flags) + ", flex " + flex_of(w) + " " + placed_by(w);
+  out += numbers("x and y", {lv_obj_get_style_x(w, LV_PART_MAIN), lv_obj_get_style_y(w, LV_PART_MAIN)});
   if (lv_obj_has_class(w, &lv_bar_class))  // a slider too
     out += numbers("range", {lv_bar_get_min_value(w), lv_bar_get_max_value(w)});
   if (lv_obj_check_type(w, &lv_arc_class))
@@ -1147,6 +1148,7 @@ const Reset kResets[] = {
     {"rotation", "arc", {"90", "-30"}},          {"angles", "arc", {"[0, 270]", "[90, 91]"}},
     {"points", "chart", {"4", "50"}},            {"divs", "chart", {"[0, 0]", "[4, 6]"}},
     {"duration", "spinner", {"300", "5000"}},    {"sweep", "spinner", {"60", "300"}},
+    {"x", nullptr, {"9", "-30"}},                {"y", nullptr, {"9", "-30"}},
 };
 
 // What the runtime puts back when a prop goes from one render to the next, on every tag
@@ -1192,7 +1194,8 @@ void the_runtime_puts_back_what_a_widget_was_made_with() {
     }
 }
 
-// diffProps() sends only what changed, so the rest of the place is the binding's to keep.
+// diffProps() sends only what changed, so the rest of the place is the binding's to keep. An
+// x or a y that goes is 0 again, and an align stays.
 void a_render_that_changes_one_part_of_a_place_keeps_the_rest() {
   const std::string ui = read_file(UI_RUNTIME_PATH);
   mount_one(ui, kMade[0], "{ x: 5, y: 20 }");
@@ -1204,6 +1207,11 @@ void a_render_that_changes_one_part_of_a_place_keeps_the_rest() {
       {"{ x: 7, y: 3, align: 'center' }", 7, 3, LV_ALIGN_CENTER},
       {"{ x: 7, y: 0, align: 'center' }", 7, 0, LV_ALIGN_CENTER},
       {"{ x: 7, y: 0, align: 'top-mid' }", 7, 0, LV_ALIGN_TOP_MID},
+      {"{ x: 7, y: 5, align: 'top-mid' }", 7, 5, LV_ALIGN_TOP_MID},
+      {"{ y: 5, align: 'top-mid' }", 0, 5, LV_ALIGN_TOP_MID},
+      {"{ x: 4, align: 'center' }", 4, 0, LV_ALIGN_CENTER},
+      {"{ x: 4, y: 6 }", 4, 6, LV_ALIGN_CENTER},
+      {"{ align: 'top-left' }", 0, 0, LV_ALIGN_TOP_LEFT},
   };
   for (auto &s : kSteps) {
     update_one(s.props);

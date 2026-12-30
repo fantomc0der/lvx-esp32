@@ -17,6 +17,7 @@ import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { makeLv, makeFs, MADE_WITHOUT, MADE_FLEX } from "./lv-mock.mjs";
 import { deriveModel } from "./widget-methods.mjs";
+import { derivePropModel } from "./widget-props.mjs";
 
 let passed = 0, failed = 0;
 const failures = [];
@@ -464,12 +465,13 @@ it("a removed prop reverts to its neutral value", async () => {
 
 // The runtime's own tables, so that a prop or a tag that joins them is tested here with no
 // new case.
-const { RESET, PARENT_MADE } =
-  new Function(readFileSync("app/lib/ui.js", "utf8") + "\n;return { RESET, PARENT_MADE };")();
+const { RESET, PARENT_MADE, NEVER_FALSE } =
+  new Function(readFileSync("app/lib/ui.js", "utf8") + "\n;return { RESET, PARENT_MADE, NEVER_FALSE };")();
 
 // Every maker the C layer has, and the tags that a parent makes.
-const ALL_TAGS = [...deriveModel(readFileSync("firmware/lvgl-js-bindings/src/bindings_lv.cpp", "utf8")).classOfTag.keys(),
-                  ...Object.keys(PARENT_MADE)];
+const BINDINGS = readFileSync("firmware/lvgl-js-bindings/src/bindings_lv.cpp", "utf8");
+const MODEL = deriveModel(BINDINGS);
+const ALL_TAGS = [...MODEL.classOfTag.keys(), ...Object.keys(PARENT_MADE)];
 
 // Mounts <tag> with the props, inside the parent it needs. `w` is its widget, and
 // update() renders it with others.
@@ -511,10 +513,20 @@ it("a prop that goes is back to what that kind of widget is made with, however i
   }
 });
 
+// Whether false is no value to each method of PropReader in bindings_lv.cpp.
+const REFUSES_FALSE = { word: true, pair: true, flex_align: true, number: false, flag: false, text: false,
+                        value: false, size: false, color: false, options: false };
+
+it("NEVER_FALSE has the props that the C layer reads as a word or a pair, and no others", () => {
+  const { readAs } = derivePropModel(BINDINGS, MODEL);
+  eq([...new Set(readAs.values())].filter(as => !(as in REFUSES_FALSE)), [], "ways to read a prop that are not in REFUSES_FALSE");
+  eq(Object.keys(NEVER_FALSE).sort(), [...readAs.keys()].filter(k => REFUSES_FALSE[readAs.get(k)]).sort(), "the props");
+});
+
 it("a prop with nothing to go back to keeps its last value, however it goes", () => {
   for (const [tag, k, a, b] of [
     ["obj", "bg", "#111111", "#222222"], ["label", "color", 1, 2], ["label", "font", 14, 20], ["obj", "w", 10, "50%"],
-    ["obj", "x", 5, 0], ["obj", "align", "center", "top-mid"], ["obj", "pad", 4, 0], ["obj", "border", 2, 0],
+    ["obj", "align", "center", "top-mid"], ["obj", "pad", 4, 0], ["obj", "border", 2, 0],
     ["bar", "value", 3, 0], ["led", "value", false, true], ["roller", "visibleRows", 2, 3],
     ["dropdown", "options", ["a"], ["b", "c"]], ["tabview", "bar", 30, 40],
   ])
