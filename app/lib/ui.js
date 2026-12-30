@@ -37,10 +37,10 @@ const HOST_TAGS = ["obj", "button", "label", "slider", "switch", "arc", "list",
 //                            content container that returns
 const PARENT_MADE = { row: "list", tab: "tabview" };
 
-// Widgets whose own children LVGL places (a tabview holds a tab bar and a
-// content pane, in that order). The runtime never reorders those, and a
-// different set of tabs rebuilds the tabview rather than splicing one in —
-// LVGL has no remove-tab or rename-tab to reach for.
+// Widgets whose own children LVGL places. A tabview's tabs can be deleted, and a new
+// one goes after the rest: moving a page with .index() leaves its button where it was.
+// So the runtime never reorders those, and a change that would need it to makes the
+// whole tabview again. See onlyAppends().
 const FIXED_ORDER = { tabview: true };
 
 // Tags where text children set the `text` prop instead of becoming a widget.
@@ -746,19 +746,19 @@ function compatible(inst, vnode) {
   if (vnode.key !== inst.key) return false;
   if (typeof vnode.type === "function") return inst.kind === "comp" && inst.fn === vnode.type;
   if (inst.kind !== "host" || inst.tag !== vnode.type || inst.autoLabel) return false;
-  // A tabview's tabs are created by LVGL and cannot afterwards be added,
-  // removed or renamed, so a different set of them is a different widget.
-  if (FIXED_ORDER[vnode.type]) return sameTabs(inst.vnode.kids, vnode.kids);
+  if (FIXED_ORDER[vnode.type]) return onlyAppends(inst.kids, vnode.kids);
   if (inst.tag === "tab") return tabName(inst.vnode.props) === tabName(vnode.props);
   return true;
 }
 
-function sameTabs(a, b) {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) {
-    const x = a[i], y = b[i];
-    if (isText(x) || isText(y) || x.type !== y.type) return false;
-    if (x.type === "tab" && tabName(x.props) !== tabName(y.props)) return false;
+// Do the children that stay keep their order, with everything new after them? What a
+// component among them renders is not looked into.
+function onlyAppends(old, newKids) {
+  let at = -1;
+  for (const inst of matchKids(old, newKids)) {
+    const was = inst.gone ? old.length : old.indexOf(inst);
+    if (was < at) return false;
+    at = was;
   }
   return true;
 }

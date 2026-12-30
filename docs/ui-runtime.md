@@ -8,7 +8,7 @@ Nothing in the firmware knows it exists. It is not a second API; it is a library
 
 [`design-rationale.md`](design-rationale.md) explains at length why this project is not an lvgljs port, and lists "no JSX, no React component model" among the costs. That list was about **lvgljs's implementation**, which puts the component model in C, underneath txiki.js, libuv and curl, and reaches the screen through a Linux framebuffer. None of that fits a FreeRTOS microcontroller, and none of it was ever going to.
 
-The *idea* was always separable from that, and this is the idea on its own: no C, no flash, no npm, no dependency the board has to carry. The firmware is unchanged except for two widget methods (`.delete()` and `.index()`), together about twenty lines, both useful to imperative scripts too. An app that does not use the runtime does not pay for it, because the runtime only exists inside the apps that bundle it.
+The *idea* was always separable from that, and this is the idea on its own: no C, no flash, no npm, no dependency the board has to carry. The firmware is unchanged except for two widget methods (`.delete()` and `.index()`), together about thirty-five lines, both useful to imperative scripts too. An app that does not use the runtime does not pay for it, because the runtime only exists inside the apps that bundle it.
 
 So the honest version of the old claim is narrower than it was, and still true where it counts: **the firmware has no JSX, no React and no virtual DOM.** The app layer now can.
 
@@ -98,7 +98,7 @@ On every other tag each string and each number is a `<label>` of its own, so `<o
 
 - **A `text` or `placeholder` that becomes no text is cleared**, just as if the prop had been removed, and one that becomes text again is set. With `text`, the children count again in between.
 - **An option that is no text is an empty row.** It is not left out, because `value` is a row number and the rows after it would move. `options={null}` is no `options` at all, and leaves the ones there are.
-- **A `<tab>` whose name is no text has an empty one.** Going between two values that both come to that does not [rebuild the tabview](#limits).
+- **A `<tab>` whose name is no text has an empty one.** Going between two values that both come to that does not [make the tab again](#limits).
 - **A textarea's `value` is not one of these props.** `null` and `undefined` there mean [no `value`](#controlled-inputs), so a new field is empty and the person's. Any other value is held as `String()` writes it, so `value={false}` holds the text `false`.
 
 This is the runtime's rule and not the firmware's. A script that calls `lv` itself gets a `null` or `undefined` prop ignored, which leaves the text as it was (`Text` on a new label), and has `false`, or a `null` inside `options`, written out as the word.
@@ -230,7 +230,7 @@ Four limits are real and worth reading before you hit them:
 
 **A prop that disappears usually keeps its last value.** `.set()` ignores `undefined`, so "removed" and "never there" are indistinguishable at the binding layer. The runtime carries a small table of props whose neutral value is knowable (`hidden`, `text`, `placeholder`, `scroll`, `clickable`, and an arc's `knob`) and resets those; everything else stays, `value` included ([what that means for an input](#controlled-inputs)). Pass a value rather than omitting the prop: `bg={active ? BLUE : GREY}`, not `{...(active && { bg: BLUE })}`.
 
-**Tabviews are rebuilt when their tabs change.** LVGL has no remove-tab or rename-tab, so a different set of `<tab>` names replaces the whole `<tabview>`. Tab *contents* update in place as normal. Keep the tab set static and this never comes up.
+**A new `<tab>` can only go last.** LVGL adds a tab at the end of the bar and cannot move it. So a `<tab>` that goes takes its page and its place in the bar, the others keep their widgets and [the one that is shown stays](binding-api.md#widget-methods), and one that comes after all the others joins them. A `<tab>` that comes before one that stays, or two that change places, replace the whole `<tabview>`, which then shows its first tab. A `<tab>` with another `name` is another tab. Give tabs that come and go a `key`: without one they are matched by position, as any children are, so the tabs after a gap are made again. A `<tab>` that is rendered by a component of its own inside the `<tabview>` is not looked for there: when that component changes what it renders, a new tab goes last wherever the component stands.
 
 **`seriesColor` is read once.** It is set when the chart's series is created, so changing it later does nothing. The runtime knows this and does not waste a `.set()` discovering it.
 
@@ -254,7 +254,7 @@ Part of the gain is the runtime using fewer calls per level, which on the old st
 
 ## Testing without a board
 
-The reconciler is pure bookkeeping over `lv` calls, so a fake `lv` proves the bookkeeping. [`tools/lv-mock.mjs`](../tools/lv-mock.mjs) is that fake, and it mirrors the C layer where the behaviour is load-bearing: a handle to a deleted widget throws the way `jsvm_arg_widget()` does, `.set()` ignores `undefined`, a button or list row given `text` puts it in the first label inside it or grows one, a label or checkbox given none shows LVGL's placeholder, a roller, a textarea and a tabview refuse a widget made inside them, a picker given new options keeps the option it has selected, `.value()` returns a number held to the range, a boolean or a string whatever was written, and nothing done from code raises `change`.
+The reconciler is pure bookkeeping over `lv` calls, so a fake `lv` proves the bookkeeping. [`tools/lv-mock.mjs`](../tools/lv-mock.mjs) is that fake, and it mirrors the C layer where the behaviour is load-bearing: a handle to a deleted widget throws the way `jsvm_arg_widget()` does, `.set()` ignores `undefined`, a button or list row given `text` puts it in the first label inside it or grows one, a label or checkbox given none shows LVGL's placeholder, a roller, a textarea and a tabview refuse a widget made inside them, a picker given new options keeps the option it has selected, `.value()` returns a number held to the range, a boolean or a string whatever was written, `.index(n)` ignores a position that is out of range, a deleted tab page takes its tab along, and nothing done from code raises `change`.
 
 ```powershell
 node tools/test-jsx.mjs     # the transform
@@ -269,7 +269,7 @@ The same fake runs a whole app: evaluate its built file with `lv`, `sys`, `fs` a
 
 - **Screen size.** The panel is 320x172, and `makeLv({ size: { w: 480, h: 320 } })` runs the app on another.
 - **Time.** `await advance(ms)` moves a virtual clock and fires each timer when its own period is up, with the 10 ms floor, in LVGL's order, and with promises (so renders) run in between. `wait(ms)` moves the clock with nothing firing, as a stall does. `tick()` fires every timer once and leaves the clock alone. Pass `makeSys({ uptime })`, with the `uptime` that `makeLv()` returned, and `sys.uptime()` follows the same clock; without it, the reading is frozen.
-- **Touch.** `fire(widget, event, x, y)` raises an event. `change(widget, value)` is a person dragging or typing: it sets the value, then raises `change`.
+- **Touch.** `fire(widget, event, x, y)` raises an event. `change(widget, value)` is a person dragging or typing: it sets the value, then raises `change`. `goToTab(tabview, index)` is one tapping a tab or swiping to it, and `shownTab(tabview)` is the page that is shown.
 - **Measurements.** There is no layout, so `.bounds()` is the whole panel unless a test says otherwise, with `setBounds(widget, rect)` or, for a component that measures as it mounts, `makeLv({ bounds: widget => rect })`.
 - **Charts.** `chart.pushed` holds every value `.push(n)` was given.
 - **LEDs.** `lamp(led)` is how brightly the board draws it, 0 to 255, which a script cannot read: its `brightness` while it is on, and 0 while it is off.

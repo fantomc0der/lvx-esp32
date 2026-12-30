@@ -473,7 +473,7 @@ it("list rows are made by the list and deleted individually", async () => {
   eq(stats.created, created, "widgets created by removing a row");
 });
 
-it("tab contents update in place; a different tab set rebuilds the tabview", async () => {
+it("tab contents update in place, and a new last tab joins the tabview there is", async () => {
   const { ui, screen, dump } = fresh();
   const { h, render, useState } = ui;
   let bump, addTab;
@@ -496,8 +496,86 @@ it("tab contents update in place; a different tab set rebuilds the tabview", asy
   eq(screen.kids[0].id, tabview, "the same tabview widget");
   addTab();
   await settle();
-  ok(screen.kids[0].id !== tabview, "a new tab means a new tabview");
+  eq(screen.kids[0].id, tabview, "still the same tabview");
   eq(dump(), 'tabview\n  tab name="A"\n    label "n=1"\n  tab name="B"\n  tab name="C"\n');
+});
+
+// Each list is the tabs of one render, shown on the tab in brackets. A capital letter is
+// the tab's name and key, a small one a tab with that name and no key. `kept` are the
+// tabs of the second render that are the same widgets as before.
+for (const [from, to, kept] of [
+  // Tabs that go, and tabs that come after the rest: the tabview stays.
+  ["A [B] C", "A [C]", "A C"],
+  ["A B [C]", "A [C]", "A C"],
+  ["A [B] C", "[A]", "A"],
+  ["A B [C]", "A [B]", "A B"],
+  ["[A] B C", "[B] C", "B C"],
+  ["[A]", "", ""],
+  ["", "[A] B", ""],
+  ["A [B]", "A [B] C", "A B"],
+  ["A [B] C", "A [C] D", "A C"],
+  ["A [B]", "[A] D", "A"],
+  ["A [B]", "[C] D", ""],
+  // Without keys a tab is known by its place, so those after a gap are made again.
+  ["a b [c]", "[a] c", "a"],
+  ["a [b] c", "a [b]", "a b"],
+  ["a [b]", "[a] c", "a"],
+  // Anything else needs an order LVGL cannot give the tabs, so the tabview goes too.
+  ["A [B]", "[B] A", "rebuilt"],
+  ["A [C]", "[A] B C", "rebuilt"],
+  ["A [B] C", "[D] B C", "rebuilt"],
+  ["A [B] C", "[A] D C", "rebuilt"],
+  ["a [b]", "[c] b", "rebuilt"],
+]) {
+  it(`tabs: ${from || "none"}, then ${to || "none"}`, () => {
+    const { ui, screen, stats, goToTab, shownTab } = fresh();
+    const { h, render } = ui;
+    const names = list => list.replace(/[[\]]/g, "").split(" ").filter(Boolean);
+    const changes = [];
+    const at = list => h("tabview", { onChange: () => changes.push(list) },
+      names(list).map(n => h("tab", { name: n, key: n < "a" ? n : null }, h("label", { text: "in " + n }))));
+    const shown = () => {
+      const tv = screen.kids[0];
+      return tv.kids.map(k => k === shownTab(tv) ? `[${k.props.name}]` : k.props.name).join(" ");
+    };
+    const tree = render(at(from));
+    const tabview = screen.kids[0], before = new Map(tabview.kids.map(k => [k.props.name, k]));
+    const start = from.split(" ").findIndex(n => n[0] === "[");
+    if (start > 0) goToTab(tabview, start);
+    eq(shown(), from, "before");
+    changes.length = 0;
+    const created = stats.created;
+    tree.update(at(to));
+    eq(shown(), to, "after");
+    eq(screen.kids[0].kids.map(k => k.kids[0].props.text), names(to).map(n => "in " + n), "what is in each");
+    eq(screen.kids[0] === tabview, kept !== "rebuilt", "the same tabview");
+    const same = kept === "rebuilt" ? "" : kept;
+    eq(names(to).filter((n, i) => screen.kids[0].kids[i] === before.get(n)).join(" "), same, "the same tabs");
+    eq(stats.created - created, 2 * (names(to).length - names(same).length) + (kept === "rebuilt" ? 1 : 0), "widgets made");
+    eq(changes, [], "changes raised");
+  });
+}
+
+it("a tab that a component stops rendering goes, and comes back after the others", async () => {
+  const { ui, screen, dump, goToTab, shownTab } = fresh();
+  const { h, render, useState } = ui;
+  let show;
+  function Maybe() {
+    const [on, setOn] = useState(true);
+    show = setOn;
+    return on && h("tab", { name: "B" });
+  }
+  render(h("tabview", null, h("tab", { name: "A" }), h(Maybe), h("tab", { name: "C" })));
+  const tabview = screen.kids[0], last = tabview.kids[2];
+  goToTab(tabview, 2);
+  show(false);
+  await settle();
+  eq(dump(), 'tabview\n  tab name="A"\n  tab name="C"\n', "without it");
+  ok(shownTab(tabview) === last, "the tab shown stays");
+  show(true);
+  await settle();
+  eq(dump(), 'tabview\n  tab name="A"\n  tab name="C"\n  tab name="B"\n', "with it again");
+  ok(screen.kids[0] === tabview && shownTab(tabview) === last, "and still does");
 });
 
 it("effects run after mount and clean up on unmount", async () => {
@@ -1162,18 +1240,18 @@ it("an option that is no text is an empty row, and the ones after it keep their 
   check(["one", "two"], "no options leaves the ones there are");
 });
 
-it("a tab's name follows the same table, and only another text rebuilds the tabs", () => {
+it("a tab's name follows the same table, and only another text makes the tab again", () => {
   for (const from in TEXTS) {
     for (const to in TEXTS) {
       const { ui, screen } = fresh();
       const { h, render } = ui;
       const at = name => h("tabview", null, h("tab", { name: TEXTS[name][0] }));
       const tree = render(at(from));
-      const before = screen.kids[0];
-      eq(before.kids[0].props.name, TEXTS[from][1] ?? "", `mounted with ${from}`);
+      const before = screen.kids[0].kids[0];
+      eq(before.props.name, TEXTS[from][1] ?? "", `mounted with ${from}`);
       tree.update(at(to));
       eq(screen.kids[0].kids[0].props.name, TEXTS[to][1] ?? "", `${from}, then ${to}`);
-      eq(screen.kids[0] === before, (TEXTS[from][1] ?? "") === (TEXTS[to][1] ?? ""), `${from}, then ${to}: kept`);
+      eq(screen.kids[0].kids[0] === before, (TEXTS[from][1] ?? "") === (TEXTS[to][1] ?? ""), `${from}, then ${to}: kept`);
     }
   }
 });
@@ -1437,8 +1515,7 @@ it("a mount that throws part way takes down what it had made", () => reporting(a
 }));
 
 for (const [tag, child] of [["roller", "an element"], ["textarea", "text"], ["tabview", "an element"]]) {
-  const outcome = tag === "tabview" ? "takes the tabview away until a render without it" : `leaves the ${tag} as it was`;
-  it(`${child} inside a <${tag}> is reported and ${outcome}`, () => reporting(async errors => {
+  it(`${child} inside a <${tag}> is reported and leaves the ${tag} as it was`, () => reporting(async errors => {
     const { ui, screen, dump, stats } = fresh();
     const { h, render, useState } = ui;
     let show;
@@ -1454,13 +1531,13 @@ for (const [tag, child] of [["roller", "an element"], ["textarea", "text"], ["ta
     show(true);
     await settle();
     eq(errors, [`[ui] <App> failed to render: TypeError: an lv.${tag} cannot have other widgets inside it`], "reported");
-    eq(dump(), tag === "tabview" ? 'obj\n  label "on false"\n' : before, "what is on screen");
+    eq(dump(), before, "what is on screen");
     const n = alive(stats);
     show(false);
     await settle();
     eq(errors.length, 1, "taking it out again renders");
-    eq(dump(), before, "and brings back what there was");
-    if (tag !== "tabview") eq([screen.kids[0].kids[0] === widget, alive(stats)], [true, n], "the same widget");
+    eq(dump(), before, "and changes nothing");
+    eq([screen.kids[0].kids[0] === widget, alive(stats)], [true, n], "the same widget");
   }));
 }
 

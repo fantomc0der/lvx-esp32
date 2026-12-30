@@ -977,7 +977,32 @@ static JSValue js_widget_clean(JSContext *ctx, JSValueConst this_val, int, JSVal
   return JS_DupValue(ctx, this_val);
 }
 
-// widget.delete() — delete this one widget and its subtree.
+// The tabview that obj is a page of, or null. A page is in the tabview's content, and
+// nothing else a script can hold is that far inside one.
+static lv_obj_t *tabview_of_page(lv_obj_t *obj) {
+  lv_obj_t *tabview = lv_obj_get_parent(lv_obj_get_parent(obj));
+  return lv_obj_check_type(tabview, &lv_tabview_class) ? tabview : nullptr;
+}
+
+// LVGL has no call to remove a tab. It pairs the buttons in the bar with the pages by
+// position, counts the tabs by the buttons and keeps the active one as a number, so the
+// two go together and the number is set again. The page shown stays, and one that is
+// deleted itself gives way to the next, or to the one before if it was the last.
+//
+// Going to it starts with a layout pass, because the content has lost a child. That ends
+// a scroll that is still running, and tabview_change_cb() stops any "change" LVGL raises
+// from there.
+static void tab_delete(lv_obj_t *tabview, lv_obj_t *page) {
+  const uint32_t at = lv_obj_get_index(page), last = lv_tabview_get_tab_count(tabview) - 1;
+  uint32_t active = lv_tabview_get_tab_active(tabview);
+  if (at < active || (active == last && active > 0)) active--;
+  lv_obj_delete(lv_tabview_get_tab_button(tabview, at));
+  lv_obj_delete(page);
+  lv_tabview_set_active(tabview, active, LV_ANIM_OFF);
+}
+
+// widget.delete() — delete this one widget and its subtree, and for a tab page its
+// button in the bar.
 //
 // `.clean()` empties a container; this removes a single child, which is what a
 // diffing layer needs when one item leaves a list and its siblings stay. A
@@ -992,7 +1017,8 @@ static JSValue js_widget_delete(JSContext *ctx, JSValueConst this_val, int, JSVa
   if (!obj) return JS_EXCEPTION;
   if (obj == lv_screen_active())
     return JS_ThrowTypeError(ctx, "the screen cannot be deleted (use .clean())");
-  lv_obj_delete(obj);
+  if (lv_obj_t *tabview = tabview_of_page(obj)) tab_delete(tabview, obj);
+  else lv_obj_delete(obj);
   return JS_UNDEFINED;
 }
 

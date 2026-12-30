@@ -209,6 +209,18 @@ h(Ranged, {}))
   );
 }
 
+const pages = {};
+let setTabs;
+function Tabs() {
+  const [names, set] = useState("ABC");
+  setTabs = set;
+  return (
+    h("tabview", {w: "100%", h: "100%", bar: 30},
+[...names].map(n => h("tab", {key: n, name: n, ref: w => { if (w) pages[n] = w; }})))
+
+  );
+}
+
 // As deep as docs/ui-runtime.md promises: this and 14 cards of two elements each, and
 // the label.
 const DEEP = 14;
@@ -428,6 +440,35 @@ async function run() {
   await frame();
   check("useInterval stopped with its component", () => intervalTicks === ticksAtStop);
 
+  // Which tab is active cannot be read back, but its page is the one in the tabview's
+  // place, and the next is a width further on.
+  const stage = lv.obj(lv.screen(), { w: 200, h: 100, border: 0, pad: 0, scroll: false });
+  const inPlace = (...names) => {
+    const { x, w } = stage.bounds();
+    return names.every((n, i) => {
+      const at = pages[n].bounds().x - x;
+      return pages[n].index() === i && at >= i * w && at < (i + 1) * w;
+    });
+  };
+  render(h(Tabs, {}), stage);
+  const { A, B, C } = pages;
+  check("tabs are side by side, the first one shown", () => inPlace("A", "B", "C"));
+  setTabs("AC");
+  await frame();
+  check("a <tab> that goes takes its page and leaves the others", () =>
+    threw(() => B.index()) && pages.A === A && pages.C === C && inPlace("A", "C"));
+  setTabs("C");
+  await frame();
+  check("the next one is shown in place of the first", () => pages.C === C && inPlace("C"));
+  setTabs("CD");
+  await frame();
+  check("a <tab> after the others joins them", () => pages.C === C && inPlace("C", "D"));
+  setTabs("BCD");
+  await frame();
+  check("one before them makes the tabview again", () =>
+    threw(() => C.index()) && count(stage) === 1 && inPlace("B", "C", "D"));
+  stage.delete();
+
   // The stack is the board's own, so only a board can say what fits on it.
   const pane = lv.obj(lv.screen(), { w: 1, h: 1, border: 0, pad: 0, scroll: false });
   const errors = [];
@@ -574,30 +615,30 @@ if (Object.is(a, b)) return true; if (Array.isArray(a) && Array.isArray(b)) { if
 for (let i = 0; i < a.length; i++) if (!Object.is(a[i], b[i])) return false; return true; } return false; } function compatible(inst, vnode) {
 if (isText(vnode)) return inst.kind === "host" && inst.autoLabel; if (vnode.key !== inst.key) return false;
 if (typeof vnode.type === "function") return inst.kind === "comp" && inst.fn === vnode.type; if (inst.kind !== "host" || inst.tag !== vnode.type || inst.autoLabel) return false;
-if (FIXED_ORDER[vnode.type]) return sameTabs(inst.vnode.kids, vnode.kids); if (inst.tag === "tab") return tabName(inst.vnode.props) === tabName(vnode.props); return true; }
-function sameTabs(a, b) { if (a.length !== b.length) return false; for (let i = 0; i < a.length; i++) { const x = a[i], y = b[i];
-if (isText(x) || isText(y) || x.type !== y.type) return false; if (x.type === "tab" && tabName(x.props) !== tabName(y.props)) return false; } return true; }
-function patch(inst, vnode) { if (isText(vnode)) vnode = h("label", { text: String(vnode) }); const text = textOf(vnode); if (text !== null) diffKids(inst, []);
-diffProps(inst, inst.vnode, vnode); inst.vnode = vnode; updateEvents(inst, vnode.props); moveRef(inst, vnode.props.ref); if (text === null) diffKids(inst, vnode.kids); }
-function diffKids(ownerInst, newKids) { const old = ownerInst.kids; const box = ownerInst.kind === "host" ? ownerInst.w : ownerInst.box;
-const owner = ownerInst.kind === "host" ? ownerInst : ownerInst.owner; const next = matchKids(old, newKids); const structural = next.some((k, i) => k !== old[i]); room();
-for (const o of old) if (next.indexOf(o) < 0) unmount(o); ownerInst.kids = next; try { for (let i = 0; i < next.length; i++) { const inst = next[i];
-if (inst.gone) next[i] = mount(newKids[i], box, owner); else if (inst.kind === "comp") { inst.vnode = newKids[i]; inst.dirty = false; if (passing) inst.own = 0;
-renderComponent(inst); } else patch(inst, newKids[i]); } } finally { if (structural && owner && !FIXED_ORDER[owner.tag]) reorder(owner); } } function matchKids(old, newKids) {
-const keyed = old.some(i => i.key !== null) || newKids.some(v => !isText(v) && v.key !== null); const next = []; const reused = new Set(); if (!keyed) {
-for (let i = 0; i < newKids.length; i++) { const o = old[i]; if (o && compatible(o, newKids[i])) { reused.add(o); next.push(o); } else { next.push(vacancy(null)); } } } else {
-const pool = new Map(); for (const o of old) { if (o.key === null) continue; const type = tagOf(o); let byKey = pool.get(type); if (!byKey) pool.set(type, byKey = new Map());
-byKey.set(o.key, o); } let unkeyedAt = 0; for (const v of newKids) { const key = isText(v) ? null : v.key; let o = null; if (key !== null) { const byKey = pool.get(typeOf(v));
-o = (byKey && byKey.get(key)) || null; } else { while (unkeyedAt < old.length && old[unkeyedAt].key !== null) unkeyedAt++; o = old[unkeyedAt] || null; unkeyedAt++; }
-if (o && !reused.has(o) && compatible(o, v)) { reused.add(o); next.push(o); } else { next.push(vacancy(key)); } } } return next; }
-function vacancy(key) { return { kind: "vacant", key, kids: [], gone: true }; } function tagOf(inst) { return inst.kind === "comp" ? inst.fn : inst.tag; }
-function typeOf(vnode) { return isText(vnode) ? "label" : vnode.type; } function reorder(owner) { const widgets = collect(owner); for (let i = 0; i < widgets.length; i++) {
-if (widgets[i].index() !== i) widgets[i].index(i); } } function collect(owner) { const out = [], todo = []; for (let at = owner; at; at = todo.pop()) {
-if (at !== owner && at.kind === "host") { out.push(at.w); } else { for (let i = at.kids.length - 1; i >= 0; i--) todo.push(at.kids[i]); } } return out; }
-function render(tree, parent) { const box = parent || lv.screen(); const root = { kind: "frag", key: null, vnode: null, kids: [], box, owner: null,
-gone: false, round, depth: acting ? acting.depth : 0, own: 0, fed: 0, mounted: !!acting }; root.owner = root; const outer = enter(root); try { box.clean();
-for (const k of flatten(tree)) root.kids.push(mount(k, box, root)); reorder(root); } catch (e) { for (const k of root.kids) unmount(k); throw e; } finally { leave(outer); }
-return { update(next) { const outer = enter(root); try { diffKids(root, flatten(next)); } finally { leave(outer); } }, unmount() { room(); for (const k of root.kids) unmount(k);
-root.kids = []; }, }; } const UI = { h, Fragment, render, useState, useEffect, useRef, useMemo, useCallback, useInterval };
+if (FIXED_ORDER[vnode.type]) return onlyAppends(inst.kids, vnode.kids); if (inst.tag === "tab") return tabName(inst.vnode.props) === tabName(vnode.props); return true; }
+function onlyAppends(old, newKids) { let at = -1; for (const inst of matchKids(old, newKids)) { const was = inst.gone ? old.length : old.indexOf(inst); if (was < at) return false;
+at = was; } return true; } function patch(inst, vnode) { if (isText(vnode)) vnode = h("label", { text: String(vnode) }); const text = textOf(vnode);
+if (text !== null) diffKids(inst, []); diffProps(inst, inst.vnode, vnode); inst.vnode = vnode; updateEvents(inst, vnode.props); moveRef(inst, vnode.props.ref);
+if (text === null) diffKids(inst, vnode.kids); } function diffKids(ownerInst, newKids) { const old = ownerInst.kids;
+const box = ownerInst.kind === "host" ? ownerInst.w : ownerInst.box; const owner = ownerInst.kind === "host" ? ownerInst : ownerInst.owner; const next = matchKids(old, newKids);
+const structural = next.some((k, i) => k !== old[i]); room(); for (const o of old) if (next.indexOf(o) < 0) unmount(o); ownerInst.kids = next; try {
+for (let i = 0; i < next.length; i++) { const inst = next[i]; if (inst.gone) next[i] = mount(newKids[i], box, owner); else if (inst.kind === "comp") { inst.vnode = newKids[i];
+inst.dirty = false; if (passing) inst.own = 0; renderComponent(inst); } else patch(inst, newKids[i]); } } finally {
+if (structural && owner && !FIXED_ORDER[owner.tag]) reorder(owner); } } function matchKids(old, newKids) { const keyed = old.some(i => i.key !== null) ||
+newKids.some(v => !isText(v) && v.key !== null); const next = []; const reused = new Set(); if (!keyed) { for (let i = 0; i < newKids.length; i++) { const o = old[i];
+if (o && compatible(o, newKids[i])) { reused.add(o); next.push(o); } else { next.push(vacancy(null)); } } } else { const pool = new Map(); for (const o of old) {
+if (o.key === null) continue; const type = tagOf(o); let byKey = pool.get(type); if (!byKey) pool.set(type, byKey = new Map()); byKey.set(o.key, o); } let unkeyedAt = 0;
+for (const v of newKids) { const key = isText(v) ? null : v.key; let o = null; if (key !== null) { const byKey = pool.get(typeOf(v)); o = (byKey && byKey.get(key)) || null;
+} else { while (unkeyedAt < old.length && old[unkeyedAt].key !== null) unkeyedAt++; o = old[unkeyedAt] || null; unkeyedAt++; } if (o && !reused.has(o) && compatible(o, v)) {
+reused.add(o); next.push(o); } else { next.push(vacancy(key)); } } } return next; } function vacancy(key) { return { kind: "vacant", key, kids: [], gone: true }; }
+function tagOf(inst) { return inst.kind === "comp" ? inst.fn : inst.tag; } function typeOf(vnode) { return isText(vnode) ? "label" : vnode.type; } function reorder(owner) {
+const widgets = collect(owner); for (let i = 0; i < widgets.length; i++) { if (widgets[i].index() !== i) widgets[i].index(i); } } function collect(owner) {
+const out = [], todo = []; for (let at = owner; at; at = todo.pop()) { if (at !== owner && at.kind === "host") { out.push(at.w); } else {
+for (let i = at.kids.length - 1; i >= 0; i--) todo.push(at.kids[i]); } } return out; } function render(tree, parent) { const box = parent || lv.screen();
+const root = { kind: "frag", key: null, vnode: null, kids: [], box, owner: null, gone: false, round, depth: acting ? acting.depth : 0, own: 0, fed: 0, mounted: !!acting };
+root.owner = root; const outer = enter(root); try { box.clean(); for (const k of flatten(tree)) root.kids.push(mount(k, box, root)); reorder(root); } catch (e) {
+for (const k of root.kids) unmount(k); throw e; } finally { leave(outer); } return { update(next) { const outer = enter(root);
+try { diffKids(root, flatten(next)); } finally { leave(outer); } }, unmount() { room(); for (const k of root.kids) unmount(k); root.kids = []; }, }; }
+const UI = { h, Fragment, render, useState, useEffect, useRef, useMemo, useCallback, useInterval };
 return UI; })();
 __app();
