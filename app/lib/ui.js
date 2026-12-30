@@ -365,7 +365,10 @@ function leave(outer) {
 }
 
 // Effects run once the widgets exist, so an effect can read .bounds() or hand a
-// widget to something else.
+// widget to something else. An effect or a cleanup can take its own component down.
+// Then no later effect of it runs, and unmount() has been past, so what that effect
+// returns is called here. A cleanup leaves its slot before it runs, or unmount() would
+// find it there and run it again.
 function runEffects() {
   while (effectQueue.length) {
     const inst = effectQueue.shift();
@@ -373,11 +376,14 @@ function runEffects() {
     inst.pending = [];
     acting = inst;
     for (let i = 0; i < pending.length; i += 3) {
-      if (inst.gone) break;   // taken down since it rendered, or by its last effect
-      const s = pending[i], fn = pending[i + 1];
-      if (s.cleanup) { safely(s.cleanup, "effect cleanup"); s.cleanup = null; }
-      const r = safely(fn, "effect");
-      s.cleanup = typeof r === "function" ? r : null;
+      const s = pending[i], old = s.cleanup;
+      s.cleanup = null;
+      if (old) safely(old, "effect cleanup");
+      if (inst.gone) break;   // since it rendered, or by its last effect or this cleanup
+      const r = safely(pending[i + 1], "effect");
+      if (typeof r !== "function") continue;
+      if (inst.gone) safely(r, "effect cleanup");
+      else s.cleanup = r;
     }
   }
 }

@@ -161,6 +161,8 @@ return <chart ref={chart} points={40} w="100%" h={80} />;
 
 `useState`, `useEffect`, `useRef`, `useMemo`, `useCallback` behave as they do in React, with React's rules: call them unconditionally, in the same order, at the top of a component.
 
+An effect that takes its own component down, through the `.update()` or `.unmount()` of the handle `render()` returned, is the last of that component's effects to run, and the cleanup it returns is called as soon as it returns.
+
 Two things differ from React, both because of what this board is:
 
 - **`useState` bails out on an unchanged value.** Writing the same reading every second renders nothing at all, which is what a polling app does most of the time.

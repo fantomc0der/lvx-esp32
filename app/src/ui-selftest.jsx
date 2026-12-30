@@ -77,6 +77,17 @@ function Ticker() {
   return <label text="ticking" hidden />;
 }
 
+// Takes itself down from its first effect.
+const leaving = { log: [], tree: null };
+function Leaver() {
+  useEffect(() => {
+    leaving.tree.unmount();
+    return () => leaving.log.push("cleanup");
+  }, []);
+  useEffect(() => { leaving.log.push("second effect"); }, []);
+  return <label text="leaving" />;
+}
+
 // One of every tag that is not exercised above, so the JSX path to each maker
 // is covered rather than just the reconciler's bookkeeping. Hidden: this is
 // about the props arriving, not about what it looks like.
@@ -472,6 +483,13 @@ async function run() {
   await frame();
   await frame();
   check("useInterval stopped with its component", () => intervalTicks === ticksAtStop);
+
+  const hall = lv.obj(lv.screen(), { w: 1, h: 1, border: 0, pad: 0, scroll: false });
+  leaving.tree = render(null, hall);
+  leaving.tree.update(<Leaver />);
+  check("an effect that takes its component down has its cleanup run once, and is the last", () =>
+    leaving.log.join() === "cleanup" && count(hall) === 0 || `${leaving.log.join()}; ${count(hall)} widgets`);
+  hall.delete();
 
   // The page that is shown is the one in the tabview's place, and the next is a width
   // further on.
