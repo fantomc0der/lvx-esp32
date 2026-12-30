@@ -202,8 +202,8 @@ function enter(root) { const outer = acting; joinRound(root); if (outer && (root
 throw new Error("runaway render: " + nameOf(outer.fn) + " called render() or .update() after " + (inside > NEST ? NEST + " inside each other" : LIMIT + " in a row")); inside++;
 acting = root; return outer; } function leave(outer) { acting = outer; if (outer) { inside--; return; } inside = 0; try { runEffects(); } finally { acting = null;
 if (!scheduled) round++; } } function runEffects() { while (effectQueue.length) { const inst = effectQueue.shift(); const pending = inst.pending; inst.pending = []; acting = inst;
-for (let i = 0; i < pending.length; i += 3) { if (inst.gone) break; const s = pending[i], fn = pending[i + 1];
-if (s.cleanup) { safely(s.cleanup, "effect cleanup"); s.cleanup = null; } const r = safely(fn, "effect"); s.cleanup = typeof r === "function" ? r : null; } } }
+for (let i = 0; i < pending.length; i += 3) { const s = pending[i], old = s.cleanup; s.cleanup = null; if (old) safely(old, "effect cleanup"); if (inst.gone) break;
+const r = safely(pending[i + 1], "effect"); if (typeof r !== "function") continue; if (inst.gone) safely(r, "effect cleanup"); else s.cleanup = r; } } }
 function forgetEffects(inst, from) { const pending = inst.pending; for (let i = from; i < pending.length; i += 3) pending[i].deps = pending[i + 2]; pending.length = from; }
 function safely(fn, what) { try { return fn(); } catch (e) { console.error("[ui] " + what + " threw:", e); return null; } } const ROOM = 10;
 function room(n = ROOM) { if (n) room(n - 1); } function mount(vnode, box, owner) { room(); if (isText(vnode)) {

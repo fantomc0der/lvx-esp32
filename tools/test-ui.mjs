@@ -2422,6 +2422,176 @@ it("an effect that takes its component down is the last of it to run", () => {
   eq(dump(), "");
 });
 
+// How a component can go while its own effect runs. Each is given the tree's handle.
+const LEAVES = {
+  "an .update() that leaves it out": tree => tree.update(null),
+  "an .update() that puts another widget in its place": (tree, h) => tree.update(h("led")),
+  "the handle's .unmount()": tree => tree.unmount(),
+};
+
+// Where it is in that tree.
+const PLACES = {
+  "at the top": (h, kid) => kid,
+  "in a component of an ancestor that goes": (h, kid) => {
+    function Middle() { return h("obj", null, kid); }
+    return h("obj", null, h(Middle));
+  },
+};
+
+for (const [how, leave] of Object.entries(LEAVES)) for (const [where, place] of Object.entries(PLACES)) {
+  it(`an effect that takes its component down by ${how}, ${where}, has its cleanup run once`, () => reporting(async errors => {
+    const { ui, lv, timers } = fresh();
+    const { h, render, useEffect } = ui;
+    const log = [];
+    let tree = null;
+    function Kid() {
+      useEffect(() => { log.push("up 1"); return () => log.push("down 1"); }, []);
+      useEffect(() => {
+        const t = lv.timer(1000, () => {});
+        leave(tree, h);
+        log.push("up 2");
+        return () => { log.push("down 2"); t.stop(); };
+      }, []);
+      useEffect(() => { log.push("up 3"); return () => log.push("down 3"); }, []);
+      return h("label", { text: "kid" });
+    }
+    tree = render(null);
+    tree.update(place(h, h(Kid)));
+    eq(log, ["up 1", "down 1", "up 2", "down 2"]);
+    eq(timers.size, 0, "timers");
+    tree.unmount();
+    await settle();
+    eq(log.length, 4, "nothing more runs later");
+    eq(errors, [], "errors");
+  }));
+}
+
+it("an effect that runs again and takes its component down has both cleanups run once", () => {
+  const { ui } = fresh();
+  const { h, render, useEffect } = ui;
+  const log = [];
+  function Kid({ n }) {
+    useEffect(() => {
+      log.push("up" + n);
+      if (n === 1) tree.update(null);
+      return () => log.push("down" + n);
+    }, [n]);
+    return null;
+  }
+  const tree = render(h(Kid, { n: 0 }));
+  tree.update(h(Kid, { n: 1 }));
+  eq(log, ["up0", "down0", "up1", "down1"]);
+});
+
+it("a cleanup that takes its component down runs once, and the effect it made way for does not", () => {
+  const { ui, dump } = fresh();
+  const { h, render, useEffect } = ui;
+  const log = [];
+  function Kid({ n }) {
+    useEffect(() => {
+      log.push("up" + n);
+      return () => { log.push("down" + n); tree.update(null); };
+    }, [n]);
+    return h("label", { text: "kid" });
+  }
+  const tree = render(h(Kid, { n: 0 }));
+  tree.update(h(Kid, { n: 1 }));
+  eq(log, ["up0", "down0"]);
+  eq(dump(), "");
+});
+
+it("a cleanup that throws as its effect runs again is reported once, and the effect runs", () => reporting(async errors => {
+  const { ui } = fresh();
+  const { h, render, useEffect } = ui;
+  const log = [];
+  function Kid({ n }) {
+    useEffect(() => { log.push("up" + n); return () => { throw new Error("nope" + n); }; }, [n]);
+    return null;
+  }
+  const tree = render(h(Kid, { n: 0 }));
+  tree.update(h(Kid, { n: 1 }));
+  eq(log, ["up0", "up1"]);
+  eq(errors.length, 1, "errors");
+  ok(errors[0].includes("effect cleanup threw") && errors[0].includes("nope0"), errors[0]);
+}));
+
+it("the cleanup of an effect that took its component down can throw, and the next component's effects run", () => reporting(async errors => {
+  const { ui } = fresh();
+  const { h, render, useEffect } = ui;
+  const log = [];
+  let tree = null;
+  function Bad() { useEffect(() => { tree.update([null, h(Good, { key: "good" })]); return () => { throw new Error("nope"); }; }, []); return null; }
+  function Good() { useEffect(() => { log.push("up"); return () => log.push("down"); }, []); return null; }
+  tree = render(null);
+  tree.update([h(Bad, { key: "bad" }), h(Good, { key: "good" })]);
+  eq(log, ["up"]);
+  eq(errors.length, 1, "errors");
+  ok(errors[0].includes("effect cleanup threw") && errors[0].includes("nope"), errors[0]);
+}));
+
+it("the cleanup of an effect that took its component down can render and unmount", () => {
+  const { ui, dump } = fresh();
+  const { h, render, useEffect } = ui;
+  const log = [];
+  let tree = null;
+  const other = render(h(Part, { name: "other" }), fresh().lv.screen());
+  function Part({ name }) {
+    useEffect(() => { log.push("up " + name); return () => log.push("down " + name); }, []);
+    return h("label", { text: name });
+  }
+  function Kid() {
+    useEffect(() => {
+      tree.unmount();
+      return () => { log.push("down kid"); other.unmount(); tree.unmount(); tree.update(h(Part, { name: "next" })); log.push("done"); };
+    }, []);
+    return h("label", { text: "kid" });
+  }
+  tree = render(null);
+  tree.update(h(Kid));
+  eq(log, ["up other", "down kid", "down other", "done", "up next"]);
+  eq(dump(), 'label "next"\n');
+});
+
+it("what an effect returns that is no function is ignored, whether or not its component is still there", () => reporting(async errors => {
+  for (const what of [undefined, null, 0, "text", {}, Promise.resolve()]) for (const goes of [true, false]) {
+    const { ui } = fresh();
+    const { h, render, useEffect } = ui;
+    let tree = null, runs = 0;
+    function Kid() {
+      useEffect(() => { runs++; return what; });
+      useEffect(() => { runs++; if (goes) tree.update(null); return what; });
+      return null;
+    }
+    tree = render(null);
+    tree.update(h(Kid));
+    if (!goes) tree.update(h(Kid));
+    tree.unmount();
+    eq(runs, goes ? 2 : 4, "runs");
+  }
+  eq(errors, [], "errors");
+}));
+
+it("an effect that swaps its component for another copy has its own cleanup run, and the copy keeps its own", () => {
+  const { ui, dump } = fresh();
+  const { h, render, useEffect } = ui;
+  const log = [];
+  let tree = null;
+  function Kid({ name }) {
+    useEffect(() => {
+      log.push("up " + name);
+      if (name === "a") tree.update(h(Kid, { key: "b", name: "b" }));
+      return () => log.push("down " + name);
+    }, []);
+    return h("label", { text: name });
+  }
+  tree = render(null);
+  tree.update(h(Kid, { key: "a", name: "a" }));
+  eq(log, ["up a", "down a", "up b"]);
+  eq(dump(), 'label "b"\n');
+  tree.unmount();
+  eq(log, ["up a", "down a", "up b", "down b"]);
+});
+
 it("a reorder leaves alone what is inside the widgets that it moves", () => {
   const { ui, stats, dump } = fresh();
   const { h, render } = ui;
