@@ -1,7 +1,9 @@
 // selftest.js — exercises the binding surface and prints PASS/FAIL over serial.
 //
-// Deploy it the same way as app.js (SD card, or app-begin/app-end over serial)
-// and watch the monitor at 115200. Ends with a SELFTEST line giving the count;
+//   .\push.ps1 app\selftest.js -Dest /app.js -Until 'SELFTEST \d+ passed'
+//
+// or from the SD card, watching the monitor at 115200. Takes about 4 seconds and
+// ends with a SELFTEST line giving the count;
 // anything other than "0 failed" means the binding layer regressed.
 //
 // Includes regression checks for two use-after-free bugs found on hardware:

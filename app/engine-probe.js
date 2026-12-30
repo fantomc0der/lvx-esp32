@@ -1,6 +1,8 @@
 // engine-probe.js: exercises QuickJS-ng itself rather than the bindings. Deploy in
-// place of app.js (.\push.ps1 app\engine-probe.js -Dest /app.js) and read the
-// serial log; ends with an ENGINEPROBE line giving the count.
+// place of app.js; takes about 3 seconds and ends with an ENGINEPROBE line giving
+// the count.
+//
+//   .\push.ps1 app\engine-probe.js -Dest /app.js -Until 'ENGINEPROBE \d+ passed'
 
 // A check returns true to pass, SKIP when the feature it needs is absent, and
 // anything else to fail. Skips are counted apart so the pass count means "ran".

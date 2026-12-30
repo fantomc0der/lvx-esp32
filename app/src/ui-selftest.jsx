@@ -7,7 +7,7 @@
 // where it does.
 //
 //   node tools/build-app.mjs ui-selftest
-//   .\push.ps1 app\ui-selftest.js -Dest /app.js
+//   .\push.ps1 app\ui-selftest.js -Dest /app.js -Until 'UISELFTEST \d+ passed'
 //
 // tools/test-ui.mjs covers the same ground against a fake `lv` and covers more
 // of it, because a mock can count things hardware cannot. What it cannot do is
@@ -18,8 +18,8 @@
 // than duplicating it.
 //
 // Prints PASS/FAIL per check and ends with a UISELFTEST line, same as
-// selftest.js. Steps are separated by a real LVGL timer tick, so each one runs
-// after lv_timer_handler() and jsvm_pump() have both been round.
+// selftest.js, after about a minute. Steps are separated by a real LVGL timer
+// tick, so each one runs after lv_timer_handler() and jsvm_pump() have both been round.
 
 let pass = 0, fail = 0;
 
