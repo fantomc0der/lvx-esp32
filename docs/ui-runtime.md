@@ -64,7 +64,7 @@ Tag names are the `lv` maker names, so there is no second vocabulary and nothing
 | `<tab name="…">` | a tabview tab, and likewise only inside a `<tabview>`. Its children go into the content container `addTab()` returns |
 | `<>…</>` | a fragment: several elements where one is expected, with no container widget |
 
-A capitalised name is a component, per JSX's own rule: `<Header />` calls the function `Header` in scope with the props as its argument.
+A capitalised name is a component, per JSX's own rule: `<Header />` calls the function `Header` in scope with [the props](#passing-props-on) as its argument.
 
 Text children set the `text` prop on the tags that have one (`<label>`, `<button>`, `<row>`, `<checkbox>`), so `<button>Scan</button>` and `<button text="Scan" />` are the same thing. A string anywhere else becomes a `<label>`, which is what makes `<obj>{message}</obj>` render.
 
@@ -147,15 +147,51 @@ Without one only the options are sent, and the firmware [keeps the option that i
 
 ### key and ref
 
-`key` identifies a child across renders. Without one, children are matched by position, which is right for a fixed layout and wrong for a list that reorders. With one, a child that moves takes its widget with it.
+`key` identifies a child across renders. Without one, children are matched by position, which is right for a fixed layout and wrong for a list that reorders, or for [a child that comes and goes](#children-that-come-and-go) ahead of others. With one, a child that moves takes its widget with it.
 
 `ref` gives you the widget handle itself, for the things a tree cannot express: `chart.push(n)`, `keyboard.target(field)`, reading `textarea.value()`, measuring with `.bounds()`. Pass an object from `useRef(null)` and read `.current`, or pass a function to be called with the widget (and with `null` when it goes away). When one ref is handed from a widget to another in the same render, an object ref always ends on the widget that took it, while a function ref can be called with the new widget and then with `null`, depending on which of the two the diff reaches first. Prefer `useRef` for a ref that is shared or moved.
+
+A function ref is called as soon as its widget is made, before the widget has its children, where React first puts the whole tree in place. What needs the children belongs in an effect. What the function returns is ignored, so the cleanup that React 19 takes from a ref does nothing here. As in React, one that is written inline is a new function each time, so every render calls the last one with `null` and the new one with the widget.
 
 ```jsx
 const chart = useRef(null);
 useInterval(() => chart.current?.push(sys.heap().internal >> 10), 1000);
 return <chart ref={chart} points={40} w="100%" h={80} />;
 ```
+
+### Passing props on
+
+**A component finds everything it was given in its props, `key` and `ref` included.** React keeps `key` to itself, and before version 19 `ref` too. The runtime does nothing else with a `ref` on a component, so it stays as it was unless the component puts it on a tag. There is no `forwardRef` and no need for one:
+
+```jsx
+const BigButton = props => <button h={48} font={20} {...props} />;
+
+<BigButton ref={go} onClick={start}>Start</BigButton>   // go.current is the button
+```
+
+`{...spread}` works on tags and components as it does in React. Of two attributes with one name the later wins, what is written between the tags wins over `children` in a spread, and a `key` or a `ref` in one counts. Since `key` is among the props, spreading them onto two siblings of the same type gives both the same key, and [that has to be avoided](#children-that-come-and-go).
+
+### Children that come and go
+
+**A child that is `false`, `true`, `null` or `undefined` does not hold its place, as it would in React.** It is dropped before children are matched. (`0` and `""` are not: they [are text](#what-counts-as-text), and make a `<label>` that has a place.) So in `{error && <Banner />}<Form />` the form is the first child without an error and the second with one, and it is mounted again, with new state, whenever the banner comes or goes. Were the two of the same type, the one that comes would take over the widget and the state of the other. Children before the one that comes and goes are not affected. Give that one a `key` and those after it are not either, whether or not they have keys themselves, because children without one are matched by their position among each other:
+
+```jsx
+{error && <Banner key="error" text={error} />}
+<Form />
+```
+
+**An array does not hold a place either.** Its entries become siblings of whatever stands beside it, and so do those of `{children}` in a wrapper, where React gives an array one place and keys of its own. What comes after a list without keys is therefore matched against something else when the list changes length, and two lists side by side share one set of keys. A fragment or a component does hold one place, whatever it renders and even when that is nothing, and the keys inside it are its own. So `<>{rows}</>` keeps a list apart from its neighbours, for one more [level of nesting](#how-deep-a-tree-can-nest).
+
+**A key has to be unique among siblings of one type.** Nothing warns about one that is not, as React does in development. All of those siblings are shown, but on every render the first takes over the widget and the state of the last, and the others are mounted again. The same key on two different types is no clash.
+
+Switching between screens is where this matters most:
+
+```jsx
+{screen === "home" && <Home />}
+{screen === "setup" && <Setup />}
+```
+
+Only one of the two is ever there, so both have the same place, and the one that comes is matched against the one that goes. Different components are safe: the old one is unmounted and the new one starts afresh. Two bare `<obj>`s are not, and neither is one `<Page>` with different props. The second screen then goes on in the widgets and the state of the first, with whatever was typed into a field that has no `value`, and with a `bg` or any other prop that [does not go back](#limits) if it sets none itself. Write a component for each screen, or give each a `key`.
 
 ## Hooks
 
@@ -200,7 +236,7 @@ The scanner tells a regular expression from a division, and an element from a co
 
 ## How the reconciler works, and where it stops
 
-Each element becomes an instance holding its widget. On re-render, an instance is reused when its type and `key` match, which means a `.set()` with the changed props; otherwise it is deleted and replaced. Children are matched by position when nothing carries a key, and by key when anything does.
+Each element becomes an instance holding its widget. On re-render, an instance is reused when its type and `key` match, which means a `.set()` with the changed props; otherwise it is deleted and replaced. Children are matched by position when nothing carries a key, and by key when anything does, with those that have none still matched by position among each other. [Children that come and go](#children-that-come-and-go) says what has a position.
 
 Anything created, removed or replaced lands at the end of its parent's child list rather than where the tree says it belongs, so a structural change is followed by a pass that walks the container's widgets and assigns `.index()`. That is why **`render()` empties the parent it is given**: the ordering pass assumes every child under it came from this tree.
 
