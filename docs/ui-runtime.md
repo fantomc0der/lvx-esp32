@@ -1,6 +1,6 @@
 # The component runtime
 
-An optional way to write apps: describe the screen as a function of state, and let a reconciler work out which widgets to touch. It is JSX and a small set of React's hooks, implemented in [`app/lib/ui.js`](../app/lib/ui.js) — about 600 lines of plain JavaScript, not counting comments, over the same `lv` bindings a hand-written script uses.
+An optional way to write apps: describe the screen as a function of state, and let a reconciler work out which widgets to touch. It is JSX and a small set of React's hooks, implemented in [`app/lib/ui.js`](../app/lib/ui.js) — about 690 lines of plain JavaScript, not counting comments, over the same `lv` bindings a hand-written script uses.
 
 Nothing in the firmware knows it exists. It is not a second API; it is a library that calls the first one. An app can use it, ignore it, or mix the two.
 
@@ -161,7 +161,7 @@ return <chart ref={chart} points={40} w="100%" h={80} />;
 
 `useState`, `useEffect`, `useRef`, `useMemo`, `useCallback` behave as they do in React, with React's rules: call them unconditionally, in the same order, at the top of a component.
 
-An effect that takes its own component down, through the `.update()` or `.unmount()` of the handle `render()` returned, is the last of that component's effects to run, and the cleanup it returns is called as soon as it returns.
+An effect that takes its own component down, through the `.update()` or `.unmount()` of the handle `render()` returned or through [another `render()` into the same parent](#one-tree-after-another), is the last of that component's effects to run, and the cleanup it returns is called as soon as it returns. A cleanup can take its component down in the same ways. When it was called because its effect is about to run again, it runs that once, and the effect it made way for does not run.
 
 Two things differ from React, both because of what this board is:
 
@@ -204,15 +204,27 @@ Each element becomes an instance holding its widget. On re-render, an instance i
 
 Anything created, removed or replaced lands at the end of its parent's child list rather than where the tree says it belongs, so a structural change is followed by a pass that walks the container's widgets and assigns `.index()`. That is why **`render()` empties the parent it is given**: the ordering pass assumes every child under it came from this tree.
 
+### One tree after another
+
+A parent holds one tree. A second `render()` into it first unmounts the tree of the first, as the handle's `.unmount()` would: every cleanup runs once, every ref is cleared, its intervals stop, and effects of it that have yet to run never do. The cleanups run while the old widgets are still there, then the parent is emptied, then the new tree is mounted. That goes for the screen too, whether or not `lv.screen()` is passed.
+
+- **The old handle does nothing from then on.** Its `.update()` and `.unmount()` return without an error, also once the new tree is gone. After an `.unmount()` of its own a handle can still mount a tree again with `.update()`, and does nothing only while another tree has the parent.
+- **A tree is unmounted when its parent goes**, if that is taken down by the runtime: by a render or an `.update()` that leaves it out, an `.unmount()`, or a `render()` into something further up. A parent can be a widget of another tree, reached through a `ref`, and then the cleanups of the tree inside still find their widgets. Or it can be a container that the app made itself with `lv.obj()` somewhere inside, and then they run just after the widgets are gone, so one that reads a widget is reported. A cleanup that makes a widget can keep such a container from being noticed, when it runs after the container has gone and before the runtime looks, and LVGL gives the new widget the same address.
+- **When the app deletes the parent, or empties it with `.clean()`, call `.unmount()` first.** Nothing tells the runtime about either. A tree whose parent was deleted is unmounted at the next `render()` or the next time any tree takes something down (if that is the tree itself, once the render or the `.update()` that did is over, which can report widgets that are gone), but not if LVGL has given the parent's address to a new widget by then, and in that case its intervals go on until the next reload. One whose parent was only emptied is unmounted by the next `render()` there.
+- **A tree cannot be replaced while it is being rendered or taken down.** A `render()` into its parent throws when it is called from the body of one of its components, from a function ref, or from a cleanup that runs because its component is going. So does one onto the screen while any tree is in the middle of that. What comes of the throw is [the same as for any other](#when-a-render-throws): one from a ref or a cleanup is reported and stops nothing, and one from a component's body stops the render. Call `render()` from an effect or an event handler instead. A cleanup that runs because its effect is about to run again can also call it. A `render()` into any other widget further up is not caught. The tree it is called from then goes on until it is done or needs a widget that is gone, which throws, and after that it is unmounted, with its widgets gone already. Until then, what it makes can end up in the new tree, if LVGL has given the address of one of those widgets to a new one.
+- **A component that goes while it renders ends there.** Its own body, a function ref or a cleanup can take it down in the middle of a render, by the handle's `.unmount()` or by an `.update()` that leaves it out. What it returned is then not mounted, and no effect that this render asked for in it runs. After an `.update()` from inside another render of the tree, the inner one has the last word, and the outer one mounts nothing more in the places that both of them render. An `.unmount()` from inside a render does not end the render of what is still up: elements after that one, in a parent that did not go, are mounted all the same, and the next `render()`, `.update()` or `.unmount()` finds them there.
+
+The runtime keeps a tree until one of these ends it, whether or not the app kept the handle.
+
 ### When a render throws
 
-The exception stops the render it happened in and is reported once, naming the component whose state change started that render. A throw from the first `render()` or from the handle's `.update()` goes to whoever called it instead, and a first render that throws leaves its parent empty.
+The exception stops the render it happened in and is reported once, naming the component whose state change started that render. A throw from the first `render()` or from the handle's `.update()` goes to whoever called it instead, and a `render()` that throws while it mounts leaves its parent empty: a tree that was there before has been unmounted by then, and stays so.
 
 What stays on screen is always a tree the next render can work from. A component that throws while re-rendering keeps the widgets it last rendered. One that throws while mounting leaves nothing: whatever it had already built is deleted, its refs are cleared and its effects never run. If it was replacing another child, that child is already gone (its cleanups run and its refs cleared, once), so the slot stays empty until the parent renders again and tries afresh. Siblings before the throw are up to date. Siblings after it wait for that next render too: the ones that were staying keep what they last showed, and the ones that were being added or replaced are missing until then. The effects of a component whose render did not finish wait for one that does. `useInterval` is the exception: a running timer takes the callback from every render, including one that throws, so that it always sees the current state.
 
 An effect, a cleanup or a function ref that throws is reported on its own and stops nothing: the component stays mounted.
 
-All of this holds for a render that runs out of stack, which throws `RangeError: Maximum call stack size exceeded`. The runtime makes sure of the stack that taking a tree down needs before it mounts or removes anything. A state write or an `.unmount()` that throws it has changed nothing and can be made again. What it cannot vouch for is an effect cleanup or a ref of yours that needs more than a few calls of its own.
+All of this holds for a render that runs out of stack, which throws `RangeError: Maximum call stack size exceeded`. The runtime makes sure of the stack that taking a tree down needs before it mounts or removes anything. A state write or an `.unmount()` that throws it has changed nothing and can be made again, and a `render()` has unmounted all of the tree it was to replace or none of it. What it cannot vouch for is an effect cleanup or a ref of yours that needs more than a few calls of its own.
 
 ### When state never settles
 
@@ -269,7 +281,7 @@ Part of the gain is the runtime using fewer calls per level, which on the old st
 
 ## Testing without a board
 
-The reconciler is pure bookkeeping over `lv` calls, so a fake `lv` proves the bookkeeping. [`tools/lv-mock.mjs`](../tools/lv-mock.mjs) is that fake, and it mirrors the C layer where the behaviour is load-bearing: a handle to a deleted widget throws the way `jsvm_arg_widget()` does, `.set()` ignores `undefined` and `null`, a button or list row given `text` puts it in the first label inside it or grows one, a label or checkbox given none shows LVGL's placeholder, a roller, a textarea and a tabview refuse a widget made inside them, a picker given new options keeps the option it has selected, `.value()` returns a number held to the range, a boolean or a string whatever was written, `.index(n)` ignores a position that is out of range, a deleted tab page takes its tab along, a `flexAlign` turns flex on unless the widget was told `"none"`, a tabview's `value` past its last tab waits for the tab, a field's text is cut to `maxLength`, and nothing done from code raises `change`.
+The reconciler is pure bookkeeping over `lv` calls, so a fake `lv` proves the bookkeeping. [`tools/lv-mock.mjs`](../tools/lv-mock.mjs) is that fake, and it mirrors the C layer where the behaviour is load-bearing: a handle to a deleted widget throws the way `jsvm_arg_widget()` does, `lv.screen()` returns a new handle on every call, `.set()` ignores `undefined` and `null`, a button or list row given `text` puts it in the first label inside it or grows one, a label or checkbox given none shows LVGL's placeholder, a roller, a textarea and a tabview refuse a widget made inside them, a picker given new options keeps the option it has selected, `.value()` returns a number held to the range, a boolean or a string whatever was written, `.index(n)` ignores a position that is out of range, a deleted tab page takes its tab along, a `flexAlign` turns flex on unless the widget was told `"none"`, a tabview's `value` past its last tab waits for the tab, a field's text is cut to `maxLength`, and nothing done from code raises `change`.
 
 ```powershell
 node tools/test-jsx.mjs     # the transform
