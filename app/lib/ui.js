@@ -60,12 +60,13 @@ const EVENTS = {
 // so the diff must not spend a .set() discovering that.
 const CREATE_ONLY = { seriesColor: true, name: true };
 
-// What a prop reverts to when it disappears between renders. Without this,
-// hidden={busy} would hide a widget and never show it again: .set() ignores
-// undefined, so a removed prop is indistinguishable from an absent one. Only
-// props with a knowable neutral value are listed, which is why the docs say to
-// pass a value rather than to omit the prop.
-const RESET = { hidden: false, scroll: true, clickable: true, knob: true };
+// What a prop reverts to when it goes between renders, be it left out, null or
+// undefined. Without this, hidden={busy ? true : null} would hide a widget and never
+// show it again, because .set() ignores all three. Only props with a knowable neutral
+// value are listed, which is why the docs say to pass a value for any other.
+// madeWith() has what depends on the tag.
+const RESET = { hidden: false, scroll: true, clickable: true, knob: true, flex: "none",
+                password: false, oneLine: false, infinite: false, maxLength: 0 };
 
 // The tags whose widget LVGL makes with one of those off, so that is what it goes back to.
 const MADE_WITHOUT = {
@@ -73,6 +74,9 @@ const MADE_WITHOUT = {
             spinner: true, checkbox: true, roller: true },
   clickable: { label: true, spinner: true },
 };
+
+// The tags whose widget LVGL makes with a flex layout.
+const MADE_FLEX = { list: "column", tabview: "column", row: "row" };
 
 // The tags a person changes the value of. With a `value` prop one is controlled: it
 // goes back to the prop after every change. `defaultValue` is what it starts at
@@ -699,9 +703,17 @@ function textOf(vnode) {
   return vnode.kids.join("");
 }
 
+// What a prop in RESET comes to on a tag when `props` does not have it. Without a `flex`
+// a `flexAlign` lays out in a row, because the C layer turns flex on for it.
+function madeWith(k, tag, props) {
+  if (k === "flex") return MADE_FLEX[tag] || (props.flexAlign == null ? RESET.flex : "row");
+  return MADE_WITHOUT[k] && MADE_WITHOUT[k][tag] ? false : RESET[k];
+}
+
 // Only props that actually changed reach .set(). This is the difference between
 // a re-render and a rebuild: a label whose colour and size are written on every
-// render still costs one lv_label_set_text and nothing else.
+// render still costs one lv_label_set_text and nothing else. A prop that is null or
+// undefined is one that is not there.
 function diffProps(inst, oldVnode, newVnode) {
   const oldProps = oldVnode.props, newProps = newVnode.props;
   const patchProps = {};
@@ -709,7 +721,7 @@ function diffProps(inst, oldVnode, newVnode) {
 
   for (const k in newProps) {
     if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k] || AS_TEXT[k]) continue;
-    if (eq(newProps[k], oldProps[k])) continue;
+    if (newProps[k] == null || eq(newProps[k], oldProps[k])) continue;
     if (k === "value" && INPUT[inst.tag]) {
       inst.touched = false;
       if (shows(inst.w, newProps.value)) continue;   // the usual case: a person put it there
@@ -719,17 +731,19 @@ function diffProps(inst, oldVnode, newVnode) {
   }
   for (const k in oldProps) {
     if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k]) continue;
-    if (k in newProps || !(k in RESET)) continue;
-    patchProps[k] = RESET[k] && !(MADE_WITHOUT[k] && MADE_WITHOUT[k][inst.tag]);
+    if (newProps[k] != null || oldProps[k] == null || !(k in RESET)) continue;
+    patchProps[k] = madeWith(k, inst.tag, newProps);
     any = true;
   }
+  // It does not turn flex on for a widget that was told "none", as the loop above may have.
+  if (patchProps.flexAlign != null && newProps.flex == null) patchProps.flex = madeWith("flex", inst.tag, newProps);
 
   if (patchProps.options) patchProps.options = rowsOf(patchProps.options);
 
   // A picker given only new options looks for the option it has selected, which may
   // have moved to another row. The prop names a row, so it goes along and decides.
   // A new range goes with the value for a like reason: the last one may have cut it.
-  if ((patchProps.options != null || patchProps.range != null) && newProps.value !== undefined)
+  if ((patchProps.options != null || patchProps.range != null) && newProps.value != null)
     patchProps.value = newProps.value;
   // So may the last maxLength, but writing a text the field has would move its cursor.
   if (patchProps.maxLength != null && newProps.value != null && !shows(inst.w, newProps.value))

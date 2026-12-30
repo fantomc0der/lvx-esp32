@@ -15,7 +15,7 @@
 import { readFileSync } from "node:fs";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
-import { makeLv, makeFs } from "./lv-mock.mjs";
+import { makeLv, makeFs, MADE_WITHOUT, MADE_FLEX } from "./lv-mock.mjs";
 
 let passed = 0, failed = 0;
 const failures = [];
@@ -242,7 +242,7 @@ it("a picker given new options ends on the row its value prop says", async () =>
     eq(update({ options: old.slice(), value: 1 }), 2, `${tag}: equal options send nothing`);
     eq(patches, [], `${tag}: nothing went`);
     eq(update({ options: null, value: 1 }), 2, `${tag}: so do none`);
-    eq(patches, [{ tag, keys: ["options"] }], `${tag}: with no value along`);
+    eq(patches, [], `${tag}: and nothing went`);
     eq(update({ options: ["c", "b", "a"], value: 1 }), 1, `${tag}: other options go back to the prop`);
   }
 });
@@ -455,26 +455,113 @@ it("a removed prop reverts to its neutral value", async () => {
   eq(screen.kids[0].props.hidden, false, "hidden after the prop went away");
 });
 
-it("a removed prop goes back to what that kind of widget is made with", async () => {
-  const { MADE_WITHOUT } = await import("./lv-mock.mjs");
-  const tags = ["obj", "button", "label", "slider", "switch", "arc", "list", "chart", "tabview", "textarea",
-                "keyboard", "bar", "checkbox", "roller", "dropdown", "spinner", "led", "row", "tab"];
-  for (const tag of tags)
-    for (const prop of ["scroll", "clickable", "hidden"]) {
-      const { ui, screen } = fresh();
-      const { h, render } = ui;
-      const under = { row: "list", tab: "tabview" }[tag];
-      const tree = props => under ? h(under, null, h(tag, { name: "n", ...props })) : h(tag, props);
-      const root = render(tree({}));
-      const w = under ? screen.kids[0].kids[0] : screen.kids[0];
-      const made = prop !== "hidden" && !MADE_WITHOUT[prop].includes(tag);
-      for (const value of [true, false]) {
-        root.update(tree({ [prop]: value }));
-        eq(w.props[prop], value, `${prop} on ${tag}, given ${value}`);
-        root.update(tree({}));
-        eq(w.props[prop], made, `${prop} on ${tag}, taken away`);
+const ALL_TAGS = ["obj", "button", "label", "slider", "switch", "arc", "list", "chart", "tabview", "textarea",
+                  "keyboard", "bar", "checkbox", "roller", "dropdown", "spinner", "led", "row", "tab"];
+
+// Mounts <tag> with the props, inside the parent it needs. `w` is its widget, and
+// update() renders it with others.
+function mountTag(tag, props) {
+  const env = fresh();
+  const { h, render } = env.ui;
+  const under = { row: "list", tab: "tabview" }[tag];
+  const tree = p => under ? h(under, null, h(tag, { name: "n", ...p })) : h(tag, p);
+  const root = render(tree(props));
+  const w = under ? env.screen.kids[0].kids[0] : env.screen.kids[0];
+  env.patches.length = 0;
+  return { ...env, w, update: p => { env.patches.length = 0; root.update(tree(p)); } };
+}
+
+// The ways for a prop not to be there.
+const GONE = { "left out": () => ({}), "null": k => ({ [k]: null }), "undefined": k => ({ [k]: undefined }) };
+
+// The runtime's own table, so that a prop that joins it is tested here with no new case.
+const RESET = new Function(readFileSync("app/lib/ui.js", "utf8") + "\n;return RESET;")();
+const valuesOf = k => ({ boolean: [true, false], number: [2, 9], string: ["row", "column", "none"] })[typeof RESET[k]];
+
+it("a prop that goes is back to what that kind of widget is made with, however it goes", () => {
+  for (const k in RESET) for (const tag of ALL_TAGS) {
+    const made = k === "flex" ? MADE_FLEX[tag] ?? "none" : MADE_WITHOUT[k]?.includes(tag) ? false : RESET[k];
+    for (const [first, none] of Object.entries(GONE)) {
+      const { w, patches, update } = mountTag(tag, none(k));
+      ok(w.props[k] == null, `${k} on ${tag}, mounted ${first}`);
+      for (const value of valuesOf(k)) for (const [how, gone] of Object.entries(GONE)) {
+        const name = `${k} on ${tag}, mounted ${first}, ${value}, then ${how}`;
+        update({ [k]: value });
+        eq(w.props[k], value, `${name}: given`);
+        update(gone(k));
+        eq([w.props[k], patches.length], [made, 1], name);
+        for (const [again, still] of Object.entries(GONE)) {
+          update(still(k));
+          eq(patches, [], `${name}, then ${again}`);
+        }
       }
     }
+  }
+});
+
+it("a prop with nothing to go back to keeps its last value, however it goes", () => {
+  for (const [tag, k, a, b] of [
+    ["obj", "bg", "#111111", "#222222"], ["label", "color", 1, 2], ["label", "font", 14, 20], ["obj", "w", 10, "50%"],
+    ["obj", "x", 5, 0], ["obj", "align", "center", "top-mid"], ["obj", "flexAlign", "center", ["end", "start"]],
+    ["slider", "range", [0, 10], [0, 20]], ["bar", "value", 3, 0], ["led", "value", false, true], ["led", "brightness", 9, 0],
+    ["dropdown", "options", ["a"], ["b", "c"]], ["tabview", "bar", 30, 40], ["chart", "points", 5, 6],
+  ])
+    for (const [how, gone] of Object.entries(GONE)) {
+      const name = `${k} on ${tag}, ${how}`;
+      const { w, patches, update } = mountTag(tag, gone(k));
+      for (const value of [a, b, a]) {
+        update({ [k]: value });
+        eq(w.props[k], value, `${name}: given`);
+        update(gone(k));
+        eq([w.props[k], patches], [value, []], name);
+      }
+    }
+});
+
+it("a value of null does not go along with a new range or new options", () => {
+  for (const [tag, k, a, b] of [["bar", "range", [0, 10], [0, 20]], ["roller", "options", ["a"], ["b"]]]) {
+    const { patches, update } = mountTag(tag, { [k]: a, value: null });
+    update({ [k]: b, value: null });
+    eq(patches, [{ tag, keys: [k] }], tag);
+  }
+});
+
+it("without a flex prop a widget is laid out as a new one with the same props would be", () => {
+  const states = [];
+  for (const flex of [{}, { flex: null }, { flex: "row" }, { flex: "column" }, { flex: "none" }])
+    for (const align of [{}, { flexAlign: null }, { flexAlign: "center" }, { flexAlign: ["end", "start"] }])
+      states.push({ ...flex, ...align });
+  // Nothing takes a flexAlign back, so the flex it turned on by itself stays with it.
+  const alone = p => p.flex == null && p.flexAlign != null;
+  for (const tag of ["obj", "button", "list", "row", "tabview", "tab"]) {
+    const asNew = new Map(states.map(p => { const it = mountTag(tag, p); return [p, it.flow(it.w)]; }));
+    for (const a of states) {
+      const { w, flow, update } = mountTag(tag, a);
+      eq(flow(w), asNew.get(a), `${tag}: ${JSON.stringify(a)}`);
+      let was = a;
+      for (const b of states) for (const c of states) for (const p of [b, c, a]) {
+        const before = flow(w);
+        update(p);
+        const stays = alone(was) && p.flex == null && p.flexAlign == null;
+        eq(flow(w), stays ? before : asNew.get(p), `${tag}: ${JSON.stringify(was)}, then ${JSON.stringify(p)}`);
+        if (!stays) was = p;
+      }
+    }
+  }
+});
+
+it("a handler, a ref or a key of null is none", () => {
+  for (const none of [null, undefined]) {
+    const heard = [], ref = { current: null };
+    const { w, fire, screen, update } = mountTag("button", { onClick: none, ref: none, key: none });
+    fire(w, "click");
+    update({ onClick: () => heard.push("click"), ref });
+    fire(w, "click");
+    ok(ref.current === w, "the ref has it");
+    update({ onClick: none, ref: none, key: none });
+    fire(w, "click");
+    eq([heard, ref.current, screen.kids[0] === w], [["click"], null, true], String(none));
+  }
 });
 
 it("list rows are made by the list and deleted individually", async () => {
@@ -2857,6 +2944,11 @@ it("a higher maxLength brings back what the last one cut, and any other leaves t
   }
   root.update(h("textarea", { maxLength: 3 }));
   eq([w.value(), written.pop()], ["lon", undefined], "one with no value has only what it holds");
+  for (const none of [{}, { maxLength: null }]) {
+    root.update(h("textarea", { value: "longer", maxLength: 4 }));
+    root.update(h("textarea", { value: "longer", ...none }));
+    eq([w.value(), written.pop()], ["longer", "longer"], `and with ${JSON.stringify(none)} there is no limit`);
+  }
 });
 
 it("a prop is compared as the board would convert it", async () => {
