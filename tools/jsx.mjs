@@ -47,8 +47,8 @@
 const ID_START = /[A-Za-z_$]/;
 const ID_CHAR = /[A-Za-z0-9_$]/;
 // What a word in the code is made of: any alphabet, so that the end of a longer
-// name is never taken for a keyword.
-const WORD = /[\p{ID_Continue}$]+/uy;
+// name is never taken for a keyword. A name can have escapes in it, a keyword cannot.
+const WORD = /(?:[\p{ID_Continue}$]|\\u(?:[\da-fA-F]{4}|\{[\da-fA-F]+\}))+/uy;
 // A number takes its dots with it, so that the word after `1.` is no property.
 const NUMBER = /(?:\d[\d_]*\.?[\d_]*(?:[eE][-+]?\d+)?|\.\d[\d_]*(?:[eE][-+]?\d+)?)[\p{ID_Continue}$]*/uy;
 // It cannot span lines, so a `/` that nothing closes on its own line is an operator.
@@ -65,6 +65,7 @@ const EXPR_AFTER = new Set([
 const EXPR_KEYWORDS = new Set([
   "return", "case", "in", "of", "typeof", "instanceof", "new", "delete", "void",
   "do", "else", "yield", "await", "throw", "default", "debugger",
+  "extends",
 ]);
 // A name on the same line as one of these is a label, and a line break ends the
 // statement, with a label or without.
@@ -84,8 +85,9 @@ export function transformJsx(src, file = "<input>", onElement = null, onText = n
 // `onToken` with { kind, from, to, sub } for each, where `kind` is "comment", "string",
 // "template", "regex", "number", "word" or "operator" (any other character is one of
 // its own), `from` and `to` are offsets and `sub` counts the template substitutions it
-// is inside. A template comes after the tokens in its substitutions, with `pieces`, the
-// [from, to] of its own text around them. Source that does not parse is read to its end
+// is inside. A word also has `property`, whether it follows a `.`, a `?.` or a `#` and so
+// names no variable. A template comes after the tokens in its substitutions, with
+// `pieces`, the [from, to] of its own text around them. Source that does not parse is read to its end
 // without an error. With `firstGroup`, stops once the first bracket opened is closed.
 export function scanJs(src, onToken, firstGroup = false) {
   reader(src, { onToken })(null, firstGroup);
@@ -122,7 +124,7 @@ function reader(src, { file, onElement, onText, onToken }) {
     throw new Error(`${file}:${lineAt(i)}: ${msg}`);
   };
 
-  const token = (kind, from, pieces) => onToken?.({ kind, from, to: i, sub, pieces });
+  const token = (kind, from, more) => onToken?.({ kind, from, to: i, sub, ...more });
 
   // The text a sticky pattern matches at `i`, or "".
   const match = pattern => {
@@ -148,16 +150,19 @@ function reader(src, { file, onElement, onText, onToken }) {
   };
 
   const readWord = word => {
+    const from = i;
     i += word.length;
+    const property = lastTok === "." || lastTok === "#";   // x.return, this.#in
     const label = JUMP_KEYWORDS.has(lastWord) && !lineBreak;
     // A keyword that cannot be a name follows a variable called let.
     const declared = DECLARE_KEYWORDS.has(lastWord) && (!EXPR_KEYWORDS.has(word) || CONTEXTUAL.has(word));
     // The keyword of comes after a name or a pattern, so where an operand goes it is a variable.
     const variable = word === "of" && operandNext();
-    if (label || declared || variable || lastTok === "." || lastTok === "#") lastWord = "";   // x.return, this.#in
+    if (label || declared || variable || property) lastWord = "";
     else if (lastWord !== "for") lastWord = word;   // only await can follow a for
     lastTok = label || declared ? "end" : "x";
     lineBreak = false;
+    token("word", from, { property });
     return word;
   };
 
@@ -210,7 +215,7 @@ function reader(src, { file, onElement, onText, onToken }) {
       i++;
     }
     lastTok = "x"; lastWord = "";
-    token("template", from, pieces);
+    token("template", from, { pieces });
     return out;
   };
 
@@ -271,7 +276,7 @@ function reader(src, { file, onElement, onText, onToken }) {
       const number = match(NUMBER);
       if (number) { out += readValue("number", number); continue; }
       const word = match(WORD);
-      if (word) { out += readWord(word); token("word", from); continue; }
+      if (word) { out += readWord(word); continue; }
 
       const op = match(OPERATOR);
       out += op;
