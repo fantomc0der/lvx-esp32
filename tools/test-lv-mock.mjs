@@ -162,6 +162,55 @@ it("moving a tab page leaves the tabs where they are", () => {
   eq(b.index(), 1);
 });
 
+it("a tabview's value is the tab it shows, held to those there are", () => {
+  const env = makeLv();
+  const make = (props, names) => {
+    const tv = env.lv.tabview(env.screen, props);
+    tv.on("change", () => { throw new Error("nobody touched it"); });
+    for (const n of names) tv.addTab(n);
+    return tv;
+  };
+  for (const [value, want] of [[0, 0], [1, 1], [2, 2], [9, 2], [-3, 0], [1.9, 1], ["1", 1], ["x", 0], [null, 0]]) {
+    const tv = make({}, "abc");
+    eq([tv.value(), tv.value(value).value(), env.shownTab(tv) === tv.kids[want]], [0, want, true], `value(${value})`);
+    eq(make({}, "abc").value(1).set({ value }).value(), value === null ? 1 : want, `set({ value: ${value} })`);
+  }
+  eq([make({ value: 1 }, "abc").value(), make({ value: 5 }, "abc").value()], [1, 2], "given before there are tabs");
+  const later = (tv, ...names) => { for (const n of names) tv.addTab(n); return tv.value(); };
+  eq(later(make({ value: 3 }, "ab"), "c", "d", "e"), 3, "and reached when its tab comes");
+  eq(later(make({ value: 3 }, "ab").value(1), "c", "d"), 1, "unless a script says another");
+  eq(later(make({ value: 3 }, "ab").set({ value: 0 }), "c", "d"), 0, "in either way");
+  const less = make({ value: 3 }, "abc");
+  less.kids[0].delete();
+  eq(later(less, "d", "e"), 1, "or a tab goes");
+  const picked = env.lv.tabview(env.screen, { value: 3 });
+  later(picked, "a", "b");
+  env.goToTab(picked, 0);
+  eq(later(picked, "c", "d"), 0, "or a person picks one");
+});
+
+it("a field holds maxLength characters, whichever way they came", () => {
+  const { lv, change } = makeLv();
+  for (const password of [false, true]) {
+    const field = props => lv.textarea(lv.screen(), { password, ...props });
+    const got = [
+      field({ maxLength: 4, value: "longer" }), field({ value: "longer", maxLength: 4 }),
+      field({ maxLength: 4 }).value("longer"), field({ maxLength: 4 }).set({ value: "longer" }),
+      field({ value: "longer" }).set({ maxLength: 4 }), field({ maxLength: 4, value: "longer" }).set({ maxLength: 9 }),
+    ].map(w => w.value());
+    eq(got, Array(6).fill("long"), `password ${password}`);
+    eq(field({ maxLength: 4 }).value("°•°•°").value(), "°•°•", "characters, not bytes");
+    eq([0, -1].map(maxLength => field({ maxLength, value: "longer" }).value()), ["longer", "longer"], "no limit");
+    eq(field({ maxLength: 4, oneLine: true, value: "a\nbcdef" }).value(), "abcd", "a line break takes no room in one line");
+    eq(field({ oneLine: true, value: "a\nb" }).value(), "a\nb", "and stays when there is no limit");
+    eq([9, 3, 2, 0, -1].map(maxLength => field({ oneLine: true, value: "a\nb" }).set({ maxLength }).value()),
+       ["a\nb", "a\nb", "ab", "a\nb", "a\nb"], "or a later one that cuts nothing");
+    const typed = field({ maxLength: 3 });
+    change(typed, "abcd");
+    eq(typed.value(), "abc", "typed");
+  }
+});
+
 it("a tab nobody can go to", () => {
   const { lv, goToTab, shownTab, screen } = makeLv();
   const tv = lv.tabview(screen), heard = [];
@@ -478,18 +527,27 @@ it("a chart keeps what it was given, as the integers the C layer takes", () => {
   throws(() => lv.label(lv.screen()).push(1), TypeError, "push() only works on lv.chart widgets");
 });
 
+it("a chart's points are held to what the board allows", () => {
+  const { lv } = makeLv();
+  const counts = [-1, 0, 1, 2.9, 1023, 1024, 1025, 2 ** 30, 2 ** 31 - 1];
+  const held = [1, 1, 1, 2, 1023, 1024, 1024, 1024, 1024];
+  eq(counts.map(points => lv.chart(lv.screen(), { points }).props.points), held);
+  eq(counts.map(points => lv.chart(lv.screen(), { points: 8 }).set({ points }).props.points), held, "later");
+});
+
 it("nothing done from code raises change, on any widget", () => {
-  const { lv, change } = makeLv();
+  const { lv, change, goToTab } = makeLv();
   const heard = [];
-  for (const tag of ["slider", "switch", "arc", "bar", "checkbox", "roller", "dropdown", "led", "textarea"]) {
+  for (const tag of ["slider", "switch", "arc", "bar", "checkbox", "roller", "dropdown", "led", "textarea", "tabview"]) {
     const w = lv[tag](lv.screen(), { value: 0 });
+    if (tag === "tabview") for (const name of "abc") w.addTab(name);
     w.on("change", () => heard.push(tag));
     w.value(1);
     w.set({ value: 2, pad: 3 });
     w.set({ text: "a", options: ["a"], range: [5, 9], maxLength: 1 });
     eq(heard, [], `${tag}: so far`);
     if (tag === "bar" || tag === "led") continue;
-    change(w, 0);
+    tag === "tabview" ? goToTab(w, 0) : change(w, 0);
     eq(heard.splice(0), [tag], `${tag}: changed by a person`);
   }
 });

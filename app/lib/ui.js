@@ -78,7 +78,7 @@ const MADE_WITHOUT = {
 // goes back to the prop after every change. `defaultValue` is what it starts at
 // without one, and is never looked at again.
 const INPUT = { slider: true, switch: true, arc: true, checkbox: true, roller: true,
-                dropdown: true, textarea: true };
+                dropdown: true, textarea: true, tabview: true };
 
 const NOT_A_PROP = { key: true, ref: true, children: true, defaultValue: true };
 
@@ -656,13 +656,17 @@ function controlled(inst) { return INPUT[inst.tag] && inst.vnode.props.value != 
 function putBack() {
   while (touched.length) {
     const inst = touched.pop();
-    if (!inst.touched || inst.gone || !controlled(inst)) continue;
-    const v = inst.vnode.props.value;
-    try {
-      if (!shows(inst.w, v)) inst.w.value(v);
-    } catch (e) {   // the app deleted the widget itself
-      console.error("[ui] <" + inst.tag + "> could not be put back:", e);
-    }
+    if (inst.touched && !inst.gone) showProp(inst);
+  }
+}
+
+function showProp(inst) {
+  if (!controlled(inst)) return;
+  const v = inst.vnode.props.value;
+  try {
+    if (!shows(inst.w, v)) inst.w.value(v);
+  } catch (e) {   // the app deleted the widget itself
+    console.error("[ui] <" + inst.tag + "> could not be put back:", e);
   }
 }
 
@@ -726,6 +730,9 @@ function diffProps(inst, oldVnode, newVnode) {
   // have moved to another row. The prop names a row, so it goes along and decides.
   // A new range goes with the value for a like reason: the last one may have cut it.
   if ((patchProps.options != null || patchProps.range != null) && newProps.value !== undefined)
+    patchProps.value = newProps.value;
+  // So may the last maxLength, but writing a text the field has would move its cursor.
+  if (patchProps.maxLength != null && newProps.value != null && !shows(inst.w, newProps.value))
     patchProps.value = newProps.value;
 
   const oldText = textOf(oldVnode), newText = textOf(newVnode);
@@ -832,8 +839,8 @@ function diffKids(ownerInst, newKids) {
       } else patch(inst, newKids[i]);
     }
   } finally {
-    // Skipped where LVGL owns the order.
-    if (structural && owner && !FIXED_ORDER[owner.tag]) reorder(owner);
+    // Where LVGL owns the order, `value` is a place in it, and names another child now.
+    if (structural && owner) (FIXED_ORDER[owner.tag] ? showProp : reorder)(owner);
   }
 }
 

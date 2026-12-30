@@ -2583,7 +2583,13 @@ it("an effect whose report throws does not leave the runtime stuck", () => repor
 const INPUTS = {
   slider: [10, 40, 25], arc: [10, 40, 25], switch: [false, true, false], checkbox: [false, true, false],
   roller: [0, 2, 1], dropdown: [0, 2, 1], textarea: ["a", "ab", "AB"],
+  tabview: [0, 2, 1],
 };
+
+// Its children, for a tag that needs some to have a value.
+const partsOf = (h, tag) => tag === "tabview" ? ["x", "y", "z"].map(name => h("tab", { name })) : [];
+
+const person = (env, w, v) => (w.tag === "tabview" ? env.goToTab : env.change)(w, v);
 
 // Mounts <tag>, with the calls it gets from then on in `calls`: "read", and "write"
 // for a value however it is sent. `props` is asked on every render with the state.
@@ -2595,14 +2601,14 @@ function mountInput(tag, props) {
     const [v, set] = useState(INPUTS[tag][0]);
     it.set = set;
     it.renders++;
-    return h(tag, { options: ["x", "y", "z"], ...props(v, set) });
+    return h(tag, { options: ["x", "y", "z"], ...props(v, set) }, ...partsOf(h, tag));
   }));
   const w = it.w = env.screen.kids[0];
   const { value, set } = w;
   w.value = (...v) => { it.calls.push(v.length ? "write" : "read"); return value(...v); };
   w.set = p => { if (p.value !== undefined) it.calls.push("write"); return set(p); };
   it.shown = () => value();
-  it.by = async v => { it.calls.length = 0; env.change(w, v); await settle(); return it.shown(); };
+  it.by = async v => { it.calls.length = 0; person(env, w, v); await settle(); return it.shown(); };
   it.writes = () => it.calls.filter(c => c === "write").length;
   return it;
 }
@@ -2749,9 +2755,10 @@ it("a render that throws leaves the input on the prop it last rendered", async (
 it("value can come and go between renders", async () => {
   for (const tag in INPUTS) {
     const [first, typed] = INPUTS[tag];
-    const { ui, screen, change, stats } = fresh();
+    const env = fresh();
+    const { ui, screen, stats } = env, change = (w, v) => person(env, w, v);
     const { h, render } = ui;
-    const props = p => h(tag, { options: ["x", "y", "z"], ...p });
+    const props = p => h(tag, { options: ["x", "y", "z"], ...p }, ...partsOf(h, tag));
     const root = render(props({ defaultValue: first }));
     const w = screen.kids[0];
     eq(stats.handlers, 0, `${tag}: a free one without a handler has nothing to listen for`);
@@ -2794,6 +2801,62 @@ it("value decides over defaultValue, and defaultValue does nothing on other tags
   eq(screen.kids.map(w => w.value()), [3, 7, 0, 7, true]);
   ok(screen.kids.every(w => !("defaultValue" in w.props)), "it is not sent to the board");
   eq(stats.handlers, 1, "only the controlled input is listened to");
+});
+
+it("a tabview is on the tab its value names once the tabs of the same render are there", () => {
+  const { ui, screen, dump, goToTab, shownTab, stats } = fresh();
+  const { h, render } = ui;
+  const at = (names, props) => h("tabview", { onChange: () => {}, ...props }, [...names].map(n => h("tab", { key: n, name: n })));
+  const root = render(at("abc", { value: 2 }));
+  const shown = () => screen.kids[0].kids.map(k => k === shownTab(screen.kids[0]) ? `[${k.props.name}]` : k.props.name).join("");
+  eq(shown(), "ab[c]", "mounted");
+  for (const [names, value, want] of [
+    ["abcd", 3, "abc[d]"], ["bcd", 2, "bc[d]"], ["bcd", 0, "[b]cd"], ["cd", 0, "[c]d"], ["cde", 0, "[c]de"], ["de", 1, "d[e]"],
+    ["d", 1, "[d]"], ["de", 1, "d[e]"], ["defg", 9, "def[g]"], ["defgh", 9, "defg[h]"], ["xy", 1, "x[y]"], ["yx", 1, "y[x]"],
+  ]) {
+    root.update(at(names, { value }));
+    eq(shown(), want, `${names}, ${value}`);
+  }
+  goToTab(screen.kids[0], 0);
+  eq(shown(), "y[x]", "a person's pick is declined");
+  const reads = [];
+  const w = screen.kids[0], { value } = w;
+  w.value = (...v) => { reads.push(v); return value(...v); };
+  root.update(at("yx", { value: 1, bg: "#111111" }));
+  eq(reads, [], "a render that leaves the tabs alone does not ask");
+  root.update(at("yx", {}));
+  goToTab(w, 0);
+  reads.length = 0;   // the handler's own
+  root.update(at("yxz", {}));
+  eq([shown(), reads], ["[y]xz", []], "nor does one without a value, which leaves the pick");
+});
+
+it("a tabview the app deleted itself does not stop the render that changes its tabs", async () => {
+  await reporting(async errors => {
+    const { ui, screen } = fresh();
+    const { h, render } = ui;
+    const at = names => h("tabview", { value: 0 }, [...names].map(n => h("tab", { key: n, name: n })));
+    const root = render(at("ab"));
+    screen.kids[0].value = () => { throw new TypeError("widget has been deleted"); };
+    root.update(at("b"));
+    eq(errors, ["[ui] <tabview> could not be put back: TypeError: widget has been deleted"]);
+  });
+});
+
+it("a higher maxLength brings back what the last one cut, and any other leaves the text alone", () => {
+  const { ui, screen } = fresh();
+  const { h, render } = ui;
+  const root = render(h("textarea", { value: "longer", maxLength: 4 }));
+  const w = screen.kids[0], { set } = w;
+  const written = [];
+  w.set = p => { written.push(p.value); return set(p); };
+  eq(w.value(), "long", "cut");
+  for (const [maxLength, want, sent] of [[6, "longer", "longer"], [9, "longer", undefined], [2, "lo", undefined], [0, "longer", "longer"]]) {
+    root.update(h("textarea", { value: "longer", maxLength }));
+    eq([w.value(), written.pop()], [want, sent], `maxLength ${maxLength}`);
+  }
+  root.update(h("textarea", { maxLength: 3 }));
+  eq([w.value(), written.pop()], ["lon", undefined], "one with no value has only what it holds");
 });
 
 it("a prop is compared as the board would convert it", async () => {

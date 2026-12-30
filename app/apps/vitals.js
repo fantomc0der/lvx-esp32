@@ -201,7 +201,7 @@ const TEXT_PROP = { label: true, button: true, row: true, checkbox: true }; cons
 onClick: "click", onChange: "change", onPress: "press", onPressing: "pressing", onLongPress: "longpress", onReady: "ready", onCancel: "cancel", };
 const CREATE_ONLY = { seriesColor: true, name: true }; const RESET = { hidden: false, scroll: true, clickable: true, knob: true }; const MADE_WITHOUT = {
 scroll: { button: true, row: true, slider: true, bar: true, switch: true, arc: true, spinner: true, checkbox: true, roller: true }, clickable: { label: true, spinner: true }, };
-const INPUT = { slider: true, switch: true, arc: true, checkbox: true, roller: true, dropdown: true, textarea: true };
+const INPUT = { slider: true, switch: true, arc: true, checkbox: true, roller: true, dropdown: true, textarea: true, tabview: true };
 const NOT_A_PROP = { key: true, ref: true, children: true, defaultValue: true }; const AS_TEXT = { text: true, placeholder: true }; function h(type, props, ...kids) { const p = {};
 for (const k in props) p[k] = props[k]; if (kids.length) p.children = kids.length === 1 ? kids[0] : kids; return { type,
 key: p.key === undefined || p.key === null ? null : String(p.key), props: p, kids: flatten(p.children), }; } function Fragment(props) { return props.children; }
@@ -266,8 +266,8 @@ if (inst.bound[prop]) continue; inst.w.on(name, name === "change" ? (w, x, y) =>
 if (fn) fn({ target: w, type: name, x, y }); }); inst.bound[prop] = true; } } function changed(inst, w, x, y) { inst.touched = true; touched.push(inst); try {
 const fn = inst.handlers.onChange; if (fn) fn({ target: w, type: "change", x, y, value: w.value() }); } finally { if (!scheduled) putBack(); } } const touched = [];
 function controlled(inst) { return INPUT[inst.tag] && inst.vnode.props.value != null; } function putBack() { while (touched.length) { const inst = touched.pop();
-if (!inst.touched || inst.gone || !controlled(inst)) continue; const v = inst.vnode.props.value; try { if (!shows(inst.w, v)) inst.w.value(v); } catch (e) {
-console.error("[ui] <" + inst.tag + "> could not be put back:", e); } } } function shows(w, v) { const at = w.value();
+if (inst.touched && !inst.gone) showProp(inst); } } function showProp(inst) { if (!controlled(inst)) return; const v = inst.vnode.props.value; try {
+if (!shows(inst.w, v)) inst.w.value(v); } catch (e) { console.error("[ui] <" + inst.tag + "> could not be put back:", e); } } function shows(w, v) { const at = w.value();
 return at === (typeof at === "number" ? v | 0 : typeof at === "boolean" ? !!v : String(v)); } function updateEvents(inst, props) { for (const prop in EVENTS) {
 const fn = props[prop]; inst.handlers[prop] = typeof fn === "function" ? fn : null; } bindEvents(inst, props); } function textOf(vnode) { if (!TEXT_PROP[vnode.type]) return null;
 if (!noText(vnode.props.text)) return String(vnode.props.text); if (!vnode.kids.length) return null; if (!vnode.kids.every(isText)) return null; return vnode.kids.join(""); }
@@ -276,7 +276,8 @@ if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k] || AS_TEXT[k]) continue; if (eq
 if (shows(inst.w, newProps.value)) continue; } patchProps[k] = newProps[k]; any = true; } for (const k in oldProps) { if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k]) continue;
 if (k in newProps || !(k in RESET)) continue; patchProps[k] = RESET[k] && !(MADE_WITHOUT[k] && MADE_WITHOUT[k][inst.tag]); any = true; }
 if (patchProps.options) patchProps.options = rowsOf(patchProps.options); if ((patchProps.options != null || patchProps.range != null) && newProps.value !== undefined)
-patchProps.value = newProps.value; const oldText = textOf(oldVnode), newText = textOf(newVnode); if (newText !== oldText) { patchProps.text = newText || ""; any = true; }
+patchProps.value = newProps.value; if (patchProps.maxLength != null && newProps.value != null && !shows(inst.w, newProps.value)) patchProps.value = newProps.value;
+const oldText = textOf(oldVnode), newText = textOf(newVnode); if (newText !== oldText) { patchProps.text = newText || ""; any = true; }
 if (hintOf(newProps) !== hintOf(oldProps)) { patchProps.placeholder = hintOf(newProps) || ""; any = true; } if (any) inst.w.set(patchProps); } function eq(a, b) {
 if (Object.is(a, b)) return true; if (Array.isArray(a) && Array.isArray(b)) { if (a.length !== b.length) return false;
 for (let i = 0; i < a.length; i++) if (!Object.is(a[i], b[i])) return false; return true; } return false; } function compatible(inst, vnode) {
@@ -291,7 +292,7 @@ const box = ownerInst.kind === "host" ? ownerInst.w : ownerInst.box; const owner
 const structural = next.some((k, i) => k !== old[i]); room(); for (const o of old) if (next.indexOf(o) < 0) unmount(o); ownerInst.kids = next; try {
 for (let i = 0; i < next.length; i++) { const inst = next[i]; if (inst.gone) next[i] = mount(newKids[i], box, owner); else if (inst.kind === "comp") { inst.vnode = newKids[i];
 inst.dirty = false; if (passing) inst.own = 0; renderComponent(inst); } else patch(inst, newKids[i]); } } finally {
-if (structural && owner && !FIXED_ORDER[owner.tag]) reorder(owner); } } function matchKids(old, newKids) { const keyed = old.some(i => i.key !== null) ||
+if (structural && owner) (FIXED_ORDER[owner.tag] ? showProp : reorder)(owner); } } function matchKids(old, newKids) { const keyed = old.some(i => i.key !== null) ||
 newKids.some(v => !isText(v) && v.key !== null); const next = []; const reused = new Set(); if (!keyed) { for (let i = 0; i < newKids.length; i++) { const o = old[i];
 if (o && compatible(o, newKids[i])) { reused.add(o); next.push(o); } else { next.push(vacancy(null)); } } } else { const pool = new Map(); for (const o of old) {
 if (o.key === null) continue; const type = tagOf(o); let byKey = pool.get(type); if (!byKey) pool.set(type, byKey = new Map()); byKey.set(o.key, o); } let unkeyedAt = 0;
