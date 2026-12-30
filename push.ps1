@@ -7,7 +7,8 @@
 #   .\push.ps1 app\apps\weather.js      # -> /apps/weather.js on the board
 #   .\push.ps1 app\app.js               # -> /app.js (the launcher)
 #   .\push.ps1 examples\focus\focus.js # -> /apps/focus.js, where the launcher lists it
-#   .\push.ps1 app\selftest.js -Dest /app.js   # run the selftest in place of the launcher
+#   .\push.ps1 app\selftest.js -Dest /app.js -Until 'SELFTEST \d+ passed'
+#                                       # run the selftest in place of the launcher
 #   .\push.ps1 app\apps\clock.js -Port COM7
 #
 # The destination mirrors the repo layout under app\, because that layout is
@@ -26,13 +27,37 @@
 #   Lines go out with a gap between them, a long line goes out in pieces with
 #   the same gap, and the result is read back and checksummed rather than
 #   trusted.
+#
+# The board runs the pushed file on the one task that also reads serial, and a
+# selftest keeps it busy for longer than any fixed wait. So each step waits for
+# the board's own line about it, printing what it says meanwhile:
+#
+#   1. it took app-begin, and it wrote the file
+#   2. it evaluated the file, or could not
+#   3. -Until: a line of the script's own, matched by a regular expression
+#      (case matters) from the moment the script starts
+#   4. the checksum of its copy. This comes last because it is one more script
+#      for the board to run, which would hold up the timers of a selftest.
+#
+# -TimeoutSec is how long the board gets to take app-begin, and then how long it
+# gets for everything after app-end.
+#
+# Exit codes: 0 all of that went well, 1 nothing was sent (a bad argument, no
+# such port) or the port failed, 2 the board's copy differs or cannot be read
+# back, 3 the script threw while it was evaluated, 4 the file was written and
+# not run, 5 the file was not written, 6 the board did not answer in time, 7 the
+# -Until line did not come in time, 8 the board restarted. After 3 and 4 the
+# copy is still checked, since a damaged file is one reason for them, and 2 is
+# the code if it is damaged.
 
 param(
     [Parameter(Mandatory = $true)][string]$Path,
     [string]$Dest,
     [string]$Port,
     [int]$LineDelayMs = 25,
-    [switch]$NoVerify
+    [switch]$NoVerify,
+    [regex]$Until,
+    [ValidateRange(1, 86400)][int]$TimeoutSec = 300
 )
 
 $ErrorActionPreference = 'Stop'
@@ -118,6 +143,35 @@ function Get-ScriptSum([string]$s) {
     return $h
 }
 
+# Prints what the board says until a line matches one of $Answers (name =
+# pattern), and returns the name: 'timeout' if none comes in time, 'restarted'
+# if the board's boot ROM speaks. $said is then the line.
+function Wait-Board([hashtable]$Answers) {
+    while ($true) {
+        $end = $script:heard.IndexOf("`n")
+        if ($end -lt 0) {
+            if ($clock.Elapsed.TotalSeconds -ge $TimeoutSec) { return 'timeout' }
+            Start-Sleep -Milliseconds 20
+            $script:heard += $sp.ReadExisting()
+            continue
+        }
+        $script:said = $script:heard.Substring(0, $end).TrimEnd("`r")
+        $script:heard = $script:heard.Substring($end + 1)
+        Write-Host $said
+        if ($said -cmatch '^ESP-ROM:') { return 'restarted' }
+        if ($said -cmatch '^\[js\] ERROR: ') { $script:lastError = $said }
+        if ($running -and $Until -and $Until.IsMatch($said)) { $script:seen = $true }
+        foreach ($name in $Answers.Keys) {
+            if ($said -cmatch $Answers[$name]) { return $name }
+        }
+    }
+}
+
+function Stop-Push([int]$Code, [string]$Message) {
+    Write-Host "`n$Message" -ForegroundColor Red
+    exit $Code
+}
+
 if (-not $Port) { $Port = Find-Port }
 
 Write-Host "file : $Local"
@@ -136,61 +190,141 @@ $sp.RtsEnable = $false
 $sp.ReadTimeout = 1500
 $sp.Open()
 
+# What the firmware prints about a push (firmware/lvgl-js-bindings/src/,
+# jsvm_app.cpp and the "eval" lines in jsvm_core.cpp). "eval FAILED" may follow the
+# end of a stack trace on the same line, hence no ^ on that one.
+$to = [regex]::Escape($Dest)
+$Fallback = '^\[app\] (falling back to the launcher|no launcher, using the built-in screen)$'
+
+$heard = ''          # received and not yet printed
+$said = ''           # the last line printed
+$lastError = ''      # the last [js] ERROR line
+$running = $false    # what the board says is the pushed script's
+$seen = $false       # the -Until line was among it
+$uploading = $false  # the board takes what it is sent as lines of the file
+$clock = [System.Diagnostics.Stopwatch]::StartNew()
+
 try {
     Start-Sleep -Milliseconds 2500   # the native USB CDC re-enumerates on open
     $sp.DiscardInBuffer()
 
+    $clock.Restart()
+    $uploading = $true
     Send-Line "app-begin $Dest"
-    Start-Sleep -Milliseconds 400
+    $answer = Wait-Board @{ ready = "^\[app\] receiving into $to; " }
+    if ($answer -eq 'restarted') { Stop-Push 8 'RESTARTED - the board restarted before it took the file, so nothing was written.' }
+    if ($answer -eq 'timeout') {
+        Stop-Push 6 ("NO ANSWER - the board did not answer app-begin in $TimeoutSec s, so the file was not sent. " +
+                     'It is busy with a script, or stuck; press RESET if it stays that way.')
+    }
+
     $n = 0
     foreach ($l in $lines) {
         Send-Line $l
         $n++
         if ($n % 20 -eq 0) { Write-Host -NoNewline "`r  sent $n/$($lines.Count) lines" }
         Start-Sleep -Milliseconds $LineDelayMs
+        $heard += $sp.ReadExisting()
     }
-    Write-Host "`r  sent $($lines.Count)/$($lines.Count) lines"
+    Write-Host "`r  sent $($lines.Count)/$($lines.Count) lines`n"
     Start-Sleep -Milliseconds 300
+    $clock.Restart()
     Send-Line 'app-end'
-    Start-Sleep -Milliseconds 3000
+    $uploading = $false
 
-    $out = New-Object System.Text.StringBuilder
-    try { while ($true) { [void]$out.AppendLine($sp.ReadLine()) } } catch { }
-    Write-Host ''
-    Write-Host $out.ToString().TrimEnd()
+    $answer = Wait-Board @{
+        written = "^\[app\] wrote \d+ bytes to $to$"
+        failed  = "^\[app\] write to $to FAILED$"
+        aborted = '^\[app\] upload aborted: '
+    }
+    switch ($answer) {
+        'failed' { Stop-Push 5 "NOT WRITTEN - the board could not write $Dest." }
+        'aborted' { Stop-Push 5 "NOT WRITTEN - the board gave up on the upload and left $Dest as it was." }
+        'restarted' { Stop-Push 8 "RESTARTED - the board restarted before it said that it wrote $Dest." }
+        'timeout' { Stop-Push 6 "NO ANSWER - the board did not say in $TimeoutSec s whether it wrote $Dest." }
+    }
 
-    if ($NoVerify) { Write-Host "`nNoVerify set - not reading it back."; return }
+    # A pin does not matter here: the board runs what it was sent, pinned or not.
+    $answer = Wait-Board @{
+        started  = "^\[app\] running $to$"
+        tooLong  = '^\[app\] path too long '
+        fallback = $Fallback
+        other    = "^\[app\] running (?!$to$)"
+    }
+    if ($answer -eq 'started') {
+        $running = $true
+        $answer = Wait-Board @{
+            ok       = "^\[js\] ${to}: eval ok in \d+ ms$"
+            threw    = "\[js\] ${to}: eval FAILED in \d+ ms$"
+            fallback = $Fallback
+        }
+    }
+
+    $code = 0
+    $problem = ''
+    switch ($answer) {
+        'threw' { $code = 3; $problem = "EVAL FAILED - $Dest is on the board, and it throws: $lastError" }
+        'tooLong' { $code = 4; $problem = "NOT RUN - the board wrote $Dest, and the path is too long for it to run." }
+        'fallback' { $code = 4; $problem = "NOT RUN - the board wrote $Dest and could not load it or start the engine; it says why above." }
+        'other' { $code = 4; $problem = "NOT RUN - the board wrote $Dest, and another script was launched in its place." }
+        'restarted' { Stop-Push 8 "RESTARTED - the board wrote $Dest and restarted before it finished evaluating it." }
+        'timeout' {
+            Stop-Push 6 ("NO ANSWER - the board wrote $Dest and was not done evaluating it after $TimeoutSec s. " +
+                         'The file may still be fine: it has not been read back.')
+        }
+    }
+
+    if ($Until -and $code -eq 0 -and -not $seen) {
+        $answer = Wait-Board @{ line = $Until }
+        if ($answer -eq 'restarted') { Stop-Push 8 "RESTARTED - the board evaluated $Dest and restarted before a line matched '$Until'." }
+        if ($answer -eq 'timeout') {
+            Stop-Push 7 ("NO MATCH - the board evaluated $Dest, and no line matched '$Until' in $TimeoutSec s. " +
+                         'The file may still be fine: it has not been read back.')
+        }
+    }
+
+    if ($NoVerify) {
+        Write-Host "`nNoVerify set - not reading it back."
+        if ($code) { Stop-Push $code $problem }
+        exit 0
+    }
 
     # Read it back. A dropped burst leaves a file that still parses, so
     # "it reloaded without an error" is not evidence that it arrived intact.
-    $sp.DiscardInBuffer()
-    $js = '(() => { const s = fs.read("' + $Dest + '"); let h = 0; ' +
+    # A board that is busy again answers when it is done, since the line waits
+    # in its receive buffer.
+    $js = '(() => { try { const s = fs.read("' + $Dest + '"); let h = 0; ' +
           'for (let i = 0; i < s.length; i++) h = (h + (i + 1) * s.charCodeAt(i)) % 2147483647; ' +
-          'return "SUM " + s.length + " " + h; })()'
+          'return "SUM " + s.length + " " + h; } catch (e) { return "SUM failed: " + e; } })()'
     Send-Line $js
-    Start-Sleep -Milliseconds 2000
-
-    $reply = New-Object System.Text.StringBuilder
-    try { while ($true) { [void]$reply.AppendLine($sp.ReadLine()) } } catch { }
-    $line = ($reply.ToString() -split "`n" | Where-Object { $_ -match 'SUM (\d+) (\d+)' } | Select-Object -First 1)
-
-    if (-not $line) {
-        throw "Could not read the file back from the board. Raw reply:`n$($reply.ToString())"
+    $answer = Wait-Board @{ sum = '^\[repl\] SUM \d+ \d+$'; unread = '^\[repl\] SUM failed: ' }
+    switch ($answer) {
+        'unread' { Stop-Push 2 "NOT VERIFIED - the board could not read $Dest back. $problem" }
+        'restarted' { Stop-Push 8 "RESTARTED - the board restarted before it read $Dest back. $problem" }
+        'timeout' {
+            Stop-Push 6 ("NO ANSWER - the board did not read $Dest back in what was left of $TimeoutSec s. " +
+                         "The file may still be fine. $problem")
+        }
     }
-    $null = $line -match 'SUM (\d+) (\d+)'
+    $null = $said -match 'SUM (\d+) (\d+)'
     $gotLen = [int]$Matches[1]
     $gotSum = [int64]$Matches[2]
     $wantSum = Get-ScriptSum $expected
 
     if ($gotLen -eq $expected.Length -and $gotSum -eq $wantSum) {
         Write-Host "`nverified: $gotLen chars, checksum $gotSum" -ForegroundColor Green
-    } else {
-        Write-Host "`nMISMATCH - the board's copy is not the file you pushed." -ForegroundColor Red
-        Write-Host "  length   local $($expected.Length)  board $gotLen"
-        Write-Host "  checksum local $wantSum  board $gotSum"
-        Write-Host '  Re-run, and if it repeats raise -LineDelayMs (the host reads serial from loop()).'
-        exit 1
+        if ($code) { Stop-Push $code $problem }
+        exit 0
     }
+    Write-Host "`nMISMATCH - the board's copy is not the file you pushed." -ForegroundColor Red
+    Write-Host "  length   local $($expected.Length)  board $gotLen"
+    Write-Host "  checksum local $wantSum  board $gotSum"
+    Write-Host '  Re-run, and if it repeats raise -LineDelayMs (the host reads serial from loop()).'
+    if ($code) { Write-Host "  $problem" }
+    exit 2
 } finally {
+    # Left in the middle of an upload, the board would take the next push as more
+    # of this file. A line over its cap makes it drop the upload.
+    try { if ($uploading) { $sp.Write(('x' * ($MaxLineBytes + 1)) + "`n") } } catch { }
     $sp.Close()
 }

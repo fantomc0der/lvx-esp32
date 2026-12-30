@@ -27,7 +27,8 @@ Build/flash (`flash.ps1` encodes the FQBN and finds the port):
 ```powershell
 .\flash.ps1                         # the firmware: -BuildOnly, -Port COMx, -Monitor, -Board <name>
 .\push.ps1 app\apps\weather.js      # send one script over serial (never paste by hand)
-node tools/build-app.mjs            # app/src/*.jsx -> app/apps/*.js, examples/<name>/<name>.jsx -> .js beside it
+.\push.ps1 app\ui-selftest.js -Dest /app.js -Until 'UISELFTEST \d+ passed'   # run a selftest and wait for its result
+node tools/build-app.mjs            # app/src/*.jsx -> app/apps/*.js, examples/<name>/<name>.jsx -> .js beside it, before pushing a JSX app
 ```
 
 Manual `arduino-cli compile` must link the two vendored libraries explicitly, since they sit in `firmware/` rather than in the Arduino libraries folder:
@@ -66,7 +67,7 @@ podman run --rm -v "${PWD}:/w" -w /w ubuntu:26.04 bash -lc `
   "apt-get update -qq && apt-get install -y -qq build-essential cmake ninja-build git && cmake -S firmware/host-test -B /tmp/b -G Ninja && cmake --build /tmp/b -j && ctest --test-dir /tmp/b --output-on-failure"
 ```
 
-What CI *still cannot* do: run `app/selftest.js`, the functional test of the binding layer on real hardware — it executes on the board and reports over serial, so it needs a board (deploy it in place of `app.js` and read the serial log, or wire up a self-hosted runner). `app/ui-selftest.js` is the same shape for the component runtime, `app/engine-probe.js` for QuickJS itself (run it after re-vendoring the engine or changing `build_opt.h`), and `app/depth-probe.js` for how deep a component tree can nest (run it after changing the runtime's recursion, the task's stack, the engine or a compiler flag). The host build is a regression net under `selftest.js`, not a replacement: it has no panel, no touch, no real PSRAM or DMA, and no input device, so a firmware change still wants a board before you believe it. The JSX layer is mostly coverable without one, because it is pure JavaScript over `lv` calls that `tools/lv-mock.mjs` can fake.
+What CI *still cannot* do: run `app/selftest.js`, the functional test of the binding layer on real hardware — it executes on the board and reports over serial, so it needs a board (`.\push.ps1 app\selftest.js -Dest /app.js -Until 'SELFTEST \d+ passed'` runs it and waits for the result, or wire up a self-hosted runner). `app/ui-selftest.js` is the same shape for the component runtime, `app/engine-probe.js` for QuickJS itself (run it after re-vendoring the engine or changing `build_opt.h`), and `app/depth-probe.js` for how deep a component tree can nest (run it after changing the runtime's recursion, the task's stack, the engine or a compiler flag). The host build is a regression net under `selftest.js`, not a replacement: it has no panel, no touch, no real PSRAM or DMA, and no input device, so a firmware change still wants a board before you believe it. The JSX layer is mostly coverable without one, because it is pure JavaScript over `lv` calls that `tools/lv-mock.mjs` can fake. `tools/test-push.ps1` tests `push.ps1` against a fake board and CI does not run it, so run it in both `pwsh` and `powershell.exe` after changing `push.ps1` or a line the firmware prints about an upload or an evaluation.
 
 One trap the PC-side checks cannot catch on their own: **Node accepts control characters (a raw NUL) inside a string literal and QuickJS does not**, so such a file passes `node --check`, pushes with a matching checksum, and then fails to evaluate on the panel with a syntax error on a line that looks fine. `tools/build-app.mjs` rejects them; nothing else does.
 

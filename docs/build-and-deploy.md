@@ -37,7 +37,7 @@ Two ways to ship a script:
 # from the repo root
 .\push.ps1 app\apps\weather.js         # -> /apps/weather.js, then reloads it
 .\push.ps1 app\app.js                  # -> /app.js
-.\push.ps1 app\selftest.js -Dest /app.js
+.\push.ps1 app\selftest.js -Dest /app.js -Until 'SELFTEST \d+ passed'
 ```
 
 An app written in JSX has to be built first, since the board parses plain JavaScript. The output is committed, so this only matters when you have edited the source:
@@ -51,14 +51,46 @@ The destination mirrors the repo layout under `app\`, because that layout *is* t
 
 It exists because both ways this route goes wrong leave a file that still parses, so the board reloads without complaint and the damage only shows on the panel: the encoding trap under [Serial commands & the REPL](#serial-commands--the-repl) below, and pacing — the host reads serial one character at a time from `loop()`, so a file pushed as fast as the port accepts it overflows the receive buffer and loses bursts out of the middle. `push.ps1` forces UTF-8, paces the lines, sends a long line in 192-byte pieces with the same gap between them (so it also works on firmware whose receive buffer is the 256-byte default), refuses a file with a line over 4 KB before sending anything, and then reads the file back off the board and compares a position-sensitive checksum against the local copy, so a mangled push fails loudly. Raise `-LineDelayMs` if a mismatch ever repeats.
 
+The board runs the pushed file on the one task that also reads serial, so it answers nothing until the file has been evaluated. `push.ps1` therefore waits for the board's own lines rather than for a fixed time, printing everything the board says meanwhile: that it took `app-begin`, that it wrote the file, and `[js] <path>: eval ok in N ms` or the error. Only then does it ask for the checksum, and it ends with `verified: N chars, checksum X`. A pin makes no difference: a pushed file runs whatever is pinned.
+
+| Option | What it does |
+|---|---|
+| `-Until '<regex>'` | Keep listening until a line the script prints matches, for a script that goes on after it has been evaluated. Lines count from the moment the script starts, and case matters. The checksum comes after that line, because working it out holds the board up for as much as 0.7 s for a file the size of the selftests, and that would hold up the script's timers too |
+| `-TimeoutSec N` | How long the board gets to take `app-begin`, and then for everything after `app-end`, `-Until` included. 300 if not given |
+| `-NoVerify` | Leave the checksum out |
+
+The exit code says what happened, and so does the last thing printed:
+
+| Code | Meaning |
+|---|---|
+| 0 | It was evaluated, the `-Until` line came, and the copy is verified (`-Until` and the copy only as far as asked for) |
+| 1 | Nothing was sent because an argument is wrong or the port did not open, or the port failed on the way |
+| 2 | The board's copy is not the file that was pushed, or it could not be read back |
+| 3 | The script threw while it was evaluated, and the message repeats the error. The file is on the board |
+| 4 | The file was written and did not run: its path is over 127 characters, it could not be loaded, the engine did not start, or another script was launched in its place |
+| 5 | The file was not written |
+| 6 | The board did not answer in time. If it had written the file, that may still be fine |
+| 7 | The script was evaluated and the `-Until` line did not come in time. The checksum was not asked for |
+| 8 | The board restarted |
+
+After 3 and 4 the copy is still verified, because a file damaged on the way is one reason a script does not parse; if it is damaged the code is 2. An exit code of 0 with `-Until` says that the line came and not what is in it, so read the count of a selftest.
+
+A change to `push.ps1` has a test that needs no board, [`tools/test-push.ps1`](../tools/test-push.ps1). It runs the whole script against a fake one that prints the firmware's lines, read out of its source, so it also fails when one of them changes into something `push.ps1` does not recognise. It needs Node and is worth running in both Windows PowerShell and PowerShell 7. CI does not run it.
+
 Note that the stored copy always ends with exactly one more newline than the file on disk: the protocol writes `line + "\n"` for every line, including the last. That is expected and is what the checksum accounts for.
 
 ## Checking the binding layer
 
-[`app/selftest.js`](../app/selftest.js) is a script you deploy exactly like `app.js`. It exercises the binding surface and prints a `PASS`/`FAIL` line per check, or `SKIP` and why for one that the board's state rules out, ending with a count:
+[`app/selftest.js`](../app/selftest.js) is a script you deploy exactly like `app.js`, and `-Until` waits for its result:
+
+```powershell
+.\push.ps1 app\selftest.js -Dest /app.js -Until 'SELFTEST \d+ passed'
+```
+
+It takes about 4 seconds on the board, after about 35 to send it. It exercises the binding surface and prints a `PASS`/`FAIL` line per check, or `SKIP` and why for one that the board's state rules out, ending with a count:
 
 ```
-SELFTEST 154 passed, 0 failed, 1 skipped
+SELFTEST 164 passed, 0 failed, 1 skipped
 ```
 
 Anything other than `0 failed` means the bindings regressed. One check needs Wi-Fi to be connected and one needs it not to be, so one is always skipped; run it connected after a change to `fetch()`. It covers widget construction, props, values, chaining, misuse rejection, `sys.*`, `fs.*`, timers, promise resolution, and the `.delete()`/`.index()` pair the component runtime is built on, plus regression checks for two use-after-free bugs that were found on hardware (a timer callback stopping its own timer, and a widget handle used after its container was cleaned). The last checks are what one app leaves the next, so the script finishes by launching a second one it writes to `/selftest-next.js`, which makes those checks, prints the `SELFTEST` line and has already deleted its own file; a `reload` after that runs `/app.js` again. Touch-driven behaviour is not covered, since a tap cannot be synthesized, and neither is any answer from a network. Run it after any change to the binding library, then re-deploy `app.js`.
@@ -71,8 +103,10 @@ It is also the only functional test of the binding layer, and it cannot run in C
 
 ```powershell
 node tools/build-app.mjs ui-selftest
-.\push.ps1 app\ui-selftest.js -Dest /app.js
+.\push.ps1 app\ui-selftest.js -Dest /app.js -Until 'UISELFTEST \d+ passed'
 ```
+
+It takes about a minute on the board. Most of that comes after the `eval ok` line, in two checks that run the stack out at every position and print nothing until they are done:
 
 ```
 UISELFTEST 44 passed, 0 failed
@@ -80,7 +114,13 @@ UISELFTEST 44 passed, 0 failed
 
 Unlike the binding selftest, most of this ground *is* covered without hardware — [`tools/test-ui.mjs`](../tools/test-ui.mjs) runs the reconciler against a fake `lv` in CI, and covers more cases than this does, since a mock can count widget creations and inspect the props of each `.set()`. What only the board can show is that the bookkeeping matches LVGL: that `lv_obj_move_to_index` really reorders, that a deleted widget really invalidates its handle, and that a render deferred into a promise microtask really lands within a frame. Run it after changing [`app/lib/ui.js`](../app/lib/ui.js), then put the launcher back with `.\push.ps1 app\app.js`.
 
-[`app/depth-probe.js`](../app/depth-probe.js), built from `app/src/depth-probe.jsx`, measures how deep a component tree can nest on the board it runs on. Run it the same way after changing the runtime's recursion, the task's stack, the engine or a compiler flag. It takes a minute or two, prints a line for each kind of tree, and ends with the shallowest of them beside the depth that [ui-runtime.md](ui-runtime.md#how-deep-a-tree-can-nest) promises:
+[`app/depth-probe.js`](../app/depth-probe.js), built from `app/src/depth-probe.jsx`, measures how deep a component tree can nest on the board it runs on. Run it after changing the runtime's recursion, the task's stack, the engine or a compiler flag:
+
+```powershell
+.\push.ps1 app\depth-probe.js -Dest /app.js -Until 'DEPTHPROBE \d+ passed'
+```
+
+It takes about a minute and a half, the first 20 seconds of it before the `eval ok` line, prints a line for each kind of tree, and ends with the shallowest of them beside the depth that [ui-runtime.md](ui-runtime.md#how-deep-a-tree-can-nest) promises:
 
 ```
 DEPTHPROBE 24 passed, 0 failed, shallowest 32, promised 30
@@ -91,8 +131,10 @@ DEPTHPROBE 24 passed, 0 failed, shallowest 32, promised 30
 [`app/engine-probe.js`](../app/engine-probe.js) tests QuickJS-ng itself rather than the bindings, and is deployed the same way:
 
 ```powershell
-.\push.ps1 app\engine-probe.js -Dest /app.js
+.\push.ps1 app\engine-probe.js -Dest /app.js -Until 'ENGINEPROBE \d+ passed'
 ```
+
+It takes about 3 seconds on the board:
 
 ```
 ENGINEPROBE 49 passed, 0 failed, 0 skipped
