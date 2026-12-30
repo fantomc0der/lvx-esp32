@@ -31,6 +31,18 @@
 #define JSVM_WITH_FS 1
 #endif
 
+// The stack to give the task that calls into this library, which under the Arduino core
+// is one line at the top level of the sketch:
+//
+//   SET_LOOP_TASK_STACK_SIZE(kJsvmTaskStackBytes);
+//
+// The engine recurses on it, and how deep a script can call, or a component tree can
+// nest, follows from its size: docs/ui-runtime.md gives the depth for this one. Any
+// other size works too. A script gets what the task has, less a reserve for LVGL, and
+// jsvm_start() refuses a task with too little for that, the core's default included. It
+// has to be internal RAM, which is also what the radio and the draw buffers live in.
+constexpr size_t kJsvmTaskStackBytes = 48 * 1024;
+
 // Creates a runtime and context (JS heap in PSRAM), installs the lv/sys/wifi/
 // console globals, and evaluates src. Any previously running script is torn
 // down first. Returns false if evaluation threw, in which case the exception

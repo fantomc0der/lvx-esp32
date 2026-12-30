@@ -1,7 +1,8 @@
 // host_stubs.cpp — implementations for the Arduino/IDF surface the layer needs.
 //
-// Three groups, each small on purpose: Serial (recorded so tests can assert on
-// what a script printed), the heap_caps_* shim over malloc, and the clock.
+// Four groups, each small on purpose: Serial (recorded so tests can assert on
+// what a script printed), the heap_caps_* shim over malloc, the clock, and where the
+// stack ends.
 
 #include "Arduino.h"
 
@@ -10,6 +11,7 @@
 
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
+#include "freertos/task.h"
 #include "host_serial.h"
 
 // ---------------------------------------------------------------- Serial
@@ -211,3 +213,16 @@ void delay(uint32_t ms) { host_clock_advance(ms); }
 void host_clock_advance(uint32_t ms) { g_micros += static_cast<int64_t>(ms) * 1000; }
 
 void host_clock_set_us(int64_t us) { g_micros = us; }
+
+// ---------------------------------------------------------------- the task's stack
+
+static uint8_t *g_stack_start = nullptr;
+
+void host_set_task_stack(size_t bytes) {
+  g_stack_start = static_cast<uint8_t *>(__builtin_frame_address(0)) - bytes;
+}
+
+uint8_t *pxTaskGetStackStart(void *) {
+  if (!g_stack_start) host_set_task_stack(kHostTaskStackBytes);
+  return g_stack_start;
+}

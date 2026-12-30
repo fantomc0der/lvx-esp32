@@ -28,8 +28,8 @@
 #include "jd9853_panel.h"
 
 // QuickJS recurses on the C stack; the default 8 KB loopTask stack is too
-// small. The VM's own limit (jsvm_core.cpp) stays well under this.
-SET_LOOP_TASK_STACK_SIZE(32 * 1024);
+// small. The VM works its own limit out from this one.
+SET_LOOP_TASK_STACK_SIZE(kJsvmTaskStackBytes);
 
 // ---------------------------------------------------------------- display stack
 

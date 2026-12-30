@@ -46,7 +46,7 @@ The feasibility estimates made before any code was written, against what it actu
 |---|---|---|
 | Flash for the engine | 500–800 KB | **429 KB** (`-DNDEBUG`, measured against a bare-Serial baseline) |
 | JS heap | 256 KB – 1 MB, in PSRAM | **~80 KB at rest**; a 20k-object stress peaked at 3.26 MB and was fully reclaimed by GC |
-| Task stack | 16–32 KB | 32 KB `loopTask`, with the VM capped at 20 KB so it hits its own guard first |
+| Task stack | 16–32 KB | 48 KB `loopTask`, with the VM capped 10 KB short of its end so it hits its own guard first |
 | CPU | "fine at UI event rates" | `1+1` in 1.1 ms; the whole 4-tab UI builds in 74 ms; rendering is untouched |
 | Whole firmware | not estimated | 1.79 MB at v1, 56% of the 3 MB app partition; 1.97 MB (65%) now, having since gained `fs`, `fetch`, text input, and the app model |
 

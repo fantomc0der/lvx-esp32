@@ -6,7 +6,7 @@ Answering "would this run on anything other than this board?" The short answer i
 
 | Component | Lines | Board-specific? |
 |---|---|---|
-| `lvgl-js-bindings/src/` | 3636 | **0%** — knows LVGL, QuickJS and the Arduino ESP32 core. No pins, no panel, no resolution. The `sys` and `wifi` modules compile out via `-DJSVM_WITH_SYS=0` / `-DJSVM_WITH_WIFI=0`, and the supervisor (`jsvm_app.cpp`, 559 lines) is optional. |
+| `lvgl-js-bindings/src/` | 3680 | **0%** — knows LVGL, QuickJS and the Arduino ESP32 core. No pins, no panel, no resolution. The `sys` and `wifi` modules compile out via `-DJSVM_WITH_SYS=0` / `-DJSVM_WITH_WIFI=0`, and the supervisor (`jsvm_app.cpp`, 559 lines) is optional. |
 | `quickjs-ng/src/` | vendored | **0%** — plain C, unmodified upstream, copied in by `tools/vendor-quickjs.ps1`. |
 | `boards/<name>/<name>.ino` | 193 | **~95%** — display construction, pin use, SD_MMC wiring, the three host hooks, and a config struct. Almost nothing here is reusable, which is the point: everything that was got moved. |
 | `boards/<name>/` hardware headers | — | **Mostly 100%** — this is the board, by definition. Broken down file by file [below](#inside-the-hardware-headers). |
@@ -75,6 +75,14 @@ Serial.begin(115200);
 ```
 
 This is required on any board that uses the supervisor's serial protocol, and nothing fails at build time without it. The core's default is 256 bytes, the USB CDC driver drops whatever does not fit with no error, and the supervisor recognises an overflow by the buffer coming within one byte of this size, so pass the constant rather than a number of your own. A sketch that skips the call silently corrupts every serial line of 256 bytes or more. It costs 4 KB of internal RAM.
+
+And it sizes the stack of the task that everything runs on, at the top level of the sketch:
+
+```cpp
+SET_LOOP_TASK_STACK_SIZE(kJsvmTaskStackBytes);  // from js_bindings.h
+```
+
+That is 48 KB of internal RAM. Another size works too: the layer reads what the task has and gives scripts all but 10 KB of it, so a board short of internal RAM can give less, and gets [shallower component trees](ui-runtime.md#how-deep-a-tree-can-nest) for it. With under 18 KB left, which includes the core's default of 8 KB, no script starts, and a line on serial says why.
 
 Return `0` and `NAN` for anything a board lacks, and the corresponding script calls degrade to zero and `null` rather than failing.
 
