@@ -14,6 +14,7 @@ import { readFileSync, readdirSync, mkdtempSync, writeFileSync, rmSync } from "n
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync, spawnSync } from "node:child_process";
+import { compileFunction } from "node:vm";
 import { deriveModel, findWrongKindCalls, findWrongParents } from "./widget-methods.mjs";
 import { derivePropModel, deriveJsxModel, findBadProps, findBadJsxProps, findWrongJsxParents,
          describeBadProp, describeWrongJsxParent } from "./widget-props.mjs";
@@ -201,6 +202,148 @@ quiet(`if (a) { const l = lv.label(s, {}); } else { const l = lv.chart(s, {}); }
       "two declarations that disagree");
 quiet(`const { l } = obj;\nl.push(1);`, "a destructured name");
 
+// Every form that binds or assigns a name, which is NAME in each. Inside it, l is not
+// the label outside when NAME is l, and still is when NAME is any other.
+const PATTERNS = ["{ NAME }", "{ a: NAME }", "{ a: { NAME } }", "{ NAME = 1 }", "{ ...NAME }", "[NAME]", "[, NAME = 1]", "[...NAME]"];
+const METHODS = ["f", "if", "while", "for", "switch", "with", "catch", "function", "class", "return", "do", "else", "import",
+                 "let", "get", "set", "static", "async", "await", "of", "yield", "'if'", "1", "[x]", "['if']"];
+const forms = [
+  ...["NAME", "a, NAME", "NAME = 1", "a = (1), NAME", "...NAME", ...PATTERNS].flatMap(list => [
+    `function f(${list}) { l.push(1); }`,
+    `x = function (${list}) { l.push(1); };`,
+    `x = function* (${list}) { l.push(1); };`,
+    `async function f(${list}) { l.push(1); }`,
+    `x = async function* f(${list}) { l.push(1); };`,
+    `x = (${list}) => l.push(1);`,
+    `x = async (${list}) => { l.push(1); };`,
+    `x = { if(${list}) { l.push(1); } };`,
+    `x = class { static if(${list}) { l.push(1); } };`,
+  ]),
+  "x = NAME => l.push(1);",
+  "x = async NAME => { l.push(1); };",
+  "try { } catch (NAME) { l.push(1); }",
+  ...PATTERNS.flatMap(p => [
+    `try { } catch (${p}) { l.push(1); }`,
+    `let ${p} = x; l.push(1);`,
+    `var a = 1, ${p} = x; l.push(1);`,
+    `(${p} = x); l.push(1);`,
+    ...["const ", "let ", "var ", ""].map(kind => `for (${kind}${p} of x) l.push(1);`),
+    `for (const ${p} in x) l.push(1);`,
+    `for await (const ${p} of x) l.push(1);`,
+    `for await (${p} of x) l.push(1);`,
+  ]),
+  ...METHODS.flatMap(name => [
+    ...["", "async ", "*", "async *"].flatMap(kind => [
+      `x = { ${kind}${name}(NAME) { l.push(1); } };`,
+      `x = { a: 1, ${kind}${name}(NAME) { l.push(1); } };`,
+      `class A { ${kind}${name}(NAME) { l.push(1); } }`,
+      `class A { a = 1; static ${kind}${name}(NAME) { l.push(1); } }`,
+    ]),
+    `x = { get a() { }, set ${name}(NAME) { l.push(1); } };`,
+    `class A { a() { } static set ${name}(NAME) { l.push(1); } }`,
+  ]),
+  ...["#if", "async #if", "*#if"].map(name => `class A { ${name}(NAME) { l.push(1); } }`),
+  // Wherever an object literal or a class can be.
+  ...["f({ M })", "x = [{ M }]", "x = { a: { M } }", "x = { default: { M } }", "x = { case: { M } }", "x = y ? { M } : { }",
+      "x = y ? z : { M }", "x = y ? x.default : { M }", "x = y ? x.case.b : { M }", "x = y || { M }", "return { M }", "switch (x) { case y, { M }: }",
+      "x = () => ({ M })", "yield { M }", ";`${{ M }}`", "x = { ...{ M } }", "for (const a of { M }) ;",
+      "switch (x) { case y: x = { a: { M } } }", "x = class { M }", "class A extends B { M }", "class A extends f(x) { M }",
+      "class A extends f({ }) { M }", "class A extends class { } { M }", "class A extends function () { } { M }",
+      "class A extends class { M } { }", "x = class extends (y, z) { M }", "class A { static { x = { M }; } }",
+  ].map(where => where.replace("M", () => "if(NAME) { l.push(1); }")),
+  "{ function NAME() { } l.push(1); }",
+  "{ function* NAME() { } l.push(1); }",
+  "{ async function NAME() { } l.push(1); }",
+  "{ async function* NAME() { } l.push(1); }",
+  "x = function NAME() { l.push(1); };",
+  "x = function* NAME() { l.push(1); };",
+  "{ class NAME { } l.push(1); }",
+  "x = class NAME { a = l.push(1); };",
+  "x = class NAME extends y { a = l.push(1); };",
+  ...["let", "var"].flatMap(kind => [
+    `{ ${kind} NAME; l.push(1); }`,
+    `{ ${kind} a, NAME; l.push(1); }`,
+    `{ ${kind} a = f(1, [2]), b = { c: 1 }, NAME
+l.push(1); }`,
+    `for (${kind} a = 1, NAME; ;) l.push(1);`,
+  ]),
+  "{ const NAME = x; l.push(1); }",
+  "{ const a = 1, NAME = x; l.push(1); }",
+  "for (let NAME = x; ;) l.push(1);",
+  ...["const ", "let ", "var ", ""].flatMap(kind => ["of", "in"].map(word => `for (${kind}NAME ${word} x) { l.push(1); }`)),
+  "for await (const NAME of x) l.push(1);",
+  "for await (NAME of x) l.push(1);",
+  "for (var a in NAME = x) l.push(1);",
+  "NAME = x; l.push(1);",
+  "NAME ??= x; l.push(1);",
+  "NAME++; l.push(1);",
+  // A pattern after what does not make it an index.
+  ...["if (1) [NAME] = x;", "if (1) ; else [NAME] = x;", "do [NAME] = x; while (0)", "for (a of [NAME] = x) ;",
+      "for (a in [NAME] = x) ;", "switch (1) { case [NAME] = x: }", "yield [NAME] = x;", "let a\n[NAME] = x;",
+      "for (;;) { break\n[NAME] = x; }", "a = [NAME] = x;", "a++\n;[NAME] = x;", "{ }\n[NAME] = x;"].map(code => code + " l.push(1);"),
+  "function f() { return [NAME] = x; l.push(1); }",
+  "function f() { throw [NAME] = x; l.push(1); }",
+];
+for (const form of forms) {
+  const at = name => `const l = lv.label(s, {});\nx = async function* () { ${form.replace(/\bNAME\b/g, name)} };`;
+  let error = null;
+  try { compileFunction(at("l")); } catch (e) { error = e.message; }
+  eq(error, null, `JavaScript takes ${form}`);
+  quiet(at("l"), `l bound by ${form}`);
+  flags(at("other"), ["l.push"], `l left alone by ${form}`);
+}
+// Only a module can have these, so they are not compiled.
+for (const form of ['import NAME from "x";', 'import a, { NAME } from "x";', 'import { a as NAME } from "x";',
+                    'import * as NAME from "x";', 'import a, * as NAME from "x";', "export default [NAME] = x;",
+                    "export default { if(NAME) { l.push(1); } };"]) {
+  const at = name => `${form.replace("NAME", name)}\nfunction f() { const l = lv.label(s, {}); }\nl.push(1);`;
+  quiet(at("l"), `l bound by ${form}`);
+  ok(scan(at("other")).length > 0, `l left alone by ${form}`);
+}
+
+quiet(`[l] = x;\nfunction f() { const l = lv.label(s, {}); }\nl.push(1);`, "a pattern that starts the file");
+// Brackets that do not match end the search.
+for (const code of ["class A extends f(]", "let a = f(]", "f(]; for (a of f(])) b;"]) quiet(code, `${code} does not hang the scan`);
+
+// What only mentions the name binds nothing.
+for (const form of [
+  "try { } catch { l.push(1); }",
+  "l: for (;;) { l.push(1); break l; }",
+  "x = { l() { } }; l.push(1);",
+  "x = { l: 1 }; l.push(1);",
+  "x[l] = 1; l.push(1);",
+  "x.of[l] = 1; l.push(1);",
+  "x[0][l] = 1; l.push(1);",
+  "'x'[l] = 1; l.push(1);",
+  "for (x[l] of y) l.push(1);",
+  "for (x.l of y) l.push(1);",
+  "for (const a of l) l.push(1);",
+  "let a = f(1, l); l.push(1);",
+  "let a = 1; f(), l; l.push(1);",
+  "for (let a = 1; a; a++, l) l.push(1);",
+  "import(l); l.push(1);",
+  "import(x), l.push(1);",
+  "x = { import: l, y: 1 }; l.push(1);",
+  "if (1) { let a = 1 } f(), l; l.push(1);",
+  "if (l in x) l.push(1);",
+  "x = 2 * (l); l.push(1);",
+  // A condition is no list of parameters, in any block.
+  ...["if (l) { l.push(1); }", "while (l) { l.push(1); }", "for (; l;) { l.push(1); }", "switch (l) { case 1: l.push(1); }"]
+    .flatMap(code => ["M", "{ M }", "; { M }", "{ } { M }", "if (1) { M }", "if (1) ; else { M }", "do { M } while (0)", "try { M } finally { }",
+                      "try { } catch { M }", "try { } finally { M }", "x = () => { M };", "x = { f() { M } };",
+                      "class A { static { M } }", "class A { f() { M } }", "class A { } if (1) { M }", "x.class = function () { M };",
+                      "x = { class: 1 }; if (1) { M }", "if (1) { x = { class: 1 } } if (1) { M }", "x = [y.class]; if (1) { M }",
+                      "switch (x) { case 1: { M } }", "switch (x) { case y.z: { M } }", "switch (x) { default: { M } }",
+                      "switch (x) { case 1: f({ }); default: { M } }"]
+      .map(where => where.replace("M", () => code))),
+]) {
+  const src = `const l = lv.label(s, {});\nx = async function* () { ${form} };`;
+  let error = null;
+  try { compileFunction(src); } catch (e) { error = e.message; }
+  eq(error, null, `JavaScript takes ${form}`);
+  flags(src, ["l.push"], `not bound by ${form}`);
+}
+
 // A name is still trusted when the file only ever says one thing about it,
 // even in two places — otherwise the check would be worth very little in a
 // file that builds several screens.
@@ -240,6 +383,11 @@ flags(`const l = lv.label(s, {})\n  .set({ w: 1 })\n  .on("click", f);\nl.push(1
 quiet(`const x = lv.label(s, {}).set[0];\nx.push(1);`, "or of a method in it");
 flags(`const f = () => l.push(1);\nconst l = lv.label(s, {})`, ["l.push"], "a declaration at the very end");
 flags(`const l = lv.label(s, {})\nl.push(1)`, ["l.push"], "a declaration with no semicolon");
+// Whatever ends the line, which ends a comment and an opt-out with it.
+for (const eol of ["\n", "\r\n", "\r", "\u2028", "\u2029"]) {
+  eq(scan(`const l = lv.label(s, {})${eol}l.push(1); // check-js-api: wrong kind on purpose${eol}l.push(2) // x${eol}l.push(3);`).map(p => p.line),
+     [3, 4], `calls on lines that ${JSON.stringify(eol)} ends`);
+}
 flags(`const l = lv.label(s, {}), n = 1;\nl.push(1);`, ["l.push"], "or with another after it");
 
 // ---------------------------------------------------------------- the parents
@@ -644,6 +792,16 @@ finds('f(`a\n×\n${b}\né`)', ["2:d7", "4:e9"], "on the character's own line in 
 finds(`f("a\\\né");`, ["2:e9"], "and in a continued string");
 eq(chars(`f("é", "é");\nf("é");`), ["1:e9", "2:e9"], "once for each line");
 
+finds(String.raw`f("\u000a×", "\u{2028}×")`, ["1:d7"], "an escape for a line break ends no line");
+for (const eol of ["\n", "\r\n", "\r", "\u2028", "\u2029"]) {
+  const name = JSON.stringify(eol);
+  const lines = (...all) => all.join(eol);
+  finds(lines("f(`a", "×", "${b}", "é`, 'c\\", "è')"), ["2:d7", "4:e9", "5:e8"], `on lines that ${name} ends`);
+  finds(lines("", 'f("é");  // check-js-api: undrawable character on purpose', 'f("è");'), ["3:e8"], `a marked line that ${name} ends`);
+  badKeys(lines("", "lv.label(p, { gap: 1 });  // check-js-api: ignored prop on purpose", "lv.label(p, { wrap: 1 });"), ["wrap"],
+          `and one for the props that ${name} ends`);
+}
+
 // ---- never
 
 finds(`lv.label(p, { text: "72° • ~ \\uF00C\\n\\t" + lv.symbol.ok })`, [], "what the fonts have");
@@ -695,6 +853,7 @@ try {
     ["bad.js", `const s = 1;\nlv.symbol.tick;\n`, /bad\.js:2  lv\.symbol\.tick is not a symbol/],
     ["bad.js", `lv.label(lv.screen(), {\n  text: "é" });\n`, /bad\.js:2  "é" \(U\+00E9\) is not/],
     ["bad.jsx", `const a = 1;\nrender(<label>é</label>);\n`, /bad\.jsx:2  "é" \(U\+00E9\) is not/],
+    ["bad.js", "lv.obj(lv.screen()); // a\rlv.nothing();\n", /bad\.js:2  lv\.nothing\(\) is not a binding/],
     ["broken.jsx", `render(<label>);\n`, /broken\.jsx:\d+: unterminated/],
   ]) {
     const only = mkdtempSync(join(dir, "props-"));

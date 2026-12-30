@@ -57,6 +57,19 @@ refuses("a line one byte over", ascii(cap + 1));
 refuses("a line over in bytes but not in characters", `const s = "${"é".repeat(cap / 2)}";`);
 refuses("a cap lowered in the header", ascii(1001), header.replace(/kJsvmMaxSerialLine = \d+;/, "kJsvmMaxSerialLine = 1000;"));
 
+// The line breaks that the board reads another way than Node, wherever they are.
+for (const [code, name] of [["\r", "000D"], ["\u2028", "2028"], ["\u2029", "2029"]]) {
+  for (const [what, before, after] of [["a comment", "let a = 1; // b", "a = 2;"], ["code", "let a = 1;", "a = 2;"],
+                                       ["a template", "let a = `b", "`;"], ["an element", "x = <label>a", "b</label>;"]]) {
+    const r = build(`let c;\r\nlet d;\n${before}${code}${after}`);
+    const want = `x.jsx:3:${before.length + 1}: line break U+${name} in the source.\n`;
+    if (!r.ok && r.err.includes(want)) passed++;
+    else failures.push(`U+${name} in ${what}: expected "${want}", got ${r.ok ? "a build" : r.err}`);
+  }
+}
+builds("a CRLF source", "let a = 1; // b\r\na = 2;");
+builds("an escape for a line break in a string", 'let a = "\\u2028\\r";');
+
 // The comments go and the code that looks like one stays. Run, since what a mangled
 // runtime does is the point.
 {

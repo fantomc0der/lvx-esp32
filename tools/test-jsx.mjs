@@ -15,7 +15,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { scanJs, stripComments, transformJsx } from "./jsx.mjs";
+import { scanJs, splitLines, stripComments, transformJsx } from "./jsx.mjs";
 import { tokenize } from "./widget-methods.mjs";
 
 let passed = 0;
@@ -144,6 +144,8 @@ function equal(actual, expected, what) {
   else failures.push([what, b, a]);
 }
 
+const texts = (src, firstGroup) => tokenize(src, firstGroup).tokens.map(t => t.v);
+
 // The two plain readers have to take `code` as they take `like`, the same code with
 // something in place of the `text` that could be misread, which `stand` puts there.
 function readsLike(code, text, like, stand) {
@@ -154,7 +156,9 @@ function readsLike(code, text, like, stand) {
 
 const A = 'h("a", {})';
 const ONE_LINE = [" ", "\t", "\u00a0", "/**/", " /* return */ "];
-const LINES = ["\n", "\r\n", " // x\n", "\n\n  ", " /* x\n */ "];
+// What ends a line for JavaScript, and a comment that starts with //.
+const BREAKS = ["\n", "\r\n", "\r", "\u2028", "\u2029"];
+const LINES = ["\n\n  ", ...BREAKS.flatMap(eol => [eol, ` // x${eol}`, ` /* x${eol} */ `])];
 
 for (const [code, spaces] of [
   ["returnSPE;", [...ONE_LINE, ...LINES]],
@@ -281,13 +285,60 @@ equal(transformJsx("if (1) let\nelse <a/>;"), `if (1) let\nelse ${A};`, "else af
 exactly("x = y<<b;", "x = y<<b;", "a shift");
 exactly("x = y ?.5 : <a/>;", `x = y ?.5 : ${A};`, "a conditional before a number");
 // A regular expression ends on its line, so a `/` that nothing closes is a division.
-for (const eol of ["\n", "\r\n"]) {
+for (const eol of BREAKS) {
   const code = `x = {}${eol}/ 2;${eol}y = <a/>;`;
   exactly(code, code.replace("<a/>", A), `a division on the line after a }, in ${JSON.stringify(code)}`);
+  equal(texts(`x = {}${eol}/ [${eol}] /;`), ["x", "=", "{", "}", "/", "[", "]", "/", ";"], `nor does a class that ${JSON.stringify(eol)} is in`);
 }
 equal(tokenize("x = {}\n/ 2;").tokens.map(t => t.v), ["x", "=", "{", "}", "/", "2", ";"], "which is all it is");
 equal(tokenize("x = {}\n/ [/] /;").tokens.map(t => t.v), ["x", "=", "{", "}", "", ";"], "a slash in a class ends nothing");
 equal(tokenize("x = /\\//.y;").tokens.map(t => t.v), ["x", "=", "", ".", "y", ";"], "nor does an escaped one");
+
+// ---------------------------------------------------------------- what ends a line
+
+// The comment ends there and the code after it does not, for all three readers, and each
+// of them puts that code on the line that Node does.
+for (const eol of BREAKS) {
+  const name = JSON.stringify(eol);
+  const lineIn = code => {
+    try { vm.runInNewContext(code, {}, { filename: "at.js" }); } catch (e) { return Number(e.stack.match(/at\.js:(\d+)/)[1]); }
+  };
+  const lines = code => splitLines(code).length;
+  equal(stripComments(`a; // b${eol}c; /* d${eol} */ e;`), `a;  ${eol}c; \n e;`, `the comments that ${name} ends or is in`);
+  equal(texts(`a // b${eol}c // d`), ["a", "c"], `the code after a comment that ${name} ends`);
+  exactly(`x; // b${eol}<a/>; // c${eol}<a/>;`, `x; // b${eol}${A}; // c${eol}${A};`, `elements after comments that ${name} ends`);
+  exactly(`x = <a // b${eol}c={1} />;`, `x = h("a", {\nc: 1});`, `a comment among attributes that ${name} ends`);
+  exactly(`x = <a>${eol}  b${eol}  c${eol}</a>;`, `x = h("a", {},\n"b c")\n\n;`, `text on lines that ${name} ends`);
+
+  for (const before of [`${eol}`, `// b${eol}`, `/* b${eol} */`, `\`b${eol}\`;`, `'b\\${eol}';`, `x = 1;${eol}`, `${eol}${eol} // b${eol}`]) {
+    const code = `var x; ${before}null.y;`;
+    const line = lineIn(code);
+    equal(tokenize(code).tokens.find(t => t.v === "null").line, line, `the line of a token in ${JSON.stringify(code)}`);
+    equal(lines(code.split("null")[0]), line, `the lines in ${JSON.stringify(code)}`);
+    let error = "";
+    try { transformJsx(code.replace("null.y", "<a>"), "at.jsx"); } catch (e) { error = e.message; }
+    equal(error, `at.jsx:${line}: unterminated <a>`, `the line of an error in ${JSON.stringify(code)}`);
+    const found = [];
+    transformJsx(code.replace("null.y", "<a b/>"), "", e => found.push(e.line, e.attrs[0].line));
+    equal(found, [line, line], `the line of an element in ${JSON.stringify(code)}`);
+  }
+
+  // The line of what follows each part of an element is kept.
+  for (const element of ["<a\n  b={1}\n/>", "<a // b\n/>", "<a b='c\nd' />", "<a b={// c\nx\n} />", "<a\n>\n b\n c {x\n}\n</a\n>", "<a {...x\n}\n b />",
+                         "<a>{/* b\n */}</a>", "<><b/>\n\n<b\n/></>"]) {
+    const src = `var x, h = () => {}, Fragment; ${element.replaceAll("\n", eol)}; null.y;`;
+    equal(lineIn(transformJsx(src)), lines(src), `the line after ${JSON.stringify(src)}`);
+  }
+}
+// In a string and a template, U+2028 and U+2029 are characters like any other.
+for (const c of ["\u2028", "\u2029"]) {
+  for (const code of [`'a${c}//'; b`, `"a${c}/*"; b`, `\`a${c}//\`; b`]) {
+    parses(code);
+    equal(texts(code), ["", ";", "b"], `the tokens of ${JSON.stringify(code)}`);
+    equal(stripComments(code), code, `the comments of ${JSON.stringify(code)}`);
+    same(code, `the transform of ${JSON.stringify(code)}`);
+  }
+}
 
 // ---------------------------------------------------------------- the plain readers
 
@@ -307,7 +358,6 @@ equal(stripComments("`${`//`} /* ${a /* b */}`; '//';"), "`${`//`} /* ${a  }`; '
   });
   equal(names.filter(([, property]) => property).map(([at]) => at), [[2, 3], [5, 6], [9, 10], [48, 49]], "the words that name a property");
 }
-const texts = (src, firstGroup) => tokenize(src, firstGroup).tokens.map(t => t.v);
 equal(texts("1.5 1. .5 1e-3 0xffn 1_0 1..x a?.5:b?.c x>>>=y"),
       ["1.5", "1.", ".5", "1e-3", "0xffn", "1_0", "1.", ".", "x", "a", "?", ".5", ":", "b", "?.", "c", "x", ">>>=", "y"], "numbers and operators");
 equal(texts("\u00e9t\u00e9.\u{20000}x"), ["\u00e9t\u00e9", ".", "\u{20000}x"], "names in any alphabet");

@@ -16,7 +16,7 @@
 // false one.
 
 import { DERIVED, tokenize, isPunc, isName, matchGroup, splitOn, walkWidgetCalls } from "./widget-methods.mjs";
-import { transformJsx } from "./jsx.mjs";
+import { splitLines, transformJsx } from "./jsx.mjs";
 
 // ---------------------------------------------------------------- from the C
 
@@ -282,7 +282,7 @@ const SKIP_KIND = /(?:\/\/|\/\*).*\bcheck-js-api:\s*wrong kind on purpose\b/;
 // comment between attributes.
 function skippedLines(src, marker = SKIP) {
   const out = new Set();
-  src.split("\n").forEach((line, k) => { if (marker.test(line)) out.add(k + 1); });
+  splitLines(src).forEach((line, k) => { if (marker.test(line)) out.add(k + 1); });
   return out;
 }
 

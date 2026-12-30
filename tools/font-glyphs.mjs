@@ -14,6 +14,7 @@
 // is given is not looked at, nor is a comment or a regular expression.
 
 import { tokenize, isPunc, isName, matchGroup, splitOn, walkWidgetCalls } from "./widget-methods.mjs";
+import { splitLines } from "./jsx.mjs";
 
 // First and last code point of each run the fonts cover, symbols aside.
 export const TEXT_RANGES = [[0x20, 0x7E], [0xB0, 0xB0], [0x2022, 0x2022]];
@@ -76,18 +77,15 @@ const ESCAPE = /\\(?:u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|[^]
 // The characters a literal's source text stands for, as { code, line }, with
 // \u escapes read and a pair of surrogate escapes joined.
 function characters({ text, line }) {
-  const out = [];
-  const decoded = text.replace(ESCAPE, (all, braced, four, two) => {
-    const hex = braced ?? four ?? two;
-    // Of any other escape, the character itself: \n counts as an n, which every
-    // font has, and a line continuation as the newline it is in the source.
-    return hex === undefined ? all.slice(1) : String.fromCodePoint(parseInt(hex, 16));
+  return splitLines(text).flatMap((part, k) => {
+    const decoded = part.replace(ESCAPE, (all, braced, four, two) => {
+      const hex = braced ?? four ?? two;
+      // Of any other escape, the character itself: \n counts as an n, which every
+      // font has. The line breaks themselves are left out, as they draw nothing.
+      return hex === undefined ? all.slice(1) : String.fromCodePoint(parseInt(hex, 16));
+    });
+    return [...decoded].map(c => ({ code: c.codePointAt(0), line: line + k }));
   });
-  for (const c of decoded) {
-    out.push({ code: c.codePointAt(0), line });
-    if (c === "\n") line++;
-  }
-  return out;
 }
 
 const COMPARES = new Set(["===", "!==", "==", "!=", "<", ">", "<=", ">="]);
@@ -158,7 +156,7 @@ const SKIP = /(?:\/\/|\/\*).*\bcheck-js-api:\s*undrawable character on purpose\b
 // line out. A template spanning lines can only take one after its last.
 export function findUndrawable(src, model, written = src) {
   const { tokens } = tokenize(src);
-  const lines = written.split("\n");
+  const lines = splitLines(written);
   const drawn = drawnLiterals(tokens, model.classOfTag);
   const found = new Map();
 

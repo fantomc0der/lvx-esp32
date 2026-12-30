@@ -17,7 +17,7 @@
 // reassigned variable — all stay unchecked. The value of this check is that a
 // red result always means something, and a guess would cost exactly that.
 
-import { scanJs } from "./jsx.mjs";
+import { scanJs, splitLines } from "./jsx.mjs";
 
 // ---------------------------------------------------------------- tokenizer
 
@@ -48,8 +48,9 @@ export function tokenize(src, firstGroup = false) {
   let at = 0;
   let line = 1;
   const lineAt = to => {
-    while (at < to) if (src[at++] === "\n") line++;
-    while (at > to) if (src[--at] === "\n") line--;
+    const between = splitLines(src.slice(Math.min(at, to), Math.max(at, to))).length - 1;
+    line += to < at ? -between : between;
+    at = to;
     return line;
   };
   const piece = ([from, to]) => ({ text: src.slice(from, to), line: lineAt(from) });
@@ -281,16 +282,100 @@ function afterWidget(tokens, k) {
   return at;
 }
 
+const opens = t => t?.kind === "punc" && /^[([{]$/.test(t.v);
+const closes = t => t?.kind === "punc" && /^[)\]}]$/.test(t.v);
+
+// The indexes of the `{`s that can open an object literal or the body of a class,
+// where a `) {` always ends the parameters of a method, whatever its name: `if(x) {`
+// too. One that is not certain to open a block is among them.
+function memberBraces(tokens) {
+  const out = new Set();
+  // The body of a class can come after what a block could come after as well: a call,
+  // or the body of a class or function that it extends.
+  tokens.forEach((t, k) => {
+    if (!isName(t) || t.dotted || t.v !== "class") return;
+    for (let at = k + 1; tokens[at] && !closes(tokens[at]); at++) {
+      if (!opens(tokens[at])) continue;
+      const close = matchGroup(tokens, at);
+      if (close === -1) return;
+      if (isPunc(tokens[at], "{")) {
+        out.add(at);
+        if (!isPunc(tokens[close + 1], "{")) return;
+      }
+      at = close;
+    }
+  });
+
+  const around = [];   // the brackets the token is in, outermost first
+  const opensBlock = k => {
+    const before = tokens[k - 1];
+    if (!before) return true;
+    if (before.sub < tokens[k].sub) return false;   // the first in a template's ${ }
+    if (isName(before)) return /^(else|do|try|finally|catch|static)$/.test(before.v);
+    if (/^([){};]|=>)$/.test(before.v)) return true;
+    if (before.v !== ":") return false;
+    // After a label of a switch. A property, a conditional and other labels end in the
+    // same way, and are told apart no further.
+    const last = tokens[k - 2];
+    if (isName(last) && !last.dotted && last.v === "default") return !out.has(around.at(-1));
+    let at = k - 3;
+    while (tokens[at] && (tokens[at].kind !== "punc" || tokens[at].v === ".") && tokens[at].v !== "case") at--;
+    return isName(tokens[at]) && !tokens[at].dotted;
+  };
+  tokens.forEach((t, k) => {
+    if (isPunc(t, "{") && !opensBlock(k)) out.add(k);
+    if (opens(t)) around.push(k);
+    else if (closes(t)) around.pop();
+  });
+  return out;
+}
+
+// The words that a pattern can follow on the same line. After any other, and after a
+// value, a `[` there starts an index.
+const BEFORE_PATTERN = new Set(["return", "throw", "case", "default", "in", "of", "do", "else", "yield"]);
+
 // Every bare identifier the file rebinds in a way this scan cannot follow.
 // Being generous here only costs coverage; missing one would cost a false
 // report, which is the more expensive mistake.
 function shadowedNames(tokens) {
   const out = new Set();
+  const members = memberBraces(tokens);
+  const around = [];   // the brackets the token is in, outermost first
+  const claim = t => { if (isName(t) && !t.dotted) out.add(t.v); };
   const claimGroup = open => {
     const close = matchGroup(tokens, open);
-    if (close === -1) return;
-    for (let k = open + 1; k < close; k++) {
-      if (isName(tokens[k]) && !tokens[k].dotted) out.add(tokens[k].v);
+    for (let k = open + 1; k < close; k++) claim(tokens[k]);
+  };
+
+  // Whether the `{` or `[` at `k` can start a pattern.
+  const patternAt = k => {
+    const before = tokens[k - 1];
+    if (!before || before.line < tokens[k].line) return true;
+    if (isName(before)) return !before.dotted && BEFORE_PATTERN.has(before.v);
+    return before.kind === "punc" && before.v !== "]";
+  };
+
+  // The names after a comma in the declaration at `k`: let a = 1, b. Without a semicolon
+  // to end it, the statements after it are searched too.
+  const claimLaterNames = k => {
+    for (let at = k + 1; tokens[at] && !closes(tokens[at]) && !isPunc(tokens[at], ";"); at++) {
+      if (isPunc(tokens[at], ",")) claim(tokens[at + 1]);
+      if (opens(tokens[at])) at = matchGroup(tokens, at);
+      if (at === -1) return;
+    }
+  };
+
+  // What the head of a for loop gives each value to: for (x of y), for ([x] in y).
+  const claimLoop = (from, to) => {
+    for (let at = from; at < to; at++) {
+      const end = opens(tokens[at]) ? matchGroup(tokens, at) : at;
+      if (end === -1) return;
+      const after = tokens[end + 1];
+      if (isName(after) && /^(of|in)$/.test(after.v)) {
+        if (end === at) claim(tokens[at]);
+        else if (patternAt(at)) claimGroup(at);
+      }
+      at = end;
     }
   };
 
@@ -298,39 +383,52 @@ function shadowedNames(tokens) {
     const t = tokens[k];
 
     if (isName(t) && !t.dotted) {
-      // function f(...) / class C / catch (e) all introduce a name.
-      if ((t.v === "function" || t.v === "class") && isName(tokens[k + 1])) out.add(tokens[k + 1].v);
-      // x => ...
-      if (isPunc(tokens[k + 1], "=>")) out.add(t.v);
-      // x = ..., x += ..., x++ — anything that can replace what x holds.
       const next = tokens[k + 1];
+      // function f(...) / function* f(...) / class C all introduce a name.
+      if (t.v === "function" || t.v === "class") claim(isPunc(next, "*") ? tokens[k + 2] : next);
+      // import a, {b as c} from "...", up to the name of the module.
+      if (t.v === "import" && (isName(next) || isPunc(next, "{") || isPunc(next, "*"))) {
+        for (let at = k + 1; tokens[at] && tokens[at].kind !== "value"; at++) claim(tokens[at]);
+      }
+      // x => ...
+      if (isPunc(next, "=>")) out.add(t.v);
+      // x = ..., x += ..., x++ — anything that can replace what x holds.
       const declared = isName(tokens[k - 1]) && /^(const|let|var)$/.test(tokens[k - 1].v);
       if (!declared && next && next.kind === "punc" &&
           (next.v === "=" || next.v === "++" || next.v === "--" || /^[^=!<>]+=$/.test(next.v))) {
         out.add(t.v);
       }
       // const {a, b} = ... / const [a] = ... — a binding this scan cannot read.
-      if (/^(const|let|var)$/.test(t.v) &&
-          (isPunc(tokens[k + 1], "{") || isPunc(tokens[k + 1], "["))) {
-        claimGroup(k + 1);
+      if (/^(const|let|var)$/.test(t.v)) {
+        if (isPunc(next, "{") || isPunc(next, "[")) claimGroup(k + 1);
+        claimLaterNames(k);
       }
     }
 
-    if (isPunc(t, "(")) {
-      const close = matchGroup(tokens, k);
-      if (close === -1) continue;
-      const before = tokens[k - 1];
-      const after = tokens[close + 1];
-      const params =
-        isPunc(after, "=>") ||                                   // (a, b) => ...
-        (isName(before) && (before.v === "function" || before.v === "catch")) ||
-        // f(a, b) { ... } — a method shorthand. `if (x) { ... }` has the same
-        // shape, so the control keywords are excluded rather than checked. A
-        // private method's name is dotted, and can be one of those keywords.
-        (isName(before) && isPunc(after, "{") &&
-         (isPunc(tokens[k - 2], "#") || (!before.dotted && !CONTROL.has(before.v))));
-      if (params) claimGroup(k);
+    if (closes(t)) around.pop();
+    if (!opens(t)) continue;
+    const inside = around.at(-1);
+    around.push(k);
+    const close = matchGroup(tokens, k);
+    if (close === -1) continue;
+    const before = tokens[k - 1];
+    const after = tokens[close + 1];
+
+    // {a} = ... / [a] = ..., in an assignment or after a comma in a declaration.
+    if (t.v !== "(") {
+      if (isPunc(after, "=") && patternAt(k)) claimGroup(k);
+      continue;
     }
+    if (isName(before) && /^(for|await)$/.test(before.v)) claimLoop(k + 1, close);
+    const params =
+      isPunc(after, "=>") ||                                   // (a, b) => ...
+      (isName(before) && (before.v === "function" || before.v === "catch")) ||
+      (isPunc(before, "*") && tokens[k - 2]?.v === "function") ||
+      // f(a, b) { ... }, a method or a function with a name. `if (x) { ... }` has the same
+      // shape, so in a block the control keywords are excluded rather than checked.
+      (isPunc(after, "{") &&
+       (members.has(inside) || (isName(before) && !before.dotted && !CONTROL.has(before.v))));
+    if (params) claimGroup(k);
   }
   return out;
 }

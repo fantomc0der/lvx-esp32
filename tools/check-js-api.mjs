@@ -42,7 +42,7 @@ import { deriveModel, findWrongKindCalls, findWrongParents } from "./widget-meth
 import { derivePropModel, deriveJsxModel, findBadProps, findBadJsxProps, findWrongJsxParents,
          describeBadProp, describeWrongJsxParent } from "./widget-props.mjs";
 import { deriveSymbols, findUnknownSymbols, findUndrawable, describeUndrawable } from "./font-glyphs.mjs";
-import { transformJsx } from "./jsx.mjs";
+import { splitLines, transformJsx } from "./jsx.mjs";
 
 const SRC = "firmware/lvgl-js-bindings/src";
 // The scripts that ship, unless a directory is named — which is how the tests
@@ -186,7 +186,7 @@ for (const file of scripts(SCRIPTS)) {
   for (const m of text.matchAll(/\b(lv|sys|fs|wifi)\.(\w+)\s*\(/g)) {
     const [, ns, name] = m;
     if (!surface[ns].has(name)) {
-      const line = text.slice(0, m.index).split("\n").length;
+      const line = splitLines(text.slice(0, m.index)).length;
       console.error(`${file}:${line}  ${ns}.${name}() is not a binding`);
       problems++;
     }
