@@ -64,10 +64,12 @@ The status check contexts are **job** names, not workflow names. `review` comes 
 
 | Secret | What it is | Used by |
 |---|---|---|
-| `ANTHROPIC_API_KEY` | API key from `console.anthropic.com/settings/keys` | `claude-review.yml`, `claude-fix.yml`, `dependabot-fix.yml` |
+| `CLAUDE_CODE_OAUTH_TOKEN` | Token for a Claude subscription, made by running `claude setup-token` | `claude-review.yml`, `claude-fix.yml`, `dependabot-fix.yml` |
 | `PR_AUTOMATION_PAT` | Fine-grained PAT scoped to this repo with `Contents: write` and `Pull requests: write` | `claude-review.yml`, `claude-fix.yml`, `dependabot-auto-merge.yml`, `dependabot-fix.yml` |
 
 Both are Actions secrets, and a workflow run that Dependabot triggers cannot read Actions secrets at all (GitHub hands those runs a separate, empty set of Dependabot secrets). That single fact shapes everything under [Dependabot PRs](#dependabot-prs) below.
+
+The Claude token is a subscription token and not an API key on purpose. The action runs Claude Code, and the API credits that come with a Max, Ultra or Team plan do not pay for Claude Code, so an API key spends purchased credits only and every review fails with "Credit balance is too low" once those are gone, whatever included credits remain. With the token, runs count against the usage limits of the plan of whoever ran `claude setup-token`, which they share with that person's own sessions. A run that stops in a second having spent nothing has hit one of the two: read the transcript the review job uploads, which carries the error the job log leaves out.
 
 The PAT expires. When it does, arming fails and reviews stop being able to push fixes, both with authentication errors rather than anything that reads as a gate problem. Rotate it rather than extending the expiry indefinitely.
 
@@ -118,7 +120,7 @@ The job does carry one `if:`, for Dependabot, and it is there because that answe
 
 ## Dependabot PRs
 
-A workflow run triggered by Dependabot gets a read-only `GITHUB_TOKEN` and none of the repository's Actions secrets. The review cannot run without the API key, so if `review` ran on a Dependabot PR it would fail at the first step that needs one, go red, and block every dependency update forever. Instead the `review` job skips itself on a Dependabot PR, which GitHub counts as satisfying the required check, and a Dependabot PR is gated by `scripts`, `firmware` and `host-test` alone. That is the only place in this setup where a skipped `review` is the intended outcome rather than the trap described above, and it is acceptable because of what these PRs are: a version bump of an action in `.github/workflows/`, which CI exercises by running.
+A workflow run triggered by Dependabot gets a read-only `GITHUB_TOKEN` and none of the repository's Actions secrets. The review cannot run without the Claude token, so if `review` ran on a Dependabot PR it would fail at the first step that needs one, go red, and block every dependency update forever. Instead the `review` job skips itself on a Dependabot PR, which GitHub counts as satisfying the required check, and a Dependabot PR is gated by `scripts`, `firmware` and `host-test` alone. That is the only place in this setup where a skipped `review` is the intended outcome rather than the trap described above, and it is acceptable because of what these PRs are: a version bump of an action in `.github/workflows/`, which CI exercises by running.
 
 The skip is not on the PR author. It has two conditions, and either is enough. One is the actor: when Dependabot itself pushed, the run has no secrets and cannot review. The other is what the PR holds, which a first job named `review scope` reads from its commits: a PR that Dependabot opened, from this repository, in which every commit is verified and is either Dependabot's own or a merge of `main` that GitHub made. That second condition exists for the branch update described under [Two sharp edges](#two-sharp-edges). The sweep makes that update with the PAT, so the push arrives with the PAT's owner as its actor, exactly as a push of yours would, and going by the actor alone would buy a model review of `main` merged into a version bump and hand the arming to `arm-auto-merge` on its verdict.
 
@@ -160,7 +162,7 @@ What the update costs is worth knowing. It is a merge commit made by GitHub and 
 
 > Workflow validation failed. The workflow file must exist and have identical content to the version on the repository's default branch.
 
-That is a security control, and the right one. Without it a pull request could rewrite the review workflow to print `ANTHROPIC_API_KEY` and `PR_AUTOMATION_PAT` into a log, and the review would obligingly run the attacker's edited copy of itself. The workflow reviewing a diff has to be the one `main` already trusts.
+That is a security control, and the right one. Without it a pull request could rewrite the review workflow to print `CLAUDE_CODE_OAUTH_TOKEN` and `PR_AUTOMATION_PAT` into a log, and the review would obligingly run the attacker's edited copy of itself. The workflow reviewing a diff has to be the one `main` already trusts.
 
 The practical effect: a PR touching this file gets no verdict comment, the verdict step fails closed, `review` goes red, and the required check blocks the merge. Drop `review` from the ruleset's required checks, merge, then add it back. Keep such PRs small and separate from functional changes, because the diff genuinely goes unreviewed. A Dependabot PR that bumps the action's pin in this file is the one such change that needs none of this: the review does not run on it at all (see [Dependabot PRs](#dependabot-prs)), so the ruleset is satisfied by CI and it merges by the normal button.
 
