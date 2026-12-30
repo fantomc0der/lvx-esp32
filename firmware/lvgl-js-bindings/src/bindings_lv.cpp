@@ -125,7 +125,7 @@ static bool read_value(JSContext *ctx, JSValueConst v, const lv_obj_class_t *cls
     return true;
   }
   if (cls == &lv_slider_class || cls == &lv_bar_class || cls == &lv_arc_class ||
-      cls == &lv_roller_class || cls == &lv_dropdown_class)
+      cls == &lv_roller_class || cls == &lv_dropdown_class || cls == &lv_tabview_class)
     return JS_ToInt32(ctx, &out->n, v) == 0;
   return true;
 }
@@ -402,20 +402,115 @@ static void widget_set_text(lv_obj_t *obj, const char *text) {
 
 // No binding adds or removes a callback on a widget a script already holds, except
 // the one .on() may add first of all: see EventHub in jsvm_core.cpp. So everything
-// a textarea, a tabview, a keyboard, a dropdown, a slider or a roller needs is put on
-// it by js_lv_make().
+// a textarea, a tabview, a keyboard, a dropdown, a slider, a roller, an arc, a spinner or
+// a chart needs is put on it by js_lv_make().
 static lv_obj_t *g_muted = nullptr;  // the textarea being set, the dropdown being refitted, or end_press()'s
 
 static void mute_event_cb(lv_event_t *e) {
   if (lv_event_get_current_target(e) == g_muted) lv_event_stop_processing(e);
 }
 
-// "change" means that a person changed something. LVGL also raises a tabview's when a
-// new size makes it show another tab, which it does while it lays out the screen. That
-// can be in the middle of a call a script makes, such as setting a textarea's text, so
-// a handler must not run there for a second reason: LVGL goes on using the widgets.
+// Which tab is shown changes when a person changes it, or a script says so. LVGL also
+// works it out from how far the pages are scrolled whenever a scroll ends, and one ends
+// each time it scrolls the shown page back into view after a resize, half way through
+// laying out the new size. So that would end on another tab, raise a "change" that nobody
+// made, and divide by the width of the pages, which is zero for a tabview that has been
+// given no room. Only the end of a finger's own scroll, which is the one that comes with
+// the device it was made with, gets through to LVGL, and only while there is a width.
+static void tabview_scrolled_cb(lv_event_t *e) {
+  lv_obj_t *content = static_cast<lv_obj_t *>(lv_event_get_current_target(e));
+  if (!lv_event_get_param(e) || lv_obj_get_content_width(content) <= 0) lv_event_stop_processing(e);
+}
+
+// A `value` past the last tab shows the last one, and is kept in user_data, one higher so
+// that 0 is none, for the tabs that are still to be added: a tabview has none when it is
+// made. What a person picks or a script says after that takes its place.
+static void tabview_select(lv_obj_t *obj, int32_t tab) {
+  const int32_t last = static_cast<int32_t>(lv_tabview_get_tab_count(obj)) - 1;
+  lv_obj_set_user_data(obj, tab > last ? reinterpret_cast<void *>(static_cast<uintptr_t>(tab) + 1) : nullptr);
+  const uint32_t held = static_cast<uint32_t>(LV_MAX(0, LV_MIN(tab, last)));
+  // Not when it is there already, or a finger that is swiping would lose the pages.
+  if (held != lv_tabview_get_tab_active(obj)) lv_tabview_set_active(obj, held, LV_ANIM_OFF);
+}
+
 static void tabview_change_cb(lv_event_t *e) {
-  if (LV_GLOBAL_DEFAULT()->layout_update_mutex) lv_event_stop_processing(e);
+  lv_obj_set_user_data(static_cast<lv_obj_t *>(lv_event_get_current_target(e)), nullptr);
+}
+
+// A few widgets divide by their size or their range without asking whether it is zero,
+// which resets the board. LVGL works most sizes out itself, from the parent, the padding
+// and the layout, and may do so long after the script has run, so there is no prop to
+// check for it. The size is looked at here instead, right before LVGL uses it. When there
+// is no room, what LVGL is about to work with is taken away while it handles that one
+// event, and is back before any handler of a script runs. The event itself is not
+// stopped, so those hear the press they always would.
+//
+// A slider and an arc do nothing for a device that is no pointer, so a finger does not
+// move them. A chart of type NONE has no point under a finger and draws no line. That and
+// the grid it would also draw have to go when there is less than no room as well, because
+// LVGL takes a negative width for a huge one there.
+static lv_indev_t *g_hidden_finger = nullptr;
+static uint32_t g_hidden_grid[2];
+
+static bool has_room(lv_obj_t *obj) {
+  if (lv_obj_check_type(obj, &lv_chart_class)) return lv_obj_get_content_width(obj) > 0 && lv_obj_get_content_height(obj) > 0;
+  const int32_t w = lv_obj_get_width(obj), h = lv_obj_get_height(obj);
+  const int32_t in_w = w - lv_obj_get_style_pad_left(obj, LV_PART_MAIN) - lv_obj_get_style_pad_right(obj, LV_PART_MAIN);
+  const int32_t in_h = h - lv_obj_get_style_pad_top(obj, LV_PART_MAIN) - lv_obj_get_style_pad_bottom(obj, LV_PART_MAIN);
+  if (lv_obj_check_type(obj, &lv_slider_class)) return (w >= h ? in_w : in_h) > 0;
+  return LV_MIN(in_w, in_h) >= 2 && lv_arc_get_min_value(obj) != lv_arc_get_max_value(obj);  // a radius of 1
+}
+
+// The events that LVGL divides in. It raises others in the middle of these, which are to
+// change nothing.
+static bool divides_in(lv_obj_t *obj, lv_event_code_t code) {
+  if (lv_obj_check_type(obj, &lv_chart_class)) return code == LV_EVENT_PRESSED || code == LV_EVENT_DRAW_MAIN;
+  return code == LV_EVENT_PRESSING || code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST;
+}
+
+static void before_lvgl_cb(lv_event_t *e) {
+  const lv_event_code_t code = lv_event_get_code(e);
+  lv_obj_t *obj = static_cast<lv_obj_t *>(lv_event_get_current_target(e));
+  if (!divides_in(obj, code) || has_room(obj)) return;
+  if (lv_obj_check_type(obj, &lv_chart_class)) {
+    lv_chart_t *chart = reinterpret_cast<lv_chart_t *>(obj);
+    chart->type = LV_CHART_TYPE_NONE;
+    if (code != LV_EVENT_DRAW_MAIN) return;
+    g_hidden_grid[0] = chart->hdiv_cnt;
+    g_hidden_grid[1] = chart->vdiv_cnt;
+    chart->hdiv_cnt = chart->vdiv_cnt = 0;
+    return;
+  }
+  lv_indev_t *in = lv_indev_active();
+  if (!in || in->type != LV_INDEV_TYPE_POINTER) return;
+  g_hidden_finger = in;
+  in->type = LV_INDEV_TYPE_NONE;
+}
+
+// A drag takes a slider's scroll chaining off, and only LVGL's own handling of a finger
+// puts it back.
+static void slider_chain_scroll(lv_obj_t *slider) {
+  lv_obj_add_flag(slider, lv_obj_get_width(slider) >= lv_obj_get_height(slider) ? LV_OBJ_FLAG_SCROLL_CHAIN_VER
+                                                                                : LV_OBJ_FLAG_SCROLL_CHAIN_HOR);
+}
+
+static void after_lvgl_cb(lv_event_t *e) {
+  const lv_event_code_t code = lv_event_get_code(e);
+  lv_obj_t *obj = static_cast<lv_obj_t *>(lv_event_get_current_target(e));
+  if (!divides_in(obj, code)) return;
+  if (lv_obj_check_type(obj, &lv_chart_class)) {
+    lv_chart_t *chart = reinterpret_cast<lv_chart_t *>(obj);
+    if (chart->type != LV_CHART_TYPE_NONE) return;
+    chart->type = LV_CHART_TYPE_LINE;
+    if (code != LV_EVENT_DRAW_MAIN) return;
+    chart->hdiv_cnt = g_hidden_grid[0];
+    chart->vdiv_cnt = g_hidden_grid[1];
+    return;
+  }
+  if (!g_hidden_finger) return;
+  g_hidden_finger->type = LV_INDEV_TYPE_POINTER;
+  g_hidden_finger = nullptr;
+  if (code != LV_EVENT_PRESSING && lv_obj_check_type(obj, &lv_slider_class)) slider_chain_scroll(obj);
 }
 
 // LVGL goes on using a dropdown after raising its "ready" and "cancel", and a slider
@@ -462,10 +557,30 @@ static void postpone_event_cb(lv_event_t *e) {
 // The one setter that LVGL raises "change" from, and once more for every character when
 // there is a maxLength. No handler of any widget runs while it is muted: nothing else a
 // script can listen for is raised by setting text, or by the layout pass that starts.
+//
+// LVGL holds the text to maxLength, and drops a line break where there is one line, only
+// in the label. A password it keeps beside that, and keeps whole. So the field is not one
+// while it is given its text.
 static void textarea_set_text(lv_obj_t *obj, const char *text) {
+  const bool password = lv_textarea_get_password_mode(obj);
   g_muted = obj;
+  lv_textarea_set_password_mode(obj, false);
   lv_textarea_set_text(obj, text);
+  lv_textarea_set_password_mode(obj, password);
   g_muted = nullptr;
+}
+
+// Cuts a text that a lower maxLength leaves too long, which LVGL does not. The cursor
+// stays where it is if that is still in the text.
+static void textarea_cut(lv_obj_t *obj) {
+  const char *text = lv_textarea_get_text(obj);
+  const uint32_t max = lv_textarea_get_max_length(obj), cursor = lv_textarea_get_cursor_pos(obj);
+  if (!max || lv_text_get_encoded_length(text) <= max) return;
+  char *copy = strdup(text);  // LVGL frees its own before it reads the new one
+  if (!copy) return;
+  textarea_set_text(obj, copy);
+  free(copy);
+  lv_textarea_set_cursor_pos(obj, static_cast<int32_t>(LV_MIN(cursor, max)));
 }
 
 // LVGL has one number for an LED, how brightly to draw it, and holds that to no less
@@ -583,9 +698,7 @@ static void end_press(lv_indev_t *in) {
   if (roller) roller_select(obj, value);
   if (slider) {
     lv_slider_set_value(obj, value, LV_ANIM_OFF);
-    // Taken off by a drag. LVGL puts it back only while it reads the finger.
-    lv_obj_add_flag(obj, lv_obj_get_width(obj) >= lv_obj_get_height(obj) ? LV_OBJ_FLAG_SCROLL_CHAIN_VER
-                                                                         : LV_OBJ_FLAG_SCROLL_CHAIN_HOR);
+    slider_chain_scroll(obj);
   }
   // Which a chart forgets only on a release, and raises "change" for a different one.
   if (lv_obj_check_type(obj, &lv_chart_class)) reinterpret_cast<lv_chart_t *>(obj)->pressed_point_id = LV_CHART_POINT_NONE;
@@ -645,6 +758,8 @@ static void widget_set_value(lv_obj_t *obj, const WidgetValue &v) {
     roller_select(obj, v.n);
   } else if (lv_obj_check_type(obj, &lv_dropdown_class)) {
     dropdown_select(obj, v.n);
+  } else if (lv_obj_check_type(obj, &lv_tabview_class)) {
+    tabview_select(obj, v.n);
   } else if (lv_obj_check_type(obj, &lv_led_class)) {
     led_set(obj, v.on, led_brightness(obj));
   } else if (lv_obj_check_type(obj, &lv_textarea_class)) {
@@ -781,7 +896,7 @@ static void apply_props(lv_obj_t *obj, const Props &p) {
       lv_chart_set_axis_range(obj, LV_CHART_AXIS_PRIMARY_Y, p.range.v.a, p.range.v.b);
   }
 
-  if (p.value.given) widget_set_value(obj, p.value.v);
+  if (p.value.given && !lv_obj_check_type(obj, &lv_textarea_class)) widget_set_value(obj, p.value.v);
   if (p.pad.given) lv_obj_set_style_pad_all(obj, p.pad.v, 0);
   if (p.radius.given) lv_obj_set_style_radius(obj, p.radius.v, 0);
   if (p.scroll.given) lv_obj_set_flag(obj, LV_OBJ_FLAG_SCROLLABLE, p.scroll.v);
@@ -813,7 +928,7 @@ static void apply_props(lv_obj_t *obj, const Props &p) {
   }
 
   if (lv_obj_check_type(obj, &lv_chart_class)) {
-    if (p.points.given) lv_chart_set_point_count(obj, p.points.v);
+    if (p.points.given) lv_chart_set_point_count(obj, p.points.v < 1 ? 1 : p.points.v);
     if (p.divs.given) lv_chart_set_div_line_count(obj, p.divs.v.a, p.divs.v.b);
   }
 
@@ -857,6 +972,10 @@ static void apply_props(lv_obj_t *obj, const Props &p) {
     if (p.password.given) lv_textarea_set_password_mode(obj, p.password.v);
     if (p.h.given || p.one_line.given) textarea_set_height(obj, p.h, p.one_line);
     if (p.max_length.given) lv_textarea_set_max_length(obj, p.max_length.v);
+    // The text comes last, to be held to the limit that comes with it and not to the
+    // one before.
+    if (p.value.given) widget_set_value(obj, p.value.v);
+    else if (p.max_length.given) textarea_cut(obj);
   }
 
   // After every prop above that takes a widget's touch away, whichever it was.
@@ -942,6 +1061,8 @@ static JSValue js_widget_value(JSContext *ctx, JSValueConst this_val, int argc, 
     return JS_NewInt32(ctx, static_cast<int32_t>(lv_roller_get_selected(obj)));
   if (lv_obj_check_type(obj, &lv_dropdown_class))
     return JS_NewInt32(ctx, static_cast<int32_t>(lv_dropdown_get_selected(obj)));
+  if (lv_obj_check_type(obj, &lv_tabview_class))
+    return JS_NewInt32(ctx, static_cast<int32_t>(lv_tabview_get_tab_active(obj)));
   if (lv_obj_check_type(obj, &lv_textarea_class)) {
     const char *s = lv_textarea_get_text(obj);
     return JS_NewString(ctx, s ? s : "");
@@ -971,6 +1092,8 @@ static JSValue js_widget_add_tab(JSContext *ctx, JSValueConst this_val, int argc
     return JS_ThrowTypeError(ctx, "addTab() only works on lv.tabview widgets");
   if (argc < 1) return JS_ThrowTypeError(ctx, "addTab(name) needs a name");
   lv_obj_t *tab = lv_tabview_add_tab(obj, name.c_str());
+  if (const uintptr_t waiting = reinterpret_cast<uintptr_t>(lv_obj_get_user_data(obj)))
+    tabview_select(obj, static_cast<int32_t>(waiting - 1));
   return jsvm_wrap_widget(ctx, tab);
 }
 
@@ -1089,8 +1212,8 @@ static lv_obj_t *tabview_of_page(lv_obj_t *obj) {
 // deleted itself gives way to the next, or to the one before if it was the last.
 //
 // Going to it starts with a layout pass, because the content has lost a child. That ends
-// a scroll that is still running, and tabview_change_cb() stops any "change" LVGL raises
-// from there.
+// a scroll that is still running, which tabview_scrolled_cb() keeps from picking a tab.
+// A `value` that waits for its tab does not outlast this: the tabs have other numbers now.
 static void tab_delete(lv_obj_t *tabview, lv_obj_t *page) {
   const uint32_t at = lv_obj_get_index(page), last = lv_tabview_get_tab_count(tabview) - 1;
   uint32_t active = lv_tabview_get_tab_active(tabview);
@@ -1098,6 +1221,7 @@ static void tab_delete(lv_obj_t *tabview, lv_obj_t *page) {
   lv_obj_delete(lv_tabview_get_tab_button(tabview, at));
   lv_obj_delete(page);
   lv_tabview_set_active(tabview, active, LV_ANIM_OFF);
+  lv_obj_set_user_data(tabview, nullptr);
 }
 
 // widget.delete() — delete this one widget and its subtree, and for a tab page its
@@ -1210,7 +1334,15 @@ static JSValue js_lv_make(JSContext *ctx, JSValueConst, int argc, JSValueConst *
     lv_obj_add_event_cb(obj, textarea_deleted_cb, LV_EVENT_DELETE, nullptr);
   }
   if (magic == W_ROLLER) lv_obj_add_event_cb(obj, mute_event_cb, LV_EVENT_VALUE_CHANGED, nullptr);  // likewise
-  if (magic == W_TABVIEW) lv_obj_add_event_cb(obj, tabview_change_cb, LV_EVENT_VALUE_CHANGED, nullptr);
+  if (magic == W_TABVIEW) {
+    lv_obj_add_event_cb(obj, tabview_change_cb, LV_EVENT_VALUE_CHANGED, nullptr);
+    lv_obj_add_event_cb(lv_tabview_get_content(obj), tabview_scrolled_cb,
+                        static_cast<lv_event_code_t>(LV_EVENT_SCROLL_END | LV_EVENT_PREPROCESS), nullptr);
+  }
+  if (magic == W_SLIDER || magic == W_ARC || magic == W_SPINNER || magic == W_CHART) {
+    lv_obj_add_event_cb(obj, before_lvgl_cb, static_cast<lv_event_code_t>(LV_EVENT_ALL | LV_EVENT_PREPROCESS), nullptr);
+    lv_obj_add_event_cb(obj, after_lvgl_cb, LV_EVENT_ALL, nullptr);  // the first of all that run after LVGL
+  }
   if (magic == W_DROPDOWN || magic == W_SLIDER)  // ahead of any handler too, for the same reason
     lv_obj_add_event_cb(obj, postpone_event_cb, LV_EVENT_ALL, nullptr);
   if (magic == W_LED) led_set(obj, true, 255);

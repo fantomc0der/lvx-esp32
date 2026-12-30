@@ -28,6 +28,9 @@
 //     is change() on the object makeLv() returns, and a tab they went to is goToTab().
 //   * A tab's name stays with its place in the bar when a page is moved with .index(),
 //     and goes when the page there is deleted. shownTab() is the page a tabview shows.
+//   * A tabview's value is its active tab, held to the tabs there are. One past the last
+//     is remembered until a person or a script picks another tab, or a tab is deleted.
+//   * A textarea's text is cut to maxLength characters, whichever of the two came first.
 //   * .index(n) counts a negative n from the end, and does nothing for one that is out
 //     of range.
 //   * New options for a roller or a dropdown keep the option that is selected, by its
@@ -302,6 +305,7 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
       pushed: [],     // every value a chart was given, including any scrolled off
       rows: null,     // a picker's options, one string each
       active: 0,      // a tabview's active tab
+      waiting: null,  // and the value it was given, if there is no such tab yet
     };
 
     widgets.add(w);
@@ -316,7 +320,11 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
         if (k === "text" && (tag === "button" || tag === "row")) ensureLabel(w, v);
       }
       if (w.rows) pickRow(w, row, given);
-      else if ("value" in w.props) w.props.value = valueOf(tag, w.props.value, w.props.range);
+      else if (tag === "tabview") {
+        for (const [k, v] of given) if (k === "value") selectTab(w, v);
+      } else if (tag === "textarea") {
+        if (given.some(([k]) => k === "value" || k === "maxLength")) w.props.value = fieldText(w, w.props.value ?? "");
+      } else if ("value" in w.props) w.props.value = valueOf(tag, w.props.value, w.props.range);
     };
 
     w.set = p => {
@@ -337,12 +345,13 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
 
     w.value = (...args) => {
       live();
+      if (tag === "tabview") return args.length ? selectTab(w, args[0]) : w.active;
       if (!args.length) {
         const at = w.props.value ?? { led: true, textarea: "" }[tag];
         return w.rows ? at : valueOf(tag, at, w.props.range);
       }
       const [v] = args;   // undefined is a value too, once it is passed
-      w.props.value = w.rows ? heldTo(w.rows, v) : valueOf(tag, v, w.props.range);
+      w.props.value = w.rows ? heldTo(w.rows, v) : tag === "textarea" ? fieldText(w, v) : valueOf(tag, v, w.props.range);
       return w;
     };
 
@@ -355,7 +364,9 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
     w.addTab = name => {
       live();
       if (tag !== "tabview") throw new TypeError("addTab() only works on lv.tabview widgets");
-      return makeWidget("tab", w, { name });
+      const page = makeWidget("tab", w, { name });
+      if (w.waiting !== null) selectTab(w, w.waiting);
+      return page;
     };
 
     w.push = n => {
@@ -393,6 +404,7 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
       const { parent } = w, at = parent.kids.indexOf(w);
       // As tab_delete() does in the C. Only a tabview has an active one other than 0.
       if (at < parent.active || (parent.active === parent.kids.length - 1 && parent.active > 0)) parent.active--;
+      parent.waiting = null;
       parent.kids.splice(at, 1);
       destroy(w);
       return undefined;
@@ -429,6 +441,22 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
 
   // The row a value selects: a whole number, and the last row for one past the end.
   const heldTo = (rows, v) => Math.max(0, Math.min(v | 0, rows.length - 1));
+
+  // As tabview_select() does in the C.
+  function selectTab(w, v) {
+    w.waiting = (v | 0) >= w.kids.length ? v | 0 : null;
+    w.active = heldTo(w.kids, v);
+    return w;
+  }
+
+  // LVGL takes a text one character at a time when there is a limit, and then refuses
+  // line breaks where there is one line. Without a limit it takes it whole.
+  function fieldText(w, v) {
+    const max = w.props.maxLength | 0;
+    let chars = [...String(v)];
+    if (max !== 0 && w.props.oneLine) chars = chars.filter(c => c !== "\n" && c !== "\r");
+    return (max > 0 ? chars.slice(0, max) : chars).join("");
+  }
 
   // What a picker has selected once `given` is applied to it, `row` being what it had.
   // Without a value it is the option with the same text, the same row first, or else
@@ -582,7 +610,7 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
       if (w.dead) die();
       if (!TOUCHABLE.includes(w.tag) || (w.tag !== "textarea" && !reachable(w)))
         throw new Error(`nobody can change this ${w.tag} by touching it`);
-      w.props.value = value;
+      w.props.value = w.tag === "textarea" ? fieldText(w, value) : value;
       fire(w, "change", x, y);
     },
     // A person taps a tab or swipes to it: `change` is raised if it is another one.
@@ -591,7 +619,7 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
       if (w.tag !== "tabview" || !w.kids[at]) throw new Error(`this ${w.tag} has no tab ${at}`);
       if (!shown(w)) throw new Error("a finger cannot reach this tabview");
       if (w.active === at) return;
-      w.active = at;
+      selectTab(w, at);
       fire(w, "change", x, y);
     },
     // The page a tabview shows, or null if it has none.

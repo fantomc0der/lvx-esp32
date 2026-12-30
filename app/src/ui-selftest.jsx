@@ -116,8 +116,8 @@ function Pickers() {
 
 // No script can raise a "change", so a finger is played here: the widget is given the
 // value, and then the listener the runtime put on it is called, as LVGL would.
-const START = { slider: 10, arc: 10, switch: false, checkbox: false, roller: 0, dropdown: 0, textarea: "a" };
-const MOVED = { slider: 40, arc: 40, switch: true, checkbox: true, roller: 2, dropdown: 2, textarea: "ab" };
+const START = { slider: 10, arc: 10, switch: false, checkbox: false, roller: 0, dropdown: 0, textarea: "a", tabview: 0 };
+const MOVED = { slider: 40, arc: 40, switch: true, checkbox: true, roller: 2, dropdown: 2, textarea: "ab", tabview: 2 };
 const INPUTS = Object.keys(START);
 const listeners = new Map();   // widget -> its "change" listener
 const inputs = {};             // "<kind> <tag>" -> widget
@@ -155,7 +155,8 @@ function Input({ tag, kind }) {
   const [v, set] = useState(START[tag]);
   const props = kind === "free" ? { defaultValue: MOVED[tag] }
     : { value: v, onChange: e => { if (kind === "storing") set(e.value); } };
-  return h(tag, { ref: w => { if (w) inputs[kind + " " + tag] = w; }, options: ["a", "b", "c"], ...props });
+  return h(tag, { ref: w => { if (w) inputs[kind + " " + tag] = w; }, options: ["a", "b", "c"], ...props },
+           ...(tag === "tabview" ? ["a", "b", "c"].map(name => <tab name={name} />) : []));
 }
 
 const ranged = {};
@@ -214,6 +215,17 @@ function Tabs() {
   return (
     <tabview w="100%" h="100%" bar={30}>
       {[...names].map(n => <tab key={n} name={n} ref={w => { if (w) pages[n] = w; }} />)}
+    </tabview>
+  );
+}
+
+const book = {};
+function Book() {
+  const [{ names, value }, set] = useState({ names: "ABC", value: 2 });
+  book.set = set;
+  return (
+    <tabview ref={w => { if (w) book.w = w; }} w="100%" h="100%" bar={30} value={value}>
+      {[...names].map(n => <tab key={n} name={n} />)}
     </tabview>
   );
 }
@@ -437,8 +449,8 @@ async function run() {
   await frame();
   check("useInterval stopped with its component", () => intervalTicks === ticksAtStop);
 
-  // Which tab is active cannot be read back, but its page is the one in the tabview's
-  // place, and the next is a width further on.
+  // The page that is shown is the one in the tabview's place, and the next is a width
+  // further on.
   const stage = lv.obj(lv.screen(), { w: 200, h: 100, border: 0, pad: 0, scroll: false });
   const inPlace = (...names) => {
     const { x, w } = stage.bounds();
@@ -464,6 +476,15 @@ async function run() {
   await frame();
   check("one before them makes the tabview again", () =>
     threw(() => C.index()) && count(stage) === 1 && inPlace("B", "C", "D"));
+
+  render(<Book />, stage);
+  const at = [book.w.value()];
+  for (const next of [{ names: "ABCD", value: 3 }, { names: "BCD", value: 2 }, { names: "CD", value: 0 }, { names: "DC", value: 1 }]) {
+    book.set(next);
+    await frame();
+    at.push(book.w.value());
+  }
+  check("a <tabview> with a value is on that tab as tabs come and go", () => String(at) === "2,3,2,0,1" || String(at));
   stage.delete();
 
   // The stack is the board's own, so only a board can say what fits on it.

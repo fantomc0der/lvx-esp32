@@ -322,8 +322,8 @@ check("index(n) counts back from the end and ignores what is out of range", () =
 });
 
 // The page a tabview shows is the one in its place, and each of the rest is as far
-// from that as they are apart. Nobody can tap a tab here, so the first is always the
-// one shown, and the host build tries the others.
+// from that as they are apart. The first is the one shown here, and the host build tries
+// the others.
 check("a deleted tab page leaves the others side by side", () => {
   const tabs = lv.tabview(scr, { w: 100, h: 60, bar: 20 });
   const [a, b, c] = ["a", "b", "c"].map(n => tabs.addTab(n));
@@ -339,6 +339,58 @@ check("a deleted tab page leaves the others side by side", () => {
   seen.push(x(d) === left, d.index() === 0);
   tabs.delete();
   return seen.every(Boolean) || seen.join();
+});
+
+// A script reads and picks the tab, and the page is the one in the tabview's place.
+check("a tabview's value is its tab", () => {
+  const tabs = lv.tabview(scr, { w: 100, h: 60, bar: 20, value: 1 });
+  const seen = [tabs.value()];
+  const pages = ["a", "b", "c"].map(n => tabs.addTab(n));
+  const x = pages[1].bounds().x;
+  for (const v of [2, 0, 9, -4, "1"]) seen.push(tabs.value(v).value());
+  seen.push(tabs.set({ value: 2 }).value(), pages[2].bounds().x === x, pages[1].bounds().x < x);
+  tabs.value(5);
+  tabs.addTab("d");
+  seen.push(tabs.value());
+  tabs.delete();
+  const want = "0,2,0,2,0,1,2,true,true,3";
+  return String(seen) === want || String(seen);
+});
+
+// Only the width of the pages can be zero without a finger, and that divides in the
+// layout. What a finger divides by is tried in the host build.
+check("a tabview keeps its tab through any size", () => {
+  const box = lv.obj(scr, { w: 120, h: 60, pad: 0, border: 0, scroll: false });
+  const tabs = lv.tabview(box, { w: "100%", h: 60, bar: 20 });
+  const pages = ["a", "b", "c"].map(n => tabs.addTab(n));
+  const x = pages[0].bounds().x;
+  tabs.value(2);
+  // A halt in here is a division by zero, and the last line says at which size.
+  const wrong = [];
+  for (const [w, props] of [[tabs, { w: 0 }], [tabs, { w: 0, h: 0 }], [tabs, { w: 60, h: 60 }], [tabs, { w: "100%" }],
+                            [box, { w: 0 }], [box, { w: "content" }], [box, { w: 120 }], [tabs, { pad: 60 }], [tabs, { pad: 0 }],
+                            [tabs, { hidden: true }], [tabs, { w: 0 }], [tabs, { hidden: false }], [tabs, { w: 1, h: 1 }],
+                            [tabs, { w: "100%", h: 60 }], [tabs, { font: 28 }], [tabs, { font: 14 }]]) {
+    const what = (w === box ? "box " : "tabview ") + JSON.stringify(props);
+    console.log("next: " + what);
+    w.set(props);
+    tabs.bounds();
+    if (tabs.value() !== 2) wrong.push(what);
+  }
+  if (pages[2].bounds().x !== x) wrong.push("the page");
+  box.delete();
+  return wrong.length === 0 || wrong.join();
+});
+
+check("a field holds maxLength characters, a password too", () => {
+  const got = [false, true].map(password => {
+    const field = lv.textarea(scr, { hidden: true, password, maxLength: 4, value: "longer" });
+    const seen = [field.value(), field.value("others").value(), field.value("°•°•°").value(), field.set({ maxLength: 2 }).value(),
+                  field.set({ value: "longer", maxLength: 6 }).value(), field.set({ maxLength: 3, password: !password }).value()];
+    field.delete();
+    return seen.join();
+  });
+  return got.every(g => g === "long,othe,°•°•,°•,longer,lon") || got.join(" / ");
 });
 
 // Its button cannot be seen from here. What can is that LVGL's 48 KB pool does not fill
@@ -649,11 +701,13 @@ for (const [kind, values, others] of [
   ["dropdown", [1, 2], [{ options: ["c", "x", "y"] }, { options: ["z"] }]],
   ["textarea", ["hello", "world"], [{ maxLength: 9, value: "a longer text" }, { maxLength: 2 }, { placeholder: "p" },
                                     { password: true }, { oneLine: true }, { text: "t" }, { value: "" }]],
+  ["tabview", [1, 2], [{ w: 90 }, { w: 0 }, { w: 200, hidden: false }, { bar: 30 }, { value: 0 }]],
 ]) {
   check(`nothing a script does raises change on a ${kind}`, () => {
     const props = { hidden: true };
     if (kind === "roller" || kind === "dropdown") props.options = ["a", "b", "c"];
     const w = lv[kind](scr, props);
+    if (kind === "tabview") for (const name of ["a", "b", "c"]) w.addTab(name);
     const heard = [];
     w.on("change", () => heard.push(doing));
     let doing = "", moved = 0;
