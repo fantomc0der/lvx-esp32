@@ -339,6 +339,18 @@ it("bounds are the panel's until a test says otherwise, per widget", () => {
   eq(arc.bounds().w, 50, "and back to it");
 });
 
+it("x, y and align each keep the other two", () => {
+  const { lv } = makeLv();
+  const place = ({ props: { x, y, align } }) => [x, y, align];
+  const a = lv.obj(lv.screen(), { x: 5, y: 20 });
+  for (const [props, want] of [
+    [{ x: 9 }, [9, 20, undefined]], [{ y: 0 }, [9, 0, undefined]], [{ align: "center" }, [9, 0, "center"]],
+    [{ x: 7, y: null }, [7, 0, "center"]], [{ x: undefined, y: 3 }, [7, 3, "center"]], [{ align: "top-mid", x: 1 }, [1, 3, "top-mid"]],
+  ])
+    eq(place(a.set(props)), want, JSON.stringify(props));
+  eq(place(lv.obj(lv.screen(), { y: 4 })), [undefined, 4, undefined], "a new one");
+});
+
 it("a component that measures after mounting corrects itself", async () => {
   const arcWidth = async options => {
     const app = runVitals(options);

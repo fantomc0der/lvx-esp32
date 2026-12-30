@@ -292,6 +292,8 @@ function Going() {
       <list w={150} h={90} {...prop("flex", "row")}><row text="one" /><row ref={hold("list")} text="two" /></list>
       <textarea ref={hold("oneLine")} w={100} h={90} {...prop("oneLine", true)} />
       <textarea ref={hold("maxLength")} value="three" {...prop("maxLength", 2)} />
+      <label ref={hold("x")} text="x" {...prop("x", 30)} />
+      <label ref={hold("y")} text="y" {...prop("y", 30)} />
     </obj>
   );
 }
@@ -299,7 +301,19 @@ const goingAre = () => ({
   hidden: going.hidden.bounds().x, flex: going.flex.bounds().x, list: going.list.bounds().y,
   flexAlign: going.flexAlign.bounds().x, slider: going.slider.value(), arc: going.arc.value(), bar: going.bar.value(),
   oneLine: going.oneLine.bounds().h, maxLength: going.maxLength.value(),
+  x: going.x.bounds().x, y: going.y.bounds().y,
 });
+
+const placed = {};
+function Placed() {
+  const [place, set] = useState({ x: 5, y: 20, align: "top-left" });
+  placed.set = set;
+  return (
+    <obj ref={w => { if (w) placed.box = w; }} w={120} h={60} border={0} pad={0} scroll={false}>
+      <obj ref={w => { if (w) placed.w = w; }} w={20} h={10} border={0} pad={0} {...place} />
+    </obj>
+  );
+}
 
 const lines = {};
 function Lines() {
@@ -651,6 +665,18 @@ async function run() {
       Object.keys(made).filter(k => given[k] === made[k] || now[k] !== made[k]).join() ||
       made.maxLength === "three" && given.maxLength === "th");
   }
+
+  render(<Placed />, stage);
+  const places = [];
+  for (const next of [{ x: 9, y: 20, align: "top-left" }, { x: 9, y: 7, align: "top-left" }, { x: 9, y: 7, align: "center" },
+                      { y: 7, align: "center" }, { x: 9, align: "center" }]) {
+    placed.set(next);
+    await frame();
+    const box = placed.box.bounds(), w = placed.w.bounds();
+    places.push(`${w.x - box.x},${w.y - box.y}`);
+  }
+  check("a render that changes one of x, y and align, or leaves x or y out, keeps the rest", () =>
+    places.join(" ") === "9,20 9,7 59,32 50,32 59,25" || places.join(" "));
 
   render(<Lines />, stage);
   const texts = [lines.w.value()];

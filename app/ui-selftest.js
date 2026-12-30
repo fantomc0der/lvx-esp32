@@ -294,7 +294,9 @@ h("arc", Object.assign({}, {ref: hold("arc"), value: 150}, prop("range", [0, 200
 h("bar", Object.assign({}, {ref: hold("bar"), value: 150}, prop("range", [0, 200]))),
 h("list", Object.assign({}, {w: 150, h: 90}, prop("flex", "row")), h("row", {text: "one"}), h("row", {ref: hold("list"), text: "two"})),
 h("textarea", Object.assign({}, {ref: hold("oneLine"), w: 100, h: 90}, prop("oneLine", true))),
-h("textarea", Object.assign({}, {ref: hold("maxLength"), value: "three"}, prop("maxLength", 2))))
+h("textarea", Object.assign({}, {ref: hold("maxLength"), value: "three"}, prop("maxLength", 2))),
+h("label", Object.assign({}, {ref: hold("x"), text: "x"}, prop("x", 30))),
+h("label", Object.assign({}, {ref: hold("y"), text: "y"}, prop("y", 30))))
 
   );
 }
@@ -302,7 +304,19 @@ const goingAre = () => ({
   hidden: going.hidden.bounds().x, flex: going.flex.bounds().x, list: going.list.bounds().y,
   flexAlign: going.flexAlign.bounds().x, slider: going.slider.value(), arc: going.arc.value(), bar: going.bar.value(),
   oneLine: going.oneLine.bounds().h, maxLength: going.maxLength.value(),
+  x: going.x.bounds().x, y: going.y.bounds().y,
 });
+
+const placed = {};
+function Placed() {
+  const [place, set] = useState({ x: 5, y: 20, align: "top-left" });
+  placed.set = set;
+  return (
+    h("obj", {ref: w => { if (w) placed.box = w; }, w: 120, h: 60, border: 0, pad: 0, scroll: false},
+h("obj", Object.assign({}, {ref: w => { if (w) placed.w = w; }, w: 20, h: 10, border: 0, pad: 0}, place)))
+
+  );
+}
 
 const lines = {};
 function Lines() {
@@ -655,6 +669,18 @@ async function run() {
       made.maxLength === "three" && given.maxLength === "th");
   }
 
+  render(h(Placed, {}), stage);
+  const places = [];
+  for (const next of [{ x: 9, y: 20, align: "top-left" }, { x: 9, y: 7, align: "top-left" }, { x: 9, y: 7, align: "center" },
+                      { y: 7, align: "center" }, { x: 9, align: "center" }]) {
+    placed.set(next);
+    await frame();
+    const box = placed.box.bounds(), w = placed.w.bounds();
+    places.push(`${w.x - box.x},${w.y - box.y}`);
+  }
+  check("a render that changes one of x, y and align, or leaves x or y out, keeps the rest", () =>
+    places.join(" ") === "9,20 9,7 59,32 50,32 59,25" || places.join(" "));
+
   render(h(Lines, {}), stage);
   const texts = [lines.w.value()];
   lines.set({});
@@ -737,8 +763,8 @@ const TEXT_PROP = { label: true, button: true, row: true, checkbox: true }; cons
 onClick: "click", onChange: "change", onPress: "press", onPressing: "pressing", onLongPress: "longpress", onReady: "ready", onCancel: "cancel", };
 const CREATE_ONLY = { seriesColor: true, name: true }; const RESET = { hidden: false, scroll: true, clickable: true, knob: true, flex: "none",
 flexAlign: "start", password: false, oneLine: false, infinite: false, maxLength: 0, brightness: 255, range: [0, 100], rotation: 0,
-angles: [135, 45], points: 10, divs: [3, 5], duration: 1000, sweep: 200 }; const NEVER_FALSE = { flex: true, flexAlign: true, align: true, range: true, angles: true, divs: true };
-const MADE_WITHOUT = { scroll: { button: true, row: true, slider: true, bar: true, switch: true, arc: true, spinner: true, checkbox: true, roller: true },
+angles: [135, 45], points: 10, divs: [3, 5], duration: 1000, sweep: 200, x: 0, y: 0 }; const NEVER_FALSE = { flex: true, flexAlign: true, align: true, range: true, angles: true,
+divs: true }; const MADE_WITHOUT = { scroll: { button: true, row: true, slider: true, bar: true, switch: true, arc: true, spinner: true, checkbox: true, roller: true },
 clickable: { label: true, spinner: true }, }; const MADE_FLEX = { list: "column", tabview: "column", row: "row" };
 const INPUT = { slider: true, switch: true, arc: true, checkbox: true, roller: true, dropdown: true, textarea: true, tabview: true };
 const NOT_A_PROP = { key: true, ref: true, children: true, defaultValue: true }; const AS_TEXT = { text: true, placeholder: true }; function h(type, props, ...kids) { const p = {};

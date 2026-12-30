@@ -46,8 +46,8 @@ Accepted at creation and via `.set(props)`. Unknown keys are ignored (scripts sh
 | `w`, `h` | pixels (`120`), a percentage of the parent's content area (`"50%"`), or `"content"` to shrink-wrap children |
 | `flex` | `"row"`, `"column"`, `"row-wrap"`, `"column-wrap"` — children position themselves instead of being placed by hand. `"none"` turns that off again, and they go back to their own `x`, `y` and `align`. What each kind is made with is [in this table](#touch-and-scrolling) |
 | `flexAlign` | `"center"`, or `["main", "cross"]`; each of `start`, `end`, `center`, `between`, `around`, `evenly`. On a widget with no `flex` it turns that on, as `"row"`, unless the widget was told `"none"` |
-| `align` | `center`, `top-left`, `top-mid`, `top-right`, `left-mid`, `right-mid`, `bottom-left`, `bottom-mid`, `bottom-right`; `x`/`y` become offsets from it |
-| `x`, `y` | offsets with `align`, absolute position without |
+| `align` | `center`, `top-left`, `top-mid`, `top-right`, `left-mid`, `right-mid`, `bottom-left`, `bottom-mid`, `bottom-right`; `x`/`y` are offsets from it. A name that is none of these is ignored |
+| `x`, `y` | pixels from where `align` puts the widget, which until it is given one is the top left of the parent's content area, or `bottom-mid` for a keyboard. Each starts at 0. `x`, `y` and `align` are separate: `.set({ x: 9 })` moves the widget sideways and keeps its `y`, and a new `align` keeps both offsets, so give it with `x: 0, y: 0` to drop them |
 | `text` | labels, buttons, list rows and checkboxes |
 | `bg`, `color` | background / text color: `"#RRGGBB"` string or `0xRRGGBB` number |
 | `font` | `14`, `16`, `20`, `28`, or `40` (the compiled-in montserrat sizes). All five draw the same characters: printable ASCII, `°`, `•` and [the icons in `lv.symbol`](#symbols), and nothing else |
