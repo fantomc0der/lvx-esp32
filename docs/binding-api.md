@@ -309,15 +309,15 @@ Being last, an open list is over everything the screen had by then, and takes th
 
 | The finger | What the dropdown raises, in order | `.value()` in the handlers |
 |---|---|---|
-| taps the closed dropdown, which opens the list as it lifts | `"press"`, `"ready"`, `"click"` | the selected row |
+| taps the closed dropdown, which opens the list as it lifts | `"press"`, `"ready"`, `"release"`, `"click"` | the selected row |
 | is on the list, or scrolls it | nothing | |
 | lifts from a row, which closes the list | `"cancel"`, `"change"` | the new row in both, also when it was the selected one already |
-| taps the dropdown again, which closes the list as it lifts | `"press"`, `"cancel"`, `"click"` | the selected row |
+| taps the dropdown again, which closes the list as it lifts | `"press"`, `"cancel"`, `"release"`, `"click"` | the selected row |
 | comes down on anything else but a keyboard, which closes the list at once | `"cancel"` | the selected row |
 
-There is a `"pressing"` after each `"press"` too, as on [any widget](#events). While the list is open `.value()` is the row that is selected, not the one under the finger, until that is picked. Nothing a script does to an open list raises any of these, [new options](#what-a-picker-has-selected) included.
+There is a `"pressing"` after each `"press"` too, as on [any widget](#events). A finger that comes down on the list, or beside it, is not a press of the dropdown, so the dropdown raises no `"release"` for it. While the list is open `.value()` is the row that is selected, not the one under the finger, until that is picked. Nothing a script does to an open list raises any of these, [new options](#what-a-picker-has-selected) included.
 
-**A touch beside the list is not used up by closing it.** The widget there gets it as well, so a tap meant only to dismiss the list presses the button it lands on. A tap on a second dropdown closes the first and opens the second: `"cancel"` on the one, then `"ready"` on the other. No two are open at a time.
+**A touch beside the list is not used up by closing it.** The widget there gets it as well, so a tap meant only to dismiss the list presses the button it lands on. A tap on a second dropdown closes the first and opens the second: `"cancel"` on the one as the finger comes down, then `"ready"`, `"release"` and `"click"` on the other as it lifts. No two are open at a time.
 
 **A row is picked where the finger lifts, not where it came down.** On a list with room for all its options, a finger that slides to another row picks that one, though the one it came down on stays marked, and one that slides off the side of the list still picks the row at that height. Where the list or the screen scrolls, a finger that has scrolled picks nothing, and the list stays open.
 
@@ -342,11 +342,11 @@ A widget is made with these, and each of the props can be changed and changed ba
 | label | `false` | `true` | `"none"` |
 | spinner | `false` | `false` | `"none"` |
 
-A widget that is not clickable raises no `"press"`, `"pressing"`, `"longpress"` or `"click"`, and a touch goes to whatever is under it. So a tap on the caption of a button is the button's, and a label needs `clickable: true` to be tapped itself. A plain `lv.obj` over other widgets takes their touches unless it is given `clickable: false`. That is about the one widget: what is inside it can still be touched, while hiding a widget covers everything in it. The tab buttons and pages of a tabview and the open list of a dropdown are widgets of their own to LVGL, so `clickable: false` does not stop a new touch on those.
+A widget that is not clickable raises no `"press"`, `"pressing"`, `"longpress"`, `"release"` or `"click"`, and a touch goes to whatever is under it. So a tap on the caption of a button is the button's, and a label needs `clickable: true` to be tapped itself. A plain `lv.obj` over other widgets takes their touches unless it is given `clickable: false`. That is about the one widget: what is inside it can still be touched, while hiding a widget covers everything in it. The tab buttons and pages of a tabview and the open list of a dropdown are widgets of their own to LVGL, so `clickable: false` does not stop a new touch on those.
 
-**Taking touch away ends the press in progress.** When a widget under a finger gets `clickable: false` or `hidden: true`, when something it is in is hidden, or when an arc loses its knob, the press is over there and then. The widget raises nothing more for it, neither a `"pressing"` nor a `"click"` nor a `"change"`, its value stays what it was, and the finger is ignored by everything until it is lifted and put down again. It makes no difference whether the prop comes from a handler of the widget, from another widget's, from a timer or from a render, or whether it is put back at once: `w.set({ clickable: false }).set({ clickable: true })` is how to let go of a finger. Other handlers of the event that is being handled still run. A row that is picked in a dropdown is the one case with something left to hear: its `"cancel"` comes first, after the finger has lifted, and the `"change"` that belongs to the pick follows even if the `"cancel"` handler took touch away.
+**Taking touch away ends the press in progress.** When a widget under a finger gets `clickable: false` or `hidden: true`, when something it is in is hidden, or when an arc loses its knob, the press is over there and then. The widget raises nothing more for it but [the `"release"`](#one-release-for-each-press) when the finger lifts, neither a `"pressing"` nor a `"click"` nor a `"change"`, its value stays what it was, and the finger is ignored by everything until it is lifted and put down again. It makes no difference whether the prop comes from a handler of the widget, from another widget's, from a timer or from a render, or whether it is put back at once: `w.set({ clickable: false }).set({ clickable: true })` is how to let go of a finger. Other handlers of the event that is being handled still run. A row that is picked in a dropdown is the one case with something left to hear: its `"cancel"` comes first, after the finger has lifted, and the `"change"` that belongs to the pick follows even if the `"cancel"` handler took touch away.
 
-A finger on a dropdown's open list counts as one on the dropdown, and one on a tab button, or swiping the pages, as one on the tabview. A swipe that ends this way goes back to the page it started from. `scroll: false` does the same to a finger that is scrolling that very widget: it stops where it is, or at the edge if it was pulled past it, and what the finger was put down on raises nothing more.
+A finger on a dropdown's open list counts as one on the dropdown, and one on a tab button, or swiping the pages, as one on the tabview. A swipe that ends this way goes back to the page it started from. `scroll: false` does the same to a finger that is scrolling that very widget: it stops where it is, or at the edge if it was pulled past it, and what the finger was put down on raises nothing more but its `"release"`.
 
 On firmware older than these rules, `scroll: true` does nothing once scrolling is off, `flex: "none"` is ignored, turning `oneLine` off loses the field's `h`, and only an arc's drag ends when it stops being clickable, while every other widget goes on hearing the finger until it lifts.
 
@@ -470,6 +470,7 @@ On firmware older than these rules, `knob: true` does nothing once the knob is g
 | `"press"` | any clickable widget | a finger comes down on it |
 | `"pressing"` | any clickable widget | right after `"press"`, and then again each time the firmware reads the touch panel until the finger lifts, whether or not it moved, has left the widget or is scrolling something |
 | `"longpress"` | any clickable widget | once, when the finger has been down for 400 ms and has scrolled nothing. It is still down, and need not have stayed still or on the widget |
+| `"release"` | any clickable widget | once for each `"press"`, when that finger lifts, [however the press went on](#one-release-for-each-press) |
 | `"click"` | any clickable widget | the finger lifts and has scrolled nothing. It need not lift on the widget, and it may have been a long press or a drag along a slider. A roller that was turned raises none |
 | `"change"` | slider, switch, arc, chart, tabview, textarea, keyboard, checkbox, roller, dropdown, spinner | a person did what counts as a change for that kind of widget, which [Who raises change](#who-raises-change) lists. A value that it changed is already the new one |
 | `"ready"` | textarea, keyboard, dropdown | the tick key of a keyboard is let go: on the keyboard, then on the textarea it types into. Enter in a textarea with `oneLine`: on the textarea only, as the key goes down and again each time it repeats. A dropdown: its list has opened |
@@ -481,7 +482,7 @@ Clickable is [a prop](#touch-and-scrolling), and which kinds start with it diffe
 
 **Every event is a person's doing.** Nothing a script does raises one, and that includes giving an open dropdown new options.
 
-**A widget acts on a touch before its handlers hear of it.** So a `"change"`, `"ready"` or `"cancel"` comes before the `"press"`, `"pressing"` or `"click"` that the same moment raises on that widget. A tap on a slider is `"press"`, `"change"`, `"click"`, and one on a chart is `"change"`, `"press"`, `"click"`, each with its `"pressing"` right after the `"press"`.
+**A widget acts on a touch before its handlers hear of it.** So a `"change"`, `"ready"` or `"cancel"` comes before the `"press"`, `"pressing"`, `"release"` or `"click"` that the same moment raises on that widget. A tap on a slider is `"press"`, `"change"`, `"release"`, `"click"`, and one on a chart is `"change"`, `"press"`, `"release"`, `"click"`, each with its `"pressing"` right after the `"press"`.
 
 **A long press still ends in a `"click"`.** A long-press gesture that must not also count as a tap has to claim the click itself, which is what [`app/app.js`](../app/app.js) does with a flag it clears on `"press"`, or [end the press](#touch-and-scrolling).
 
@@ -489,11 +490,23 @@ Clickable is [a prop](#touch-and-scrolling), and which kinds start with it diffe
 
 **A dropdown's `"cancel"` is not the opposite of a pick.** The list also closes when a row is picked, and then `"cancel"` comes first, with `.value()` already the new row, and `"change"` after it. The other ways to close it are a second tap on the dropdown and a touch on anything but the list or a keyboard. That touch raises `"cancel"` even if the list is closed by then, or never opened, as long as the dropdown was the last widget touched, not counting its list and keyboards. So `"cancel"` may come more often than `"ready"`.
 
-**The screen does not hold on to a finger, and every other widget does.** One that comes down on `lv.screen()` itself and slides onto a widget, without scrolling the screen, raises `"pressing"` and `"longpress"` there, without a `"press"` before them or a `"click"` after.
+**The screen does not hold on to a finger, and every other widget does.** One that comes down on `lv.screen()` itself and slides onto a widget, without scrolling the screen, raises `"pressing"` and `"longpress"` there, without a `"press"` before them or a `"release"` or `"click"` after. The screen, which had the `"press"`, gets the `"release"` when the finger lifts.
 
 An event is raised on one widget, and what that is inside of does not hear it.
 
 A widget may have several handlers for one event, which run in the order they were added, and there is no way to take one off. One that is added while the event is being handled waits for the next. Any handler may delete its own widget or anything that contains it: [`.delete()`](#widget-methods) says what happens then. A name the widget never raises is accepted, and its handler never runs.
+
+### One release for each press
+
+**After a `"press"` comes one `"release"`, when the finger lifts.** It comes whether or not the finger is still on the widget, has moved, was held for long or is scrolling something. If there is a `"click"` it follows right after, so `"release"` is where to end what `"press"` began, and `"click"` stays the one that means a tap.
+
+It also comes when the script itself [ended the press](#touch-and-scrolling), by hiding the widget for instance. It still waits for the finger to lift, so nothing a script does raises it, its handler never runs inside a `.set()` or any other call, and by then the widget may be hidden or take no touches.
+
+The handler gets `x, y`, the last place that finger was. (One exception: when the panel reports a lift and a new touch between two passes of the firmware's loop, and the new touch lands on a widget with no handlers, the first press's `"release"` waits for the second lift and carries its place.) If it ends the press or deletes the widget, the `"click"` that would have followed does not come.
+
+There is no `"release"` when the widget is deleted before the finger lifts, or another script is started, since its handlers go with it. And there is none without a `"press"` before it, so a finger that came down on `lv.screen()` and [slid onto a widget](#events) raises none there.
+
+On firmware older than this event, `.on("release", fn)` throws a `TypeError`.
 
 ### Who raises change
 

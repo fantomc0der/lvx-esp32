@@ -1944,7 +1944,7 @@ void start_dropdown(const std::string &script) {
     const s = lv.screen(), O = n => Array.from({ length: n }, (_, i) => "o" + i);
     globalThis.heard = [];
     const hear = (w, name = "") => {
-      for (const e of ["press", "ready", "change", "cancel", "click"]) w.on(e, () => heard.push(name + e + (w.value() ?? "")));
+      for (const e of ["press", "ready", "change", "cancel", "release", "click"]) w.on(e, () => heard.push(name + e + (w.value() ?? "")));
       return w;
     };
   )JS" + script).c_str()));
@@ -2115,7 +2115,7 @@ void a_dropdowns_list_is_over_what_was_there() {
   jsvm_repl_line("heard = []; hear(lv.button(s, { align: 'top-right', y: 60, w: 130, h: 40 }), 'late ')");
   host_tick(50);
   tap(200, 80);
-  check_heard("but one made while it is open does", "late press,cancel1,late click");
+  check_heard("but one made while it is open does", "late press,cancel1,late release,late click");
 
   // The firmware's corner button is in LVGL's top layer, 34 wide and 3 from the edges.
   static int home;
@@ -2202,7 +2202,7 @@ void what_a_dropdown_raises_and_reads() {
   host_tick(600);
   check("list: does not open while the finger is down", !lv_dropdown_is_open(dropdown()));
   lift();
-  check_heard("opens as it lifts", "press1,ready1,click1");
+  check_heard("opens as it lifts", "press1,ready1,release1,click1");
   put_down(60, middle_of_row(dropdown(), 2));
   check_heard("a finger on a row is not heard", "");
   lift();
@@ -2214,18 +2214,18 @@ void what_a_dropdown_raises_and_reads() {
   put_down(60, 18);
   check_heard("a finger on the dropdown", "press2");
   lift();
-  check_heard("closes it as it lifts", "cancel2,click2");
+  check_heard("closes it as it lifts", "cancel2,release2,click2");
   open();
   put_down(230, 150);
   check("list: a finger elsewhere closes it as it comes down", !lv_dropdown_is_open(dropdown()));
   lift();
-  check_heard("and the button there is pressed all the same", "button press,cancel2,button click");
+  check_heard("and the button there is pressed all the same", "button press,cancel2,button release,button click");
   open();
   tap(300, 100);
   check_heard("a touch on the empty screen", "cancel2");
   open();
   tap(dropdown(1));
-  check_heard("a second dropdown", "2nd press0,cancel2,2nd ready0,2nd click0");
+  check_heard("a second dropdown", "2nd press0,cancel2,2nd ready0,2nd release0,2nd click0");
   check("list: only the second is open", !lv_dropdown_is_open(dropdown()) && lv_dropdown_is_open(dropdown(1)));
   end_dropdown();
 

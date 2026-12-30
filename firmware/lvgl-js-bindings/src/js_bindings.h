@@ -68,7 +68,9 @@ void jsvm_repl_line(const char *src);
 
 // Runs QuickJS's pending-job queue (promise reactions, async/await
 // continuations). quickjs-libc's event loop normally does this; without your
-// own pump a .then() callback would never fire. Call once per loop().
+// own pump a .then() callback would never fire. Before that it raises a "release"
+// that LVGL has no event for, on a widget whose finger has lifted since the press on it
+// was ended. Call once per loop(), after lv_timer_handler().
 void jsvm_pump();
 
 // ---- storage ---------------------------------------------------------------

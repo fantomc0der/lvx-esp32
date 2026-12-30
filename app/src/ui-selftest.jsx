@@ -664,6 +664,9 @@ async function run() {
     `${lateLog}; ${headless.ticks - ticksGone} ticks`);
   check("a function ref that takes its widget down is cleared once, and the next ref does not get it", () =>
     refLog.join() === "old set,old cleared" && count(hall) === 0 || `${refLog.join()}; ${count(hall)} widgets`);
+  const held = render(<button text="hold" onRelease={() => {}} />, hall);
+  check("a widget takes onRelease", () => count(hall) === 1 || `${count(hall)} widgets`);
+  held.unmount();
   check("an .update() from inside another has the last word, from a body and from a ref", () =>
     overs.length === 0 || `not from ${overs.join(", ")}`);
   check("an .unmount() from a body too, and the next .update() mounts all in order", () =>
