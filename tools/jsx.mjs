@@ -24,12 +24,17 @@
 // What it does not do: entity escapes (&amp;), namespaced attributes
 // (xlink:href), or TypeScript. The scanner tells a regular expression from a
 // division, and an element from a comparison, by what comes before the `/` or the
-// `<`, and these it can get wrong. After a variable named of, yield or await, a `/`
+// `<`, and these it can get wrong. After a variable named yield or await, a `/`
 // starts a regular expression and a `<` directly before a name starts an element:
-// put the variable in parentheses. After a `}`, both are operators on the same line
-// and start a statement on a later one, whatever the `}` closes. After the last name
-// in a list like `let a, b`, when it has no value, both are operators on a later
-// line too: end the list with a semicolon.
+// put the variable in parentheses. So it is with one named of that starts a line,
+// when no semicolon ends the statement before it. After a `}`, both are operators
+// on the same line and start a statement on a later one, whatever the `}` closes,
+// and a line break in a comment counts. After the last name in a list like
+// `let a, b`, when it has no value, both are operators on a later line too: end the
+// list with a semicolon. A `/` with no other after it on its line is never taken for
+// a regular expression.
+//
+// scanJs() reads plain JavaScript by the same rules, for the other tools.
 
 // tools/widget-props.mjs reads props through the same parser: `onElement`, when
 // given, is called with { name, attrs: [{ name, line }], line, parent } for each
@@ -43,7 +48,12 @@ const ID_START = /[A-Za-z_$]/;
 const ID_CHAR = /[A-Za-z0-9_$]/;
 // What a word in the code is made of: any alphabet, so that the end of a longer
 // name is never taken for a keyword.
-const WORD_CHAR = /[\p{ID_Continue}$]/u;
+const WORD = /[\p{ID_Continue}$]+/uy;
+// A number takes its dots with it, so that the word after `1.` is no property.
+const NUMBER = /(?:\d[\d_]*\.?[\d_]*(?:[eE][-+]?\d+)?|\.\d[\d_]*(?:[eE][-+]?\d+)?)[\p{ID_Continue}$]*/uy;
+// It cannot span lines, so a `/` that nothing closes on its own line is an operator.
+const REGEX = /\/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/[\\\n])+\/[\w$]*/y;
+const OPERATOR = />>>=|\.\.\.|[=!]==|\*\*=|<<=|>>=|>>>|&&=|\|\|=|\?\?=|=>|[=!<>]=|&&|\|\||\?\?|\?\.(?!\d)|\+\+|--|\*\*|[-+*/%&|^]=|<<|>>|[^]/y;
 
 // After one of these, a `<` starts JSX and a `/` starts a regex. After an
 // identifier, number, string, `)` or `]`, both are operators instead, on the same
@@ -61,9 +71,44 @@ const EXPR_KEYWORDS = new Set([
 const JUMP_KEYWORDS = new Set(["break", "continue"]);
 // A statement follows the parentheses after one of these, not an operator.
 const HEAD_KEYWORDS = new Set(["if", "while", "for", "with"]);
+// A name follows one of these.
+const DECLARE_KEYWORDS = new Set(["let", "var", "const"]);
+// The ones in EXPR_KEYWORDS that can be a name.
+const CONTEXTUAL = new Set(["of", "yield", "await"]);
 
 export function transformJsx(src, file = "<input>", onElement = null, onText = null) {
+  return reader(src, { file, onElement, onText })(null);
+}
+
+// Reads plain JavaScript by the same rules, for the tools that need its tokens. Calls
+// `onToken` with { kind, from, to, sub } for each, where `kind` is "comment", "string",
+// "template", "regex", "number", "word" or "operator" (any other character is one of
+// its own), `from` and `to` are offsets and `sub` counts the template substitutions it
+// is inside. A template comes after the tokens in its substitutions, with `pieces`, the
+// [from, to] of its own text around them. Source that does not parse is read to its end
+// without an error. With `firstGroup`, stops once the first bracket opened is closed.
+export function scanJs(src, onToken, firstGroup = false) {
+  reader(src, { onToken })(null, firstGroup);
+}
+
+// `src` with a space in place of each comment, or a line break for one that has one.
+export function stripComments(src) {
+  let out = "";
+  let at = 0;
+  scanJs(src, ({ kind, from, to }) => {
+    if (kind !== "comment") return;
+    out += src.slice(at, from) + (src.slice(from, to).includes("\n") ? "\n" : " ");
+    at = to;
+  });
+  return out + src.slice(at);
+}
+
+// Returns the function that reads code: it copies the source with the JSX in it
+// transformed. When there is an `onToken` the source is plain JavaScript, where a `<`
+// is always an operator.
+function reader(src, { file, onElement, onText, onToken }) {
   let i = 0;
+  let sub = 0;         // how many template substitutions `i` is inside
   const n = src.length;
   let lastTok = "";    // last significant character, "x" for a word or a literal,
                        // "end" for one that no operator can follow
@@ -77,11 +122,21 @@ export function transformJsx(src, file = "<input>", onElement = null, onText = n
     throw new Error(`${file}:${lineAt(i)}: ${msg}`);
   };
 
+  const token = (kind, from, pieces) => onToken?.({ kind, from, to: i, sub, pieces });
+
+  // The text a sticky pattern matches at `i`, or "".
+  const match = pattern => {
+    pattern.lastIndex = i;
+    return pattern.exec(src)?.[0] ?? "";
+  };
+
   // Whether a line break here ends the statement. A `}` most likely closed a block.
   const endsWithLine = () => lastTok === "}" || lastTok === "end" || JUMP_KEYWORDS.has(lastWord);
 
-  const exprPos = () => EXPR_AFTER.has(lastTok) || EXPR_KEYWORDS.has(lastWord) ||
-                        (lineBreak && endsWithLine());
+  // Whether what came before needs an expression after it, wherever the lines end.
+  const operandNext = () => EXPR_AFTER.has(lastTok) || EXPR_KEYWORDS.has(lastWord);
+
+  const exprPos = () => operandNext() || (lineBreak && endsWithLine());
 
   // Remembers a character, or an operator, that is not part of a word.
   const note = ch => {
@@ -92,12 +147,14 @@ export function transformJsx(src, file = "<input>", onElement = null, onText = n
     lineBreak = false;
   };
 
-  const readWord = () => {
-    let word = "";
-    while (i < n && WORD_CHAR.test(src[i])) word += src[i++];
+  const readWord = word => {
+    i += word.length;
     const label = JUMP_KEYWORDS.has(lastWord) && !lineBreak;
-    const declared = lastWord === "let" || lastWord === "var";
-    if (label || declared || lastTok === "." || lastTok === "#") lastWord = "";   // x.return, this.#in
+    // A keyword that cannot be a name follows a variable called let.
+    const declared = DECLARE_KEYWORDS.has(lastWord) && (!EXPR_KEYWORDS.has(word) || CONTEXTUAL.has(word));
+    // The keyword of comes after a name or a pattern, so where an operand goes it is a variable.
+    const variable = word === "of" && operandNext();
+    if (label || declared || variable || lastTok === "." || lastTok === "#") lastWord = "";   // x.return, this.#in
     else if (lastWord !== "for") lastWord = word;   // only await can follow a for
     lastTok = label || declared ? "end" : "x";
     lineBreak = false;
@@ -107,6 +164,7 @@ export function transformJsx(src, file = "<input>", onElement = null, onText = n
   // ------------------------------------------------------------ literals
 
   const readString = () => {
+    const from = i;
     const q = src[i];
     let out = src[i++];
     while (i < n) {
@@ -119,67 +177,71 @@ export function transformJsx(src, file = "<input>", onElement = null, onText = n
     // import "x" and import y from "x" are whole statements.
     lastTok = lastWord === "import" || lastWord === "from" ? "end" : "x";
     lastWord = "";
+    token("string", from);
     return out;
   };
 
   const readTemplate = () => {
+    const from = i;
     let out = src[i++];   // `
+    const pieces = [];
+    let piece = i;
     while (i < n) {
       const c = src[i];
       if (c === "\\") { out += c + src[i + 1]; i += 2; continue; }
-      if (c === "`") { out += c; i++; break; }
+      if (c === "`") { pieces.push([piece, i]); out += c; i++; break; }
       if (c === "$" && src[i + 1] === "{") {
+        pieces.push([piece, i]);
         out += "${";
         i += 2;
+        sub++;
         const save = [lastTok, lastWord];
         lastTok = "{"; lastWord = "";
         out += readCode("}");
         [lastTok, lastWord] = save;
-        if (src[i] !== "}") fail("unterminated ${ } in a template literal");
+        sub--;
+        if (src[i] !== "}" && !onToken) fail("unterminated ${ } in a template literal");
         out += "}";
         i++;
+        piece = i;
         continue;
       }
       out += c;
       i++;
     }
     lastTok = "x"; lastWord = "";
+    token("template", from, pieces);
     return out;
   };
 
-  const readRegex = () => {
-    let out = src[i++];   // /
-    let inClass = false;
-    while (i < n) {
-      const c = src[i];
-      out += c;
-      i++;
-      if (c === "\\") { out += src[i]; i++; continue; }
-      if (c === "[") inClass = true;
-      else if (c === "]") inClass = false;
-      else if (c === "/" && !inClass) break;
-    }
-    while (i < n && ID_CHAR.test(src[i])) out += src[i++];
+  // A regular expression or a number.
+  const readValue = (kind, text) => {
+    const from = i;
+    i += text.length;
     lastTok = "x"; lastWord = "";
-    return out;
+    token(kind, from);
+    return text;
   };
 
   // ------------------------------------------------------------ code
 
   // Copies source, transforming any JSX it meets, until `close` is reached at
-  // nesting depth zero (or EOF when close is null).
-  const readCode = close => {
+  // nesting depth zero (or EOF when close is null). With `firstGroup`, stops after the
+  // bracket that takes the nesting back to zero.
+  const readCode = (close, firstGroup = false) => {
     let out = "";
     let depth = 0;
     const heads = [];   // for each open `(`, whether it follows a HEAD_KEYWORD
     while (i < n) {
       const c = src[i];
+      const from = i;
       if (close && depth === 0 && c === close) break;
 
       if (c === '"' || c === "'") { out += readString(); continue; }
       if (c === "`") { out += readTemplate(); continue; }
       if (c === "/" && src[i + 1] === "/") {
         while (i < n && src[i] !== "\n") out += src[i++];
+        token("comment", from);
         continue;
       }
       if (c === "/" && src[i + 1] === "*") {
@@ -189,36 +251,43 @@ export function transformJsx(src, file = "<input>", onElement = null, onText = n
           out += src[i++];
         }
         out += "*/"; i += 2;
+        token("comment", from);
         continue;
       }
-      if (c === "/" && exprPos()) { out += readRegex(); continue; }
-      if (c === "<" && exprPos() && ID_START.test(src[i + 1] || "") ) {
+      const regex = c === "/" && exprPos() && match(REGEX);
+      if (regex) { out += readValue("regex", regex); continue; }
+      if (c === "<" && !onToken && exprPos() && ID_START.test(src[i + 1] || "") ) {
         out += readElement();
         lastTok = ")"; lastWord = "";
         continue;
       }
-      if (c === "<" && exprPos() && src[i + 1] === ">") {
+      if (c === "<" && !onToken && exprPos() && src[i + 1] === ">") {
         out += readElement();
         lastTok = ")"; lastWord = "";
         continue;
       }
 
-      if (WORD_CHAR.test(c)) { out += readWord(); continue; }
-      if (src.startsWith("...", i)) { out += "..."; i += 3; note("..."); continue; }
-      if ((c === "+" || c === "-") && src[i + 1] === c) {
+      if (/\s/.test(c)) { note(c); out += c; i++; continue; }
+      const number = match(NUMBER);
+      if (number) { out += readValue("number", number); continue; }
+      const word = match(WORD);
+      if (word) { out += readWord(word); token("word", from); continue; }
+
+      const op = match(OPERATOR);
+      out += op;
+      i += op.length;
+      token("operator", from);
+      if (op === "++" || op === "--") {
         // In front of its operand, or after one, which then ends the expression.
-        const prefix = lineBreak || exprPos();
-        out += c + c; i += 2;
-        note(prefix ? c : "x");
+        note(lineBreak || exprPos() ? c : "x");
         continue;
       }
 
       if (c === "(") heads.push(HEAD_KEYWORDS.has(lastWord));
       if (c === "(" || c === "[" || c === "{") depth++;
       else if (c === ")" || c === "]" || c === "}") depth--;
-      note(c === ")" && heads.pop() ? ";" : c);
-      out += c;
-      i++;
+      note(c === ")" && heads.pop() ? ";" : op === "..." ? op : op.at(-1));
+      if (firstGroup && depth === 0 && (c === ")" || c === "]" || c === "}")) break;
     }
     return out;
   };
@@ -455,8 +524,9 @@ export function transformJsx(src, file = "<input>", onElement = null, onText = n
       if (src[i] === "<" && src[i + 1] === "/") {
         flushText();
         i += 2;
+        skipSpaceAndComments();
         const close = src[i] === ">" ? "" : readName();
-        skipSpace();
+        skipSpaceAndComments();
         if (src[i] !== ">") fail(`unterminated closing tag for <${name}>`);
         i++;
         if (close !== name) fail(`<${name}> is closed by </${close}>`);
@@ -488,7 +558,7 @@ export function transformJsx(src, file = "<input>", onElement = null, onText = n
     }
   };
 
-  return readCode(null);
+  return readCode;
 }
 
 // JSX text rules: a line that is only whitespace disappears, leading and

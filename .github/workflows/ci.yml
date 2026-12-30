@@ -76,7 +76,7 @@ jobs:
       - name: Check the built apps match their sources
         run: node tools/build-app.mjs --check
 
-      - name: Test the build's line-length limit
+      - name: Test the build's line-length limit and what it does to the runtime
         run: node tools/test-build-app.mjs
 
       # An example carries its own tests, since it has no pre-port original to

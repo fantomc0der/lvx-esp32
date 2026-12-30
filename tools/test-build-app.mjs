@@ -1,4 +1,4 @@
-// test-build-app.mjs — the build's limit on output line length.
+// test-build-app.mjs — the build's limit on output line length, and what it does to the runtime.
 //
 //   node tools/test-build-app.mjs
 //
@@ -6,7 +6,7 @@
 // build has to count the same way and take the cap from the firmware. Each case
 // runs the real build in a scratch tree holding one app and the files it reads.
 
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
@@ -20,15 +20,15 @@ const cap = Number(header.match(/kJsvmMaxSerialLine = (\d+);/)[1]);
 let passed = 0;
 const failures = [];
 
-function build(line, headerText = header) {
+function build(line, headerText = header, runtime = readFileSync(RUNTIME, "utf8")) {
   const dir = mkdtempSync(join(tmpdir(), "build-app-"));
   try {
     for (const f of [HEADER, RUNTIME, "app/src/x.jsx"]) mkdirSync(dirname(join(dir, f)), { recursive: true });
     writeFileSync(join(dir, HEADER), headerText);
-    cpSync(RUNTIME, join(dir, RUNTIME));
+    writeFileSync(join(dir, RUNTIME), runtime);
     writeFileSync(join(dir, "app/src/x.jsx"), line + "\n");
     const r = spawnSync(process.execPath, [BUILD, "x"], { cwd: dir, encoding: "utf8" });
-    return { ok: r.status === 0, err: r.stderr };
+    return { ok: r.status === 0, err: r.stderr, out: r.status === 0 ? readFileSync(join(dir, "app/apps/x.js"), "utf8") : "" };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -54,8 +54,21 @@ refuses("a line one byte over", ascii(cap + 1));
 refuses("a line over in bytes but not in characters", `const s = "${"é".repeat(cap / 2)}";`);
 refuses("a cap lowered in the header", ascii(1001), header.replace(/kJsvmMaxSerialLine = \d+;/, "kJsvmMaxSerialLine = 1000;"));
 
+// The comments go and the code that looks like one stays. Run, since what a mangled
+// runtime does is the point.
+{
+  const { ok, err, out } = build("result(render());", header, `const UI = {   // a
+  render() { /* b */ return /['/*]/.source + \`\${\`//\`}\`; }   // c
+};
+`);
+  let result = err;
+  if (ok) try { new Function("result", out)(r => { result = r; }); } catch (e) { result = e.message; }
+  if (result === "['/*]//" && !/\/\/ [ac]|b \*\//.test(out)) passed++;
+  else failures.push(`a runtime with a regular expression: got ${result} from\n${out}`);
+}
+
 if (failures.length) {
   for (const f of failures) console.error(`FAIL ${f}`);
   process.exit(1);
 }
-console.log(`ok — ${passed} build line-length tests passed`);
+console.log(`ok — ${passed} build tests passed`);
