@@ -194,7 +194,9 @@ Two consequences worth knowing. `app/apps/*.js` is generated and committed, so e
 
 ### What the transform does not handle
 
-Entity escapes (`&amp;`), namespaced attributes (`xlink:href`), and TypeScript. A regular-expression literal containing an unbalanced brace or quote, written inside a JSX expression container, will also confuse the scanner — hoist it to a `const` outside the JSX. Comments work inside any `{…}`, in both forms: braces among the children that hold only comments are no child, an attribute value or a spread that holds only comments is an error naming the line, and comments beside an expression change nothing. A division whose `/` is the first thing on its line is read as the start of a regular expression, so end the line before with the `/` instead. [`tools/test-jsx.mjs`](../tools/test-jsx.mjs) covers the cases that matter, including the ones that only look like JSX (`a < b`, `/<label>/`, a tag inside a string or a comment).
+Entity escapes (`&amp;`), namespaced attributes (`xlink:href`), and TypeScript. Comments work around attributes, around the `=` of one, and inside any `{…}`, in both forms: braces among the children that hold only comments are no child, an attribute value or a spread that holds only comments is an error naming the line, and comments beside an expression change nothing. A bare comment among the children is text, as in any JSX.
+
+The scanner tells a regular expression from a division, and an element from a comparison, by what comes before the `/` or the `<`, on the same line or an earlier one, and these it can get wrong. After a variable named `of`, `yield` or `await`, a `/` starts a regular expression and a `<` directly before a name starts an element: put the variable in parentheses, as in `(of) / 2`. After a `}`, both are operators on the same line and start a statement on a later one, whatever the `}` closes. After the last name in a list like `let a, b`, when it has no value, both are operators on a later line too: end the list with a semicolon. [`tools/test-jsx.mjs`](../tools/test-jsx.mjs) covers the cases that matter, including the ones that only look like JSX (`a < b`, `/<label>/`, a tag inside a string or a comment).
 
 ## How the reconciler works, and where it stops
 
@@ -238,7 +240,7 @@ Four limits are real and worth reading before you hit them:
 | `hidden`, `password`, `oneLine`, `infinite` | `false` |
 | `knob` | `true` |
 | `scroll`, `clickable` | what [the tag](binding-api.md#touch-and-scrolling) starts as |
-| `flex` | `"column"` for a `<list>` and a `<tabview>`, `"row"` for a `<row>`, and `"none"` for the rest, or `"row"` if there is a `flexAlign`, which turns flex on by itself |
+| `flex` | what [the tag](binding-api.md#touch-and-scrolling) starts as. Where that is `"none"`, it is `"row"` if there is a `flexAlign`, which turns flex on by itself |
 | `maxLength` | `0`, for any number of characters |
 
 Every other prop stays as it was last given, `value` included ([what that means for an input](#controlled-inputs)), because `.set()` has nothing that takes a prop back, and the runtime only knows what the ones above start as. A `flexAlign` that goes leaves on the flex it turned on. For those, pass a value both ways: `bg={active ? BLUE : GREY}`, not `bg={active ? BLUE : null}`.
