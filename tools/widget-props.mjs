@@ -27,9 +27,10 @@ const either = (a, b) => (!a || !b ? null : new Set([...a, ...b]));
 // The tokens of a C function's body, `{` first, and its parameters as
 // { type, name }. Null when the source has no definition of it.
 function cFunction(cSource, name) {
-  const m = new RegExp(`\\b(\\w+)\\s+\\*?${name}\\s*\\(([^;{}()]*)\\)\\s*\\{`).exec(cSource);
+  // The name goes first and its type is looked back at, which is much the faster search.
+  const m = new RegExp(`${name}(?<=\\b(\\w+)\\s+\\*?${name})\\s*\\(([^;{}()]*)\\)\\s*\\{`).exec(cSource);
   if (!m) return null;
-  const { tokens } = tokenize(cSource.slice(m.index + m[0].length - 1));
+  const { tokens } = tokenize(cSource.slice(m.index + m[0].length - 1), true);
   const close = matchGroup(tokens, 0);
   if (close === -1) return null;
   const params = m[2].split(",").map(p => {

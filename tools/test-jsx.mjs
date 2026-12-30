@@ -8,11 +8,15 @@
 // `<`, a `<` inside a string or a comment. A transform that gets that wrong
 // corrupts a file that would otherwise have worked, which is worse than
 // refusing to build it.
+//
+// The build's comment stripper and the binding check's tokenizer read plain
+// JavaScript with the transform's scanner, so they are given the same cases.
 
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { transformJsx } from "./jsx.mjs";
+import { scanJs, stripComments, transformJsx } from "./jsx.mjs";
+import { tokenize } from "./widget-methods.mjs";
 
 let passed = 0;
 const failures = [];
@@ -134,6 +138,20 @@ function exactly(input, expected, what) {
   else failures.push([what, JSON.stringify(expected), JSON.stringify(actual)]);
 }
 
+function equal(actual, expected, what) {
+  const a = JSON.stringify(actual), b = JSON.stringify(expected);
+  if (a === b) passed++;
+  else failures.push([what, b, a]);
+}
+
+// The two plain readers have to take `code` as they take `like`, the same code with
+// something in place of the `text` that could be misread, which `stand` puts there.
+function readsLike(code, text, like, stand) {
+  const tokens = src => tokenize(src).tokens.map(t => [t.v, t.kind, t.line]);
+  equal(tokens(code), tokens(like).map(([v, ...rest]) => [v === stand ? text : v, ...rest]), `the tokens of ${JSON.stringify(code)}`);
+  equal(stripComments(code), stripComments(like).replaceAll(stand, () => text), `the comments of ${JSON.stringify(code)}`);
+}
+
 const A = 'h("a", {})';
 const ONE_LINE = [" ", "\t", "\u00a0", "/**/", " /* return */ "];
 const LINES = ["\n", "\r\n", " // x\n", "\n\n  ", " /* x\n */ "];
@@ -159,6 +177,9 @@ for (const [code, spaces] of [
   ["return newSPE;", [...ONE_LINE, ...LINES]],
   ["return x inSPE;", [...ONE_LINE, ...LINES]],
   ["return x instanceofSPE;", [...ONE_LINE, ...LINES]],
+  ["for (const of ofSPE);", [...ONE_LINE, ...LINES]],
+  ["for (let of ofSPE);", ONE_LINE],
+  ["for (const {y} ofSPE);", ONE_LINE],
   ["for (const y ofSPE);", [...ONE_LINE, ...LINES]],
   ["for (;;) if (x) breakSPE", LINES],
   ["for (;;) if (x) continueSPE", LINES],
@@ -199,6 +220,8 @@ for (const [code, spaces] of [
     for (const [first, what] of [["", "an element"], ["/'/ + ", "a regex"]]) {
       exactly(at.replaceAll("E", `${first}<a/>`), at.replaceAll("E", first + A), `${what} in ${JSON.stringify(at)}`);
     }
+    // To the tokenizer a string and a regular expression are both a value with no text.
+    readsLike(at.replaceAll("E", "/[/*]'/.z"), "/[/*]'/", at.replaceAll("E", '"E".z'), '"E"');
   }
 }
 
@@ -216,12 +239,14 @@ for (const before of [
   "for (;;) if (x) break; y", "x: for (;;) if (y) break x\nz", "let x\ny", "let x\n'y'", "x.let\ny",
   "var let\ny", "let: for (;;) if (x) break let\ny", "x;\ny++",
   "from\n[0]", "import('x')", "x.break",
+  "of", "return of", "x = of", "x + of", "if (x) of", "of\n.x", "1e-3", "0xff.in", ".5.in", "1..in",
 ]) {
   for (const sp of ["", " ", "\t", "\u00a0", "/* return */", ...LINES, " /* x\n */ "]) {
     const less = `${before}${sp}<b;`;
     exactly(less, less, `a comparison in ${JSON.stringify(less)}`);
     const over = `${before}${sp}/ b, "/", <a/>;`;
     exactly(over, over.replace("<a/>", A), `a division in ${JSON.stringify(over)}`);
+    readsLike(`${before}${sp}/ b /* ' */, "/", c;`, "/", `${before}${sp}% b /* ' */, "/", c;`, "%");
   }
 }
 exactly('x = class { #in; f() { this.#in<b; this.#in / b, "/", <a/>; } };',
@@ -235,7 +260,56 @@ for (const code of ["x = y + ++SP/'/.z + <a/>;", "xSP--/'/.z + <a/>;", "x = --SP
 }
 exactly('let x = y\n/ b + "/" + <a/>;', `let x = y\n/ b + "/" + ${A};`, "a division in a declaration");
 exactly("while (x++<b) { --x; }", "while (x++<b) { --x; }", "a comparison after a postfix ++");
+// A number that ends in a dot, a variable called let, and an operator made of two.
+exactly("x = 1. in <a/>;", `x = 1. in ${A};`, "a keyword after a number that ends in a dot");
+equal(transformJsx("let\nin <a/>;"), `let\nin ${A};`, "in after a variable called let");
+for (const name of ["yield", "await"]) {
+  equal(transformJsx(`for (let ${name} of <a/>);`), `for (let ${name} of ${A});`, `of after the declaration of ${name}`);
+  equal(transformJsx(`let ${name}\n<a/>;`), `let ${name}\n${A};`, `a line after the declaration of ${name}`);
+}
+equal(transformJsx("if (1) let\nelse <a/>;"), `if (1) let\nelse ${A};`, "else after a variable called let");
+exactly("x = y<<b;", "x = y<<b;", "a shift");
+exactly("x = y ?.5 : <a/>;", `x = y ?.5 : ${A};`, "a conditional before a number");
+// A regular expression ends on its line, so a `/` that nothing closes is a division.
+for (const eol of ["\n", "\r\n"]) {
+  const code = `x = {}${eol}/ 2;${eol}y = <a/>;`;
+  exactly(code, code.replace("<a/>", A), `a division on the line after a }, in ${JSON.stringify(code)}`);
+}
+equal(tokenize("x = {}\n/ 2;").tokens.map(t => t.v), ["x", "=", "{", "}", "/", "2", ";"], "which is all it is");
+equal(tokenize("x = {}\n/ [/] /;").tokens.map(t => t.v), ["x", "=", "{", "}", "", ";"], "a slash in a class ends nothing");
+equal(tokenize("x = /\\//.y;").tokens.map(t => t.v), ["x", "=", "", ".", "y", ";"], "nor does an escaped one");
+
+// ---------------------------------------------------------------- the plain readers
+
+equal(stripComments("a/**/b; // x\nreturn /*\n*/ c;"), "a b;  \nreturn \n c;", "a comment is a space, or a line break");
+equal(stripComments("`${`//`} /* ${a /* b */}`; '//';"), "`${`//`} /* ${a  }`; '//';", "comments and templates in a template");
+{
+  const kinds = [];
+  scanJs("a<b/>/c/; `x${1}`; '' // d", ({ kind, from, to, sub }) => kinds.push([kind, from, to, sub]));
+  equal(kinds, [["word", 0, 1, 0], ["operator", 1, 2, 0], ["word", 2, 3, 0], ["operator", 3, 4, 0], ["operator", 4, 5, 0],
+                ["regex", 5, 8, 0], ["operator", 8, 9, 0], ["number", 14, 15, 1], ["template", 10, 17, 0], ["operator", 17, 18, 0],
+                ["string", 19, 21, 0], ["comment", 22, 26, 0]], "plain JavaScript has no elements");
+}
+const texts = (src, firstGroup) => tokenize(src, firstGroup).tokens.map(t => t.v);
+equal(texts("1.5 1. .5 1e-3 0xffn 1_0 1..x a?.5:b?.c x>>>=y"),
+      ["1.5", "1.", ".5", "1e-3", "0xffn", "1_0", "1.", ".", "x", "a", "?", ".5", ":", "b", "?.", "c", "x", ">>>=", "y"], "numbers and operators");
+equal(texts("\u00e9t\u00e9.\u{20000}x"), ["\u00e9t\u00e9", ".", "\u{20000}x"], "names in any alphabet");
+equal(texts("f([{ a }, `${{}}`]) + b", true), ["f", "(", "[", "{", "a", "}", ",", "{", "}", "", "]", ")"], "the first group alone");
+equal(texts("a = b[0] + c", true), ["a", "=", "b", "[", "0", "]"], "after an operator");
+equal(texts("x = <b/>/c/"), ["x", "=", "<", "b", "/", ">", ""], "a < where an element could start");
+equal(texts("x = <>/c/"), ["x", "=", "<", ">", ""], "or a fragment");
+equal(tokenize("`a\n${b}\nc${d}`").tokens.at(-1).pieces, [{ text: "a\n", line: 1 }, { text: "\nc", line: 2 }, { text: "", line: 3 }],
+      "the pieces of a template");
+for (const src of ["`${x", "`x", "'x", "/* x", "x = /y", "f(]"]) {
+  let error = null;
+  try { tokenize(src); stripComments(src); } catch (e) { error = e.message; }
+  equal(error, null, `plain JavaScript that does not end: ${src}`);
+}
+
 // What the transform gets wrong, as docs/ui-runtime.md says.
+throws("x = yield\n<b;", "a variable called yield before a <");
+throws("x = y\nof<b;", "or one called of that starts a line after a value");
+throws("x = {} /*\n*/ <b;", "a line break in a comment after a }");
 same("let x, y\n<a/>;", "a line after a list of names is no statement");
 same("if (x) { } <a/>;", "nor is what follows a } on its line");
 exactly('x = {} / b, "/", <a/>;', `x = {} / b, "/", ${A};`, "a division on the line of a }");
@@ -323,6 +397,11 @@ for (const [input, expected, what] of [
   ["<obj>m {// a\n} n</obj>", 'h("obj", {}, "m ",\n" n")', "a // comment child, beside text"],
   ["<obj>{// a\r\n}{n}</obj>", 'h("obj", {},\nn)', "a // comment child, CRLF"],
   ["<obj>{/* a\n */}<label/></obj>", 'h("obj", {},\nh("label", {}))', "a /* */ comment child, first"],
+  // In a closing tag, which JSX lets space into as well.
+  ["<obj></obj /* a */>", 'h("obj", {})', "a /* */ comment in a closing tag"],
+  ["<obj></ /* a */ obj>", 'h("obj", {})', "a comment before the name in a closing tag"],
+  ["<obj></obj // >\n>", 'h("obj", {})\n', "a // comment in a closing tag"],
+  ["<><b></b/* a\n */></ /* > */>", 'h(Fragment, {}, h("b", {})\n)', "comments in the closing tag of a fragment"],
   ["<obj><label/>{/* a */}</obj>", 'h("obj", {}, h("label", {}))', "a /* */ comment child, last"],
   ["<obj>{m}{/* a */}{n}</obj>", 'h("obj", {}, m, n)', "a /* */ comment child, between two others"],
   ["<obj>m {/* a */} n</obj>", 'h("obj", {}, "m ", " n")', "a /* */ comment child, beside text"],
@@ -479,9 +558,11 @@ for (const [input, expected] of [
   ["<obj>\n  {...}\n</obj>", "x.jsx:2: <obj> has an empty {...}"],
   ["<obj>{// b\n  ...// c\n  }</obj>", "x.jsx:2: <obj> has an empty {...}"],
   ["<obj a={/* b */", "x.jsx:1: unterminated {} in attribute a"],
-  ["x = 1;\nof<b;", 'x.jsx:2: unexpected ";" in <b>'],
+  ["x = 1;\nyield<b;", 'x.jsx:2: unexpected ";" in <b>'],
   ["<obj\n  a=/* b */ />", 'x.jsx:2: attribute a needs a "string" or a {value}'],
   ["<obj\n  a /* b", "x.jsx:2: unterminated <obj>"],
+  ["<obj></obj /* b", "x.jsx:1: unterminated closing tag for <obj>"],
+  ["<obj>{`${b", "x.jsx:1: unterminated ${ } in a template literal"],
   ["<obj>{/* b */", "x.jsx:1: unterminated {} in children"],
   ["<obj>{/* b }</obj>", "x.jsx:1: unterminated {} in children"],
 ]) {
