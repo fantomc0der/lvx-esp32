@@ -21,7 +21,7 @@ The full modern language is available (closures, template literals, BigInt, JSON
 | `lv.label(parent, props?)` | |
 | `lv.slider(parent, props?)` | `range: [min, max]`, `value` |
 | `lv.switch(parent, props?)` | boolean `value` |
-| `lv.arc(parent, props?)` | `range`, `value` |
+| `lv.arc(parent, props?)` | `range`, `value`. [A dial](#an-arc-as-a-dial) that a finger turns, unless `knob: false` makes it [an indicator](#an-arcs-knob) |
 | `lv.list(parent, props?)` | rows via `list.add(text)` |
 | `lv.chart(parent, props?)` | single-series line chart in shift mode, point dots hidden; feed it with `.push(n)` |
 | `lv.tabview(parent, props?)` | swipeable/tappable tabs; `bar` prop sets tab-bar height, `.addTab(name)` returns the tab's content container. `.value()` is the active tab's **index** |
@@ -64,7 +64,7 @@ Accepted at creation and via `.set(props)`. Unknown keys are ignored (scripts sh
 | `hidden` | boolean, `false` until set. What is hidden is not drawn, nor is anything in it, and takes [no touches](#touch-and-scrolling) |
 | `placeholder`, `maxLength` | textarea only: what an empty field shows, and how many characters it holds, `0` for any number. Text from a script is cut to it, a password as well, and so is what the field holds when the limit is lowered |
 | `password`, `oneLine` | textarea only: booleans, `false` until set. A field with `oneLine` is as tall as its line whatever its `h`, which it has again when that is turned off |
-| `rotation`, `angles` | arc only: start rotation, and `[bgStart, bgEnd]` angles |
+| `rotation`, `angles` | arc only: where the ring starts and ends, as `[start, end]` in degrees clockwise from the right, `[135, 45]` until set, and a number of degrees to turn both by. [How they combine](#angles-and-values) |
 | `knob` | arc only: boolean, `true` until set. `false` makes the arc [a pure indicator](#an-arcs-knob), with no knob and not touchable, and `true` makes it a dial again |
 | `points`, `divs` | chart only: point count, from 1 to 1024 (one outside that is the nearest), `[hDiv, vDiv]` grid lines. A point takes 4 bytes of LVGL's own heap, 48 KB on this board, which halts when a chart does not fit in what is left. More `points` than before leave the values where they are, at the right end, with room to the left of them, and fewer keep the newest |
 | `seriesColor` | chart only, **at creation only**: the line color. Ignored by `.set()`, since the series is created with the widget. |
@@ -364,6 +364,84 @@ On firmware older than these rules, `scroll: true` does nothing once scrolling i
 A lamp that is off is drawn black, with no glow around it, so on a black background it cannot be seen. A `border` does not help, since LVGL darkens that along with the rest of the LED; a lighter `lv.obj` behind it does. For a lamp that should glow faintly instead of going out, leave it on and change its `brightness`. No script can read the brightness back.
 
 On firmware older than this rule the two are one setting: turning an LED on puts its brightness at 255, off is a dim lamp at 80, no `brightness` goes below that, and `.value()` is whether the brightness is above it.
+
+### An arc as a dial
+
+A dial with its value in the middle, which saves the value when the finger lifts:
+
+```js
+const dial = lv.arc(lv.screen(), { w: 150, h: 150, align: "center", pad: 5, range: [0, 100], value: 40 });
+const shown = lv.label(dial, { text: "40", font: 28, align: "center" });
+dial.on("change", w => shown.set({ text: String(w.value()) }));
+dial.on("click", w => fs.write("/level.txt", String(w.value())));
+```
+
+The same with [the component runtime](ui-runtime.md):
+
+```jsx
+function Dial() {
+  const [level, setLevel] = useState(40);
+  return (
+    <arc w={150} h={150} align="center" pad={5} range={[0, 100]} value={level}
+         onChange={e => setLevel(e.value)} onClick={e => fs.write("/level.txt", String(e.target.value()))}>
+      <label font={28} align="center" text={String(level)} />
+    </arc>
+  );
+}
+
+render(<Dial />);
+```
+
+Give a dial a `value` from the start, `w` and `h` that are the same, and a `range` at least 20 wide. An arc made without a `value` reads back -32768. The rest of this section says why the box is square and the range that wide, and what else a finger does. The numbers in it are for this board, as measured in [the host build](host-test.md).
+
+#### Where a finger turns it
+
+A finger does not have to find the knob, or even the ring. It can come down anywhere on the arc's box, corners included, or up to 13 pixels outside it, except in the middle:
+
+| `w` and `h`, with no `pad` | Turns nothing within this many pixels of the center |
+|---|---|
+| 160 | 51 |
+| 130 | 40 |
+| 100 | 26 |
+| 80 | 16 |
+| 60 | 6 |
+| 50 and less | 1 |
+
+A touch in the middle is still the arc's: it raises `"press"` and `"click"` and changes nothing, also on a label there, which takes no touches of its own. If it slides out of the middle without lifting, it starts to turn the dial. The 13 pixels around the box are taken from a widget that was made before the arc, and not from one that was made after it.
+
+Once the finger is turning the dial, only its direction from the center counts. It may go through the middle, or off the widget, and farther out it has more room for each value.
+
+**The dial turns towards the finger, and does not jump to it.** It does so at 720 degrees a second at most, for as long as the finger is down, moving or not. So a tap of a tenth of a second on the far side turns it by some 70 degrees at most, and a finger that rests there brings it all the way. It stops when the finger lifts, wherever it has got to. A script that sets the value in the meantime moves the knob, and the finger then turns it back.
+
+#### What a script hears
+
+`"press"` and a first `"pressing"`, then a `"change"` for each new value on the way, each just before the `"pressing"` of the same moment, and a `"click"` when the finger lifts. A drag longer than 400 ms raises `"longpress"` on the way. `.value()` is where the knob is, at any moment, which can be behind the finger.
+
+**A drag of a dial ends in a `"click"`**, however long it was and wherever the finger lifts, unless something [takes touch away](#touch-and-scrolling) first. An arc does not scroll by itself, and a drag that starts on it, in the middle too, does not scroll the page it is on or swipe a tabview. So `"click"` is the place to save a value that `"change"` reports many times. A touch in the middle raises it as well, with the value unchanged. An arc with `knob: false` lets all of this through to what is under it.
+
+#### Angles and values
+
+Angles are whole degrees, clockwise, from 0 at the right: 90 is the bottom, 180 the left and 270 the top. The ring goes clockwise from the first of `angles` to the second, and `[135, 45]` is what an arc starts with: 270 degrees, with a gap of 90 at the bottom. `rotation` is added to both. It may be negative or more than 360.
+
+`[0, 360]` is a full circle, and `rotation` says where it begins, so `angles: [0, 360], rotation: 270` begins at the top. Two angles that are the same, or are once 360 is taken off the second (`[90, 450]`), make a ring of no length: only the knob is drawn, and it cannot be turned.
+
+Values go clockwise as well, from the first of `range` at the start of the ring to the second at its end. With the larger one first, `[100, 0]`, they go down clockwise, and the filled part is the one from the knob to the end.
+
+**A finger in the gap changes nothing**, except within about 16 pixels of an end, which counts as that end. A dial that is dragged past its end waits there, and once the finger has come through the gap to the ring on the other side it goes to that end: from the largest value to the smallest or back, at once or through the values between them. A full circle has no gap to wait in, so there it happens as soon as the finger passes the point where the ring begins. Leave a gap in a dial for which that would be wrong.
+
+**A range of few values gets stuck.** The dial leaves an end of its range only if it can turn half of the way to the next value between two looks at the finger. LVGL looks every 16 ms at the soonest, in which the dial turns 11 degrees. So `[0, 5]`, whose values are 54 degrees apart on the default angles, stays at 0 or at 5 while a finger drags it, unless the board is busy enough to look much less often. `[0, 20]` is fine, on a full circle too. For fewer values, or for steps, use a wider range and round what is made of the value: with `range: [0, 60]`, `Math.round(w.value() / 5) * 5` is a number of minutes in steps of five. Do not write the rounded value back, which [holds the dial in place](ui-runtime.md#controlled-inputs).
+
+A finger cannot set more than one value for each degree either. With `[0, 1000]` on the default angles it reaches both ends and about a quarter of what is between them.
+
+#### The size of the ring and the knob
+
+The ring is 12 pixels wide and the knob 23 across, whatever the size of the arc. The ring touches the edges of the box, and the knob, which is centered on the ring, reaches 5 pixels past them. The parent cuts that off where it ends itself, as the screen does. `pad: 5` keeps the knob inside the box, by making the ring that much smaller on each side. What is left in the middle for a label, clear of the knob, is a circle of `w` less 34 and less twice the `pad`: 96 pixels for an arc of 130 without one.
+
+The ring is a circle as wide as the shorter of `w` and `h`, at the top left of the box. If those differ, a child with `align: "center"` is not in the middle of it.
+
+No prop sets the width of the ring, the size of the knob, or the color of the ring, its filled part or the knob. `bg`, `border`, `borderColor` and `radius` are for the square box, and `color` and `font` for labels inside the arc that have none of their own.
+
+A small dial has little room for each value. This panel has about 10 pixels to the millimeter, and on the default angles the 101 values of `[0, 100]` are 2.8 pixels of the ring apart at 130, 2.1 at 100, 1.6 at 80 and 1.1 at 60.
 
 ### An arc's knob
 
