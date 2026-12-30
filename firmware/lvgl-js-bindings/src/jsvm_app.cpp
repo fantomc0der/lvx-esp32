@@ -26,7 +26,6 @@
 #include <lvgl.h>
 
 #include "js_bindings.h"
-#include "jsvm_internal.h"
 
 // The script run when nothing else loads. Doubles as a minimal self-test:
 // it builds widgets, wires a click handler and logs, so a working fallback
@@ -345,11 +344,11 @@ static void pollSerialRepl() {
   static int64_t last_read = 0;          // when a byte was last read, whatever became of it
   constexpr uint32_t kPauseMs = 50;
   // With no app-end yet, the pause has to outlast the gaps in a slowly paced
-  // upload.
+  // upload, or what is left of the file would run in the REPL. The longest gap
+  // push.ps1 leaves (-LineDelayMs) has to stay well below it.
   constexpr uint32_t kUploadGoneMs = 2000;
   // Long enough for a person who types app-begin and then goes to copy the file,
-  // because what arrives after this is commands again and not the file. The
-  // longest gap push.ps1 leaves has to stay well below it.
+  // because what arrives after this is commands again and not the file.
   constexpr uint32_t kUploadIdleMs = 30000;
   // Caps so a hostile/broken sender can't grow these Strings until the
   // internal heap dies: REPL lines beyond 4 KB are refused, uploads beyond

@@ -21,6 +21,10 @@ if ([IO.File]::ReadAllText((Join-Path $Src 'js_bindings.h')) -notmatch 'kJsvmSer
 $RxBytes = $MaxLine + [int]$Matches[1]
 if ($Firmware -notmatch 'kUploadIdleMs = (\d+);') { throw 'kUploadIdleMs not found' }
 $IdleMs = [int]$Matches[1]
+if ($Firmware -notmatch 'kUploadGoneMs = (\d+);') { throw 'kUploadGoneMs not found' }
+$GoneMs = [int]$Matches[1]
+$Reasons = [regex]::Matches($Firmware, 'abortUpload\("([^"]+)"\)') | ForEach-Object { $_.Groups[1].Value }
+if (@($Reasons).Count -lt 4) { throw "$(@($Reasons).Count) reasons to abort an upload in the firmware" }
 
 # How each line starts. The rest of it comes from the source, so a line that
 # push.ps1 no longer recognises fails the cases that need it.
@@ -40,6 +44,7 @@ $Says = @{
     eval      = '[js] %s: eval %s in %lu ms'
     repl      = '[repl] %s'
     noVm      = '[repl] no VM running'
+    noFolder  = '[fs] mkdir %s FAILED'
 }
 foreach ($name in @($Says.Keys)) {
     # One literal that is a whole line: it ends in \n, or println() ends it.
@@ -282,6 +287,7 @@ try {
 
     # ---- a file that does not arrive
     Test-Push 'a failed write' @{ write = { param($b) Say unwritten $b.Dest }; start = $Silent; eval = $Silent } 5 'could not write' 'app-begin app-end'
+    Test-Push 'and one for want of a folder' @{ write = { param($b) (Say noFolder /apps), (Say unwritten $b.Dest) }; start = $Silent; eval = $Silent } 5 'could not write /apps/x.js: [fs] mkdir /apps FAILED' 'app-begin app-end'
     Test-Push 'an upload the board gave up on' @{ write = { Say aborted why }; start = $Silent; eval = $Silent } 5 'gave up on the upload' 'app-begin app-end'
     Test-Push 'what the script before did to the same path does not count' @{ upload = { param($b) (Say running $b.Dest), (Say eval $b.Dest ok 1), (Say fallback) }; write = { param($b) Say unwritten $b.Dest }; start = $Silent; eval = $Silent } 5 'could not write' 'app-begin app-end'
     Test-Push 'a damaged file' @{ write = $Damage } 2 'eval ok', 'MISMATCH', 'length   local 36  board 35' $Whole @{} 'verified'
@@ -300,7 +306,19 @@ try {
     Test-Push 'a buffer that was full just before app-begin came' @{ settle = { Say ignored } } 0 'input ignored', 'verified: ' $Whole
     Test-Push 'a board that is not done discarding in time' @{ settle = { param($b) $b.Discard(2000) } } 6 'did not answer app-begin' 'discarded' $Quick
     Test-Push 'two rounds of discarding' @{ settle = { param($b) $b.Discard(2000) }; again = { param($b) if ($b.Took -notcontains 'again') { [void]$b.Took.Add('again'); $b.Discard(2000) }; Say again } } 0 'verified: ' 'discarded again discarded app-begin app-end sum' @{ TimeoutSec = 10 }
+    Test-Push 'a board that says it is ignoring input until the time is up' @{ settle = { param($b) $b.Line = & $Left /apps/x.js } } 6 'It was ignoring input' 'app-begin gave up discarded' $Quick 'RESET'
+    Test-Push 'and one that took input again and does not answer' @{ settle = { param($b) $b.Discard(2000) }; begin = $Silent } 6 'press RESET' 'discarded app-begin gave up' @{ TimeoutSec = 3 } 'It was ignoring'
     Test-Push 'a restart right after input was ignored' @{ begin = { (Say ignored), (& $Boot) } } 8 'before it took the file' 'app-begin gave up'
+
+    # ---- an upload that ends early
+    foreach ($why in $Reasons) {
+        foreach ($gap in 25, 1000) {
+            Test-Push "an upload aborted, $gap ms apart: $why" @{ upload = { param($b) $b.Piece = 400; $b.Uploading = $false; "chat`n", (Say aborted $why) }.GetNewClosure() } 5 'chat', "[app] upload aborted: $why; ", "gave up on the upload ($why) and left /apps/x.js" 'app-begin' @{ LineDelayMs = $gap } 'paused'
+        }
+        Test-Push "and then silence: $why" @{ upload = { param($b) $b.Piece = 400; $b.Uploading = $false; (Say aborted $why), (Say again) } } 5 "gave up on the upload ($why)", 'accepting input again' 'app-begin' @{} 'paused'
+    }
+    Test-Push 'what the board said before the port failed is shown' @{ upload = { param($b) $b.Piece = 400; $b.Does.stuck = $true; 'last words' } } 1 'last words', 'the write timed out' 'app-begin'
+    Test-Push 'and so is a line with no end' @{ write = { 'half a line' }; start = $Silent; eval = $Silent } 6 'half a line', 'NO ANSWER' 'app-begin app-end' $Quick
 
     # ---- behind a push that was killed, which left no overlong line
     Test-Push 'an upload left open' @{ settle = { param($b) $b.Uploading = $true; $b.File = "old`n" } } 0 'verified: ' $Whole
@@ -321,7 +339,7 @@ try {
 
     # ---- a checksum line with no checksum for an answer
     Test-Push 'no engine to read the file back' @{ eval = { (Say fallback), (Say builtIn) }; sum = { Say noVm }; repl = { Say noVm } } 2 'no VM running', 'NOT VERIFIED', 'could not load it' $Whole
-    Test-Push 'an error for an answer' @{ sum = { Say error 'InternalError: out of memory' } } 2 'out of memory', 'NOT VERIFIED' $Whole
+    Test-Push 'an error for an answer' @{ sum = { Say error 'InternalError: out of memory' } } 2 'out of memory', 'it says why above' $Whole
     Test-Push 'some other answer' @{ sum = { Say repl '(unprintable)' } } 2 'NOT VERIFIED' $Whole
     Test-Push 'an error of the script before the answer' @{ sum = { param($b) (Say error 'Error: from a timer'), (& $Sum $b) } } 0 'from a timer', 'verified: ' $Whole
 
@@ -332,13 +350,14 @@ try {
     Test-Push 'an -Until that is no regex' @{} 1 '-Until' '' @{ Until = '(' }
     foreach ($bad in 0, 86401, 'soon') { Test-Push "-TimeoutSec $bad" @{} 1 '-TimeoutSec' '' @{ TimeoutSec = $bad } }
     Test-Push '-TimeoutSec that is not whole is rounded' @{ begin = $Silent } 6 'did not answer app-begin in 1 s' 'app-begin gave up' @{ TimeoutSec = '0.6' }
-    foreach ($bad in -1, 10001, 'slow') { Test-Push "-LineDelayMs $bad" @{} 1 '-LineDelayMs' '' @{ LineDelayMs = $bad } }
-    # The most of each is taken, and a pause of the longest gap and a write that
-    # just fits its timeout does not make the board give up on the upload.
-    foreach ($good in 0, '25.4', 10000) { Test-Push "-LineDelayMs $good" @{} 0 'verified: ' $Whole @{ LineDelayMs = $good } }
+    foreach ($bad in -1, 1001, 'slow') { Test-Push "-LineDelayMs $bad" @{} 1 '-LineDelayMs' '' @{ LineDelayMs = $bad } }
+    # The most of each is taken. With the longest gap the board still discards what
+    # comes after an upload it gave up on, and with a write that just fits its
+    # timeout on top it does not give up on one.
+    foreach ($good in 0, '25.4', 1000) { Test-Push "-LineDelayMs $good" @{} 0 'verified: ' $Whole @{ LineDelayMs = $good } }
     Test-Push '-TimeoutSec 86400' @{} 0 'verified: ' $Whole @{ TimeoutSec = 86400 }
-    if ($IdleMs -ge 2 * (10000 + 5000)) { $pass++; Write-Host 'PASS the longest gap is well below kUploadIdleMs' }
-    else { $fail++; Write-Host "FAIL the longest gap is well below kUploadIdleMs - that is $IdleMs" }
+    if ($GoneMs -ge 2 * 1000 -and $IdleMs -ge 2 * (1000 + 5000)) { $pass++; Write-Host 'PASS the longest gap is well below what the board waits' }
+    else { $fail++; Write-Host "FAIL the longest gap is well below what the board waits - that is $GoneMs and $IdleMs" }
     Test-Push 'an option there is not' @{} 1 '-Unitl' '' @{ Unitl = 'x' }
     Test-Push 'no such port' @{ noPort = $true } 1 'there is no such port' ''
 
@@ -374,7 +393,7 @@ try {
 
     # ---- a board that restarts
     Test-Push 'a restart before the upload' @{ begin = $Boot } 8 'before it took the file' 'app-begin gave up'
-    Test-Push 'a restart during the upload' @{ upload = $Boot; write = $Silent; start = $Silent; eval = $Silent } 8 'before it said that it wrote' 'app-begin app-end'
+    Test-Push 'a restart during the upload' @{ upload = $Boot; write = $Silent; start = $Silent; eval = $Silent } 8 'before it said that it wrote' 'app-begin'
     Test-Push 'a restart during the evaluation' @{ eval = $Boot } 8 'before it finished evaluating' 'app-begin app-end'
     Test-Push 'a restart while listening' @{ after = $Boot } 8 'before a line matched' 'app-begin app-end' @{ Until = 'TEST' }
     Test-Push 'a restart before the checksum' @{ sum = $Boot } 8 'before it read /apps/x.js back' $Whole

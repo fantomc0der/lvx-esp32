@@ -81,10 +81,11 @@ trap {
 
 if ($Rest) { throw "push.ps1 has no use for: $Rest" }
 if (-not $Path) { throw 'Say which script to push: .\push.ps1 app\apps\weather.js' }
-# The board gives up on an upload that pauses for kUploadIdleMs (jsvm_app.cpp), so
-# the longest gap is well below that.
+# After it gives up on an upload the board takes input again once nothing has come
+# for kUploadGoneMs (jsvm_app.cpp). The longest gap is well below that, or what is
+# left of the file could run in the REPL.
 $LineDelayMs = $LineDelayMs -as [int]
-if ($LineDelayMs -notin 0..10000) { throw '-LineDelayMs is a whole number of milliseconds from 0 to 10000.' }
+if ($LineDelayMs -notin 0..1000) { throw '-LineDelayMs is a whole number of milliseconds from 0 to 1000.' }
 $TimeoutSec = $TimeoutSec -as [int]
 if ($TimeoutSec -notin 1..86400) { throw '-TimeoutSec is a whole number of seconds from 1 to 86400.' }
 try { $Until = [regex]$Until } catch { throw "-Until is not a regular expression: $_" }
@@ -209,6 +210,7 @@ function Wait-Board([hashtable]$Answers, [double]$Seconds) {
         Write-Host $said
         if ($said -cmatch '^ESP-ROM:') { return 'restarted' }
         if ($said -cmatch '^\[js\] ERROR: ') { $script:lastError = $said }
+        if ($said -cmatch '^\[fs\] mkdir .* FAILED$') { $script:noFolder = ": $said" }
         if ($running -and $Until -and $Until.IsMatch($said)) { $script:seen = $true }
         foreach ($name in $Answers.Keys) {
             if ($said -cmatch $Answers[$name]) { return $name }
@@ -216,7 +218,13 @@ function Wait-Board([hashtable]$Answers, [double]$Seconds) {
     }
 }
 
+# What has come and was not printed yet, a line with no end included.
+function Show-Rest {
+    if ($script:heard) { Write-Host "`n$($script:heard.TrimEnd())" }
+}
+
 function Stop-Push([int]$Code, [string]$Message) {
+    Show-Rest
     Write-Host "`n$Message" -ForegroundColor Red
     exit $Code
 }
@@ -247,11 +255,14 @@ $sp.Open()
 # end of a stack trace on the same line, hence no ^ on that one.
 $to = [regex]::Escape($Dest)
 $Again = '^\[app\] no app-end, accepting input again$'
+$Aborted = '^\[app\] upload aborted: '
 $Fallback = '^\[app\] (falling back to the launcher|no launcher, using the built-in screen)$'
 
 $heard = ''          # received and not yet printed
 $said = ''           # the last line printed
 $lastError = ''      # the last [js] ERROR line
+$noFolder = ''       # the board's line about a folder it could not make
+$ignoring = $false   # the board's last word is that it ignores input
 $running = $false    # what the board says is the pushed script's
 $seen = $false       # the -Until line was among it
 $uploading = $false  # the board takes what it is sent as lines of the file
@@ -280,12 +291,13 @@ try {
             if ($answer -eq 'ready') {
                 # It may be the answer to the app-begin that was left. The board
                 # gives up on that one some 15 ms later.
-                $next = Wait-Board @{ aborted = '^\[app\] upload aborted: ' } 0.5
+                $next = Wait-Board @{ aborted = $Aborted } 0.5
                 if ($next -ne 'timeout') { $answer = $next }
             } elseif ($answer -eq 'ignored') {
                 $next = Wait-Board @{ ready = "^\[app\] receiving into $to; " } 0.5
                 if ($next -ne 'timeout') { $answer = $next }
             }
+            if ($answer -ne 'timeout') { $ignoring = $answer -eq 'aborted' }
             # Had this app-begin been discarded, the 2 s would have started over with
             # it. So if they end sooner the board has yet to read it, and a second
             # one would become a line of the file.
@@ -293,11 +305,11 @@ try {
     } while ($answer -in 'again', 'ignored')
     if ($answer -eq 'restarted') { Stop-Push 8 'RESTARTED - the board restarted before it took the file, so nothing was written.' }
     if ($answer -eq 'timeout') {
-        Stop-Push 6 ("NO ANSWER - the board did not answer app-begin in $TimeoutSec s, so the file was not sent. " +
-                     'It is busy with a script, or stuck; press RESET if it stays that way.')
+        $why = 'It is busy with a script, or stuck; press RESET if it stays that way.'
+        if ($ignoring) { $why = 'It was ignoring input, as it says above, which ends by itself; push again.' }
+        Stop-Push 6 "NO ANSWER - the board did not answer app-begin in $TimeoutSec s, so the file was not sent. $why"
     }
 
-    $gaveUp = "NOT WRITTEN - the push paused for so long that the board gave up on the upload, and left $Dest as it was."
     $n = 0
     foreach ($l in $lines) {
         Send-Line $l
@@ -305,29 +317,35 @@ try {
         if ($n % 20 -eq 0) { Write-Host -NoNewline "`r  sent $n/$($lines.Count) lines" }
         Start-Sleep -Milliseconds $LineDelayMs
         $heard += $sp.ReadExisting()
-        # A click in a console window can hold this script up for any time. What
-        # it sent from here on would run in the REPL.
-        if ($heard -cmatch "(?m)$($Again.TrimEnd('$'))") {
+        # The upload is over early if the board could not go on with it, restarted,
+        # or heard nothing for too long: a click in a console window can hold this
+        # script up for any time. What is left of the file could run in the REPL.
+        if ($heard -cmatch "(?m)$Aborted|$($Again.TrimEnd('$'))|^ESP-ROM:") {
             $uploading = $false
-            Stop-Push 5 $gaveUp
+            break
         }
     }
-    Write-Host "`r  sent $($lines.Count)/$($lines.Count) lines`n"
-    Start-Sleep -Milliseconds 300
+    Write-Host "`r  sent $n/$($lines.Count) lines`n"
+    if ($uploading) {
+        Start-Sleep -Milliseconds 300
+        Send-Line 'app-end'
+        $uploading = $false
+    }
     $clock.Restart()
-    Send-Line 'app-end'
-    $uploading = $false
 
     $answer = Wait-Board @{
         written = "^\[app\] wrote \d+ bytes to $to$"
         failed  = "^\[app\] write to $to FAILED$"
-        aborted = '^\[app\] upload aborted: '
+        aborted = $Aborted
         again   = $Again
     }
     switch ($answer) {
-        'failed' { Stop-Push 5 "NOT WRITTEN - the board could not write $Dest." }
-        'again' { Stop-Push 5 $gaveUp }
-        'aborted' { Stop-Push 5 "NOT WRITTEN - the board gave up on the upload and left $Dest as it was." }
+        'failed' { Stop-Push 5 "NOT WRITTEN - the board could not write $Dest$noFolder." }
+        'again' { Stop-Push 5 "NOT WRITTEN - the push paused for so long that the board gave up on the upload, and left $Dest as it was." }
+        'aborted' {
+            $why = $said -creplace "$Aborted([^;]*).*", '$1'
+            Stop-Push 5 "NOT WRITTEN - the board gave up on the upload ($why) and left $Dest as it was."
+        }
         'restarted' { Stop-Push 8 "RESTARTED - the board restarted before it said that it wrote $Dest." }
         'timeout' { Stop-Push 6 "NO ANSWER - the board did not say in $TimeoutSec s whether it wrote $Dest." }
     }
@@ -389,7 +407,7 @@ try {
     Send-Line '"SUM asked"'
     $answer = Wait-Board @{ sum = '^\[repl\] SUM \d+ \d+$'; unread = '^\[repl\] (SUM asked|no VM running)$' }
     switch ($answer) {
-        'unread' { Stop-Push 2 "NOT VERIFIED - the board could not read $Dest back. $problem" }
+        'unread' { Stop-Push 2 "NOT VERIFIED - the board could not read $Dest back; it says why above. $problem" }
         'restarted' { Stop-Push 8 "RESTARTED - the board restarted before it read $Dest back. $problem" }
         'timeout' {
             Stop-Push 6 ("NO ANSWER - the board did not read $Dest back in what was left of $TimeoutSec s. " +
@@ -412,6 +430,9 @@ try {
     Write-Host '  Re-run, and if it repeats raise -LineDelayMs (the host reads serial from loop()).'
     if ($code) { Write-Host "  $problem" }
     exit 2
+} catch {
+    Show-Rest
+    throw
 } finally {
     # Left in the middle of an upload, the board would take the next push as more
     # of this file. A line over its cap makes it drop the upload.
