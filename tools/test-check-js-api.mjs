@@ -457,7 +457,13 @@ nested(`<obj>{"hi"}{1}</obj>`, [], "a literal where text is fine");
 nested(`<obj>text<label />{x}<roller /><button>a<led /></button><arc><label /></arc></obj>`, [], "what other elements hold");
 nested(`<roller>\n  {/* nothing */}\n</roller>`, [], "a roller with only a comment in it");
 nested(`<roller>\n  {// nothing\n  }\n</roller>`, [], "or a // comment");
-nested(`<roller>{/* a */ "hi" /* b */}</roller>`, [INSIDE], "a literal between two comments");
+for (const code of ['"hi"', "`hi`", "5", "-1.5", ".5", "1e-3", "1_000"]) {
+  nested(`<roller>{/* a */ ${code} /* b */}</roller>`, [INSIDE], `${code} between two comments`);
+  nested(`<roller>{// a\n${code} // b\n}</roller>`, [INSIDE.replace("1", "2")], `${code} between two // comments`);
+}
+nested(`<roller>{- /* a */ 5}</roller>`, [INSIDE], "a comment inside a negative number");
+for (const code of ["n /* a */", "1 /* a */ + n", "/1/ /* a */", "`a${1}` /* a */", "`${1}` /* a */", "1 /* a */ + '1'"])
+  nested(`<roller>{${code}}</roller>`, [], `${code} in braces, which may be anything`);
 nested(`<roller><Rows /></roller>`, [], "a component, which may render nothing");
 nested(`<roller><Card><label /></Card></roller>`, [], "or do anything with its own children");
 nested(`<roller options={f(<label />)} /> `, [], "an element in an attribute");
