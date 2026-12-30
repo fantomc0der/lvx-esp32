@@ -13,9 +13,13 @@
 // anything capitalised or dotted stays an expression, so it resolves to the
 // component of that name in scope. That is JSX's own rule.
 //
-// Line numbers are preserved: every newline consumed inside a JSX region is
-// re-emitted after the expression it belonged to, so a stack trace from the
-// board still points at the right line of the source .jsx.
+// Line numbers are preserved: the output has as many newlines as the source, and
+// each name, value and child is on the line where it starts in the source, so a
+// stack trace from the board points at the right line of the .jsx. A quoted
+// attribute or a run of text that spans lines becomes one string, on the line of
+// its first character that is kept. The punctuation the transform adds is not
+// placed: the `)` that ends a call follows the last thing in it, not the line of
+// the closing tag.
 //
 // What it does not do: entity escapes (&amp;), namespaced attributes
 // (xlink:href), or TypeScript. A regular expression literal containing an
@@ -179,8 +183,8 @@ export function transformJsx(src, file = "<input>", onElement = null, onText = n
   // Between attributes, a comment is a comment — the same as in any other
   // expression. (In the children position it is text, per JSX, which is why
   // this is not used there and why {/* … */} is the form that works down
-  // there.) Skipped rather than emitted; the newlines it spanned are still
-  // counted by since() when the next attribute is read, so line numbers hold.
+  // there.) Skipped rather than emitted; lineUp() makes up for the newlines it
+  // spanned.
   const skipSpaceAndComments = () => {
     for (;;) {
       skipSpace();
@@ -204,19 +208,22 @@ export function transformJsx(src, file = "<input>", onElement = null, onText = n
     return name;
   };
 
-  const newlinesIn = (from, to) => {
+  const newlinesIn = (text, from, to) => {
     let k = 0;
-    for (let p = from; p < to; p++) if (src[p] === "\n") k++;
+    for (let p = from; p < to; p++) if (text[p] === "\n") k++;
     return k;
   };
 
   // <a>...</a> or <a/> or <>...</>. Returns the h(...) call.
   //
-  // Newlines are put back where the source had them — before the attribute or
-  // child that followed them — rather than all at the end. That keeps the
-  // output's line numbers matching the .jsx line for line, and it keeps
-  // generated lines short, which matters on the way to the board: the host
-  // refuses a serial line past 4 KB and push.ps1 paces per line.
+  // Every attribute, value and child keeps the offset it was read from, and the
+  // call is written once they are all known, each piece moved down to its own
+  // line by lineUp(). So nothing that is skipped while reading (a comment, the
+  // space around a brace, a newline that became \n in a string) has to be
+  // accounted for where it is skipped. Putting the newlines back between the
+  // pieces rather than all at the end also keeps generated lines short, which
+  // matters on the way to the board: the host refuses a serial line past 4 KB and
+  // push.ps1 paces per line.
   const readElement = () => {
     const start = i;
     const parent = holder;
@@ -229,21 +236,6 @@ export function transformJsx(src, file = "<input>", onElement = null, onText = n
     const named = [];
     let spread = false;
     let selfClosing = false;
-    let seen = start;   // everything up to here has had its newlines accounted for
-
-    // Newlines since the last thing that accounted for its own. Anything whose
-    // emitted code already carries the newlines it consumed (a nested element,
-    // an expression copied through verbatim) calls mark() afterwards, or they
-    // would be counted a second time in the remainder at the end.
-    const since = () => {
-      const nl = newlinesIn(seen, i);
-      seen = i;
-      return nl;
-    };
-    // peek() does not move `seen`, so a caller that decides to discard what it
-    // just read leaves those newlines still owed. mark() is the commit.
-    const peek = at => newlinesIn(seen, at);
-    const mark = () => { seen = i; };
 
     if (name) {
       for (;;) {
@@ -255,45 +247,43 @@ export function transformJsx(src, file = "<input>", onElement = null, onText = n
         if (i >= n) fail(`unterminated <${name}>`);
         if (src[i] === "/" && src[i + 1] === ">") { selfClosing = true; i += 2; break; }
         if (src[i] === ">") { i++; break; }
-        const nl = since();
 
         if (src[i] === "{") {
           i++;
           skipSpace();
           if (src.slice(i, i + 3) !== "...") fail("only {...spread} is allowed in an attribute position");
           i += 3;
+          const at = i;
           const expr = readCode("}");
           if (src[i] !== "}") fail("unterminated {...spread}");
           i++;
-          attrs.push({ spread: true, expr: tidy(expr), nl });
-          mark();
+          attrs.push({ spread: true, at, expr: tidy(expr) });
           spread = true;
           continue;
         }
 
+        const at = i;
         const line = onElement && lineAt(i);
         const attr = readName();
         if (!attr) fail(`unexpected "${src[i]}" in <${name}>`);
         named.push({ name: attr, line });
         skipSpace();
-        if (src[i] !== "=") { attrs.push({ name: attr, expr: "true", nl }); continue; }
+        if (src[i] !== "=") { attrs.push({ name: attr, at, expr: "true", exprAt: at }); continue; }
         i++;
         skipSpace();
         if (src[i] === '"' || src[i] === "'") {
-          // No mark(): a newline inside a quoted attribute becomes \n in the
-          // emitted string, so the line it occupied still has to be given back.
-          attrs.push({ name: attr, expr: JSON.stringify(readString().slice(1, -1)), nl });
+          const exprAt = i;
+          attrs.push({ name: attr, at, expr: JSON.stringify(readString().slice(1, -1)), exprAt });
         } else if (src[i] === "{") {
-          i++;
+          const exprAt = ++i;
           const expr = readCode("}");
           if (src[i] !== "}") fail(`unterminated {} in attribute ${attr}`);
           i++;
           if (!expr.trim()) fail(`attribute ${attr} has an empty {}`);
-          attrs.push({ name: attr, expr: tidy(expr), nl });
-          mark();
+          attrs.push({ name: attr, at, expr: tidy(expr), exprAt });
         } else if (src[i] === "<") {
-          attrs.push({ name: attr, expr: readElement(), nl });
-          mark();
+          const exprAt = i;
+          attrs.push({ name: attr, at, expr: readElement(), exprAt });
         } else {
           fail(`attribute ${attr} needs a "string" or a {value}`);
         }
@@ -302,80 +292,81 @@ export function transformJsx(src, file = "<input>", onElement = null, onText = n
       i++;   // the > of <>
     }
     onElement?.({ name, attrs: named, line: lineAt(start), parent });
-    // `seen` deliberately stays where the last attribute left it. A newline
-    // between the final attribute and the closing `>` still has to come back,
-    // and it does — as the first child's leading newlines, or in the remainder
-    // below for a self-closing tag.
 
     holder = name || parent;
-    const kids = selfClosing ? [] : readChildren(name, peek, mark);
+    const kids = selfClosing ? [] : readChildren(name);
     holder = parent;
 
     const type = !name ? "Fragment"
                : /^[a-z]/.test(name) && !name.includes(".") ? JSON.stringify(name)
                : name;
 
-    let props;
-    if (!attrs.length) {
-      props = "{}";
-    } else if (!spread) {
-      props = "{" + attrs.map((a, k) => lead(a.nl, k) + `${propKey(a.name)}: ${a.expr}`).join(",") + "}";
+    let out = `h(${type}, `;
+    // Moves the output down to the line that offset `at` is on in the source, or
+    // writes `gap` when it is there already.
+    const lineUp = (at, gap) => {
+      out += "\n".repeat(newlinesIn(src, start, at) - newlinesIn(out, 0, out.length)) || gap;
+    };
+    const writeProp = a => {
+      out += `${propKey(a.name)}:`;
+      lineUp(a.exprAt, " ");
+      out += a.expr;
+    };
+
+    if (!spread) {
+      out += "{";
+      attrs.forEach((a, k) => {
+        if (k) out += ",";
+        lineUp(a.at, k ? " " : "");
+        writeProp(a);
+      });
+      out += "}";
     } else {
       // Object.assign rather than object spread: the merge order is the same,
       // and one call is cheaper than building an intermediate object per
       // spread on an engine where every allocation is PSRAM.
-      const parts = [];
-      let plain = [];
-      let plainNl = 0;
-      const closePlain = () => {
-        if (!plain.length) return;
-        parts.push({ nl: plainNl, text: "{" + plain.join(", ") + "}" });
-        plain = [];
-        plainNl = 0;
-      };
+      out += "Object.assign({}";
+      let open = false;   // inside the {…} that a run of plain attributes shares
       for (const a of attrs) {
-        if (a.spread) {
-          closePlain();
-          parts.push({ nl: a.nl, text: a.expr });
-        } else {
-          if (!plain.length) plainNl = a.nl;
-          plain.push(`${propKey(a.name)}: ${a.expr}`);
-        }
+        if (a.spread && open) { out += "}"; open = false; }
+        out += ",";
+        lineUp(a.at, " ");
+        if (a.spread) { out += a.expr; continue; }
+        if (!open) { out += "{"; open = true; }
+        writeProp(a);
       }
-      closePlain();
-      props = "Object.assign({}" + parts.map(p => "," + lead(p.nl, 1) + p.text).join("") + ")";
+      out += open ? "})" : ")";
     }
 
-    let out = `h(${type}, ${props}`;
-    for (const kid of kids) out += "," + lead(kid.nl, 1) + kid.code;
+    for (const kid of kids) {
+      out += ",";
+      lineUp(kid.at, " ");
+      out += kid.code;
+    }
     out += ")";
-    // Anything left (newlines after the last child, or inside the closing tag)
-    // goes on the end so the running total still matches the source.
-    return out + "\n".repeat(newlinesIn(seen, i));
+    // What is left (newlines after the last child, or inside the closing tag)
+    // goes on the end, so that the code after the element is on its line too.
+    lineUp(i, "");
+    return out;
   };
 
-  // A separator that carries the source's newlines. Falls back to a space so
-  // the output stays readable when everything was on one line.
-  const lead = (nl, index) => (nl ? "\n".repeat(nl) : index === 0 ? "" : " ");
-
-  // Trims spaces and tabs but never newlines: mark() has already declared
-  // this text responsible for the lines it spans, so dropping one here would
-  // shift everything after it.
+  // Trims spaces and tabs but never newlines: dropping a leading one would put
+  // what follows it on an earlier line.
   const tidy = s2 => s2.replace(/^[ 	]+/, "").replace(/[ 	]+$/, "");
 
   const propKey = name => (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) ? name : JSON.stringify(name));
 
-  const readChildren = (name, peek, mark) => {
+  const readChildren = name => {
     const kids = [];
     let text = "";
 
     const flushText = () => {
       const t = squashJsxText(text);
-      if (t) onText?.({ line: lineAt(i - text.trimStart().length), parent: holder, code: null });
+      const at = i - text.trimStart().length;
       text = "";
-      // Whitespace-only text is not a child, but its newlines still belong to
-      // whatever comes next, which `since()` picks up.
-      if (t) kids.push({ code: JSON.stringify(t), nl: 0 });
+      if (!t) return;
+      onText?.({ line: lineAt(at), parent: holder, code: null });
+      kids.push({ code: JSON.stringify(t), at });
     };
 
     for (;;) {
@@ -394,9 +385,7 @@ export function transformJsx(src, file = "<input>", onElement = null, onText = n
       if (src[i] === "<") {
         flushText();
         const at = i;
-        const nl = peek(at);
-        kids.push({ code: readElement(), nl });
-        mark();
+        kids.push({ code: readElement(), at });
         continue;
       }
       if (src[i] === "{") {
@@ -406,13 +395,10 @@ export function transformJsx(src, file = "<input>", onElement = null, onText = n
         const expr = readCode("}");
         if (src[i] !== "}") fail("unterminated {} in children");
         i++;
-        // {/* a comment */} is a comment, not a child. Nothing is committed for
-        // one: neither the newlines it spans nor the ones in front of it, which
-        // are still owed and land on the next child or in the remainder.
+        // {/* a comment */} is a comment, not a child.
         if (expr.trim() && !/^\s*\/\*[\s\S]*\*\/\s*$/.test(expr)) {
           onText?.({ line: lineAt(at), parent: holder, code: expr });
-          kids.push({ code: tidy(expr), nl: peek(at) });
-          mark();
+          kids.push({ code: tidy(expr), at });
         }
         continue;
       }

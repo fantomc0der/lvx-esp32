@@ -9,6 +9,9 @@
 // corrupts a file that would otherwise have worked, which is worse than
 // refusing to build it.
 
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
 import { transformJsx } from "./jsx.mjs";
 
 let passed = 0;
@@ -167,6 +170,109 @@ same(`const s = "a < b and c > d";`, "comparisons inside a string");
     const want = src.split("\n").length, got = out.split("\n").length;
     if (want === got) passed++;
     else failures.push([`line count for ${JSON.stringify(src.slice(0, 24))}...`, `${want} lines`, `${got} lines`]);
+  }
+}
+
+// Byte for byte, since is() does not see where a line breaks or a space goes.
+for (const [input, expected, what] of [
+  ["<obj a\n  b={1} />", 'h("obj", {a: true,\nb: 1})', "a line break goes in front of the attribute after it"],
+  ["<obj {...r} a={1}\n  b={2} />", 'h("obj", Object.assign({}, r, {a: 1,\nb: 2}))', "attributes in a row share an object"],
+]) {
+  const actual = transformJsx(input);
+  if (actual === expected) passed++;
+  else failures.push([what, JSON.stringify(expected), JSON.stringify(actual)]);
+}
+
+// Shapes an element can take over several lines. In each, a name like m1 is a
+// value or a piece of text the transform keeps, and it has to come out on the
+// line it went in on. The names are looked up while the output runs, so the line
+// is also checked as the engine reports it in a stack, which is what a person
+// reading the board's log sees. So is the line of a throw after the element.
+{
+  const shapes = {
+    "a spread in the middle": "<obj m1={m2} {...m3}\n  m4={m5}\n  m6={m7}\n  m8={m9}\n/>",
+    "a spread first": "<obj\n  {...m1}\n  m2={m3}\n  m4={m5}\n/>",
+    "a spread last": "<obj\n  m1={m2}\n  m3={m4}\n  {...m5}\n/>",
+    "a spread alone": "<obj\n\n  {...m1}\n\n/>",
+    "several spreads": "<obj m1={m2}\n  m3={m4}\n  {...m5}\n  m6={m7}\n  m8\n  {...m9}\n  {...m10} m11={m12}\n  m13={m14}>\n  {m15}\n</obj>",
+    "a spread of a multi-line expression": "<obj {...{\n  a: m1,\n  b: m2,\n}}\n  m3={m4}\n  m5={m6} />",
+    "a line break before the dots of a spread": "<obj {\n  ...m1}\n  m2={m3} />",
+    "a line break after the dots of a spread": "<obj {...\n  m1\n  }\n  m2={m3} />",
+    "a bare attribute on its own line": "<obj\n  m1\n  m2\n  m3={m4} />",
+    "a line break before =": "<obj m1\n  ={m2} m3\n  =\"m4\" m5={m6} />",
+    "a line break after =": "<obj m1=\n  {m2} m3=\n  \"m4\" m5=\n  <label m6={m7} /> m8={m9} />",
+    "a line break after = beside a spread": "<obj {...m1} m2=\n  {m3} m4=\n  \"m5\" m6=\n  <label m7={m8} /> m9={m10} />",
+    "a line break inside the braces of a value": "<obj m1={\n  m2\n} m3={m4} />",
+    "a quoted value over several lines": "<obj m1=\"m2\n  x\n  x\" m3={m4}\n  m5='m6\n  x'\n/>",
+    "a quoted value over several lines beside a spread": "<obj {...m1} m2=\"m3\n  x\" m4={m5}\n  m6={m7} {...m8} />",
+    "a template literal as a value": "<obj m1={`m2\n  m3 ${m4\n  } m5\n`} m6={m7}\n  {...m8} m9={`\n  ${<label\n    m10={m11} />}`} m12={m13} />",
+    "an element inside a value": "<obj m1={() => 0} m2={m3 && <Row {...m4}\n    m5={m6}\n    m7={m8}>\n    m9\n  </Row>} m10={m11}\n  m12={m13} />",
+    "an element inside a spread": "<obj {...{ a: <Row\n    {...m1}\n    m2={m3}\n  /> }}\n  m4={m5} />",
+    "comments between attributes": "<obj // x\n  /* x\n     x */ m1={m2} /* x */\n  // x\n  {...m3} /* x\n  */ m4={m5}\n  // x\n  m6={m7}\n  // x\n/>",
+    "comments inside values": "<obj m1={/* x\n  */ m2 // x\n  } {...m3 /* x\n  */} m4={ // x\n  m5} m6={m7} />",
+    "a comment as a child": "<obj>\n  {/* x\n      x */}\n  {m1}{/* x\n  */}{m2}\n  {/* x */}\n</obj>",
+    "text over several lines": "<label>\n\n  m1\n  x {m2} m3\n  x\n  {m4}\n  m5\n</label>",
+    "text on the line of the tag": "<label>m1\n  x\n  <b>m2</b> m3\n</label>",
+    "children after a spread": "<obj {...m1}\n  m2={m3}\n>\n  <label m4={m5} />\n\n  {[1].map(() => (\n    <label {...m6}\n      m7={m8}\n      m9={m10} />\n  ))}\n  {\n    m11\n  }\n</obj>",
+    "a fragment": "<>\n  <label\n    m1={m2} />\n  m3\n  <>\n    {m4}\n  </>\n</>",
+    "an empty element over two lines": "<obj\n>\n</obj>",
+    "a line break inside the closing tag": "<obj>{m1}</obj\n\n>",
+    "a dotted name": "<ui.Row\n  {...m1}\n  m2={m3}\n  m4={m5}\n/>",
+  };
+
+  const linesOf = text => {
+    const at = {};
+    text.split("\n").forEach((line, k) => { for (const m of line.match(/\bm\d+\b/g) ?? []) at[m] = k + 1; });
+    return at;
+  };
+  const reported = e => Number(/shape\.jsx:(\d+)/.exec(e.stack)?.[1]);
+  const show = at => Object.entries(at).map(([m, line]) => `${m}:${line}`).join(" ");
+
+  for (const [what, shape] of Object.entries(shapes)) {
+    for (const eol of ["\n", "\r\n"]) {
+      const src = `const a = 1;
+const el = ${shape};
+throw new Error("after");
+`.split("\n").join(eol);
+      const out = transformJsx(src);
+      const want = linesOf(src);
+      const wrong = [];
+
+      if (out.split("\n").length !== src.split("\n").length) {
+        wrong.push(`${out.split("\n").length} lines for ${src.split("\n").length}`);
+      }
+      if (show(linesOf(out)) !== show(want)) wrong.push(`in the output: ${show(linesOf(out))}`);
+
+      const scope = { h: () => ({}), Fragment: 0, Row: 0, ui: {} };
+      for (const m of Object.keys(want)) {
+        Object.defineProperty(scope, m, { get() {
+          const line = reported(new Error());
+          if (line !== want[m]) wrong.push(`${m} runs on line ${line}`);
+          return {};
+        } });
+      }
+      const after = src.split("\n").findIndex(line => line.startsWith("throw")) + 1;
+      try {
+        vm.runInNewContext(out, scope, { filename: "shape.jsx" });
+      } catch (e) {
+        if (e.message !== "after" || reported(e) !== after) wrong.push(`${e.message} thrown on line ${reported(e)}, not ${after}`);
+      }
+
+      if (wrong.length) failures.push([`line numbers: ${what}${eol === "\n" ? "" : ", CRLF"}`, show(want), wrong.join("; ")]);
+      else passed++;
+    }
+  }
+}
+
+// The shapes above are the ones somebody thought of. These are the ones in use.
+{
+  const files = execFileSync("git", ["ls-files", "*.jsx"], { encoding: "utf8" }).split("\n").filter(Boolean);
+  if (!files.length) failures.push(["line counts of the .jsx sources", "at least one file", "none"]);
+  for (const file of files) {
+    const src = readFileSync(file, "utf8");
+    const want = src.split("\n").length, got = transformJsx(src, file).split("\n").length;
+    if (want === got) passed++;
+    else failures.push([`line count of ${file}`, `${want} lines`, `${got} lines`]);
   }
 }
 
