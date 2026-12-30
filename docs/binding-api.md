@@ -27,7 +27,7 @@ The full modern language is available (closures, template literals, BigInt, JSON
 | `lv.tabview(parent, props?)` | swipeable/tappable tabs; `bar` prop sets tab-bar height, `.addTab(name)` returns the tab's content container |
 | `lv.textarea(parent, props?)` | text field; `placeholder`, `password` (masks input), `oneLine`, `maxLength`. `.value()` reads and writes its text |
 | `lv.keyboard(parent, props?)` | on-screen keyboard; [`.target(textarea)`](#widget-methods) routes typing into a field, and it emits `ready`/`cancel` for its tick and cross keys |
-| `lv.bar(parent, props?)` | progress bar: a slider with no knob and no touch. `range`, `value` |
+| `lv.bar(parent, props?)` | progress bar: a slider with no knob, whose value no touch changes. `range`, `value` |
 | `lv.checkbox(parent, props?)` | `text` is its label, `value` is the boolean |
 | `lv.roller(parent, props?)` | scrolling picker; `options`, `visibleRows`, `infinite`. `.value()` is the selected **index** |
 | `lv.dropdown(parent, props?)` | drop-down picker; `options`. `.value()` is the selected **index** |
@@ -44,7 +44,7 @@ Accepted at creation and via `.set(props)`. Unknown keys are ignored (scripts sh
 | Key | Value |
 |---|---|
 | `w`, `h` | pixels (`120`), a percentage of the parent's content area (`"50%"`), or `"content"` to shrink-wrap children |
-| `flex` | `"row"`, `"column"`, `"row-wrap"`, `"column-wrap"` — children position themselves instead of being placed by hand |
+| `flex` | `"row"`, `"column"`, `"row-wrap"`, `"column-wrap"` — children position themselves instead of being placed by hand. `"none"` turns that off again, and they go back to their own `x`, `y` and `align` |
 | `flexAlign` | `"center"`, or `["main", "cross"]`; each of `start`, `end`, `center`, `between`, `around`, `evenly` |
 | `align` | `center`, `top-left`, `top-mid`, `top-right`, `left-mid`, `right-mid`, `bottom-left`, `bottom-mid`, `bottom-right`; `x`/`y` become offsets from it |
 | `x`, `y` | offsets with `align`, absolute position without |
@@ -59,9 +59,11 @@ Accepted at creation and via `.set(props)`. Unknown keys are ignored (scripts sh
 | `duration`, `sweep` | spinner only: milliseconds per turn, and the arc's length in degrees |
 | `pad`, `radius` | style shorthands, pixels |
 | `border`, `borderColor` | border width (pixels) and color |
-| `scroll` | `false` removes the scrollable flag |
-| `clickable` | boolean, adds/removes the clickable flag (plain `lv.obj` isn't clickable by default). An arc also needs [its knob](#an-arcs-knob) to be touched |
-| `hidden` | boolean |
+| `scroll` | boolean: whether a drag scrolls what does not fit. [What it starts as](#touch-and-scrolling) depends on the widget |
+| `clickable` | boolean: whether the widget takes touches. Most do [until told otherwise](#touch-and-scrolling), a plain `lv.obj` included. An arc also needs [its knob](#an-arcs-knob) |
+| `hidden` | boolean, `false` until set. What is hidden is not drawn, nor is anything in it, and takes [no touches](#touch-and-scrolling) |
+| `placeholder`, `maxLength` | textarea only: what an empty field shows, and how many characters it holds, `0` for any number |
+| `password`, `oneLine` | textarea only: booleans, `false` until set. A field with `oneLine` is as tall as its line whatever its `h`, which it has again when that is turned off |
 | `rotation`, `angles` | arc only: start rotation, and `[bgStart, bgEnd]` angles |
 | `knob` | arc only: boolean, `true` until set. `false` makes the arc [a pure indicator](#an-arcs-knob), with no knob and not touchable, and `true` makes it a dial again |
 | `points`, `divs` | chart only: point count, `[hDiv, vDiv]` grid lines |
@@ -206,7 +208,26 @@ Options and a mode that are the same as before change nothing when no `value` co
 
 On firmware older than these rules, `options` without a `value` select the first one and turn `infinite` off unless it is in the same call, `infinite` alone does nothing, and an infinite roller takes a `value` past the end for a row further round. Passing `value` and `infinite` with every change of `options` works on both.
 
-A dropdown's options may be set while the user has its list open, by a timer or a `fetch()` for instance. The list stays open, shows the new options, and is resized and placed to fit them. It also stays where the user scrolled it, unless a `value` in the same call selects another row, in which case it scrolls to that. A finger that is on the list at that moment picks whatever row is under it when it lifts. Hiding a dropdown, or what contains it, does not close its list, which LVGL keeps on the screen itself; deleting either one takes the list along.
+A dropdown's options may be set while the user has its list open, by a timer or a `fetch()` for instance. The list stays open, shows the new options, and is resized and placed to fit them. It also stays where the user scrolled it, unless a `value` in the same call selects another row, in which case it scrolls to that. A finger that is on the list at that moment picks whatever row is under it when it lifts. Hiding a dropdown, or what contains it, does not close its list, which LVGL keeps on the screen itself, though it does [take a finger off it](#touch-and-scrolling); deleting either one takes the list along.
+
+### Touch and scrolling
+
+A widget is made with these, and either prop can be changed and changed back at any time:
+
+| Widget | `clickable` | `scroll` |
+|---|---|---|
+| obj, list, chart, tabview, textarea, keyboard, dropdown, led, and the page `.addTab()` returns | `true` | `true` |
+| button, slider, switch, arc, bar, checkbox, roller, and the row `.add()` returns | `true` | `false` |
+| label | `false` | `true` |
+| spinner | `false` | `false` |
+
+A widget that is not clickable raises no `"press"`, `"pressing"`, `"longpress"` or `"click"`, and a touch goes to whatever is under it. So a tap on the caption of a button is the button's, and a label needs `clickable: true` to be tapped itself. A plain `lv.obj` over other widgets takes their touches unless it is given `clickable: false`. That is about the one widget: what is inside it can still be touched, while hiding a widget covers everything in it. The tab buttons and pages of a tabview and the open list of a dropdown are widgets of their own to LVGL, so `clickable: false` does not stop a new touch on those.
+
+**Taking touch away ends the press in progress.** When a widget under a finger gets `clickable: false` or `hidden: true`, when something it is in is hidden, or when an arc loses its knob, the press is over there and then. The widget raises nothing more for it, neither a `"pressing"` nor a `"click"` nor a `"change"`, its value stays what it was, and the finger is ignored by everything until it is lifted and put down again. It makes no difference whether the prop comes from a handler of the widget, from another widget's, from a timer or from a render, or whether it is put back at once: `w.set({ clickable: false }).set({ clickable: true })` is how to let go of a finger. Other handlers of the event that is being handled still run. A row that is picked in a dropdown is the one case with something left to hear: its `"cancel"` comes first, after the finger has lifted, and the `"change"` that belongs to the pick follows even if the `"cancel"` handler took touch away.
+
+A finger on a dropdown's open list counts as one on the dropdown, and one on a tab button, or swiping the pages, as one on the tabview. A swipe that ends this way goes back to the page it started from. `scroll: false` does the same to a finger that is scrolling that very widget: it stops where it is, or at the edge if it was pulled past it, and what the finger was put down on raises nothing more.
+
+On firmware older than these rules, `scroll: true` does nothing once scrolling is off, `flex: "none"` is ignored, turning `oneLine` off loses the field's `h`, and only an arc's drag ends when it stops being clickable, while every other widget goes on hearing the finger until it lifts.
 
 ### An LED's value and brightness
 
@@ -237,7 +258,7 @@ An arc can be touched when it has a knob and `clickable` is not `false`:
 
 The two are kept apart, so the order they are set in does not matter, in one call or in several: `clickable: false` still holds after the knob has gone and come back, and `clickable: true` does not make an indicator touchable. A touch on an arc that takes none goes to whatever is under it, so to make an indicator that can be tapped, put it on a clickable `lv.obj`.
 
-If the arc stops being touchable while a finger is dragging it, the drag ends there. The value stays where it was, and that finger is ignored, by the arc and by everything else, until it is lifted. Turning the knob back on in the meantime does not resume the drag.
+If the arc stops being touchable while a finger is dragging it, the drag ends there, [as on any widget](#touch-and-scrolling). Turning the knob back on in the meantime does not resume it.
 
 On firmware older than these rules, `knob: true` does nothing once the knob is gone, and `clickable: true` sent after `knob: false` makes the arc draggable without a knob.
 
@@ -267,7 +288,7 @@ On firmware older than this rule, setting a textarea's text raises `"change"` as
 ### Widget methods
 
 - `.set(props)` — apply props, returns the widget (chainable)
-- `.on(event, fn)` — `"click"`, `"change"`, `"pressing"`, `"press"`, `"longpress"`; returns the widget. While an input device is dispatching, the callback is `fn(widget, x, y)` with the current touch point in screen coordinates; otherwise just `fn(widget)`. `x, y` is where the finger is, which need not be on this widget: a textarea's `"change"` comes with the place of the key that typed. A `"change"` is always a person's doing, see [below](#who-raises-change). `"longpress"` fires while the finger is still down, and LVGL still sends `"click"` when it lifts — a long-press gesture that must not also count as a tap has to claim the click itself, which is what [`app/app.js`](../app/app.js) does with a flag it clears on `"press"`
+- `.on(event, fn)` — `"click"`, `"change"`, `"pressing"`, `"press"`, `"longpress"`; returns the widget. While an input device is dispatching, the callback is `fn(widget, x, y)` with the current touch point in screen coordinates; otherwise just `fn(widget)`. `x, y` is where the finger is, which need not be on this widget: a textarea's `"change"` comes with the place of the key that typed. A `"change"` is always a person's doing, see [below](#who-raises-change). `"longpress"` fires while the finger is still down, and LVGL still sends `"click"` when it lifts — a long-press gesture that must not also count as a tap has to claim the click itself, which is what [`app/app.js`](../app/app.js) does with a flag it clears on `"press"`, or [end the press](#touch-and-scrolling)
 - `.value()` / `.value(n)` — get/set for slider, bar, arc, switch, checkbox, led, and the two pickers (where it is the selected index, so a script indexes its own `options` array rather than parsing a string back). Setting it, here or with `.set({ value })`, [raises no `"change"`](#who-raises-change)
 - `.add(text)` — lists only; returns the row's button handle, whose text `.set({ text })` changes
 - `.addTab(name)` — tabviews only; returns the tab's content container

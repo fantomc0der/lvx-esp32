@@ -199,7 +199,8 @@ const HOST_TAGS = ["obj", "button", "label", "slider", "switch", "arc", "list", 
 "roller", "dropdown", "spinner", "led"]; const PARENT_MADE = { row: "list", tab: "tabview" }; const FIXED_ORDER = { tabview: true };
 const TEXT_PROP = { label: true, button: true, row: true, checkbox: true }; const PLACEHOLDER = { label: true, checkbox: true }; const EVENTS = {
 onClick: "click", onChange: "change", onPress: "press", onPressing: "pressing", onLongPress: "longpress", onReady: "ready", onCancel: "cancel", };
-const CREATE_ONLY = { seriesColor: true, name: true }; const RESET = { hidden: false, scroll: true, clickable: true, knob: true };
+const CREATE_ONLY = { seriesColor: true, name: true }; const RESET = { hidden: false, scroll: true, clickable: true, knob: true }; const MADE_WITHOUT = {
+scroll: { button: true, row: true, slider: true, bar: true, switch: true, arc: true, spinner: true, checkbox: true, roller: true }, clickable: { label: true, spinner: true }, };
 const INPUT = { slider: true, switch: true, arc: true, checkbox: true, roller: true, dropdown: true, textarea: true };
 const NOT_A_PROP = { key: true, ref: true, children: true, defaultValue: true }; const AS_TEXT = { text: true, placeholder: true }; function h(type, props, ...kids) { const p = {};
 for (const k in props) p[k] = props[k]; if (kids.length) p.children = kids.length === 1 ? kids[0] : kids; return { type,
@@ -273,9 +274,9 @@ if (!noText(vnode.props.text)) return String(vnode.props.text); if (!vnode.kids.
 function diffProps(inst, oldVnode, newVnode) { const oldProps = oldVnode.props, newProps = newVnode.props; const patchProps = {}; let any = false; for (const k in newProps) {
 if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k] || AS_TEXT[k]) continue; if (eq(newProps[k], oldProps[k])) continue; if (k === "value" && INPUT[inst.tag]) { inst.touched = false;
 if (shows(inst.w, newProps.value)) continue; } patchProps[k] = newProps[k]; any = true; } for (const k in oldProps) { if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k]) continue;
-if (k in newProps || !(k in RESET)) continue; patchProps[k] = RESET[k]; any = true; } if (patchProps.options) patchProps.options = rowsOf(patchProps.options);
-if ((patchProps.options != null || patchProps.range != null) && newProps.value !== undefined) patchProps.value = newProps.value;
-const oldText = textOf(oldVnode), newText = textOf(newVnode); if (newText !== oldText) { patchProps.text = newText || ""; any = true; }
+if (k in newProps || !(k in RESET)) continue; patchProps[k] = RESET[k] && !(MADE_WITHOUT[k] && MADE_WITHOUT[k][inst.tag]); any = true; }
+if (patchProps.options) patchProps.options = rowsOf(patchProps.options); if ((patchProps.options != null || patchProps.range != null) && newProps.value !== undefined)
+patchProps.value = newProps.value; const oldText = textOf(oldVnode), newText = textOf(newVnode); if (newText !== oldText) { patchProps.text = newText || ""; any = true; }
 if (hintOf(newProps) !== hintOf(oldProps)) { patchProps.placeholder = hintOf(newProps) || ""; any = true; } if (any) inst.w.set(patchProps); } function eq(a, b) {
 if (Object.is(a, b)) return true; if (Array.isArray(a) && Array.isArray(b)) { if (a.length !== b.length) return false;
 for (let i = 0; i < a.length; i++) if (!Object.is(a[i], b[i])) return false; return true; } return false; } function compatible(inst, vnode) {

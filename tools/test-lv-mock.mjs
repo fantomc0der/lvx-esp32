@@ -601,6 +601,49 @@ it("only a widget that can be touched can be changed by a person", () => {
   throws(() => change(gone, 1), TypeError, "widget has been deleted");
 });
 
+it("a finger reaches what is clickable and shown, and nothing else", () => {
+  const { lv, fire, change, goToTab } = makeLv();
+  const box = lv.obj(lv.screen());
+  const no = (fn, what) => throws(fn, Error, `cannot reach this ${what}`);
+  for (const event of ["press", "pressing", "longpress", "click"]) {
+    let heard = 0;
+    const label = lv.label(box).on(event, () => heard++), button = lv.button(box).on(event, () => heard++);
+    no(() => fire(label, event), "label");
+    fire(label.set({ clickable: true }), event);
+    fire(button, event);
+    no(() => fire(button.set({ clickable: false }), event), "button");
+    button.set({ clickable: true });
+    for (const w of [button, box, lv.screen()]) {
+      w.set({ hidden: true });
+      no(() => fire(button, event), "button");
+      w.set({ hidden: false });
+    }
+    fire(button, event);
+    eq(heard, 3, event);
+  }
+  no(() => fire(lv.spinner(box), "press"), "spinner");
+  no(() => fire(lv.arc(box, { knob: false }), "press"), "arc");
+
+  const slider = lv.slider(box, { clickable: false });
+  throws(() => change(slider, 1), Error, "nobody can change this slider");
+  eq(change(slider.set({ clickable: true }), 1), undefined);
+  box.set({ hidden: true });
+  throws(() => change(slider, 2), Error, "nobody can change this slider");
+  eq(slider.value(), 1, "and it stays");
+
+  // A keyboard types into a field that no finger can reach.
+  const field = lv.textarea(box, { clickable: false });
+  change(field, "typed");
+  eq(field.value(), "typed");
+
+  const tabs = lv.tabview(lv.screen(), { clickable: false });
+  tabs.addTab("a");
+  tabs.addTab("b");
+  goToTab(tabs, 1);   // its tab buttons are widgets of LVGL's own, which stay clickable
+  tabs.set({ hidden: true });
+  no(() => goToTab(tabs, 0), "tabview");
+});
+
 it("a person can change an arc while it has a knob and is clickable", () => {
   const { lv, change } = makeLv();
   const arc = lv.arc(lv.screen(), { value: 1 });
