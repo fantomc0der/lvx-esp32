@@ -15,6 +15,7 @@
 import { readFileSync } from "node:fs";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
+import { transformJsx } from "./jsx.mjs";
 import { makeLv, makeFs, MADE_WITHOUT, MADE_FLEX } from "./lv-mock.mjs";
 import { deriveModel } from "./widget-methods.mjs";
 import { derivePropModel } from "./widget-props.mjs";
@@ -1134,6 +1135,254 @@ it("unmount() takes the whole tree down", () => {
   const tree = render(h("obj", null, h("label", { text: "a" })));
   tree.unmount();
   eq(dump(), "");
+});
+
+// ---------------------------------------------------------------- which child is which
+
+// A tree of components that each show their name and the number they were mounted with,
+// so that one that keeps its state keeps its number.
+function numbered() {
+  const env = fresh();
+  const { h, render, useState } = env.ui;
+  let mounts = 0;
+  function A({ name }) {
+    const [id] = useState(() => ++mounts);
+    return h("label", { text: name + id });
+  }
+  // The same thing under another name, and so another component.
+  const B = props => A(props);
+  const shown = () => env.screen.kids.map(w => w.props.text).join(" ");
+  return { ...env, h, A, B, shown, Fragment: env.ui.Fragment, tree: render(null) };
+}
+
+for (const nothing of [false, true, null, undefined]) {
+  it(`a child that is ${nothing} holds no place, so the ones after it are matched one place off`, () => {
+    const { h, A, B, tree, shown } = numbered();
+    const at = on => tree.update([h(B, { name: "first" }), on ? h(A, { name: "extra" }) : nothing, h(B, { name: "last" })]);
+    at(false);
+    eq(shown(), "first1 last2");
+    at(true);
+    eq(shown(), "first1 extra3 last4", "the one after it was mounted again, the one before it was not");
+    at(false);
+    eq(shown(), "first1 last5", "and again when it went");
+  });
+}
+
+it("a child that is 0 or an empty string is a label and holds a place", () => {
+  const { h, A, B, tree, shown } = numbered();
+  tree.update([0, "", h(B, { name: "last" })]);
+  eq(shown(), "0  last1");
+  tree.update([h(A, { name: "x" }), h(A, { name: "y" }), h(B, { name: "last" })]);
+  eq(shown(), "x2 y3 last1");
+});
+
+it("a child that comes before one of its own type takes over that one's widget and state", () => {
+  const { h, A, tree, shown, screen } = numbered();
+  const at = on => tree.update([on && h(A, { name: "extra" }), h(A, { name: "last" })]);
+  at(false);
+  const was = screen.kids[0];
+  at(true);
+  eq(shown(), "extra1 last2");
+  ok(screen.kids[0] === was, "the widget went along");
+  at(false);
+  eq(shown(), "last1");
+});
+
+it("a key on the child that comes and goes keeps the ones after it, keyed or not", () => {
+  const { h, A, B, tree, shown } = numbered();
+  const at = on => tree.update([on && h(A, { key: "extra", name: "extra" }), h(A, { name: "a" }), h(B, { name: "b" }), h(A, { key: "k", name: "k" })]);
+  at(false);
+  eq(shown(), "a1 b2 k3");
+  at(true);
+  eq(shown(), "extra4 a1 b2 k3");
+  at(false);
+  eq(shown(), "a1 b2 k3");
+});
+
+it("a fragment or a component holds its place whatever is inside it", () => {
+  const { h, A, B, Fragment, tree, shown } = numbered();
+  const Maybe = ({ on }) => on ? h(A, { name: "maybe" }) : null;
+  const at = on => tree.update([h(Fragment, null, on && h(A, { name: "extra" })), h(Maybe, { on }), h(B, { name: "last" })]);
+  at(false);
+  eq(shown(), "last1");
+  at(true);
+  eq(shown(), "extra2 maybe3 last1");
+  at(false);
+  eq(shown(), "last1");
+});
+
+it("the entries of an array are siblings of what stands beside it, unless a fragment is around them", () => {
+  const { h, A, B, Fragment, tree, shown } = numbered();
+  const list = names => names.map(name => h(A, { name }));
+  tree.update([list(["a"]), h(B, { name: "foot" })]);
+  tree.update([list(["a", "b"]), h(B, { name: "foot" })]);
+  eq(shown(), "a1 b3 foot4", "the one after the array was mounted again");
+  tree.update([h(Fragment, null, list(["a"])), h(B, { name: "foot" })]);
+  eq(shown(), "a5 foot6");
+  tree.update([h(Fragment, null, list(["a", "b"])), h(B, { name: "foot" })]);
+  eq(shown(), "a5 b7 foot6", "and with a fragment it was not");
+});
+
+it("so are the children that a wrapper passes on", () => {
+  const { ui, h, A, B, tree, screen } = numbered();
+  const Wrap = ({ children }) => fromJsx(ui, `<obj>{children}<B name="foot" /></obj>`, { children, B });
+  const inside = () => screen.kids[0].kids.map(w => w.props.text).join(" ");
+  tree.update(h(Wrap, null, h(A, { name: "a" }), h(A, { name: "b" })));
+  eq(inside(), "a1 b2 foot3");
+  tree.update(h(Wrap, null, h(A, { name: "a" }), h(A, { name: "b" }), h(A, { name: "c" })));
+  eq(inside(), "a1 b2 c4 foot5");
+});
+
+it("two arrays side by side share one set of keys, and fragments around them keep them apart", () => {
+  const { h, A, Fragment, tree, shown } = numbered();
+  const list = name => [h(A, { key: "k", name })];
+  tree.update([list("x"), list("y")]);
+  eq(shown(), "x1 y2");
+  tree.update([list("x"), list("y")]);
+  eq(shown(), "x2 y3", "the first has the state of the second, which was mounted again");
+  tree.update([h(Fragment, null, list("x")), h(Fragment, null, list("y"))]);
+  eq(shown(), "x4 y5");
+  tree.update([h(Fragment, null, list("x")), h(Fragment, null, list("y"))]);
+  eq(shown(), "x4 y5", "with fragments");
+});
+
+it("of siblings with one type and one key the first takes the last one's place, and nothing is reported", () => reporting(async errors => {
+  const { h, A, B, tree, shown } = numbered();
+  const at = () => tree.update(["x", "y", "z"].map(name => h(A, { key: "k", name })));
+  at();
+  eq(shown(), "x1 y2 z3", "all of them are mounted");
+  at();
+  eq(shown(), "x3 y4 z5", "and all but one are mounted again by each render");
+  eq(errors, [], "reports");
+  const two = () => tree.update([h(A, { key: "k", name: "a" }), h(B, { key: "k", name: "b" })]);
+  two();
+  const was = shown();
+  two();
+  eq(shown(), was, "one key on two types is two keys");
+}));
+
+it("a child with another key is another child, and a key does not reach across parents", () => {
+  const { h, A, tree, shown, screen } = numbered();
+  tree.update(h(A, { key: "a", name: "a" }));
+  tree.update(h(A, { key: "b", name: "b" }));
+  eq(shown(), "b2");
+  const at = left => tree.update([1, 2].map(n => h("obj", null, (n === 1) === left && h(A, { key: "k", name: "k" }))));
+  const inside = () => screen.kids.map(o => o.kids.map(w => w.props.text));
+  at(true);
+  eq(inside(), [["k3"], []]);
+  at(false);
+  eq(inside(), [[], ["k4"]]);
+});
+
+it("screens of one type go on in the same widgets, and a component or a key for each keeps them apart", () => {
+  const body = { bg: "#400000" };
+  for (const [how, shared] of [["bare", true], ["one component", true], ["components", false], ["keys", false]]) {
+    const { ui, screen, change } = fresh();
+    const { h, render } = ui;
+    const Home = () => h("obj", body, h("textarea", null));
+    const Setup = () => h("obj", null, h("textarea", null));
+    const Page = props => h("obj", props, h("textarea", null));
+    const make = {
+      bare: [Home, Setup],
+      "one component": [() => h(Page, body), () => h(Page)],
+      components: [() => h(Home), () => h(Setup)],
+      keys: [() => h("obj", { key: "home", ...body }, h("textarea", null)), () => h("obj", { key: "setup" }, h("textarea", null))],
+    }[how];
+    const at = n => [n === 0 && make[0](), n === 1 && make[1]()];
+    const tree = render(at(0));
+    const was = screen.kids[0];
+    change(was.kids[0], "typed");
+    tree.update(at(1));
+    const now = screen.kids[0];
+    eq([now === was, now.props.bg === body.bg, now.kids[0].value()], shared ? [true, true, "typed"] : [false, false, ""], how);
+  }
+});
+
+// ---------------------------------------------------------------- key, ref and spread
+
+// What JSX makes with the runtime and `scope` in reach, as in a built app.
+function fromJsx(ui, code, scope = {}) {
+  const names = { ...ui, ...scope };
+  return new Function(...Object.keys(names), "return " + transformJsx(code))(...Object.values(names));
+}
+
+it("a component finds key and ref in its props, and a ref on it is not given anything by the runtime", () => {
+  const { ui, screen } = fresh();
+  const calls = [], ref = w => calls.push(w), box = { current: "untouched" };
+  let got;
+  const Deaf = props => { got = props; return ui.h("label", { text: "t" }); };
+  const tree = ui.render(fromJsx(ui, `[<Deaf key="k" ref={ref} />, <Deaf key="l" ref={box} />]`, { Deaf, ref, box }));
+  ok(got.key === "l" && got.ref === box, "both are props");
+  tree.update(null);
+  eq([calls, box.current, screen.kids.length], [[], "untouched", 0], "the refs");
+});
+
+it("a component that spreads its props onto a tag passes the ref, the handlers and the children on", () => {
+  const { ui, screen, dump, fire } = fresh();
+  const ref = { current: null }, heard = [];
+  const Fancy = props => fromJsx(ui, `<button w={90} {...props} h={40} />`, { props });
+  const tree = ui.render(fromJsx(ui, `<Fancy key="k" ref={ref} w={50} h={10} onClick={() => heard.push("click")}>Go</Fancy>`, { Fancy, ref, heard }));
+  const w = screen.kids[0];
+  eq(dump(), 'button "Go"\n');
+  ok(ref.current === w, "the ref has the button");
+  eq([w.props.w, w.props.h], [50, 40], "the later of two props wins");
+  fire(w, "click");
+  eq(heard, ["click"]);
+  tree.update(null);
+  eq(ref.current, null, "the ref afterwards");
+});
+
+it("children between the tags win over children in a spread", () => {
+  const { ui, dump } = fresh();
+  const props = { children: "spread" };
+  ui.render(fromJsx(ui, `[<button {...props} />, <button {...props}>written</button>]`, { props }));
+  eq(dump(), 'button "spread"\nbutton "written"\n');
+});
+
+it("a key in a spread counts, so spreading one onto two siblings of a type gives them the same", () => {
+  const { h, A, ui, tree, shown } = numbered();
+  const one = (id, name) => fromJsx(ui, `<A {...{ key: id, name }} />`, { A, id, name });
+  tree.update([one("a", "a"), one("b", "b")]);
+  tree.update([one("b", "b"), one("a", "a")]);
+  eq(shown(), "b2 a1", "the two changed places");
+  const Twice = props => fromJsx(ui, `<><A {...props} name="x" /><A {...props} name="y" /></>`, { A, props });
+  tree.update(h(Twice, { key: "k" }));
+  eq(shown(), "x3 y4");
+  tree.update(h(Twice, { key: "k" }));
+  eq(shown(), "x4 y5", "one is mounted again");
+});
+
+it("a function ref is called before the children of its widget are made, and an effect runs after", () => {
+  const { ui } = fresh();
+  const { h, render, useEffect, useRef } = ui;
+  const log = [];
+  function App() {
+    const later = useRef(null), box = useRef(null);
+    useEffect(() => { log.push("effect " + box.current.kids.length + " " + later.current.tag); });
+    return [h("obj", { ref: w => { if (w) { box.current = w; log.push("ref " + w.kids.length + " " + later.current); } } }, h("led", null)),
+            h("arc", { ref: later })];
+  }
+  render(h(App));
+  eq(log, ["ref 0 null", "effect 1 arc"]);
+});
+
+it("what a function ref returns is not a cleanup: it is called with null instead", () => {
+  const { ui } = fresh();
+  const { h, render } = ui;
+  const log = [];
+  const tree = render(h("label", { ref: w => { log.push(w ? "widget" : w); return () => log.push("returned"); } }));
+  tree.update(null);
+  eq(log, ["widget", null]);
+});
+
+it("a function ref written inline is called with null and with the widget again by every render", () => {
+  const { ui } = fresh();
+  const { h, render } = ui;
+  const log = [];
+  const at = () => h("label", { ref: w => log.push(w ? "widget" : null) });
+  const tree = render(at());
+  tree.update(at());
+  eq(log, ["widget", null, "widget"]);
 });
 
 // ---------------------------------------------------------------- text and children
