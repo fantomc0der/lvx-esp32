@@ -1,6 +1,6 @@
 # The component runtime
 
-An optional way to write apps: describe the screen as a function of state, and let a reconciler work out which widgets to touch. It is JSX and a small set of React's hooks, implemented in [`app/lib/ui.js`](../app/lib/ui.js) — about 690 lines of plain JavaScript, not counting comments, over the same `lv` bindings a hand-written script uses.
+An optional way to write apps: describe the screen as a function of state, and let a reconciler work out which widgets to touch. It is JSX and a small set of React's hooks, implemented in [`app/lib/ui.js`](../app/lib/ui.js) — about 700 lines of plain JavaScript, not counting comments, over the same `lv` bindings a hand-written script uses.
 
 Nothing in the firmware knows it exists. It is not a second API; it is a library that calls the first one. An app can use it, ignore it, or mix the two.
 
@@ -49,7 +49,7 @@ node tools/build-app.mjs counter     # app/src/counter.jsx -> app/apps/counter.j
 
 ## What it costs
 
-About 18 KB of source bundled into every app that uses it, and a build step. Renders happen one frame later than an imperative `.set()` would, which is invisible at UI rates and is the price of the batching above. And there is now a generated file in the tree: `app/apps/*.js` built from `app/src/*.jsx`, committed because it is what the card holds.
+About 20 KB of source bundled into every app that uses it, and a build step. Renders happen one frame later than an imperative `.set()` would, which is invisible at UI rates and is the price of the batching above. And there is now a generated file in the tree: `app/apps/*.js` built from `app/src/*.jsx`, committed because it is what the card holds.
 
 It is not free of the panel, either. Fonts do not scale, the corner button still occupies the bottom-right 40 pixels, and `lv.size()` is still how you find out how tall the display is. Everything in [binding-api.md's layout guidance](binding-api.md#writing-for-more-than-one-screen) applies unchanged; components change how a layout is expressed, not what a layout has to reckon with.
 
@@ -137,7 +137,7 @@ A slider or an arc raises `change` at every step of a drag, and one that is put 
 
 A change that is stored costs a `.value()` call where there would be a write. One that is undone costs a `.value()` call and a write.
 
-A new `range` or new `options` can move the value by themselves, so the runtime sends `value` along with either, on a `<bar>` too. It does so with a new `maxLength` if the field does not show its `value`, and after `<tab>`s came or went if the `<tabview>` is not on the tab that `value` names among those there are now. A `value` outside the range or past the last option shows as the nearest there is, while the prop goes on saying what it said.
+A new `range` or new `options` can move the value by themselves, so the runtime sends `value` along with either, on a `<bar>` too. It does so with a new `maxLength` or `oneLine` if the field does not show its `value`, which gives back what a limit cut and the line breaks that a field with both props drops, and after `<tab>`s came or went if the `<tabview>` is not on the tab that `value` names among those there are now. A `value` outside the range or past the last option shows as the nearest there is, while the prop goes on saying what it said.
 
 ### Options of a picker
 
@@ -242,9 +242,9 @@ Three loops are out of reach. One that goes through a promise of the app's own (
 
 ### Limits
 
-Four limits are real and worth reading before you hit them:
+Five limits are real and worth reading before you hit them:
 
-**A prop that goes away usually keeps its last value.** On a tag, a prop that is `null` or `undefined` is the same as one that is left out, on the first render and on every later one, for every prop, `key`, `ref` and handlers included. When a prop that had a value is not there any more, these go back to what the widget was made with:
+**A prop that goes away does not always go back.** On a tag, a prop that is `null` or `undefined` is the same as one that is left out, on the first render and on every later one, for every prop, `key`, `ref` and handlers included. When a prop that had a value is not there any more, these go back to what the widget was made with:
 
 | Prop | Goes back to |
 |---|---|
@@ -253,9 +253,22 @@ Four limits are real and worth reading before you hit them:
 | `knob` | `true` |
 | `scroll`, `clickable` | what [the tag](binding-api.md#touch-and-scrolling) starts as |
 | `flex` | what [the tag](binding-api.md#touch-and-scrolling) starts as. Where that is `"none"`, it is `"row"` if there is a `flexAlign`, which turns flex on by itself |
+| `flexAlign` | `"start"`, and without a `flex` the flex it turned on goes off again |
 | `maxLength` | `0`, for any number of characters |
+| `brightness` | `255`. Whether the LED is lit does not change |
+| `range` | `[0, 100]`. A `value` that the last one cut [comes back](#controlled-inputs); without one the widget keeps the value it has, held to the new range |
+| `rotation`, `angles` | `0` and `[135, 45]` |
+| `points`, `divs` | `10` and `[3, 5]`. Going back to fewer points drops the values that do not fit, as setting `points` does |
+| `duration`, `sweep` | `1000` and `200` |
 
-Every other prop stays as it was last given, `value` included ([what that means for an input](#controlled-inputs)), because `.set()` has nothing that takes a prop back, and the runtime only knows what the ones above start as. A `flexAlign` that goes leaves on the flex it turned on. For those, pass a value both ways: `bg={active ? BLUE : GREY}`, not `bg={active ? BLUE : null}`.
+Every other prop stays as it was last given. For those, pass a value both ways: `bg={active ? BLUE : GREY}`, not `bg={active ? BLUE : null}`. They are:
+
+- **`bg`, `color`, `font`, `pad`, `radius`, `border`, `borderColor`.** What a widget starts with there comes from the theme, and `.set()` has nothing that takes a style back.
+- **`w`, `h`, `align`, `visibleRows` and a tabview's `bar`.** What they start as depends on the kind of widget or on the display, and no value stands for it.
+- **`x` and `y`.** They start at 0, but the board sets the two together, and takes the one that is not in a `.set()` for 0. So putting one back would move the other as well.
+- **`value` and `options`.** They are what the widget holds and not how it is set up, and [an input keeps what it holds](#controlled-inputs).
+
+**`false` is a value, except where a prop takes a word or a pair.** For `flex`, `flexAlign`, `align`, `range`, `angles` and `divs` it is the same as `null`, so `flex={wrap && "row"}` is safe to write. A prop that is a number takes it as 0, so `border={outlined && 2}` has no border when it is off, and `brightness={on && 200}` is dark and not back at 255. A colour, a `font` or `options` of `false` is ignored, which leaves the last one.
 
 **A new `<tab>` can only go last.** LVGL adds a tab at the end of the bar and cannot move it. So a `<tab>` that goes takes its page and its place in the bar, the others keep their widgets and, without a `value`, [the one that is shown stays](binding-api.md#widget-methods), and one that comes after all the others joins them. A `<tab>` that comes before one that stays, or two that change places, replace the whole `<tabview>`, which then shows its first tab, or the one its [`value`](#controlled-inputs) or `defaultValue` names. A `<tab>` with another `name` is another tab. Give tabs that come and go a `key`: without one they are matched by position, as any children are, so the tabs after a gap are made again. A `<tab>` that is rendered by a component of its own inside the `<tabview>` is not looked for there: when that component changes what it renders, a new tab goes last wherever the component stands.
 
@@ -308,7 +321,7 @@ This does not replace [`app/selftest.js`](../app/selftest.js), which is still th
 
 ## When not to use it
 
-A screen built once and never updated gains nothing from a reconciler, and pays 18 KB and a build step for it. [`app/selftest.js`](../app/selftest.js) is that shape, and stays imperative for a second reason: it is the test of the binding surface, so putting a layer between it and the bindings would weaken exactly what it checks.
+A screen built once and never updated gains nothing from a reconciler, and pays 20 KB and a build step for it. [`app/selftest.js`](../app/selftest.js) is that shape, and stays imperative for a second reason: it is the test of the binding surface, so putting a layer between it and the bindings would weaken exactly what it checks.
 
 Parts of an app can opt out too, and two do. The touch dot in the dashboard follows a finger, which through the reconciler would mean a render per pointer move to move one widget; it uses a `ref` and two `.set()` calls instead. The chart is fed with `chart.push(n)`, because appending a sample is not a change to the tree. Both sit inside components that are otherwise declarative, which is the intended way to use the escape hatch rather than an admission against it.
 

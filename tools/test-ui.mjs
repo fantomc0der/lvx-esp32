@@ -487,7 +487,8 @@ function mountTag(tag, props) {
 // The ways for a prop not to be there.
 const GONE = { "left out": () => ({}), "null": k => ({ [k]: null }), "undefined": k => ({ [k]: undefined }) };
 
-const valuesOf = k => ({ boolean: [true, false], number: [2, 9], string: ["row", "column", "none"] })[typeof RESET[k]];
+const valuesOf = k => k === "flex" ? ["row", "column", "none"] : k === "flexAlign" ? ["center", ["end", "center"], "start"] :
+  ({ boolean: [true, false], number: [2, 9], object: [[2, 9], [0, 40]] })[typeof RESET[k]];
 
 it("a prop that goes is back to what that kind of widget is made with, however it goes", () => {
   for (const k in RESET) for (const tag of ALL_TAGS) {
@@ -513,9 +514,9 @@ it("a prop that goes is back to what that kind of widget is made with, however i
 it("a prop with nothing to go back to keeps its last value, however it goes", () => {
   for (const [tag, k, a, b] of [
     ["obj", "bg", "#111111", "#222222"], ["label", "color", 1, 2], ["label", "font", 14, 20], ["obj", "w", 10, "50%"],
-    ["obj", "x", 5, 0], ["obj", "align", "center", "top-mid"], ["obj", "flexAlign", "center", ["end", "start"]],
-    ["slider", "range", [0, 10], [0, 20]], ["bar", "value", 3, 0], ["led", "value", false, true], ["led", "brightness", 9, 0],
-    ["dropdown", "options", ["a"], ["b", "c"]], ["tabview", "bar", 30, 40], ["chart", "points", 5, 6],
+    ["obj", "x", 5, 0], ["obj", "align", "center", "top-mid"], ["obj", "pad", 4, 0], ["obj", "border", 2, 0],
+    ["bar", "value", 3, 0], ["led", "value", false, true], ["roller", "visibleRows", 2, 3],
+    ["dropdown", "options", ["a"], ["b", "c"]], ["tabview", "bar", 30, 40],
   ])
     for (const [how, gone] of Object.entries(GONE)) {
       const name = `${k} on ${tag}, ${how}`;
@@ -527,6 +528,49 @@ it("a prop with nothing to go back to keeps its last value, however it goes", ()
         eq([w.props[k], patches], [value, []], name);
       }
     }
+});
+
+it("false is no value for a prop that takes a word or a pair, and 0 for a number", () => {
+  for (const [tag, k, value, made] of [
+    ["obj", "flex", "row", "none"], ["list", "flex", "row", "column"], ["obj", "flexAlign", "center", "start"],
+    ["slider", "range", [0, 10], [0, 100]], ["arc", "angles", [0, 270], [135, 45]], ["chart", "divs", [1, 1], [3, 5]],
+    ["obj", "align", "center", "center"],   // which has nothing to go back to
+  ]) {
+    const name = `${k} on ${tag}`;
+    const { w, patches, update, flow } = mountTag(tag, { [k]: false });
+    ok(!(k in w.props), `${name}: not given to a new widget`);
+    eq(flow(w), MADE_FLEX[tag] ?? "none", `${name}: which is laid out as if without it`);
+    for (const none of [false, null, false]) {
+      update({ [k]: none });
+      eq(patches, [], `${name}: ${none} is no change`);
+    }
+    update({ [k]: value });
+    eq(w.props[k], value, `${name}: given`);
+    update({ [k]: false });
+    eq(w.props[k], made, `${name}: gone`);
+    eq(flow(w), MADE_FLEX[tag] ?? "none", `${name}: and the layout`);
+  }
+  for (const k of ["pad", "border", "x", "maxLength", "brightness"]) {
+    const { w, update } = mountTag("obj", { [k]: 5 });
+    update({ [k]: false });
+    eq(w.props[k], false, `${k} is sent, for the board to take as 0`);
+  }
+  const { flow, w, update } = mountTag("obj", { flex: "column", flexAlign: "center" });
+  update({ flex: false, flexAlign: "center" });
+  eq(flow(w), "row", "a flexAlign with a flex of false is one without a flex");
+  update({ flex: false, flexAlign: "end" });
+  eq(flow(w), "row", "and so is another");
+  update({ flex: false });
+  eq(flow(w), "none", "and one that goes takes the flex it turned on along");
+});
+
+it("a range that goes brings back the value it had cut", () => {
+  for (const tag of ["slider", "arc", "bar"]) for (const none of [{}, { range: null }, { range: false }]) {
+    const { w, update } = mountTag(tag, { value: 80, range: [0, 50] });
+    eq(w.value(), 50, `${tag}: cut`);
+    update({ value: 80, ...none });
+    eq(w.value(), 80, `${tag}: ${JSON.stringify(none)}`);
+  }
 });
 
 it("a value of null does not go along with a new range or new options", () => {
@@ -542,8 +586,6 @@ it("without a flex prop a widget is laid out as a new one with the same props wo
   for (const flex of [{}, { flex: null }, { flex: "row" }, { flex: "column" }, { flex: "none" }])
     for (const align of [{}, { flexAlign: null }, { flexAlign: "center" }, { flexAlign: ["end", "start"] }])
       states.push({ ...flex, ...align });
-  // Nothing takes a flexAlign back, so the flex it turned on by itself stays with it.
-  const alone = p => p.flex == null && p.flexAlign != null;
   for (const tag of ["obj", "button", "list", "row", "tabview", "tab"]) {
     const asNew = new Map(states.map(p => { const it = mountTag(tag, p); return [p, it.flow(it.w)]; }));
     for (const a of states) {
@@ -551,11 +593,9 @@ it("without a flex prop a widget is laid out as a new one with the same props wo
       eq(flow(w), asNew.get(a), `${tag}: ${JSON.stringify(a)}`);
       let was = a;
       for (const b of states) for (const c of states) for (const p of [b, c, a]) {
-        const before = flow(w);
         update(p);
-        const stays = alone(was) && p.flex == null && p.flexAlign == null;
-        eq(flow(w), stays ? before : asNew.get(p), `${tag}: ${JSON.stringify(was)}, then ${JSON.stringify(p)}`);
-        if (!stays) was = p;
+        eq(flow(w), asNew.get(p), `${tag}: ${JSON.stringify(was)}, then ${JSON.stringify(p)}`);
+        was = p;
       }
     }
   }
@@ -3798,6 +3838,27 @@ it("a higher maxLength brings back what the last one cut, and any other leaves t
     root.update(h("textarea", { value: "longer", ...none }));
     eq([w.value(), written.pop()], ["longer", "longer"], `and with ${JSON.stringify(none)} there is no limit`);
   }
+});
+
+it("a field that is not one line any more has the line breaks of its value again", () => {
+  const { ui, screen } = fresh();
+  const { h, render } = ui;
+  const root = render(h("textarea", { value: "a\nbc", maxLength: 9, oneLine: true }));
+  const w = screen.kids[0], { set } = w;
+  const written = [];
+  w.set = p => { written.push(p.value); return set(p); };
+  for (const more of [{}, { oneLine: null }, { oneLine: false }]) {
+    root.update(h("textarea", { value: "a\nbcd", maxLength: 9, oneLine: true }));
+    eq(w.value(), "abcd", "none in one line");
+    root.update(h("textarea", { value: "a\nbcd", maxLength: 9, ...more }));
+    eq([w.value(), written.pop()], ["a\nbcd", "a\nbcd"], JSON.stringify(more));
+    root.update(h("textarea", { value: "a\nbcd", maxLength: 9, oneLine: true }));
+    eq(written.pop(), undefined, "a text that shows as it is stays as it is");
+    root.update(h("textarea", { value: "a\nbc", maxLength: 9, oneLine: true }));
+  }
+  root.update(h("textarea", { maxLength: 9, oneLine: true }));
+  root.update(h("textarea", { maxLength: 9 }));
+  eq([w.value(), written.pop()], ["abc", undefined], "one with no value has only what it holds");
 });
 
 it("a prop is compared as the board would convert it", async () => {
