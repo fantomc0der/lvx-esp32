@@ -1057,6 +1057,30 @@ void moving_a_tab_page_swaps_the_tabs_pages() {
   host_settle();
 }
 
+// Three children, and where .index(n) puts the middle one.
+void a_position_out_of_range_moves_nothing() {
+  check("index: script evaluates", run_script(R"JS(
+    globalThis.order = n => {
+      const box = lv.obj(lv.screen(), {});
+      const kids = ["a", "b", "c"].map(text => lv.label(box, { text }));
+      const same = kids[1].index(n) === kids[1];
+      const got = ["a", "b", "c"].map((name, i) => [kids[i].index(), name]).sort().map(k => k[1]).join("");
+      box.delete();
+      return same ? got : "not chainable";
+    };
+  )JS"));
+  static const struct { const char *n, *want; } kCases[] = {
+      {"0", "bac"}, {"1", "abc"}, {"2", "acb"}, {"3", "abc"}, {"4", "abc"}, {"99", "abc"},
+      {"-1", "acb"}, {"-2", "abc"}, {"-3", "bac"}, {"-4", "abc"}, {"-99", "abc"},
+      {"2.9", "acb"}, {"'2'", "acb"}, {"NaN", "bac"}, {"null", "bac"}, {"undefined", "bac"}, {"2 ** 32 + 2", "acb"},
+  };
+  for (auto &c : kCases)
+    check_js((std::string("index: ") + c.n).c_str(), (std::string("order(") + c.n + ")").c_str(), c.want);
+  check_js("index: the screen", "[lv.screen().index(), lv.screen().index(0).index()].join()", "-1,-1");
+  jsvm_stop();
+  host_settle();
+}
+
 // ---- a dropdown and its list ----------------------------------------------------
 
 // LVGL draws the list as a label on the screen that borrows the dropdown's own copy
@@ -2186,6 +2210,246 @@ void a_declined_drag_is_never_drawn() {
   host_settle();
 }
 
+// ---- deleting a tab page ----------------------------------------------------------
+
+const char *label_text(lv_obj_t *parent) { return lv_label_get_text(lv_obj_get_child(parent, 0)); }
+
+// What is on the panel, a name for each button in the bar: in brackets if it is the one
+// highlighted, with a * if the page it goes with is the one shown, and with that page's
+// own name if it is another.
+std::string tabs_on(lv_obj_t *tv) {
+  lv_obj_update_layout(tv);
+  lv_obj_t *bar = lv_tabview_get_tab_bar(tv), *content = lv_tabview_get_content(tv);
+  const uint32_t buttons = lv_obj_get_child_count(bar), pages = lv_obj_get_child_count(content);
+  std::string out;
+  for (uint32_t i = 0; i < buttons || i < pages; i++) {
+    lv_obj_t *button = lv_obj_get_child(bar, i), *page = lv_obj_get_child(content, i);
+    if (i) out += " ";
+    std::string name = button ? label_text(button) : "no button";
+    if (button && lv_obj_has_state(button, LV_STATE_CHECKED)) name = "[" + name + "]";
+    if (page && page->coords.x1 == content->coords.x1) name += "*";
+    if (!page) name += " without a page";
+    else if (!button || strcmp(label_text(page), label_text(button)) != 0) name += std::string(" for ") + label_text(page);
+    out += name;
+  }
+  if (pages && lv_tabview_get_tab_active(tv) >= pages) out += " and the active one is none of them";
+  return out;
+}
+
+// One button is highlighted, and it goes with the one page that is shown.
+bool one_is_shown(const std::string &tabs) {
+  return tabs.find("]*") != std::string::npos && tabs.find('[') == tabs.rfind('[') && tabs.find('*') == tabs.rfind('*');
+}
+
+const char *const kTabNames[] = {"a", "b", "c", "d"};
+
+// `n` tabs, of which the finger goes to `active`. pages[i] is what a script holds.
+lv_obj_t *make_tabs(const std::string &name, Finger &finger, int n, int active) {
+  check((name + ", script evaluates").c_str(), run_script(R"JS(
+    globalThis.box = lv.obj(lv.screen(), { w: "100%", h: "100%", pad: 0, border: 0 });
+    globalThis.tv = lv.tabview(box, { w: 300, h: 150, bar: 40 });
+    globalThis.add = name => { const page = tv.addTab(name); lv.label(page, { text: name }); return page; };
+    globalThis.pages = [];
+    globalThis.heard = 0;
+    tv.on("change", () => { heard++; });
+  )JS"));
+  for (int i = 0; i < n; i++) jsvm_repl_line((std::string("pages.push(add('") + kTabNames[i] + "'))").c_str());
+  lv_obj_t *tv = nth_child({0, 0});
+  if (active) finger.tap_middle(lv_tabview_get_tab_button(tv, active), 50);
+  jsvm_repl_line("heard = 0");
+  return tv;
+}
+
+// What tabs_on() should say once `gone` is deleted: the active one stays if it can, or
+// else the one after it takes over, or the one before if there is none after.
+std::string tabs_without(int n, int active, int gone) {
+  int shown = active;
+  if (gone == active) shown = active + 1 < n ? active + 1 : active - 1;
+  std::string out;
+  for (int i = 0; i < n; i++) {
+    if (i == gone) continue;
+    if (!out.empty()) out += " ";
+    out += i == shown ? std::string("[") + kTabNames[i] + "]*" : kTabNames[i];
+  }
+  return out;
+}
+
+void a_deleted_tab_page_takes_its_button_along() {
+  Finger finger;
+  for (int n = 1; n <= 4; n++) {
+    for (int active = 0; active < n; active++) {
+      for (int gone = 0; gone < n; gone++) {
+        const std::string name = "tabs: " + std::to_string(n) + " with " + kTabNames[active] + " active, " +
+                                 kTabNames[gone] + " deleted";
+        lv_obj_t *tv = make_tabs(name, finger, n, active);
+        std::string want = tabs_without(n, active, gone);
+        jsvm_repl_line(("pages.splice(" + std::to_string(gone) + ", 1)[0].delete()").c_str());
+        // At once, before the next pass of LVGL's own.
+        lv_obj_t *button = n > 1 ? lv_tabview_get_tab_button(tv, lv_tabview_get_tab_active(tv)) : nullptr;
+        check((name + ", a tab is highlighted at once").c_str(), n == 1 || (button && lv_obj_has_state(button, LV_STATE_CHECKED)));
+        check((name + ", " + tabs_on(tv)).c_str(), tabs_on(tv) == want);
+        draw_a_frame();
+        host_tick(50);
+        check((name + ", later " + tabs_on(tv)).c_str(), tabs_on(tv) == want);
+        jsvm_repl_line("add('new')");
+        want += n > 1 ? " new" : "[new]*";
+        check((name + ", and one more " + tabs_on(tv)).c_str(), tabs_on(tv) == want);
+        check_js((name + ", raises nothing").c_str(), "heard", "0");
+        if (n > 1) {
+          finger.tap_middle(lv_tabview_get_tab_button(tv, -1), 50);
+          check_js((name + ", and a person's tap is heard").c_str(), "heard", "1");
+          check((name + ", which goes there").c_str(), tabs_on(tv).find("[new]*") != std::string::npos);
+        }
+        jsvm_stop();
+        host_settle();
+      }
+    }
+  }
+}
+
+// From a timer, as far as LVGL can tell: at a moment when a finger is dragging the pages,
+// or has let go of them and they are still on their way. LVGL works out a tab from where
+// that ends.
+void a_tab_page_may_go_while_the_pages_move() {
+  Finger finger;
+  for (bool held : {true, false}) {
+    for (int dx : {-30, 30}) {
+      for (const char *gone : {"[0]", "[1]", "[2]", "[3]", "[1, 0]", "[2, 3]", "[0, 1, 2, 3]"}) {
+        for (int wait : {0, 20, 60, 120, 200}) {
+          const std::string name = std::string("tabs: ") + gone + " deleted " + std::to_string(wait) + " ms after a drag by " +
+                                   std::to_string(dx) + (held ? " that goes on" : " that has ended");
+          lv_obj_t *tv = make_tabs(name, finger, 4, 1);
+          lv_obj_t *content = lv_tabview_get_content(tv);
+          const int32_t still = lv_obj_get_scroll_x(content);
+          Finger::at = {(content->coords.x1 + content->coords.x2) / 2, (content->coords.y1 + content->coords.y2) / 2};
+          Finger::down = true;
+          host_tick(40);
+          for (int i = 0; i < 3; i++) {
+            Finger::at.x += dx;
+            host_tick(20);
+          }
+          Finger::down = held;
+          host_tick(20);
+          if (wait) host_tick(wait);
+          else check((name + ", they are on the move").c_str(), lv_obj_get_scroll_x(content) != still);
+          jsvm_repl_line("heard = 0");
+          jsvm_repl_line((std::string("for (const i of ") + gone + ") pages[i].delete()").c_str());
+          check_js((name + ", raises nothing").c_str(), "heard", "0");
+          Finger::down = false;
+          host_tick(1000);
+          const std::string now = tabs_on(tv);
+          const uint32_t left = lv_obj_get_child_count(content);
+          check((name + ", one is shown: " + now).c_str(),
+                left ? one_is_shown(now) : now.empty());
+          check((name + ", with the right tab").c_str(), now.find(" for ") == std::string::npos &&
+                now.find("without") == std::string::npos && now.find("none of them") == std::string::npos);
+          if (!held || !left) check_js((name + ", nor later").c_str(), "heard", "0");
+          jsvm_repl_line("add('new')");
+          check((name + ", and one more " + tabs_on(tv)).c_str(), one_is_shown(tabs_on(tv)));
+          jsvm_stop();
+          host_settle();
+        }
+      }
+    }
+  }
+}
+
+// Every event that a person's touch raises on the tabview, a page or something in one,
+// with a handler that deletes one page or more. The button that was tapped is one of
+// the widgets that go, and LVGL is still handling its click.
+void a_handler_may_delete_a_tab_page() {
+  static const struct { const char *on, *event; const char *gesture; } kFrom[] = {
+      {"tv", "change", "tap the second tab"}, {"tv", "change", "swipe to the next tab"},
+      {"pages[0]", "press", "swipe to the next tab"}, {"pages[0]", "pressing", "swipe to the next tab"},
+      {"pages[0]", "click", "tap the page"}, {"pages[0]", "longpress", "hold the page"},
+      {"inside", "press", "tap the page"}, {"inside", "click", "tap the page"}, {"inside", "longpress", "hold the page"},
+  };
+  // `left` is the letters in what tabs_on() says. A page that was moved before it goes
+  // takes along the button of the place it was moved to.
+  static const struct { const char *run, *left; } kGone[] = {
+      {"pages[0].delete()", "bc"}, {"pages[1].delete()", "ac"}, {"pages[2].delete()", "ab"},
+      {"pages[0].delete(); pages[1].delete()", "c"}, {"pages[2].delete(); pages[1].delete()", "a"},
+      {"for (const p of pages) p.delete()", ""}, {"for (const p of pages) p.delete(); add('n')", "n"},
+      {"pages[1].delete(); add('n')", "acn"}, {"pages[1].index(0); pages[1].delete()", "bforac"},
+      {"pages[0].delete(); tv.delete()", nullptr}, {"pages[1].delete(); box.clean()", nullptr},
+      {"pages[1].delete(); lv.screen().clean()", nullptr},
+  };
+  Finger finger;
+  for (auto &f : kFrom) {
+    for (auto &g : kGone) {
+      const std::string name = std::string("tabs: ") + f.on + " " + f.event + " by " + f.gesture + ", " + g.run;
+      lv_obj_t *tv = make_tabs(name, finger, 3, 0);
+      const bool in_child = strcmp(f.on, "inside") == 0;
+      if (in_child) jsvm_repl_line("globalThis.inside = lv.button(pages[0], { w: '100%', h: '100%' })");
+      jsvm_repl_line((std::string("globalThis.ran = 0; ") + f.on + ".on('" + f.event +
+                      "', () => { if (ran++) return; const before = heard; " + g.run +
+                      "; globalThis.during = heard - before; })").c_str());
+      lv_obj_t *page = lv_obj_get_child(lv_tabview_get_content(tv), 0);
+      if (const Gesture *known = gesture(f.gesture)) known->make(finger, tv);
+      else finger.tap_middle(page, f.gesture[0] == 'h' ? 600 : 50);
+      draw_a_frame();
+      host_tick(600);
+      check_js((name + ", ran to its end and raised nothing").c_str(), "during", "0");
+      if (!g.left) {
+        check((name + ", the tabview went").c_str(), !still_there(tv));
+      } else {
+        const std::string now = tabs_on(tv);
+        std::string names;
+        for (char c : now) if (c >= 'a' && c <= 'z') names += c;
+        check((name + ", left: " + now).c_str(), names == g.left);
+        check((name + ", one is shown").c_str(), now.empty() || one_is_shown(now));
+      }
+      jsvm_stop();
+      host_settle();
+    }
+  }
+}
+
+// The other ways for a page to go, after one was deleted by itself.
+void a_tabview_that_lost_a_tab_goes_like_any_other() {
+  for (const char *run : {"tv.delete()", "box.clean()", "box.delete()", "lv.screen().clean()", ""}) {
+    Finger finger;
+    const std::string name = std::string("tabs: one deleted, then ") + (*run ? run : "a reload");
+    lv_obj_t *tv = make_tabs(name, finger, 3, 2);
+    jsvm_repl_line("pages[2].delete()");
+    jsvm_repl_line(run);
+    if (*run) {
+      check((name + ", it went").c_str(), !still_there(tv));
+      check_js((name + ", and its pages").c_str(),
+               "pages.map(p => { try { p.index(); return 'alive'; } catch (e) { return 'gone'; } }).join()", "gone,gone,gone");
+    }
+    jsvm_stop();
+    host_settle();
+    check_eq((name + ", nothing left").c_str(), lv_obj_get_child_count(lv_screen_active()), 0);
+  }
+}
+
+// The runtime against LVGL: tabs that go and come, by key.
+void the_component_runtime_keeps_tabs_and_pages_together() {
+  Finger finger;
+  const std::string ui = read_file(UI_RUNTIME_PATH);
+  check("tabs: in JSX, script evaluates", run_script((ui + R"JS(
+    const at = names => UI.h("tabview", { w: 300, h: 150, bar: 40, onChange: () => { heard++; } },
+      [...names].map(n => UI.h("tab", { key: n, name: n }, UI.h("label", { text: n }))));
+    globalThis.heard = 0;
+    globalThis.tree = UI.render(at("abc"));
+    globalThis.to = names => tree.update(at(names));
+  )JS").c_str()));
+  auto now = [] { return tabs_on(on_screen(&lv_tabview_class)); };
+  finger.tap_middle(lv_tabview_get_tab_button(on_screen(&lv_tabview_class), 2), 50);
+  static const struct { const char *names, *want; } kSteps[] = {
+      {"ac", "a [c]*"}, {"acd", "a [c]* d"}, {"ad", "a [d]*"}, {"a", "[a]*"}, {"", ""}, {"xy", "[x]* y"},
+      {"yx", "[y]* x"}, {"zyx", "[z]* y x"}, {"zx", "[z]* x"},
+  };
+  for (auto &s : kSteps) {
+    jsvm_repl_line((std::string("to('") + s.names + "')").c_str());
+    check((std::string("tabs: in JSX, '") + s.names + "': " + now()).c_str(), now() == s.want);
+  }
+  check_js("tabs: in JSX, only the tap is heard", "heard", "1");
+  jsvm_stop();
+  host_settle();
+}
+
 }  // namespace
 
 int main() {
@@ -2220,6 +2484,7 @@ int main() {
   clean_is_refused_where_the_children_are_the_widget();
   a_script_widget_goes_only_where_it_is_safe();
   moving_a_tab_page_swaps_the_tabs_pages();
+  a_position_out_of_range_moves_nothing();
   an_open_dropdown_may_be_changed_or_deleted();
   a_refresh_leaves_an_open_list_where_the_user_scrolled_it();
   a_dropdown_handler_may_set_the_options();
@@ -2239,6 +2504,11 @@ int main() {
   a_controlled_input_shows_its_prop();
   typing_in_the_middle_of_a_controlled_field();
   a_declined_drag_is_never_drawn();
+  a_deleted_tab_page_takes_its_button_along();
+  a_tab_page_may_go_while_the_pages_move();
+  a_handler_may_delete_a_tab_page();
+  a_tabview_that_lost_a_tab_goes_like_any_other();
+  the_component_runtime_keeps_tabs_and_pages_together();
 
   const int rc = report("test_ownership");
   host_lvgl_end();

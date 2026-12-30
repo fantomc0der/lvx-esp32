@@ -97,6 +97,90 @@ it("a maker refuses the parents the firmware does", () => {
   eq(lv.label(lv.tabview(lv.screen()).addTab("a")).index(), 0, "a label in a tab");
 });
 
+// What lv_obj_move_to_index() does with each, for the middle one of three.
+it("index(n) counts back from the end and ignores what is out of range", () => {
+  for (const [n, order, moves] of [
+    [0, "bac", 1], [1, "abc", 0], [2, "acb", 1], [3, "abc", 0], [4, "abc", 0], [99, "abc", 0],
+    [-1, "acb", 1], [-2, "abc", 0], [-3, "bac", 1], [-4, "abc", 0], [-99, "abc", 0],
+    [2.9, "acb", 1], ["2", "acb", 1], [NaN, "bac", 1], [null, "bac", 1], [undefined, "bac", 1], [2 ** 32 + 2, "acb", 1],
+  ]) {
+    const { lv, screen, stats } = makeLv();
+    const [, b] = ["a", "b", "c"].map(text => lv.label(screen, { text }));
+    eq(b.index(n) === b, true, `index(${n}) returns the widget`);
+    eq([screen.kids.map(k => k.props.text).join(""), stats.moves], [order, moves], `index(${n})`);
+    eq(b.index(), order.indexOf("b"), `index() after index(${n})`);
+    eq(Object.keys(b.props), ["text"], "and leaves the props alone");
+  }
+  const { lv } = makeLv();
+  eq([lv.screen().index(), lv.screen().index(0).index()], [-1, -1], "the screen");
+  const l = lv.label(lv.screen());
+  throws(() => l.index(Symbol("no")), TypeError, "convert");
+  throws(() => l.index({ valueOf() { l.delete(); return 0; } }), TypeError, "widget has been deleted");
+});
+
+const shown = ({ dump, shownTab }, tv) =>
+  dump().split("\n").slice(1, -1).map(s => s.match(/name="(.*)"/)[1]).join("") + " " + (shownTab(tv)?.id ?? null);
+
+it("a deleted tab page takes its tab along, and another is shown only for the one that was", () => {
+  // Three tabs: the active one, the deleted one, and the page and place shown after.
+  for (const [active, gone, page, at] of [
+    [0, 0, 1, 0], [0, 1, 0, 0], [0, 2, 0, 0],
+    [1, 0, 1, 0], [1, 1, 2, 1], [1, 2, 1, 1],
+    [2, 0, 2, 1], [2, 1, 2, 1], [2, 2, 1, 1],
+  ]) {
+    const env = makeLv();
+    const tv = env.lv.tabview(env.screen), pages = ["a", "b", "c"].map(n => tv.addTab(n));
+    env.goToTab(tv, active);
+    let heard = 0;
+    tv.on("change", () => heard++);
+    pages[gone].delete();
+    const what = `tab ${active} active, ${gone} deleted`;
+    eq(shown(env, tv), `${"abc".replace("abc"[gone], "")} ${pages[page].id}`, what);
+    eq([tv.kids.indexOf(pages[page]), heard], [at, 0], `${what}: its place, and changes`);
+    env.goToTab(tv, 1 - at);
+    eq(heard, 1, `${what}: a person still goes to the other`);
+  }
+});
+
+it("a tabview can lose its last tab and be given another", () => {
+  const env = makeLv();
+  const tv = env.lv.tabview(env.screen);
+  eq(env.shownTab(tv), null, "a new one shows nothing");
+  tv.addTab("a").delete();
+  eq(env.shownTab(tv), null, "and one that has lost its only tab");
+  const b = tv.addTab("b");
+  eq(shown(env, tv), `b ${b.id}`);
+});
+
+it("moving a tab page leaves the tabs where they are", () => {
+  const env = makeLv();
+  const tv = env.lv.tabview(env.screen), [a, b, c] = ["a", "b", "c"].map(n => tv.addTab(n));
+  c.index(0);
+  eq(shown(env, tv), `abc ${c.id}`, "the first tab shows the page moved there");
+  a.delete();
+  eq(shown(env, tv), `ac ${c.id}`, "and a page takes along the tab it was under");
+  eq(b.index(), 1);
+});
+
+it("a tab nobody can go to", () => {
+  const { lv, goToTab, shownTab, screen } = makeLv();
+  const tv = lv.tabview(screen), heard = [];
+  tv.on("change", (...args) => heard.push(args.slice(1)));
+  tv.addTab("a");
+  tv.addTab("b");
+  goToTab(tv, 0);
+  eq(heard, [], "the one shown raises nothing");
+  goToTab(tv, 1, 7, 9);
+  eq(heard, [[7, 9]], "another says where it was touched");
+  throws(() => goToTab(tv, 2), Error, "this tabview has no tab 2");
+  const box = lv.obj(screen);
+  lv.label(box);
+  throws(() => goToTab(box, 0), Error, "this obj has no tab 0");
+  throws(() => shownTab(screen), Error, "a screen has no tabs");
+  tv.delete();
+  throws(() => goToTab(tv, 0), TypeError, "widget has been deleted");
+});
+
 it("a getter that throws leaves the widget as it was", () => {
   const { lv, screen, patches, stats } = makeLv();
   const l = lv.label(screen, { text: "before" });

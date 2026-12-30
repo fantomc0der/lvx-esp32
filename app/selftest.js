@@ -300,6 +300,47 @@ check("index(n) moves a widget and is chainable", () => {
   return ok;
 });
 
+check("index(n) counts back from the end and ignores what is out of range", () => {
+  const box = lv.obj(scr, { w: 60, h: 40, hidden: true });
+  const [a, b, c] = ["a", "b", "c"].map(text => lv.label(box, { text }));
+  const wrong = [[-1, 2], [-4, 2], [3, 2], [99, 2], [-3, 0], [-99, 0], [1, 1]]
+    .filter(([n, at]) => b.index(n) !== b || b.index() !== at);
+  box.delete();
+  return wrong.length === 0 || JSON.stringify(wrong);
+});
+
+// The page a tabview shows is the one in its place, and each of the rest is as far
+// from that as they are apart. Nobody can tap a tab here, so the first is always the
+// one shown, and the host build tries the others.
+check("a deleted tab page leaves the others side by side", () => {
+  const tabs = lv.tabview(scr, { w: 100, h: 60, bar: 20 });
+  const [a, b, c] = ["a", "b", "c"].map(n => tabs.addTab(n));
+  const x = w => w.bounds().x;
+  const left = x(a), step = x(b) - left;
+  const seen = [step > 0];
+  b.delete();
+  seen.push(threw(() => b.index()), x(a) === left, x(c) === left + step);
+  a.delete();
+  seen.push(x(c) === left);
+  c.delete();
+  const d = tabs.addTab("d");
+  seen.push(x(d) === left, d.index() === 0);
+  tabs.delete();
+  return seen.every(Boolean) || seen.join();
+});
+
+// Its button cannot be seen from here. What can is that LVGL's 48 KB pool does not fill
+// up with them: firmware that leaves the button halts in this check, out of memory.
+check("a deleted tab page takes its button along", () => {
+  const tabs = lv.tabview(scr, { w: 100, h: 60, bar: 20, hidden: true });
+  // check() prints once this returns, so a board that halts here would only fall silent.
+  console.log("next: a deleted tab page takes its button along (a halt here means it did not)");
+  for (let i = 0; i < 300; i++) tabs.addTab("tab " + i).delete();
+  const at = tabs.addTab("last").index();
+  tabs.delete();
+  return at === 0;
+});
+
 // A deleted widget's event binding must be released by the LV_EVENT_DELETE
 // hook, the same path .clean() uses. Nothing here can observe the free
 // directly; what it can observe is that deleting a widget with a handler
