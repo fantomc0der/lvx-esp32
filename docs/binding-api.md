@@ -14,7 +14,7 @@ The full modern language is available (closures, template literals, BigInt, JSON
 
 | Call | Notes |
 |---|---|
-| `lv.screen()` | the active screen as a widget handle |
+| `lv.screen()` | the active screen as a widget handle, a [new one on every call](#ownership-and-gc-rules-why-scripts-cant-crash-the-firmware) |
 | `lv.size()` | `{w, h}` of the display in pixels — read it once and compute from it, for the cases percentages cannot express |
 | `lv.obj(parent, props?)` | plain container |
 | `lv.button(parent, props?)` | `text` prop creates/updates a centered child label |
@@ -421,6 +421,7 @@ This is the correctness core of the binding layer; the invariants, in script-aut
 - A callback that throws is reported over serial (message + stack) and the app keeps running; exceptions never unwind into C.
 - A callback may destroy what invoked it. Stopping your own timer (`const t = lv.timer(200, () => t.stop())`, the one-shot idiom) and deleting the widget you are handling, or a container that holds it, are both safe: the binding layer holds its own references for the duration of the call.
 - Widget handles are weak: LVGL owns the widget tree, JS holds bare pointers. A handle kept across a `.clean()` of its container refers to a deleted widget, and using it throws `TypeError: widget has been deleted` rather than corrupting anything. Reloads are not a concern either way, since teardown destroys every handle along with the context.
+- `lv.screen()` returns a new handle on every call, and nothing else makes a second handle for a widget. So `lv.screen() === lv.screen()` is `false`, and a `Map` that has one as a key does not find it by another. They all stand for the one screen, and its `.index()` is -1, which no other widget's is. Any other widget has a single handle, the one its maker, `.add()` or `.addTab()` returned: the methods that return the widget return that one, and a handler is given the handle that `.on()` was called on.
 - Arguments are read and converted in full before a call does anything, because a getter, a `toString()` or a `valueOf()` on what you pass is your own code running inside the call. If it throws, or a value cannot be converted at all (a `Symbol`, or a `BigInt` where a number is wanted), the call throws the same error and has changed nothing: `.set()` leaves the widget as it was and `lv.<widget>(parent, props)` makes none. If it deletes the widget the call is for, the call throws `widget has been deleted`. `console.log()` is the exception, and leaves out an argument it cannot convert.
 - Teardown order on reload is fixed: JS timers → `lv_obj_clean(screen)` (fires the DELETE hooks) → screen-level bindings → context → runtime. A script is not told that it is being torn down, so it cannot clean up after itself, and for what the firmware owns it need not: the widgets, the timers, the callbacks and the screen's own styles go in that teardown, and the [backlight level](#sys) is put back before the next script starts. What a script stored stays: files, the pin and the Wi-Fi credentials.
 - The JS heap lives in PSRAM (measured: the engine costs ~80 KB of PSRAM and ~350 bytes of internal RAM at rest); internal RAM stays reserved for draw buffers and the radio.
