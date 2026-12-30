@@ -291,7 +291,7 @@ Only a finger opens and closes the list. There is no prop or method for that, or
 
 **It is as wide as the dropdown or as its longest option, whichever is more**, and starts at the dropdown's left edge. An option too long for the room from there to the right of the screen goes off it, and dragging the list then scrolls the whole screen sideways. So keep the options of a dropdown at the right short, or put it further left. A `w` makes a list wider, never narrower than its options.
 
-It is placed when it opens, and again when it is given [other options](#what-a-picker-has-selected) while open. Moving the dropdown in between, or scrolling the container it is in, leaves the list where it was.
+It is placed when it opens, and again when it is given [other options](#what-a-picker-has-selected) while open. Moving the dropdown in between, or scrolling a container it is in, leaves the list where it was. Scrolling the screen itself moves the two together, since the list is the screen's child.
 
 #### What it looks like
 
