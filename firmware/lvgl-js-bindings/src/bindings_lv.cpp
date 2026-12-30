@@ -908,12 +908,11 @@ static void apply_props(lv_obj_t *obj, const Props &p) {
   if (p.w.given) lv_obj_set_width(obj, p.w.v);
   if (p.h.given) lv_obj_set_height(obj, p.h.v);
 
-  // align + x/y offsets are applied together; bare x/y = absolute position.
-  if (p.align.given) {
-    if (p.align.v) lv_obj_align(obj, *p.align.v, p.x.v, p.y.v);
-  } else if (p.x.given || p.y.given) {
-    lv_obj_set_pos(obj, p.x.v, p.y.v);
-  }
+  // Each on its own: lv_obj_align() and lv_obj_set_pos() would also write the ones that
+  // were not given.
+  if (p.align.v) lv_obj_set_align(obj, *p.align.v);
+  if (p.x.given) lv_obj_set_x(obj, p.x.v);
+  if (p.y.given) lv_obj_set_y(obj, p.y.v);
 
   if (p.text.given) widget_set_text(obj, p.text.v.c_str());
 

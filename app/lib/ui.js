@@ -68,10 +68,12 @@ const CREATE_ONLY = { seriesColor: true, name: true };
 const RESET = { hidden: false, scroll: true, clickable: true, knob: true, flex: "none",
                 flexAlign: "start", password: false, oneLine: false, infinite: false,
                 maxLength: 0, brightness: 255, range: [0, 100], rotation: 0,
-                angles: [135, 45], points: 10, divs: [3, 5], duration: 1000, sweep: 200 };
+                angles: [135, 45], points: 10, divs: [3, 5], duration: 1000, sweep: 200,
+                x: 0, y: 0 };
 
 // The props that take a word or a pair, which false is not, so there it is no value either
-// and flex={wrap && "row"} is safe to write. A number takes false for 0.
+// and flex={wrap && "row"} is safe to write for a wrap that is a boolean. A number takes
+// false for 0.
 const NEVER_FALSE = { flex: true, flexAlign: true, align: true, range: true, angles: true,
                       divs: true };
 

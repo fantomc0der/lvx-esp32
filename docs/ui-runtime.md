@@ -262,15 +262,15 @@ Five limits are real and worth reading before you hit them:
 | `rotation`, `angles` | `0` and `[135, 45]` |
 | `points`, `divs` | `10` and `[3, 5]`. Going back to fewer points drops the values that do not fit, as setting `points` does |
 | `duration`, `sweep` | `1000` and `200` |
+| `x`, `y` | `0`, each without moving the other |
 
 Every other prop stays as it was last given. For those, pass a value both ways: `bg={active ? BLUE : GREY}`, not `bg={active ? BLUE : null}`. They are:
 
 - **`bg`, `color`, `font`, `pad`, `radius`, `border`, `borderColor`.** What a widget starts with there comes from the theme, and `.set()` has nothing that takes a style back.
 - **`w`, `h`, `align`, `visibleRows` and a tabview's `bar`.** What they start as depends on the kind of widget or on the display, and no value stands for it.
-- **`x` and `y`.** They start at 0, but the board sets the two together, and takes the one that is not in a `.set()` for 0. So putting one back would move the other as well.
 - **`value` and `options`.** They are what the widget holds and not how it is set up, and [an input keeps what it holds](#controlled-inputs).
 
-**`false` is a value, except where a prop takes a word or a pair.** For `flex`, `flexAlign`, `align`, `range`, `angles` and `divs` it is the same as `null`, so `flex={wrap && "row"}` is safe to write. A prop that is a number takes it as 0, so `border={outlined && 2}` has no border when it is off, and `brightness={on && 200}` is dark and not back at 255. A colour, a `font` or `options` of `false` is ignored, which leaves the last one.
+**`false` is a value, except where a prop takes a word or a pair.** For `flex`, `flexAlign`, `align`, `range`, `angles` and `divs` it is the same as `null`, so `flex={wrap && "row"}` is safe to write when `wrap` is a boolean. With a number or a string there, `0`, `NaN` or `""` goes to the board instead: a `flex` or an `align` then keeps its last value, a pair is read as `[0, 0]`, and a `flexAlign` turns flex on. So write `count > 0 && "row"`, not `count && "row"`. A prop that is a number takes it as 0, so `border={outlined && 2}` has no border when it is off, and `brightness={on && 200}` is dark and not back at 255. A colour, a `font` or `options` of `false` is ignored, which leaves the last one.
 
 **A new `<tab>` can only go last.** LVGL adds a tab at the end of the bar and cannot move it. So a `<tab>` that goes takes its page and its place in the bar, the others keep their widgets and, without a `value`, [the one that is shown stays](binding-api.md#widget-methods), and one that comes after all the others joins them. A `<tab>` that comes before one that stays, or two that change places, replace the whole `<tabview>`, which then shows its first tab, or the one its [`value`](#controlled-inputs) or `defaultValue` names. A `<tab>` with another `name` is another tab. Give tabs that come and go a `key`: without one they are matched by position, as any children are, so the tabs after a gap are made again. A `<tab>` that is rendered by a component of its own inside the `<tabview>` is not looked for there: when that component changes what it renders, a new tab goes last wherever the component stands.
 
