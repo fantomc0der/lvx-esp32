@@ -40,7 +40,7 @@ The rule that keeps the split honest: **a module hands its callbacks to the core
 
 `bindings_wifi.cpp` is the one module that does hold `JSValue`s itself, because neither of its two cases fits that shape: a scan callback is a single slot rather than one per widget (`g_scan.cb`), and `fetch` has to keep the resolve and reject functions `JS_NewPromiseCapability` hands back (`g_fetch_resolve`, `g_fetch_reject`). Both are released through `js_teardown_wifi()`, which the core calls first during teardown, and both follow the trampoline discipline described below: hold a reference across the call, release the slot *before* settling, so a `.then()` handler can start the next request. `fetch` adds one wrinkle a widget binding never needs, because its work outlives the slot: a worker task may still be mid-request when teardown abandons it, so `js_teardown_wifi()` bumps a generation counter rather than trying to kill the task, and a late result is dropped instead of settling a promise from a dead context.
 
-`jsvm_core.cpp` is also the composition root, so it is the one place naming the modules: it calls each `js_install_*()` on every start, since a reload builds a fresh context. Modules holding state across calls also expose a teardown, which the core runs first, before any widget is deleted. Today only `wifi` needs one. `sys`, `fs` and `wifi` can be compiled out entirely with `-DJSVM_WITH_SYS=0` / `-DJSVM_WITH_FS=0` / `-DJSVM_WITH_WIFI=0`, which is what makes the library usable on a board with no radio or no storage without editing it.
+`jsvm_core.cpp` is also the composition root, so it is the one place naming the modules: it calls each `js_install_*()` on every start, since a reload builds a fresh context. Modules holding state across calls also expose a teardown, which the core runs after the script's [exit handlers](#exit-handlers) and before any widget is deleted. Today only `wifi` needs one. `sys`, `fs` and `wifi` can be compiled out entirely with `-DJSVM_WITH_SYS=0` / `-DJSVM_WITH_FS=0` / `-DJSVM_WITH_WIFI=0`, which is what makes the library usable on a board with no radio or no storage without editing it.
 
 Per-widget files were considered and rejected. `lv_binding_js` needs them because a React reconciler wants per-component prop diffing; here all seventeen widgets share one `apply_props`, so a widget is an enum value, a `switch` case, and a table row. Seventeen files of ten lines would be more structure describing less code.
 
@@ -142,6 +142,7 @@ This is the part to understand before changing anything, because it is where a m
 | `EventBinding.fn`, `.widget` | `.on()`, duped | the widget's `LV_EVENT_DELETE`, or the `jsvm_stop()` sweep |
 | `TimerBinding.fn` | `lv.timer()`, duped | the handle's finalizer |
 | `TimerBinding.self`, the handle | `lv.timer()`, or `.restart()` of a timer that had ended, duped | `timer_end()`: from `.stop()`, after the callback of a one-shot or of a timer that stopped itself, or from `jsvm_stop()` |
+| `ExitHandler.fn` | `sys.onExit()`, duped | after its one call in `jsvm_stop()`, by the function `sys.onExit()` returned, or by `drop_exit_handlers()` |
 | `g_scan.cb` | `wifi.scan()`, duped | scan completion, released *before* the callback runs, or `js_teardown_wifi()` |
 | `g_fetch_resolve`, `g_fetch_reject` | `fetch()`, owned outright: `JS_NewPromiseCapability` hands back references rather than borrowing them, so there is nothing to dup | the settle in `fetch_poll_timer()`, released *before* settling, or `js_teardown_wifi()` |
 
@@ -251,14 +252,25 @@ A handler that calls `sys.launch()` needs nothing here, since that only records 
 
 ## Teardown, and why the order is what it is
 
-`jsvm_stop()` runs four steps, and each is where it is for a reason:
+`jsvm_stop()` runs five steps, and each is where it is for a reason:
 
-1. **Release the WiFi scan, then delete every JS timer.** Both can re-enter the VM. Killing them first guarantees no callback fires into a half-dismantled world.
-2. **`lv_obj_clean(lv_screen_active())`, then reset the screen itself.** The clean deletes the widget tree, which fires `LV_EVENT_DELETE` on every widget carrying a binding, which releases those bindings *while the context is still alive*. Freeing the context before this point would mean calling `JS_FreeValue` against a dead context. What the clean does *not* touch is the screen object, and `lv.screen().set(...)` writes local styles and flags directly onto it, so a background colour or a disabled scroll would otherwise show through the next app wherever that app does not set the same property. `lv_obj_remove_style_all()` plus `lv_theme_apply()` and the three flags a script can flip put it back to what a freshly created screen has.
-3. **Sweep whatever remains in `g_hubs`.** That is the screen object's own hub, with its bindings. Its LVGL callback is detached explicitly with `lv_obj_remove_event_cb_with_user_data` before the struct is freed, so LVGL cannot later dispatch through a dangling `user_data`.
-4. **Free the context, then the runtime, then zero the class IDs.** The IDs come from a per-runtime counter, so zeroing them makes the next `JS_NewClassID` allocate fresh rather than reuse another runtime's numbering.
+1. **Call the exit handlers**, which the script registered with [`sys.onExit()`](binding-api.md#when-the-app-is-left). They are script, so they run while everything they could touch is there, and nothing after them calls into the VM, so what they leave behind (a timer, a widget, a promise job) goes in the steps below. [How they are bounded](#exit-handlers) is a section of its own.
+2. **Release the WiFi scan, then delete every JS timer.** Both can re-enter the VM. Killing them first guarantees no callback fires into a half-dismantled world.
+3. **`lv_obj_clean(lv_screen_active())`, then reset the screen itself.** The clean deletes the widget tree, which fires `LV_EVENT_DELETE` on every widget carrying a binding, which releases those bindings *while the context is still alive*. Freeing the context before this point would mean calling `JS_FreeValue` against a dead context. What the clean does *not* touch is the screen object, and `lv.screen().set(...)` writes local styles and flags directly onto it, so a background colour or a disabled scroll would otherwise show through the next app wherever that app does not set the same property. `lv_obj_remove_style_all()` plus `lv_theme_apply()` and the three flags a script can flip put it back to what a freshly created screen has.
+4. **Sweep whatever remains in `g_hubs`.** That is the screen object's own hub, with its bindings. Its LVGL callback is detached explicitly with `lv_obj_remove_event_cb_with_user_data` before the struct is freed, so LVGL cannot later dispatch through a dangling `user_data`.
+5. **Free the context, then the runtime, then zero the class IDs.** The IDs come from a per-runtime counter, so zeroing them makes the next `JS_NewClassID` allocate fresh rather than reuse another runtime's numbering.
 
 Reload correctness was checked on hardware with five consecutive cycles: internal RAM was identical before and after, and PSRAM drifted 56 bytes total.
+
+### Exit handlers
+
+`jsvm_stop()` is the one place, because every way of leaving a script goes through it, `jsvm_start()` with another still up included, and because it is only ever called with no script on the stack: a switch is [queued and performed from `jsvm_app_service()`](#switching-apps). So a handler never runs in the middle of an event, a timer callback or a promise job, however the exit was asked for.
+
+- **Each is taken off the list before it is called**, so it runs at most once. The list has the newest first. That order lets the component runtime register before the app does and still unmount after the app's own handlers, and it lets a handler that an effect registered, and that effect's cleanup takes back, run at all.
+- **A deadline bounds them.** Nothing else in the layer interrupts script, and a loop in a click handler still hangs the board until a reset. Here `JS_SetInterruptHandler()` gives the engine a function to ask every 10,000 loop turns or calls, and once 2 seconds are over that answers with an error that script cannot catch. The engine can: a `Promise` turns what its executor throws into a rejection, so a loop that makes promises whose executors never return would go on for ever. The function therefore also takes the stack limit down to nothing, after which any call throws, and a loop with no calls in it is ended by the next answer.
+- **Nothing else goes on meanwhile.** The one task is busy with the handlers, so what arrives over serial waits in the [receive buffer](build-and-deploy.md#serial-commands--the-repl), and a burst that fills it is refused with a message, as at any other time.
+- **A launch is refused while they run**, since `g_pending_launch` outlives the script and the request would be carried out against the next one.
+- **`jsvm_start()` drops them when the evaluation threw**, before `runApp()` stops what is left of the script.
 
 ## Switching apps
 

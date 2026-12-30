@@ -560,24 +560,28 @@ The handle has two methods, which work on both kinds and return nothing:
 | `.stop()` | it does not fire | does nothing |
 | `.restart()` | the whole period starts over from now | the timer starts again, with the same period, function and kind |
 
-So a handle can be used for as long as the script keeps it. A timer may stop or restart itself, stop or restart another, and make new ones from inside its own `fn`, and there the last of `.stop()` and `.restart()` counts. A one-shot whose `fn` throws has fired like any other. A script need not keep the handle: a timer nobody holds still fires. When the app is replaced or reloaded, its timers go without firing, a one-shot that is waiting included.
+So a handle can be used for as long as the script keeps it. A timer may stop or restart itself, stop or restart another, and make new ones from inside its own `fn`, and there the last of `.stop()` and `.restart()` counts. A one-shot whose `fn` throws has fired like any other. A script need not keep the handle: a timer nobody holds still fires. When the app is [left](#when-the-app-is-left), its timers go without firing, a one-shot that is waiting included.
 
 #### Doing something once a person stops changing it
 
 A slider raises `change` for every step of a drag, and a file should not be written that often. One timer that every change puts off (a debounce) saves once, 600 ms after the last of them:
 
 ```js
-let level = 80;
-const save = lv.timer(600, () => fs.write("/settings.json", JSON.stringify({ level })), { once: true });
-save.stop();   // nothing to save yet
+let level = 80, unsaved = false;
+const save = () => { if (unsaved) unsaved = !fs.write("/settings.json", JSON.stringify({ level })); };
+
+const soon = lv.timer(600, save, { once: true });
+soon.stop();        // nothing to save yet
+sys.onExit(save);   // what is still waiting when the app is left
 
 lv.slider(lv.screen(), { align: "center", w: "80%", range: [0, 100], value: level }).on("change", w => {
   level = w.value();
-  save.restart();
+  unsaved = true;
+  soon.restart();
 });
 ```
 
-A change made less than 600 ms before the app is left is not saved, because the timer goes with the app and the script is [not told](#ownership-and-gc-rules-why-scripts-cant-crash-the-firmware). Keep the time short, and where the app itself switches with `sys.launch()`, write the file before that call.
+The timer goes with the app, so a change made less than 600 ms before the app is left would be lost without [`sys.onExit()`](#when-the-app-is-left). `unsaved` is what keeps that from writing a file that is already right, and it stays true when `fs.write()` returns `false`, so the exit tries once more. A reset or a power cut within those 600 ms still loses the change, so keep the time short. [In JSX](ui-runtime.md#saving-once-a-person-stops-changing-it) an effect's cleanup does the same.
 
 ## fs — files
 
@@ -615,6 +619,7 @@ Credentials are write-only by design: a script can set them but no API hands the
 - `sys.backlight(pct)` → sets the level by PWM, clamped 0–100. `0` is the dimmest level and not off: this board never drives the backlight below 12/255, about 5%, so that the picture stays faintly there. That is still easy to take for a crashed board in a lit room. `pct` must genuinely be a number, and everything else throws a `TypeError` rather than being converted, including `null`, `undefined`, `NaN`, booleans, objects and strings (`sys.backlight("80")` throws; convert it yourself). That is stricter than the rest of the API on purpose. JavaScript sends `null`, `false` and `""` to `0`, and a script that dimmed the panel that far by accident would get no error and no clue, as `sys.backlight(cfg.brightness)` would against a config with `"brightness": null`. An `undefined` that is passed throws too: only a call with no argument at all reads. Asking for `0` deliberately works, it just has to be `0`. `Infinity` clamps to 100, and a fraction truncates, so `62.7` is 62.
 - `sys.info()` → `{ model, rev, cores, mhz, flashMB, psramMB, lvgl, quickjs }`
 - `sys.launch(path)` → asks the firmware to run a different script. It returns immediately and your app keeps running until the current call finishes; the switch happens after that. It cannot be synchronous, because tearing down the VM mid-call would free the function that is executing. Paths are limited to 127 bytes and a longer one throws a `RangeError` rather than being truncated into a request for some other file.
+- `sys.onExit(fn)` → calls `fn` when the app is left, so that it can write what it has not written yet. Returns a function that takes `fn` back. [When the app is left](#when-the-app-is-left) has the rules
 - `sys.pin(path)` → makes that script the one the board boots into, instead of the launcher. Stored in NVS, so it survives reboots and reflashes. Returns `true` on success; throws on a relative path. It does not switch apps: pair it with `sys.launch(path)` if you want both. Any existing pin is replaced without warning, and the path is not checked for existence or against the launcher, so pinning is as permissive as the caller.
 - `sys.unpin()` → clears the pin; the launcher is the boot script again.
 - `sys.pinned()` → the pinned path, or `null`. The path is whatever was pinned, which may name a script that has since been deleted.
@@ -635,6 +640,32 @@ That corner holds at most one control, and the firmware picks it:
 You never opt into the Wi-Fi one: calling `fetch()` or `wifi.status()` is what tells the firmware your app cares about the network, and an app that never mentions the network never shows it. It appears when nothing is set up, when the saved password is being rejected, and when the saved network has been missing for about a minute — the three cases where someone has to go and fix something.
 
 It stays hidden for failures that retrying can still resolve: a dropped link, a router mid-reboot, the first few attempts at anything. Those are yours to report, and "offline" is the honest thing to say — you can tell them apart with `wifi.status().error` and `.attempts`, which counts up to 255 and holds there.
+
+## When the app is left
+
+`sys.onExit(fn)` registers a function to call when another script is about to take over, or the same one is about to start again. It is there for state that is in memory and belongs on the card, such as [a save that a timer is still putting off](#doing-something-once-a-person-stops-changing-it). An `fn` that is not a function throws a `TypeError`. Firmware older than this has no `sys.onExit`, so an app that has to run there too tests for it: `if (sys.onExit) sys.onExit(save);`.
+
+| The app is left by | Handlers run |
+|---|---|
+| `sys.launch()`, from anywhere in the app | yes, once the code that called it has returned, along with every other handler and promise that was due in that pass |
+| the corner button, whichever of home, back and Wi-Fi it is | yes |
+| a long-press of BOOT | yes |
+| `home` or `reload` over serial | yes |
+| a push over serial (`app-end`), of this app or of another | yes, after the new file has been written. Not if it could not be |
+| any of these with a path that turns out not to exist | yes. The launcher starts instead |
+| the script throwing while it is first evaluated | no: the handlers it had registered are dropped. No person has touched anything by then, and a script that throws before it has read its settings must not write its defaults over them |
+| a reset, a crash of the firmware, flashing, or the power going | no, and nothing can. A change that must survive those has to be written when it is made |
+
+An error in a handler or a timer does not end an app, and `pin`, `unpin`, `sys.pin()` and `sys.unpin()` do not leave it, so none of those runs anything.
+
+- **Several can be registered**, and each is called once, without arguments, the newest first. So what was set up last is wound up first, and the [component runtime](ui-runtime.md#leaving-the-app), which registers its own before the app starts, comes after all of the app's. The same function registered twice is called twice.
+- **The function that `sys.onExit()` returns takes that one registration back.** Calling it again, or once the handler has run, does nothing. A handler may use it on one that has yet to run.
+- **Everything is still there while they run.** Every `lv`, `fs` and `sys` call works, and the widgets and their values can be read. Nothing is drawn any more. What a handler makes is taken down with the rest: a widget is deleted and a timer never fires.
+- **Only what is done by the time the handler returns counts.** There is no later turn of the loop for this script, so a promise that is returned is not waited for, an `async` function runs as far as its first `await`, and a `.then()` is not called. A `fetch()` can be started, but the answer reaches nobody, the request may be cut off by a reset like any other, and it keeps the next app from [fetching](#fetch--http) until it has finished. So write a file.
+- **It cannot be used to stay.** Which script comes next has been decided. A `sys.launch()` in a handler does nothing but print a line over serial, and there is nothing to return that would keep the app.
+- **A handler that throws is reported over serial** like any callback, and the others still run.
+- **All of them together have 2 seconds**, in which the screen stands still. Script that is running after that is ended with an error it cannot catch, the handlers that were left are not called, and a line over serial says so. That is what keeps a handler that never returns from making the app impossible to leave. The firmware can only step in between two steps of the script, so a single slow call into it, such as writing a large file to a slow card, is finished first.
+- **One that is registered by a handler** runs next, in what is left of the time.
 
 ## Pinning one app
 
@@ -685,5 +716,5 @@ This is the correctness core of the binding layer; the invariants, in script-aut
 - Widget handles are weak: LVGL owns the widget tree, JS holds bare pointers. A handle kept across a `.clean()` of its container refers to a deleted widget, and using it throws `TypeError: widget has been deleted` rather than corrupting anything. Reloads are not a concern either way, since teardown destroys every handle along with the context.
 - `lv.screen()` returns a new handle on every call, and nothing else makes a second handle for a widget. So `lv.screen() === lv.screen()` is `false`, and a `Map` that has one as a key does not find it by another. They all stand for the one screen, and its `.index()` is -1, which no other widget's is. Any other widget has a single handle, the one its maker, `.add()` or `.addTab()` returned: the methods that return the widget return that one, and a handler is given the handle that `.on()` was called on.
 - Arguments are read and converted in full before a call does anything, because a getter, a `toString()` or a `valueOf()` on what you pass is your own code running inside the call. If it throws, or a value cannot be converted at all (a `Symbol`, or a `BigInt` where a number is wanted), the call throws the same error and has changed nothing: `.set()` leaves the widget as it was and `lv.<widget>(parent, props)` makes none. If it deletes the widget the call is for, the call throws `widget has been deleted`. `console.log()` is the exception, and leaves out an argument it cannot convert.
-- Teardown order on reload is fixed: JS timers → `lv_obj_clean(screen)` (fires the DELETE hooks) → screen-level bindings → context → runtime. A script is not told that it is being torn down, so it cannot clean up after itself, and for what the firmware owns it need not: the widgets, the timers, the callbacks and the screen's own styles go in that teardown, and the [backlight level](#sys) is put back before the next script starts. What a script stored stays: files, the pin and the Wi-Fi credentials.
+- Teardown order on reload is fixed: exit handlers → JS timers → `lv_obj_clean(screen)` (fires the DELETE hooks) → screen-level bindings → context → runtime. The script's [exit handlers](#when-the-app-is-left) are where it saves what it has yet to save. For what the firmware owns it has nothing to do there: the widgets, the timers, the callbacks and the screen's own styles go in that teardown, and the [backlight level](#sys) is put back before the next script starts. What a script stored stays: files, the pin and the Wi-Fi credentials.
 - The JS heap lives in PSRAM (measured: the engine costs ~80 KB of PSRAM and ~350 bytes of internal RAM at rest); internal RAM stays reserved for draw buffers and the radio.

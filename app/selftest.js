@@ -2,7 +2,7 @@
 //
 //   .\push.ps1 app\selftest.js -Dest /app.js -Until 'SELFTEST \d+ passed'
 //
-// or from the SD card, watching the monitor at 115200. Takes about 4 seconds and
+// or from the SD card, watching the monitor at 115200. Takes about 6 seconds and
 // ends with a SELFTEST line giving the count;
 // anything other than "0 failed" means the binding layer regressed.
 //
@@ -879,6 +879,16 @@ check("sys.launch exists and defers", () => {
   return typeof sys.launch === "function";
 });
 
+// What the handlers do as the app is left is for the app after it to see: switchApps().
+check("sys.onExit() takes a function, and returns one that takes it back", () => {
+  const off = sys.onExit(() => {});
+  return typeof off === "function" && off() === undefined && off() === undefined;
+});
+check("onExit() rejects anything else", () =>
+  [[], [null], ["f"], [{}]].every(args => {
+    try { sys.onExit(...args); return false; } catch (e) { return e instanceof TypeError; }
+  }));
+
 // ---------------------------------------------------------------- pinning
 // Writes NVS, so put back whatever was pinned before the test ran.
 const pinnedBefore = sys.pinned();
@@ -1117,27 +1127,38 @@ function summarize(pass, fail, skips) {
 // why that uses nothing from outside itself but summarize(). It removes its own
 // file, so a reload after it finds nothing and falls back to the launcher.
 const NEXT_APP = "/selftest-next.js";
+const EXIT_LOG = "/selftest-exit.txt";
 
-function nextApp(path, wanted, pass, fail, skips) {
+function nextApp(path, log, wanted, pass, fail, skips) {
+  const is = (name, got, want) => {
+    if (got === want) { pass++; console.log("PASS " + name); }
+    else { fail++; console.log(`FAIL ${name}: got ${got}, wanted ${want}`); }
+  };
   const reads = (name, want) => {
     let level;
     try { level = sys.backlight(); } catch (e) { level = e.message; }
-    if (level === want) { pass++; console.log("PASS " + name); }
-    else { fail++; console.log(`FAIL ${name}: got ${level}, wanted ${want}`); }
+    is(name, level, want);
   };
+  const started = sys.uptime();
   fs.remove(path);
   reads("an app starts at the board's backlight level, not the last app's", wanted);
   sys.backlight(55);
   const t = lv.timer(50, () => {
     t.stop();
     reads("a backlight level set while an app starts stands", 55);
+    // Read only now, because a timer of the last app would have added a line by then.
+    const said = (fs.read(log) || "").trim().split("\n");
+    const took = started - Number(said.pop());
+    is("exit handlers run before the next app, the newest first, and none after the time is up", said.join(), "first,looping");
+    is("and one that never returns is stopped after two seconds", took >= 2000 && took < 4000 || took + " ms", true);
+    fs.remove(log);
     sys.backlight(wanted === null ? 80 : wanted);
     summarize(pass, fail, skips);
   });
 }
 
 function switchApps() {
-  const args = [NEXT_APP, levelAtStart, pass, fail, skips].map(a => JSON.stringify(a));
+  const args = [NEXT_APP, EXIT_LOG, levelAtStart, pass, fail, skips].map(a => JSON.stringify(a));
   const source = `${summarize}\n${nextApp}\nnextApp(${args});\n`;
   if (!fs.available() || !fs.write(NEXT_APP, source) || fs.read(NEXT_APP) !== source) {
     check("what one app leaves the next", () => new Skip("no storage to put a second app on"));
@@ -1145,6 +1166,22 @@ function switchApps() {
     return;
   }
   sys.backlight(levelAtStart === 10 ? 20 : 10);
+
+  // The last of these runs first. If the launch in there counted, the board would leave
+  // the next app before that had printed its SELFTEST line.
+  const say = line => fs.append(EXIT_LOG, line + "\n");
+  fs.remove(EXIT_LOG);
+  sys.onExit(() => say("out of time"));
+  sys.onExit(() => { say("looping\n" + sys.uptime()); while (true) {} });
+  const off = sys.onExit(() => say("taken back"));
+  sys.onExit(() => { throw new Error("this one is part of the test"); });
+  sys.onExit(() => {
+    off();
+    sys.launch("/selftest-nowhere.js");
+    lv.timer(10, () => say("timer"));
+    lv.label(lv.screen(), { text: "late" });
+    say("first");
+  });
   sys.launch(NEXT_APP);
 }
 

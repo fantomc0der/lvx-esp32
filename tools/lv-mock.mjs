@@ -179,11 +179,16 @@ export const START_BACKLIGHT = 80;
 // makeSys({ uptime: env.uptime }), where env is what makeLv() returned.
 //
 // The backlight is live, since an app may read back what it set. nextApp() stands
-// for the switch to another app, which puts the level back; run the next app with
-// the same `sys` after it.
+// for the switch to another app: it runs what this one gave sys.onExit(), the newest
+// first, and puts the level back. Run the next app with the same `sys` after it, and an
+// `lv` of its own, since the timers and widgets of this one stay in the old. As in any
+// callback here, an exception reaches the test, once the other handlers have run. The
+// board also stops handlers that take too long, which nothing here does.
 export function makeSys(over = {}) {
   let level = START_BACKLIGHT;
-  return {
+  let leaving = false;
+  const exits = [];
+  const sys = {
     heap: () => ({ internal: 210 * 1024, psram: 7900 * 1024 }),
     fps: () => 27,
     uptime: () => BOOT_UPTIME,
@@ -194,7 +199,25 @@ export function makeSys(over = {}) {
       if (typeof pct !== "number" || Number.isNaN(pct)) throw new TypeError("backlight(pct) needs a number");
       level = Math.trunc(Math.min(100, Math.max(0, pct)));
     },
-    nextApp: () => { level = START_BACKLIGHT; },
+    onExit: fn => {
+      if (typeof fn !== "function") throw new TypeError("onExit(fn) needs a function");
+      const entry = { fn };
+      exits.push(entry);
+      return () => {
+        const at = exits.indexOf(entry);
+        if (at >= 0) exits.splice(at, 1);
+      };
+    },
+    nextApp: () => {
+      const errors = [];
+      leaving = true;
+      while (exits.length) {
+        try { exits.pop().fn(); } catch (e) { errors.push(e); }
+      }
+      leaving = false;
+      level = START_BACKLIGHT;
+      if (errors.length) throw errors[0];
+    },
     info: () => ({ model: "ESP32-S3", rev: 0, cores: 2, mhz: 240, flashMB: 16,
                    psramMB: 8, lvgl: "9.5.0", quickjs: "0.17.0" }),
     launch: () => true,
@@ -203,6 +226,10 @@ export function makeSys(over = {}) {
     pinned: () => null,
     ...over,
   };
+  // An exit handler cannot send the board elsewhere.
+  const { launch } = sys;
+  sys.launch = (...args) => leaving ? undefined : launch(...args);
+  return sys;
 }
 
 export function makeWifi(nets = [{ ssid: "home", rssi: -52, open: false },

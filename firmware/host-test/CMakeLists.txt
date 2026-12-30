@@ -151,7 +151,7 @@ enable_testing()
 
 # One binary per suite: a crash under ASan takes the process down, so separate
 # binaries mean one failing suite still lets the others report.
-foreach(suite test_ownership test_props test_reentrancy test_reuse test_reload test_modules test_wifi
+foreach(suite test_ownership test_props test_reentrancy test_reuse test_reload test_exit test_modules test_wifi
         test_wifi_retry test_depth test_degenerate)
   add_executable(${suite} tests/${suite}.cpp)
   if(suite STREQUAL test_wifi)

@@ -203,8 +203,12 @@ size_t host_heap_live_blocks() { return g_live_blocks; }
 // Kept in microseconds and 64 bits, as the ESP32's is, with millis() cut down from
 // it the way the Arduino core does.
 static int64_t g_micros = 0;
+static int64_t g_micros_per_read = 0;
 
-int64_t esp_timer_get_time() { return g_micros; }
+int64_t esp_timer_get_time() {
+  g_micros += g_micros_per_read;
+  return g_micros;
+}
 
 uint32_t millis() { return static_cast<uint32_t>(g_micros / 1000); }
 
@@ -213,6 +217,8 @@ void delay(uint32_t ms) { host_clock_advance(ms); }
 void host_clock_advance(uint32_t ms) { g_micros += static_cast<int64_t>(ms) * 1000; }
 
 void host_clock_set_us(int64_t us) { g_micros = us; }
+
+void host_clock_run(uint32_t ms) { g_micros_per_read = static_cast<int64_t>(ms) * 1000; }
 
 // ---------------------------------------------------------------- the task's stack
 
