@@ -110,6 +110,7 @@ function Quits({ go }) {
   if (go) quitting.tree.unmount();
   return <Headless name="a" />;
 }
+const Late = () => { useEffect(() => () => quitting.tree.update(<Headless name="late" />), []); return null; };
 const toasting = on => [<Headless name="a" />, on ? <label text="toast" /> : <Headless name="b" />];
 function Toasting() {
   const [on, set] = useState(true);
@@ -603,6 +604,15 @@ async function run() {
     render(null, hall);
     quits.push(headless.log.join());
   }
+  headless.log.length = 0;
+  quitting.tree = render([<Late />, <Headless name="a" />], hall);
+  quitting.tree.unmount();
+  const lateLog = headless.log.join();
+  const refLog = [];
+  const oldRef = w => { refLog.push(w ? "old set" : "old cleared"); if (!w) quitting.tree.unmount(); };
+  const newRef = w => { refLog.push(w ? "new set" : "new cleared"); };
+  quitting.tree = render(<obj ref={oldRef} />, hall);
+  quitting.tree.update(<obj ref={newRef} />);
   const ticksGone = headless.ticks;
   await frame();
   await frame();
@@ -612,6 +622,11 @@ async function run() {
   check("a component that takes its tree down as it renders again mounts nothing more", () =>
     quits.join("; ") === "up a,down a; " && headless.ticks === ticksGone ||
     `${quits.join("; ")}; ${headless.ticks - ticksGone} ticks`);
+  check("an .update() from a cleanup that the tree's own .unmount() runs mounts nothing", () =>
+    lateLog === "up a,down a" && headless.ticks === ticksGone ||
+    `${lateLog}; ${headless.ticks - ticksGone} ticks`);
+  check("a function ref that takes its widget down is cleared once, and the next ref does not get it", () =>
+    refLog.join() === "old set,old cleared" && count(hall) === 0 || `${refLog.join()}; ${count(hall)} widgets`);
   console.error = report;
   hall.delete();
 
@@ -736,7 +751,9 @@ async function run() {
   console.error = error;
   pane.delete();
 
-  // lv.screen() returns another handle each time here, and the screen has the one tree.
+  check("lv.screen() is another handle on every call, to the one widget with no index", () =>
+    lv.screen() !== lv.screen() && lv.screen().index() === -1);
+  // So these two go by different handles, and the screen has the one tree.
   const cleanups = replaced.log.length;
   render(<Replaced />);
   render(null, lv.screen());

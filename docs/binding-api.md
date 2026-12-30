@@ -14,7 +14,7 @@ The full modern language is available (closures, template literals, BigInt, JSON
 
 | Call | Notes |
 |---|---|
-| `lv.screen()` | the active screen as a widget handle |
+| `lv.screen()` | the active screen as a widget handle, a [new one on every call](#ownership-and-gc-rules-why-scripts-cant-crash-the-firmware) |
 | `lv.size()` | `{w, h}` of the display in pixels — read it once and compute from it, for the cases percentages cannot express |
 | `lv.obj(parent, props?)` | plain container |
 | `lv.button(parent, props?)` | `text` prop creates/updates a centered child label |
@@ -26,7 +26,7 @@ The full modern language is available (closures, template literals, BigInt, JSON
 | `lv.chart(parent, props?)` | single-series line chart in shift mode, point dots hidden; feed it with `.push(n)` |
 | `lv.tabview(parent, props?)` | swipeable/tappable tabs; `bar` prop sets tab-bar height, `.addTab(name)` returns the tab's content container. `.value()` is the active tab's **index** |
 | `lv.textarea(parent, props?)` | text field; `placeholder`, `password` (masks input), `oneLine`, `maxLength`. `.value()` reads and writes its text |
-| `lv.keyboard(parent, props?)` | on-screen keyboard; [`.target(textarea)`](#widget-methods) routes typing into a field, and it emits `ready`/`cancel` for its tick and cross keys |
+| `lv.keyboard(parent, props?)` | on-screen keyboard; [`.target(textarea)`](#widget-methods) routes typing into a field, and it [raises `ready` and `cancel`](#events) for its tick key and for the one that shows a keyboard or a cross |
 | `lv.bar(parent, props?)` | progress bar: a slider with no knob, whose value no touch changes. `range`, `value` |
 | `lv.checkbox(parent, props?)` | `text` is its label, `value` is the boolean |
 | `lv.roller(parent, props?)` | scrolling picker; `options`, `visibleRows`, `infinite`. `.value()` is the selected **index** |
@@ -278,6 +278,40 @@ If the arc stops being touchable while a finger is dragging it, the drag ends th
 
 On firmware older than these rules, `knob: true` does nothing once the knob is gone, and `clickable: true` sent after `knob: false` makes the arc draggable without a knob.
 
+### Events
+
+`w.on(event, fn)` calls `fn` each time `event` is raised on `w`. These are all the events there are, and any other name throws a `TypeError`:
+
+| Event | Raised by | When |
+|---|---|---|
+| `"press"` | any clickable widget | a finger comes down on it |
+| `"pressing"` | any clickable widget | right after `"press"`, and then again each time the firmware reads the touch panel until the finger lifts, whether or not it moved, has left the widget or is scrolling something |
+| `"longpress"` | any clickable widget | once, when the finger has been down for 400 ms and has scrolled nothing. It is still down, and need not have stayed still or on the widget |
+| `"click"` | any clickable widget | the finger lifts and has scrolled nothing. It need not lift on the widget, and it may have been a long press or a drag along a slider. A roller that was turned raises none |
+| `"change"` | slider, switch, arc, chart, tabview, textarea, keyboard, checkbox, roller, dropdown, spinner | a person did what counts as a change for that kind of widget, which [Who raises change](#who-raises-change) lists. A value that it changed is already the new one |
+| `"ready"` | textarea, keyboard, dropdown | the tick key of a keyboard is let go: on the keyboard, then on the textarea it types into. Enter in a textarea with `oneLine`: on the textarea only, as the key goes down and again each time it repeats. A dropdown: its list has opened |
+| `"cancel"` | textarea, keyboard, dropdown | the key of a keyboard that shows a keyboard or a cross is let go: on the keyboard, then on the textarea. A dropdown: its list has closed, and in one more case below |
+
+Clickable is [a prop](#touch-and-scrolling), and which kinds start with it differs. The bar and the pages of a tabview cover it, so a finger only reaches the tabview itself where a `pad` leaves room.
+
+**What the handler is given.** `fn(widget, x, y)` while an input device is dispatching, with the current touch point in screen coordinates; otherwise just `fn(widget)`. `x, y` is where the finger is, which need not be on this widget: a textarea's `"change"` comes with the place of the key that typed.
+
+**Every event is a person's doing.** Nothing a script does raises one, and that includes giving an open dropdown new options.
+
+**A widget acts on a touch before its handlers hear of it.** So a `"change"`, `"ready"` or `"cancel"` comes before the `"press"`, `"pressing"` or `"click"` that the same moment raises on that widget. A tap on a slider is `"press"`, `"change"`, `"click"`, and one on a chart is `"change"`, `"press"`, `"click"`, each with its `"pressing"` right after the `"press"`.
+
+**A long press still ends in a `"click"`.** A long-press gesture that must not also count as a tap has to claim the click itself, which is what [`app/app.js`](../app/app.js) does with a flag it clears on `"press"`, or [end the press](#touch-and-scrolling).
+
+**`"ready"` and `"cancel"` leave the keyboard and the text as they are.** Neither hides the one nor changes the other, so what the keys mean is up to the handler.
+
+**A dropdown's `"cancel"` is not the opposite of a pick.** The list also closes when a row is picked, and then `"cancel"` comes first, with `.value()` already the new row, and `"change"` after it. The other ways to close it are a second tap on the dropdown and a touch on anything but the list or a keyboard. That touch raises `"cancel"` even if the list is closed by then, or never opened, as long as the dropdown was the last widget touched, not counting its list and keyboards. So `"cancel"` may come more often than `"ready"`.
+
+**The screen does not hold on to a finger, and every other widget does.** One that comes down on `lv.screen()` itself and slides onto a widget, without scrolling the screen, raises `"pressing"` and `"longpress"` there, without a `"press"` before them or a `"click"` after.
+
+An event is raised on one widget, and what that is inside of does not hear it.
+
+A widget may have several handlers for one event, which run in the order they were added, and there is no way to take one off. One that is added while the event is being handled waits for the next. Any handler may delete its own widget or anything that contains it: [`.delete()`](#widget-methods) says what happens then. A name the widget never raises is accepted, and its handler never runs.
+
 ### Who raises change
 
 **`"change"` means that a person changed something, and nothing a script does raises it.** That holds for every widget and for every way of setting it: `.value(v)`, any prop in `.set()` or in the maker, `options` or a `range` that move the value, and the other methods. So a handler can write the value back, to correct it or because it came from shared state, without being called again. A script that changes a value and wants its handler's work done calls that function itself.
@@ -288,7 +322,7 @@ What a person does raises it with the value already set:
 |---|---|---|
 | slider, arc | for each new value under the finger: many times during a drag, once for a tap on a slider, and not at all for a touch that leaves the value where it was | the number |
 | switch, checkbox | once each time it is switched | `true` or `false` |
-| roller | once when the finger lifts, even if it ends on the same row | the row |
+| roller | once when the finger lifts, even if it ends on the same row. Not with a single option | the row |
 | dropdown | once when a row is picked, even the one that was selected. Not when the list opens, or closes without a pick | the row |
 | textarea | once for each key that alters the text. Not for a key that does not: one refused by `maxLength`, enter with `oneLine`, backspace with nothing before the cursor, an arrow | the text |
 | keyboard | once for each key pressed, whether it types or not | `undefined` |
@@ -304,7 +338,7 @@ On firmware older than this rule, setting a textarea's text raises `"change"` as
 ### Widget methods
 
 - `.set(props)` — apply props, returns the widget (chainable)
-- `.on(event, fn)` — `"click"`, `"change"`, `"pressing"`, `"press"`, `"longpress"`; returns the widget. While an input device is dispatching, the callback is `fn(widget, x, y)` with the current touch point in screen coordinates; otherwise just `fn(widget)`. `x, y` is where the finger is, which need not be on this widget: a textarea's `"change"` comes with the place of the key that typed. A `"change"` is always a person's doing, see [below](#who-raises-change). `"longpress"` fires while the finger is still down, and LVGL still sends `"click"` when it lifts — a long-press gesture that must not also count as a tap has to claim the click itself, which is what [`app/app.js`](../app/app.js) does with a flag it clears on `"press"`, or [end the press](#touch-and-scrolling)
+- `.on(event, fn)` — calls `fn(widget, x, y)` each time a person does what `event` names; returns the widget. [Events](#events) lists the names and when each is raised. A name that is not one of them, or an `fn` that is not a function, throws a `TypeError`
 - `.value()` / `.value(n)` — get/set for slider, bar, arc, switch, checkbox, led, textarea, the two pickers (where it is the selected index, so a script indexes its own `options` array rather than parsing a string back) and tabview (the [active tab's index](#which-tab-is-shown)). Setting it, here or with `.set({ value })`, [raises no `"change"`](#who-raises-change)
 - `.add(text)` — lists only; returns the row's button handle, whose text `.set({ text })` changes
 - `.addTab(name)` — tabviews only; returns the tab's content container
@@ -421,6 +455,7 @@ This is the correctness core of the binding layer; the invariants, in script-aut
 - A callback that throws is reported over serial (message + stack) and the app keeps running; exceptions never unwind into C.
 - A callback may destroy what invoked it. Stopping your own timer (`const t = lv.timer(200, () => t.stop())`, the one-shot idiom) and deleting the widget you are handling, or a container that holds it, are both safe: the binding layer holds its own references for the duration of the call.
 - Widget handles are weak: LVGL owns the widget tree, JS holds bare pointers. A handle kept across a `.clean()` of its container refers to a deleted widget, and using it throws `TypeError: widget has been deleted` rather than corrupting anything. Reloads are not a concern either way, since teardown destroys every handle along with the context.
+- `lv.screen()` returns a new handle on every call, and nothing else makes a second handle for a widget. So `lv.screen() === lv.screen()` is `false`, and a `Map` that has one as a key does not find it by another. They all stand for the one screen, and its `.index()` is -1, which no other widget's is. Any other widget has a single handle, the one its maker, `.add()` or `.addTab()` returned: the methods that return the widget return that one, and a handler is given the handle that `.on()` was called on.
 - Arguments are read and converted in full before a call does anything, because a getter, a `toString()` or a `valueOf()` on what you pass is your own code running inside the call. If it throws, or a value cannot be converted at all (a `Symbol`, or a `BigInt` where a number is wanted), the call throws the same error and has changed nothing: `.set()` leaves the widget as it was and `lv.<widget>(parent, props)` makes none. If it deletes the widget the call is for, the call throws `widget has been deleted`. `console.log()` is the exception, and leaves out an argument it cannot convert.
 - Teardown order on reload is fixed: JS timers → `lv_obj_clean(screen)` (fires the DELETE hooks) → screen-level bindings → context → runtime. A script is not told that it is being torn down, so it cannot clean up after itself, and for what the firmware owns it need not: the widgets, the timers, the callbacks and the screen's own styles go in that teardown, and the [backlight level](#sys) is put back before the next script starts. What a script stored stays: files, the pin and the Wi-Fi credentials.
 - The JS heap lives in PSRAM (measured: the engine costs ~80 KB of PSRAM and ~350 bytes of internal RAM at rest); internal RAM stays reserved for draw buffers and the radio.
