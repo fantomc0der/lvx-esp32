@@ -22,9 +22,14 @@
 // the closing tag.
 //
 // What it does not do: entity escapes (&amp;), namespaced attributes
-// (xlink:href), or TypeScript. A regular expression literal containing an
-// unbalanced brace or quote inside a JSX expression container will also confuse
-// the scanner — write it outside the JSX if you ever need one.
+// (xlink:href), or TypeScript. The scanner tells a regular expression from a
+// division, and an element from a comparison, by what comes before the `/` or the
+// `<`, and these it can get wrong. After a variable named of, yield or await, a `/`
+// starts a regular expression and a `<` directly before a name starts an element:
+// put the variable in parentheses. After a `}`, both are operators on the same line
+// and start a statement on a later one, whatever the `}` closes. After the last name
+// in a list like `let a, b`, when it has no value, both are operators on a later
+// line too: end the list with a semicolon.
 
 // tools/widget-props.mjs reads props through the same parser: `onElement`, when
 // given, is called with { name, attrs: [{ name, line }], line, parent } for each
@@ -36,23 +41,34 @@
 
 const ID_START = /[A-Za-z_$]/;
 const ID_CHAR = /[A-Za-z0-9_$]/;
+// What a word in the code is made of: any alphabet, so that the end of a longer
+// name is never taken for a keyword.
+const WORD_CHAR = /[\p{ID_Continue}$]/u;
 
 // After one of these, a `<` starts JSX and a `/` starts a regex. After an
-// identifier, number, string, `)` or `]`, both are operators instead.
+// identifier, number, string, `)` or `]`, both are operators instead, on the same
+// line or a later one, since JavaScript puts no semicolon before either.
 const EXPR_AFTER = new Set([
   "", "(", "[", "{", ",", ";", ":", "=", "+", "-", "*", "/", "%", "!", "&",
-  "|", "^", "~", "?", "<", ">", "\n",
+  "|", "^", "~", "?", "<", ">", "...",
 ]);
 const EXPR_KEYWORDS = new Set([
   "return", "case", "in", "of", "typeof", "instanceof", "new", "delete", "void",
-  "do", "else", "yield", "await", "throw",
+  "do", "else", "yield", "await", "throw", "default", "debugger",
 ]);
+// A name on the same line as one of these is a label, and a line break ends the
+// statement, with a label or without.
+const JUMP_KEYWORDS = new Set(["break", "continue"]);
+// A statement follows the parentheses after one of these, not an operator.
+const HEAD_KEYWORDS = new Set(["if", "while", "for", "with"]);
 
 export function transformJsx(src, file = "<input>", onElement = null, onText = null) {
   let i = 0;
   const n = src.length;
-  let lastTok = "";    // last significant character
-  let lastWord = "";   // last identifier, for the keyword cases
+  let lastTok = "";    // last significant character, "x" for a word or a literal,
+                       // "end" for one that no operator can follow
+  let lastWord = "";   // the word lastTok stands for, unless it names a property
+  let lineBreak = false;   // whether a line has ended since lastTok
   let holder = null;   // the element whose children are being read
 
   const lineAt = at => src.slice(0, at).split("\n").length;
@@ -61,17 +77,31 @@ export function transformJsx(src, file = "<input>", onElement = null, onText = n
     throw new Error(`${file}:${lineAt(i)}: ${msg}`);
   };
 
-  const exprPos = () => EXPR_AFTER.has(lastTok) || EXPR_KEYWORDS.has(lastWord);
+  // Whether a line break here ends the statement. A `}` most likely closed a block.
+  const endsWithLine = () => lastTok === "}" || lastTok === "end" || JUMP_KEYWORDS.has(lastWord);
 
+  const exprPos = () => EXPR_AFTER.has(lastTok) || EXPR_KEYWORDS.has(lastWord) ||
+                        (lineBreak && endsWithLine());
+
+  // Remembers a character, or an operator, that is not part of a word.
   const note = ch => {
-    if (ch === " " || ch === "\t" || ch === "\r") return;
-    if (ID_CHAR.test(ch)) {
-      lastWord = ID_CHAR.test(lastTok) ? lastWord + ch : ch;
-      lastTok = ch;
-    } else {
-      lastWord = "";
-      lastTok = ch;
-    }
+    if (ch === "\n") lineBreak = true;
+    if (/\s/.test(ch)) return;
+    lastWord = "";
+    lastTok = ch;
+    lineBreak = false;
+  };
+
+  const readWord = () => {
+    let word = "";
+    while (i < n && WORD_CHAR.test(src[i])) word += src[i++];
+    const label = JUMP_KEYWORDS.has(lastWord) && !lineBreak;
+    const declared = lastWord === "let" || lastWord === "var";
+    if (label || declared || lastTok === "." || lastTok === "#") lastWord = "";   // x.return, this.#in
+    else if (lastWord !== "for") lastWord = word;   // only await can follow a for
+    lastTok = label || declared ? "end" : "x";
+    lineBreak = false;
+    return word;
   };
 
   // ------------------------------------------------------------ literals
@@ -86,7 +116,9 @@ export function transformJsx(src, file = "<input>", onElement = null, onText = n
       if (c === "\\") { out += src[i]; i++; continue; }
       if (c === q) break;
     }
-    lastTok = "x"; lastWord = "";
+    // import "x" and import y from "x" are whole statements.
+    lastTok = lastWord === "import" || lastWord === "from" ? "end" : "x";
+    lastWord = "";
     return out;
   };
 
@@ -139,6 +171,7 @@ export function transformJsx(src, file = "<input>", onElement = null, onText = n
   const readCode = close => {
     let out = "";
     let depth = 0;
+    const heads = [];   // for each open `(`, whether it follows a HEAD_KEYWORD
     while (i < n) {
       const c = src[i];
       if (close && depth === 0 && c === close) break;
@@ -151,7 +184,10 @@ export function transformJsx(src, file = "<input>", onElement = null, onText = n
       }
       if (c === "/" && src[i + 1] === "*") {
         out += "/*"; i += 2;
-        while (i < n && !(src[i] === "*" && src[i + 1] === "/")) out += src[i++];
+        while (i < n && !(src[i] === "*" && src[i + 1] === "/")) {
+          if (src[i] === "\n") lineBreak = true;
+          out += src[i++];
+        }
         out += "*/"; i += 2;
         continue;
       }
@@ -167,9 +203,20 @@ export function transformJsx(src, file = "<input>", onElement = null, onText = n
         continue;
       }
 
+      if (WORD_CHAR.test(c)) { out += readWord(); continue; }
+      if (src.startsWith("...", i)) { out += "..."; i += 3; note("..."); continue; }
+      if ((c === "+" || c === "-") && src[i + 1] === c) {
+        // In front of its operand, or after one, which then ends the expression.
+        const prefix = lineBreak || exprPos();
+        out += c + c; i += 2;
+        note(prefix ? c : "x");
+        continue;
+      }
+
+      if (c === "(") heads.push(HEAD_KEYWORDS.has(lastWord));
       if (c === "(" || c === "[" || c === "{") depth++;
       else if (c === ")" || c === "]" || c === "}") depth--;
-      note(c);
+      note(c === ")" && heads.pop() ? ";" : c);
       out += c;
       i++;
     }
@@ -180,11 +227,10 @@ export function transformJsx(src, file = "<input>", onElement = null, onText = n
 
   const skipSpace = () => { while (i < n && /\s/.test(src[i])) i++; };
 
-  // Between attributes, a comment is a comment — the same as in any other
-  // expression. (In the children position it is text, per JSX, which is why
-  // this is not used there and why {/* … */} is the form that works down
-  // there.) Skipped rather than emitted; lineUp() makes up for the newlines it
-  // spanned.
+  // Around attributes and inside braces, a comment is a comment, in both forms. A
+  // bare one among the children is text, per JSX, so this is only used there once a
+  // brace is open. Skipped rather than emitted; lineUp() makes up for the newlines
+  // it spanned.
   const skipSpaceAndComments = () => {
     for (;;) {
       skipSpace();
@@ -301,10 +347,10 @@ export function transformJsx(src, file = "<input>", onElement = null, onText = n
         const attr = readName();
         if (!attr) fail(`unexpected "${src[i]}" in <${name}>`);
         named.push({ name: attr, line });
-        skipSpace();
+        skipSpaceAndComments();
         if (src[i] !== "=") { attrs.push({ name: attr, at, expr: "true", exprAt: at }); continue; }
         i++;
-        skipSpace();
+        skipSpaceAndComments();
         if (src[i] === '"' || src[i] === "'") {
           const exprAt = i;
           attrs.push({ name: attr, at, expr: JSON.stringify(readString().slice(1, -1)), exprAt });

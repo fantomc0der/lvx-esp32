@@ -412,10 +412,13 @@ export function findBadJsxProps(src, jsx, file) {
 }
 
 // The line of `code` its value is on, if it is nothing but a string, a template with
-// no substitutions or a number, and 0 for any other expression.
+// no substitutions or a number, and 0 for any other expression. Comments are not
+// tokens, so they change nothing. A string, a template or a regex has no text in `v`,
+// so an expression that holds one is no number.
 function literalLine(code) {
   const { tokens } = tokenize(code);
-  const literal = (tokens.length === 1 && tokens[0].pieces) || !Number.isNaN(Number(code.replace(/_/g, "")));
+  const number = tokens.every(t => t.v) ? tokens.map(t => t.v).join("").replace(/_/g, "") : NaN;
+  const literal = (tokens.length === 1 && tokens[0].pieces) || !Number.isNaN(Number(number));
   return literal ? tokens[0].line : 0;
 }
 
