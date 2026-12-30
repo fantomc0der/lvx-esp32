@@ -297,16 +297,12 @@ static void event_trampoline(lv_event_t *e) {
     return;
   }
   // The finger can be down again before jsvm_pump() has seen it up, if a script kept
-  // LVGL waiting. The handlers of that "release" may delete this widget.
-  if (code == LV_EVENT_PRESSED && g_pressed) {
-    hub->running++;
-    end_heard_press(lv_indev_active());
-    const bool deleted = hub->deleted;
-    if (--hub->running == 0 && deleted) free(hub);
-    if (deleted) return;
-  }
+  // LVGL waiting.
+  if (code == LV_EVENT_PRESSED && g_pressed) end_heard_press(lv_indev_active());
   // LVGL raises a widget's "change" while it handles either of these, and a handler for
-  // that may have ended the press (end_press() in bindings_lv.cpp), this event with it.
+  // that, or for the "release" above, may have ended the press (end_press() in
+  // bindings_lv.cpp), this event with it. One that deleted the widget, and `hub` with it,
+  // did as well: LVGL then waits for the finger to lift.
   if (code == LV_EVENT_PRESSED || code == LV_EVENT_PRESSING) {
     const lv_indev_t *in = lv_event_get_indev(e);
     if (in && in->wait_until_release) return;
