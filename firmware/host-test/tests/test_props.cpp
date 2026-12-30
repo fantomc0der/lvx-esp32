@@ -806,18 +806,19 @@ void an_arcs_knob_and_clickable_are_separate() {
 
 // Every kind a script can hold, and what LVGL makes it with. This is the table in
 // docs/binding-api.md, MADE_WITHOUT in app/lib/ui.js and in tools/lv-mock.mjs.
-struct Made { const char *tag, *make; bool clickable, scroll; };
+// `flex` is MADE_FLEX in both.
+struct Made { const char *tag, *make; bool clickable, scroll; const char *flex = "none"; };
 const Made kMade[] = {
     {"obj", "lv.obj(s, P)", true, true},           {"button", "lv.button(s, P)", true, false},
     {"label", "lv.label(s, P)", false, true},      {"slider", "lv.slider(s, P)", true, false},
     {"switch", "lv.switch(s, P)", true, false},    {"arc", "lv.arc(s, P)", true, false},
-    {"list", "lv.list(s, P)", true, true},         {"chart", "lv.chart(s, P)", true, true},
-    {"tabview", "lv.tabview(s, P)", true, true},   {"textarea", "lv.textarea(s, P)", true, true},
+    {"list", "lv.list(s, P)", true, true, "column"},         {"chart", "lv.chart(s, P)", true, true},
+    {"tabview", "lv.tabview(s, P)", true, true, "column"},   {"textarea", "lv.textarea(s, P)", true, true},
     {"keyboard", "lv.keyboard(s, P)", true, true}, {"bar", "lv.bar(s, P)", true, false},
     {"checkbox", "lv.checkbox(s, P)", true, false}, {"roller", "lv.roller(s, P)", true, false},
     {"dropdown", "lv.dropdown(s, P)", true, true}, {"spinner", "lv.spinner(s, P)", false, false},
     {"led", "lv.led(s, P)", true, true},
-    {"row", "lv.list(s, { w: 200, h: 100 }).add('row').set(P)", true, false},
+    {"row", "lv.list(s, { w: 200, h: 100 }).add('row').set(P)", true, false, "row"},
     {"tab", "lv.tabview(s, { w: 200, h: 120 }).addTab('tab').set(P)", true, true},
 };
 
@@ -835,6 +836,18 @@ void make_one(const Made &m, const std::string &props) {
               "try { for (const text of ['a', 'b']) lv.label(w, { text }); } catch {}").c_str());
 }
 
+// The `flex` that a widget lays its children out by.
+const char *flex_of(lv_obj_t *w) {
+  if (lv_obj_get_style_layout(w, LV_PART_MAIN) != LV_LAYOUT_FLEX) return "none";
+  switch (lv_obj_get_style_flex_flow(w, LV_PART_MAIN)) {
+    case LV_FLEX_FLOW_ROW: return "row";
+    case LV_FLEX_FLOW_COLUMN: return "column";
+    case LV_FLEX_FLOW_ROW_WRAP: return "row-wrap";
+    case LV_FLEX_FLOW_COLUMN_WRAP: return "column-wrap";
+    default: return "another";
+  }
+}
+
 void every_maker_starts_as_the_table_says() {
   for (auto &m : kMade) {
     make_one(m, "{}");
@@ -842,6 +855,7 @@ void every_maker_starts_as_the_table_says() {
     check_eq((std::string("made: ") + m.tag + ", clickable").c_str(), lv_obj_has_flag(w, LV_OBJ_FLAG_CLICKABLE), m.clickable);
     check_eq((std::string("made: ") + m.tag + ", scroll").c_str(), lv_obj_has_flag(w, LV_OBJ_FLAG_SCROLLABLE), m.scroll);
     check((std::string("made: ") + m.tag + ", shown").c_str(), !lv_obj_has_flag(w, LV_OBJ_FLAG_HIDDEN));
+    check_text((std::string("made: ") + m.tag + ", flex").c_str(), flex_of(w), m.flex);
     jsvm_stop();
     host_settle();
   }
@@ -976,34 +990,104 @@ void one_line_and_h_are_separate() {
   }
 }
 
-// What the runtime puts back when a prop goes from one render to the next, on every tag.
+// Mounts one of m's tags through the runtime, for `root.update(tree(props))` to change.
+void mount_one(const std::string &ui, const Made &m, const std::string &props) {
+  run_script("");
+  jsvm_repl_line((ui + "const under = { row: 'list', tab: 'tabview' }['" + m.tag + R"JS('];
+    const tree = props => {
+      const it = UI.h(')JS" + m.tag + R"JS(', { name: "n", ...props });
+      return under ? UI.h(under, { w: 200, h: 120 }, it) : it;
+    };
+    globalThis.root = UI.render(tree()JS" + props + R"JS());
+    console.log('resets=' + Object.keys(RESET));
+  )JS").c_str());
+  host_settle();
+}
+
+void update_one(const std::string &props) {
+  jsvm_repl_line(("root.update(tree(" + props + "))").c_str());
+  host_settle();
+}
+
+// What the props in kResets come to on a widget, as LVGL has it.
+std::string state_of(lv_obj_t *w) {
+  std::string out = "flags " + std::to_string(w->flags) + ", flex " + flex_of(w);
+  if (lv_obj_check_type(w, &lv_textarea_class))
+    out += ", password " + std::to_string(lv_textarea_get_password_mode(w)) + ", one line " +
+           std::to_string(lv_textarea_get_one_line(w)) + ", at most " + std::to_string(lv_textarea_get_max_length(w));
+  // An infinite one repeats its options.
+  if (lv_obj_check_type(w, &lv_roller_class)) out += ", options " + std::to_string(strlen(lv_roller_get_options(w)));
+  return out;
+}
+
+// Every prop in RESET in app/lib/ui.js, in its order, the kind that has it (null for
+// all), and values to go away from.
+struct Reset { const char *key, *only, *values[3]; };
+const Reset kResets[] = {
+    {"hidden", nullptr, {"true", "false"}},      {"scroll", nullptr, {"true", "false"}},
+    {"clickable", nullptr, {"true", "false"}},   {"knob", "arc", {"true", "false"}},
+    {"flex", nullptr, {"'none'", "'row'", "'column-wrap'"}},
+    {"password", "textarea", {"true", "false"}}, {"oneLine", "textarea", {"true", "false"}},
+    {"infinite", "roller", {"true", "false"}},   {"maxLength", "textarea", {"2", "0"}},
+};
+
+// What the runtime puts back when a prop goes from one render to the next, on every tag
+// and in every way for a prop not to be there.
 void the_runtime_puts_back_what_a_widget_was_made_with() {
   const std::string ui = read_file(UI_RUNTIME_PATH);
-  for (auto &m : kMade) {
-    for (const char *prop : {"scroll", "clickable", "hidden", "knob"}) {
-      if (strcmp(prop, "knob") == 0 && strcmp(m.tag, "arc") != 0) continue;
-      const std::string name = std::string("reset: ") + prop + " on " + m.tag;
-      run_script("");
-      jsvm_repl_line((ui + "const under = { row: 'list', tab: 'tabview' }['" + m.tag + R"JS('];
-        const tree = props => {
-          const it = UI.h(')JS" + m.tag + R"JS(', { name: "n", ...props });
-          return under ? UI.h(under, { w: 200, h: 120 }, it) : it;
-        };
-        globalThis.root = UI.render(tree({}));
-      )JS").c_str());
-      host_settle();
+  std::string keys;
+  for (auto &p : kResets) keys += (keys.empty() ? "" : ",") + std::string(p.key);
+  const size_t mark = host_serial_mark();
+  mount_one(ui, kMade[0], "{}");
+  check_printed("reset: every prop the runtime puts back is tried", mark, "resets", keys.c_str());
+  jsvm_stop();
+  host_settle();
+
+  for (auto &m : kMade)
+    for (auto &p : kResets) {
+      if (p.only && strcmp(p.only, m.tag) != 0) continue;
+      const std::string name = std::string("reset: ") + p.key + " on " + m.tag;
+      const std::string key = p.key;
+      mount_one(ui, m, "{}");
       lv_obj_t *w = made(m);
-      const lv_obj_flag_t flags = w->flags;
-      for (const char *value : {"true", "false"}) {
-        jsvm_repl_line((std::string("root.update(tree({ ") + prop + ": " + value + " }))").c_str());
-        host_settle();
-        jsvm_repl_line("root.update(tree({}))");
-        host_settle();
-        check((name + ", after " + value).c_str(), made(m) == w && w->flags == flags);
+      const std::string plain = state_of(w);
+      bool differs = false;
+      for (const char *value : p.values) {
+        if (!value) continue;
+        for (const std::string &gone : {std::string("{}"), "{ " + key + ": null }", "{ " + key + ": undefined }"}) {
+          update_one("{ " + key + ": " + value + " }");
+          differs |= state_of(w) != plain;
+          update_one(gone);
+          check((name + ", " + value + ", then " + gone + ", is the same widget").c_str(), made(m) == w);
+          check_text((name + ", " + value + ", then " + gone).c_str(), state_of(w).c_str(), plain.c_str());
+        }
       }
+      check((name + ", a value makes a difference").c_str(), differs);
       jsvm_stop();
       host_settle();
     }
+}
+
+// A `flexAlign` without a `flex` lays out as on a new widget, whatever `flex` there was.
+void the_runtime_lays_out_by_flex_align_alone() {
+  const std::string ui = read_file(UI_RUNTIME_PATH);
+  const std::string alone = "{ flexAlign: 'center' }";
+  for (auto &m : kMade) {
+    mount_one(ui, m, alone);
+    const std::string want = flex_of(made(m));
+    jsvm_stop();
+    host_settle();
+    check_text((std::string("flexAlign alone: ") + m.tag).c_str(), want.c_str(), strcmp(m.flex, "none") == 0 ? "row" : m.flex);
+    for (const char *flex : {"none", "row", "column-wrap"})
+      for (const char *between : {"", "{}", "{ flex: null, flexAlign: null }"}) {
+        mount_one(ui, m, std::string("{ flex: '") + flex + "', flexAlign: 'end' }");
+        if (*between) update_one(between);
+        update_one(alone);
+        check_text((std::string("flexAlign alone: ") + m.tag + ", from " + flex + " " + between).c_str(),
+                   flex_of(made(m)), want.c_str());
+        jsvm_stop();
+        host_settle();
+      }
   }
 }
 
@@ -1336,6 +1420,7 @@ int main() {
   a_prop_can_be_set_and_set_back();
   one_line_and_h_are_separate();
   the_runtime_puts_back_what_a_widget_was_made_with();
+  the_runtime_lays_out_by_flex_align_alone();
   wrong_kind_method_throws();
   derived_makers_are_the_known_ones();
   a_picker_keeps_what_is_selected();

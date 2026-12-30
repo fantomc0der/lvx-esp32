@@ -211,6 +211,20 @@ it("a field holds maxLength characters, whichever way they came", () => {
   }
 });
 
+it("flexAlign turns flex on, but not for a widget that was told none", () => {
+  const { lv, flow } = makeLv();
+  const flows = (w, ...sets) => [flow(w), ...sets.map(p => flow(w.set(p)))].join();
+  const at = { flexAlign: "center" };
+  const obj = props => lv.obj(lv.screen(), props);
+  eq(flows(obj(), { bg: 0 }, at, { flex: "column" }, at, { flex: "none" }, at, { flex: "row" }),
+     "none,none,row,column,column,none,none,row");
+  eq([obj(at), obj({ flex: "none", ...at }), obj({ ...at, flex: "column-wrap" })].map(flow), ["row", "none", "column-wrap"], "made with both");
+  eq(flows(obj({ flex: "row" }), { flex: "diagonal" }, { flex: null }), "row,row,row", "a word it does not know, or none");
+  const list = lv.list(lv.screen()), tabs = lv.tabview(lv.screen());
+  eq([list, list.add("a"), tabs, tabs.addTab("a")].map(w => flows(w, at)),
+     ["column,column", "row,row", "column,column", "none,row"], "the ones LVGL gives a layout");
+});
+
 it("a tab nobody can go to", () => {
   const { lv, goToTab, shownTab, screen } = makeLv();
   const tv = lv.tabview(screen), heard = [];

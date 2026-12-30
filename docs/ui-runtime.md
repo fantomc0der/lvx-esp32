@@ -49,7 +49,7 @@ node tools/build-app.mjs counter     # app/src/counter.jsx -> app/apps/counter.j
 
 ## What it costs
 
-About 16 KB of source bundled into every app that uses it, and a build step. Renders happen one frame later than an imperative `.set()` would, which is invisible at UI rates and is the price of the batching above. And there is now a generated file in the tree: `app/apps/*.js` built from `app/src/*.jsx`, committed because it is what the card holds.
+About 18 KB of source bundled into every app that uses it, and a build step. Renders happen one frame later than an imperative `.set()` would, which is invisible at UI rates and is the price of the batching above. And there is now a generated file in the tree: `app/apps/*.js` built from `app/src/*.jsx`, committed because it is what the card holds.
 
 It is not free of the panel, either. Fonts do not scale, the corner button still occupies the bottom-right 40 pixels, and `lv.size()` is still how you find out how tall the display is. Everything in [binding-api.md's layout guidance](binding-api.md#writing-for-more-than-one-screen) applies unchanged; components change how a layout is expressed, not what a layout has to reckon with.
 
@@ -228,7 +228,18 @@ Three loops are out of reach. One that goes through a promise of the app's own (
 
 Four limits are real and worth reading before you hit them:
 
-**A prop that disappears usually keeps its last value.** `.set()` ignores `undefined`, so "removed" and "never there" are indistinguishable at the binding layer. The runtime carries a small table of props whose neutral value is knowable (`hidden`, `text`, `placeholder`, `scroll`, `clickable`, and an arc's `knob`) and puts back what the widget was made with, which for `scroll` and `clickable` [depends on the tag](binding-api.md#touch-and-scrolling); everything else stays, `value` included ([what that means for an input](#controlled-inputs)). Pass a value rather than omitting the prop: `bg={active ? BLUE : GREY}`, not `{...(active && { bg: BLUE })}`.
+**A prop that goes away usually keeps its last value.** On a tag, a prop that is `null` or `undefined` is the same as one that is left out, on the first render and on every later one, for every prop, `key`, `ref` and handlers included. When a prop that had a value is not there any more, these go back to what the widget was made with:
+
+| Prop | Goes back to |
+|---|---|
+| `text`, `placeholder` | nothing. Without a `text` the children [count again](#elements) |
+| `hidden`, `password`, `oneLine`, `infinite` | `false` |
+| `knob` | `true` |
+| `scroll`, `clickable` | what [the tag](binding-api.md#touch-and-scrolling) starts as |
+| `flex` | `"column"` for a `<list>` and a `<tabview>`, `"row"` for a `<row>`, and `"none"` for the rest, or `"row"` if there is a `flexAlign`, which turns flex on by itself |
+| `maxLength` | `0`, for any number of characters |
+
+Every other prop stays as it was last given, `value` included ([what that means for an input](#controlled-inputs)), because `.set()` has nothing that takes a prop back, and the runtime only knows what the ones above start as. A `flexAlign` that goes leaves on the flex it turned on. For those, pass a value both ways: `bg={active ? BLUE : GREY}`, not `bg={active ? BLUE : null}`.
 
 **A new `<tab>` can only go last.** LVGL adds a tab at the end of the bar and cannot move it. So a `<tab>` that goes takes its page and its place in the bar, the others keep their widgets and, without a `value`, [the one that is shown stays](binding-api.md#widget-methods), and one that comes after all the others joins them. A `<tab>` that comes before one that stays, or two that change places, replace the whole `<tabview>`, which then shows its first tab, or the one its [`value`](#controlled-inputs) or `defaultValue` names. A `<tab>` with another `name` is another tab. Give tabs that come and go a `key`: without one they are matched by position, as any children are, so the tabs after a gap are made again. A `<tab>` that is rendered by a component of its own inside the `<tabview>` is not looked for there: when that component changes what it renders, a new tab goes last wherever the component stands.
 
@@ -254,7 +265,7 @@ Part of the gain is the runtime using fewer calls per level, which on the old st
 
 ## Testing without a board
 
-The reconciler is pure bookkeeping over `lv` calls, so a fake `lv` proves the bookkeeping. [`tools/lv-mock.mjs`](../tools/lv-mock.mjs) is that fake, and it mirrors the C layer where the behaviour is load-bearing: a handle to a deleted widget throws the way `jsvm_arg_widget()` does, `.set()` ignores `undefined`, a button or list row given `text` puts it in the first label inside it or grows one, a label or checkbox given none shows LVGL's placeholder, a roller, a textarea and a tabview refuse a widget made inside them, a picker given new options keeps the option it has selected, `.value()` returns a number held to the range, a boolean or a string whatever was written, `.index(n)` ignores a position that is out of range, a deleted tab page takes its tab along, a tabview's `value` past its last tab waits for the tab, a field's text is cut to `maxLength`, and nothing done from code raises `change`.
+The reconciler is pure bookkeeping over `lv` calls, so a fake `lv` proves the bookkeeping. [`tools/lv-mock.mjs`](../tools/lv-mock.mjs) is that fake, and it mirrors the C layer where the behaviour is load-bearing: a handle to a deleted widget throws the way `jsvm_arg_widget()` does, `.set()` ignores `undefined` and `null`, a button or list row given `text` puts it in the first label inside it or grows one, a label or checkbox given none shows LVGL's placeholder, a roller, a textarea and a tabview refuse a widget made inside them, a picker given new options keeps the option it has selected, `.value()` returns a number held to the range, a boolean or a string whatever was written, `.index(n)` ignores a position that is out of range, a deleted tab page takes its tab along, a `flexAlign` turns flex on unless the widget was told `"none"`, a tabview's `value` past its last tab waits for the tab, a field's text is cut to `maxLength`, and nothing done from code raises `change`.
 
 ```powershell
 node tools/test-jsx.mjs     # the transform
@@ -272,6 +283,7 @@ The same fake runs a whole app: evaluate its built file with `lv`, `sys`, `fs` a
 - **Touch.** `fire(widget, event, x, y)` raises an event. `change(widget, value)` is a person dragging or typing: it sets the value, then raises `change`. `goToTab(tabview, index)` is one tapping a tab or swiping to it, and `shownTab(tabview)` is the page that is shown.
 - **Measurements.** There is no layout, so `.bounds()` is the whole panel unless a test says otherwise, with `setBounds(widget, rect)` or, for a component that measures as it mounts, `makeLv({ bounds: widget => rect })`.
 - **Charts.** `chart.pushed` holds every value `.push(n)` was given.
+- **Flex.** `flow(widget)` is the `flex` a widget lays its children out by, which a script cannot read.
 - **LEDs.** `lamp(led)` is how brightly the board draws it, 0 to 255, which a script cannot read: its `brightness` while it is on, and 0 while it is off.
 - **Backlight.** `sys.backlight()` reads what the app last set, and starts at the board's level. `sys.nextApp()`, which only the fake has, puts it back as a switch to another app does, so run the next app with the same `sys` after it.
 - **Storage.** `makeFs(files, dirs)` is an in-memory `fs` that, like the board's, will not write into a directory nobody made and returns `false` for removing a file that is not there. `fs.fail("write")` makes a call return what the board returns for a refusal, `fs.fail("read", { path, error })` makes it throw for one path, and `fs.unmount()` is a board with no storage at all. A read over 256 KB throws, as on the board.
@@ -280,7 +292,7 @@ This does not replace [`app/selftest.js`](../app/selftest.js), which is still th
 
 ## When not to use it
 
-A screen built once and never updated gains nothing from a reconciler, and pays 16 KB and a build step for it. [`app/selftest.js`](../app/selftest.js) is that shape, and stays imperative for a second reason: it is the test of the binding surface, so putting a layer between it and the bindings would weaken exactly what it checks.
+A screen built once and never updated gains nothing from a reconciler, and pays 18 KB and a build step for it. [`app/selftest.js`](../app/selftest.js) is that shape, and stays imperative for a second reason: it is the test of the binding surface, so putting a layer between it and the bindings would weaken exactly what it checks.
 
 Parts of an app can opt out too, and two do. The touch dot in the dashboard follows a finger, which through the reconciler would mean a render per pointer move to move one widget; it uses a `ref` and two `.set()` calls instead. The chart is fed with `chart.push(n)`, because appending a sample is not a change to the tree. Both sit inside components that are otherwise declarative, which is the intended way to use the escape hatch rather than an admission against it.
 

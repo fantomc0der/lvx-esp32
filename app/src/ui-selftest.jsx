@@ -230,6 +230,30 @@ function Book() {
   );
 }
 
+// Props that come and go. What they come to is read off places, sizes and a text, so the
+// ones that change none of those (scroll, clickable, knob, password, infinite) are not here.
+const GONE = { "left out": () => ({}), "null": k => ({ [k]: null }), "undefined": k => ({ [k]: undefined }) };
+const going = {};
+function Going() {
+  const [how, set] = useState("null");
+  going.set = set;
+  const prop = (k, v) => how === "given" ? { [k]: v } : GONE[how](k);
+  const hold = name => w => { if (w) going[name] = w; };
+  return (
+    <obj w="100%" h="100%" border={0} pad={0} scroll={false}>
+      <obj flex="row"><label text="one" {...prop("hidden", true)} /><label ref={hold("hidden")} text="two" /></obj>
+      <obj {...prop("flex", "row")}><label text="one" /><label ref={hold("flex")} text="two" /></obj>
+      <list w={150} h={90} {...prop("flex", "row")}><row text="one" /><row ref={hold("list")} text="two" /></list>
+      <textarea ref={hold("oneLine")} w={100} h={90} {...prop("oneLine", true)} />
+      <textarea ref={hold("maxLength")} value="three" {...prop("maxLength", 2)} />
+    </obj>
+  );
+}
+const goingAre = () => ({
+  hidden: going.hidden.bounds().x, flex: going.flex.bounds().x, list: going.list.bounds().y,
+  oneLine: going.oneLine.bounds().h, maxLength: going.maxLength.value(),
+});
+
 // As deep as docs/ui-runtime.md promises: this and 14 cards of two elements each, and
 // the label.
 const DEEP = 14;
@@ -485,6 +509,20 @@ async function run() {
     at.push(book.w.value());
   }
   check("a <tabview> with a value is on that tab as tabs come and go", () => String(at) === "2,3,2,0,1" || String(at));
+
+  render(<Going />, stage);
+  const made = goingAre();
+  for (const how in GONE) {
+    going.set("given");
+    await frame();
+    const given = goingAre();
+    going.set(how);
+    await frame();
+    const now = goingAre();
+    check(`a prop that is ${how} is back to what the widget was made with`, () =>
+      Object.keys(made).filter(k => given[k] === made[k] || now[k] !== made[k]).join() ||
+      made.maxLength === "three" && given.maxLength === "th");
+  }
   stage.delete();
 
   // The stack is the board's own, so only a board can say what fits on it.

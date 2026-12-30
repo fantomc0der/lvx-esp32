@@ -45,6 +45,8 @@
 //     is, and an arc needs its knob too. Most kinds are made clickable (MADE_WITHOUT has
 //     the rest). fire() of a touch, change() and goToTab() throw for one it cannot reach.
 //     A textarea is changed by a keyboard, which types into one however it is.
+//   * A `flexAlign` turns flex on, in a row, except for a widget that was told
+//     `flex: "none"`. What a widget's children are laid out by is flow().
 //   * Timers run by advance() come due, and take their turns, the way LVGL's do.
 //
 // There is no layout engine here, so .bounds() is only ever what a test says it
@@ -261,6 +263,11 @@ export const MADE_WITHOUT = {
   clickable: ["label", "spinner"],
 };
 
+// The kinds LVGL makes with a flex layout, found the same way.
+export const MADE_FLEX = { list: "column", tabview: "column", row: "row" };
+
+const FLOWS = ["none", "row", "column", "row-wrap", "column-wrap"];
+
 // The events that a finger on the widget itself raises.
 const TOUCHES = ["press", "pressing", "longpress", "click"];
 
@@ -310,6 +317,7 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
       rows: null,     // a picker's options, one string each
       active: 0,      // a tabview's active tab
       waiting: null,  // and the value it was given, if there is no such tab yet
+      flow: MADE_FLEX[tag] ?? null,   // null is no flex, for one that was not told "none"
     };
 
     widgets.add(w);
@@ -322,7 +330,9 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
       for (const [k, v] of given) {
         w.props[k] = v;
         if (k === "text" && (tag === "button" || tag === "row")) ensureLabel(w, v);
+        if (k === "flexAlign") w.flow ??= "row";
       }
+      if (FLOWS.includes(w.props.flex)) w.flow = w.props.flex;
       if (w.rows) pickRow(w, row, given);
       else if (tag === "tabview") {
         for (const [k, v] of given) if (k === "value") selectTab(w, v);
@@ -643,6 +653,8 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
       if (w.tag !== "led") throw new Error(`a ${w.tag} is not a lamp`);
       return w.value() ? Math.min(255, Math.max(0, (w.props.brightness ?? 255) | 0)) : 0;
     },
+    // The `flex` a widget lays its children out by, which no script can read.
+    flow: w => w.flow ?? "none",
     // What .bounds() returns for this widget from now on, or null to go back to
     // the default. A partial rect is filled in from the whole panel.
     setBounds: (w, rect) => { w.rect = rect; },
