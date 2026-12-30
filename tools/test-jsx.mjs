@@ -147,7 +147,7 @@ function equal(actual, expected, what) {
 // The two plain readers have to take `code` as they take `like`, the same code with
 // something in place of the `text` that could be misread, which `stand` puts there.
 function readsLike(code, text, like, stand) {
-  const tokens = src => tokenize(src).tokens.map(t => [t.v, t.kind, t.line]);
+  const tokens = src => tokenize(src).tokens.map(t => [t.v, t.kind, t.line, t.dotted]);
   equal(tokens(code), tokens(like).map(([v, ...rest]) => [v === stand ? text : v, ...rest]), `the tokens of ${JSON.stringify(code)}`);
   equal(stripComments(code), stripComments(like).replaceAll(stand, () => text), `the comments of ${JSON.stringify(code)}`);
 }
@@ -251,6 +251,10 @@ for (const before of [
 }
 exactly('x = class { #in; f() { this.#in<b; this.#in / b, "/", <a/>; } };',
         `x = class { #in; f() { this.#in<b; this.#in / b, "/", ${A}; } };`, "a private name that is a keyword");
+for (const sp of ["", " ", ...LINES]) {
+  const at = op => `x = class { #in; f() { this.#in${sp}${op} b /* ' */, "/", c; } };`;
+  readsLike(at("/"), "/", at("%"), "%");
+}
 // In front of its operand, a ++ or a -- is followed by an expression.
 for (const code of ["x = y + ++SP/'/.z + <a/>;", "xSP--/'/.z + <a/>;", "x = --SP<a/>.y;"]) {
   for (const sp of LINES) {
@@ -289,6 +293,13 @@ equal(stripComments("`${`//`} /* ${a /* b */}`; '//';"), "`${`//`} /* ${a  }`; '
   equal(kinds, [["word", 0, 1, 0], ["operator", 1, 2, 0], ["word", 2, 3, 0], ["operator", 3, 4, 0], ["operator", 4, 5, 0],
                 ["regex", 5, 8, 0], ["operator", 8, 9, 0], ["number", 14, 15, 1], ["template", 10, 17, 0], ["operator", 17, 18, 0],
                 ["string", 19, 21, 0], ["comment", 22, 26, 0]], "plain JavaScript has no elements");
+}
+{
+  const names = [];
+  scanJs("a.b?.c; #d in e; [...f]; g ? .5 : h; i. /* x */\nj", ({ kind, from, to, property }) => {
+    if (kind === "word") names.push([[from, to], property]);
+  });
+  equal(names.filter(([, property]) => property).map(([at]) => at), [[2, 3], [5, 6], [9, 10], [48, 49]], "the words that name a property");
 }
 const texts = (src, firstGroup) => tokenize(src, firstGroup).tokens.map(t => t.v);
 equal(texts("1.5 1. .5 1e-3 0xffn 1_0 1..x a?.5:b?.c x>>>=y"),

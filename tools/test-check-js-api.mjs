@@ -180,6 +180,9 @@ quiet(`const l = lv.label(s, {});\nl.value("x");\nl.set({}).index(2);\nl.bounds(
 // A widget that came from somewhere this scan cannot follow.
 quiet(`const row = list.add("x");\nrow.push(1);`, "a widget from .add()");
 quiet(`const l = lv.label(s, {});\nl.parent.push(1);`, "a property is not the local");
+quiet(`const l = lv.label(s, {});\nclass A { #l; f() { this.#l.push(1); } }`, "nor is a private one");
+quiet(`class A { #lv; f() { this.#lv.label(s, {}).push(1); } }`, "and a private lv is not the global");
+flags(`const l = lv.label(s, {});\nclass A { #l = 1; f() { l.push(1); } }`, ["l.push"], "a private field leaves the local alone");
 quiet(`chart.current.push(1);`, "a ref's .current");
 quiet(`const t = lv.timer(10, f);\nt.push(1);`, "lv.timer() is not a maker");
 quiet(`const s = lv.screen();\ns.push(1);`, "lv.screen() has no declared kind");
@@ -190,6 +193,9 @@ quiet(`let w = lv.label(s, {});\nw = lv.chart(s, {});\nw.push(1);`, "reassigned"
 quiet(`function f(l) { l.push(1); }\nconst l = lv.label(s, {});`, "a function parameter");
 quiet(`const go = l => l.push(1);\nconst l = lv.label(s, {});`, "an arrow parameter");
 quiet(`const m = { run(l) { l.push(1); } };\nconst l = lv.label(s, {});`, "a method parameter");
+quiet(`class A { #run(l) { l.push(1); } }\nconst l = lv.label(s, {});`, "a private method's parameter");
+quiet(`class A { #if(l) { l.push(1); } }\nconst l = lv.label(s, {});`, "or that of one named like a keyword");
+flags(`const l = lv.label(s, {});\nx.run(l)\n{ l.push(1); }`, ["l.push"], "a call before a block has no parameters");
 quiet(`const l = lv.label(s, {});\nfor (const l of xs) l.push(1);`, "rebound by for-of");
 quiet(`if (a) { const l = lv.label(s, {}); } else { const l = lv.chart(s, {}); }\nl.push(1);`,
       "two declarations that disagree");
