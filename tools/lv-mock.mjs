@@ -20,6 +20,8 @@
 //   * .set() ignores undefined and null, so "the prop was removed" and "the
 //     prop was never there" are indistinguishable — the reason the runtime
 //     carries a RESET table.
+//   * `x`, `y` and `align` each keep the other two, in w.props, and a new widget that is not
+//     given an `x` or a `y` has none there, which is 0 on the board.
 //   * A props object is read in full before anything is done with it, so a getter
 //     that throws leaves a widget as it was, or unmade, and one that deletes the
 //     widget makes .set() throw.
