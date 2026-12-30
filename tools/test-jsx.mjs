@@ -348,7 +348,8 @@ equal(stripComments("`${`//`} /* ${a /* b */}`; '//';"), "`${`//`} /* ${a  }`; '
   const kinds = [];
   scanJs("a<b/>/c/; `x${1}`; '' // d", ({ kind, from, to, sub }) => kinds.push([kind, from, to, sub]));
   equal(kinds, [["word", 0, 1, 0], ["operator", 1, 2, 0], ["word", 2, 3, 0], ["operator", 3, 4, 0], ["operator", 4, 5, 0],
-                ["regex", 5, 8, 0], ["operator", 8, 9, 0], ["number", 14, 15, 1], ["template", 10, 17, 0], ["operator", 17, 18, 0],
+                ["regex", 5, 8, 0], ["operator", 8, 9, 0],
+                ["substitution", 12, 14, 1], ["number", 14, 15, 1], ["substitution", 15, 16, 1], ["template", 10, 17, 0], ["operator", 17, 18, 0],
                 ["string", 19, 21, 0], ["comment", 22, 26, 0]], "plain JavaScript has no elements");
 }
 {
@@ -362,7 +363,7 @@ equal(texts("1.5 1. .5 1e-3 0xffn 1_0 1..x a?.5:b?.c x>>>=y"),
       ["1.5", "1.", ".5", "1e-3", "0xffn", "1_0", "1.", ".", "x", "a", "?", ".5", ":", "b", "?.", "c", "x", ">>>=", "y"], "numbers and operators");
 equal(texts("\u00e9t\u00e9.\u{20000}x"), ["\u00e9t\u00e9", ".", "\u{20000}x"], "names in any alphabet");
 equal(texts("a\\u0069n+\\u{61}in"), ["a\\u0069n", "+", "\\u{61}in"], "names with escapes");
-equal(texts("f([{ a }, `${{}}`]) + b", true), ["f", "(", "[", "{", "a", "}", ",", "{", "}", "", "]", ")"], "the first group alone");
+equal(texts("f([{ a }, `${{}}`]) + b", true), ["f", "(", "[", "{", "a", "}", ",", "", "{", "}", "", "", "]", ")"], "the first group alone");
 equal(texts("a = b[0] + c", true), ["a", "=", "b", "[", "0", "]"], "after an operator");
 equal(texts("x = <b/>/c/"), ["x", "=", "<", "b", "/", ">", ""], "a < where an element could start");
 equal(texts("x = <>/c/"), ["x", "=", "<", ">", ""], "or a fragment");

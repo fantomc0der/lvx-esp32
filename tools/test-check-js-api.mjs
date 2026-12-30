@@ -283,8 +283,15 @@ l.push(1); }`,
       "for (;;) { break\n[NAME] = x; }", "a = [NAME] = x;", "a++\n;[NAME] = x;", "{ }\n[NAME] = x;"].map(code => code + " l.push(1);"),
   "function f() { return [NAME] = x; l.push(1); }",
   "function f() { throw [NAME] = x; l.push(1); }",
+  // The start of a substitution follows neither the one before it nor the template's tag.
+  ...["${f()}", "${{ }}", "${p.catch}", "${p.else}", "${a} ${p.do}", "${p.try}", "${p.finally}", "${p.static}"].flatMap(before =>
+    ["if", "'go'", "1", "[k]"].map(name => `x = \`${before}\${{ ${name}(NAME) { l.push(1); } }}\`;`)),
+  ...["f", "a.b", "a[0]", "f()", "typeof ", "x = ", "x = a + "].flatMap(tag =>
+    ["{ NAME }", "[NAME]"].map(p => `${tag}\`\${${p} = y}\`; l.push(1);`)),
+  ...["${a}", "${1}", "${x[0]}", "${'a'}", "${a.of}", "${f()}", "${a} ${1}"].flatMap(before =>
+    ["{ NAME }", "[NAME]"].map(p => `x = \`${before}\${${p} = y}\`; l.push(1);`)),
 ];
-for (const form of forms) {
+for (const form of new Set(forms)) {
   const at = name => `const l = lv.label(s, {});\nx = async function* () { ${form.replace(/\bNAME\b/g, name)} };`;
   let error = null;
   try { compileFunction(at("l")); } catch (e) { error = e.message; }
@@ -306,7 +313,7 @@ quiet(`[l] = x;\nfunction f() { const l = lv.label(s, {}); }\nl.push(1);`, "a pa
 for (const code of ["class A extends f(]", "let a = f(]", "f(]; for (a of f(])) b;"]) quiet(code, `${code} does not hang the scan`);
 
 // What only mentions the name binds nothing.
-for (const form of [
+const mentions = [
   "try { } catch { l.push(1); }",
   "l: for (;;) { l.push(1); break l; }",
   "x = { l() { } }; l.push(1);",
@@ -336,7 +343,8 @@ for (const form of [
                       "switch (x) { case 1: { M } }", "switch (x) { case y.z: { M } }", "switch (x) { default: { M } }",
                       "switch (x) { case 1: f({ }); default: { M } }"]
       .map(where => where.replace("M", () => code))),
-]) {
+];
+for (const form of mentions) {
   const src = `const l = lv.label(s, {});\nx = async function* () { ${form} };`;
   let error = null;
   try { compileFunction(src); } catch (e) { error = e.message; }
@@ -349,6 +357,45 @@ for (const form of [
 // file that builds several screens.
 flags(`{ const l = lv.label(s, {}); l.set({}); }\n{ const l = lv.label(s, {}); l.push(1); }`,
       ["l.push"], "two declarations that agree");
+
+// All of those again in a template, where the first token of a substitution comes after
+// the last of the one before it, or after the tag, and follows neither. A form that is
+// an expression, or that one starts, is put there as it is, and any other in a function.
+{
+  const compiles = code => {
+    try { compileFunction(`x = async function* () { ${code} };`); return true; } catch { return false; }
+  };
+  const befores = ["${f()}", "${{}}", "${p.catch}", "${a}", "${1}", "${x[0]}"];
+  const spots = [];
+  for (const tag of ["", "f", "a.b", "a[0]"]) {
+    for (const before of ["", ...befores, ...befores.map(b => "${a}" + b), ...befores.map(b => b + " and ${f()} ")]) {
+      const after = ["", "${(3)}", "${{}} ${[0]}"][spots.length % 3];
+      spots.push([`${tag}\`${before}\${`, `}${after}\``]);
+    }
+  }
+  let whole = 0;
+  const everywhere = (form, outcomes) => {
+    const [, value, code, rest = ""] = form.match(/^(x = )?([^]*?)(?:;( l\.push\(1\);)?)?$/);
+    // A block would be read as an object literal there.
+    const bare = (value || code[0] !== "{") &&
+      [code.replace(/^\(([^]*)\)$/, "$1"), code].find(c => compiles(`[${c}];`));
+    if (bare) whole++;
+    const [inside, outside] = bare ? [bare, rest] : [`async function* () { ${form} }`, ""];
+    const wrong = spots.map(([before, after]) => `x = async function* () { ${before}${inside}${after};${outside} };`)
+      .filter(code => !compiles(code.replace(/\bNAME\b/g, "l")) ||
+        outcomes.some(([name, expected]) =>
+          scan(`const l = lv.label(s, {});\n${code.replace(/\bNAME\b/g, name)}`).map(p => p.method).join() !== expected));
+    eq(wrong.slice(0, 3), [], `in a template: ${form}`);
+  };
+  for (const form of new Set(forms)) everywhere(form, [["l", ""], ["other", "push"]]);
+  for (const form of mentions) everywhere(form, [["l", "push"]]);
+  ok(whole > 300, "most forms are put in a substitution as they are");
+}
+// Nor does the start of a substitution go on with what the one before it ends with.
+quiet("const l = lv.label(s, {});\nx = `${l.push}${(3)}`;", "a method and parentheses in two substitutions");
+quiet("x = `${lv.label(s, {}).push}${(3)}`;", "or one of a new widget");
+quiet("x = `${lv.label}${(s)}`.push(3);", "or a maker");
+flags("const l = lv.label(s, {});\nx = `${a}${l.push(3)}${(3)}`;", ["l.push"], "a call that is whole");
 
 // Things that only look like code.
 quiet(`const l = lv.label(s, {});\nconsole.log("l.push(3)");`, "inside a string");
@@ -808,6 +855,9 @@ finds(String.raw`f("\u2713", "\u{1F600}", "\uD83D\uDE01", "\xe9")`,
       ["1:2713", "1:1f600", "1:1f601", "1:e9"], "characters written as escapes");
 finds(String.raw`f("\\u2713")`, [], "an escaped backslash is not an escape");
 finds(String.raw`f("\é")`, ["1:e9"], "a needless backslash");
+finds('lv.label(p, { text: `${"é"}${[1]}${("è")}` })', ["1:e9!", "1:e8!"], "in substitutions side by side");
+finds('lv.label(p, { text: `${a, "é"}` })', ["1:e9!"], "after a comma in one");
+finds('[`${h}${("label", { text: "é" })}${console.log}${("è")}`]', ["1:e9", "1:e8"], "which make no call");
 finds('f(`×${\n"é"}`)', ["1:d7", "2:e9"], "in line order");
 finds('f(`a\n×\n${b}\né`)', ["2:d7", "4:e9"], "on the character's own line in a template");
 finds(`f("a\\\né");`, ["2:e9"], "and in a continued string");
@@ -875,6 +925,11 @@ try {
     ["bad.js", `lv.label(lv.screen(), {\n  text: "é" });\n`, /bad\.js:2  "é" \(U\+00E9\) is not/],
     ["bad.jsx", `const a = 1;\nrender(<label>é</label>);\n`, /bad\.jsx:2  "é" \(U\+00E9\) is not/],
     ["bad.js", "lv.obj(lv.screen()); // a\rlv.nothing();\n", /bad\.js:2  lv\.nothing\(\) is not a binding/],
+    // The line breaks that the board reads another way, in either kind of file.
+    ...["bad.js", "bad.jsx"].flatMap(name => [["\r", "000D"], ["\u2028", "2028"], ["\u2029", "2029"]].flatMap(([eol, code]) => [
+      [name, `let a;\r\nlet b;\na = 1; // x${eol}b = 2;\n`, new RegExp(`${name.replace(".", "\\.")}:3:12  line break U\\+${code} in the source`)],
+      [name, `let a = \`${eol}\`;\n`, new RegExp(`:1:10  line break U\\+${code} in the source`)],
+    ])),
     ["broken.jsx", `render(<label>);\n`, /broken\.jsx:\d+: unterminated/],
   ]) {
     const only = mkdtempSync(join(dir, "props-"));
@@ -896,6 +951,8 @@ try {
 
   eq(runOn("marked.jsx", `render(<label\n  text="é"  // check-js-api: undrawable character on purpose\n/>);\n`).status,
      0, "a marked attribute passes");
+
+  eq(["crlf.js", "crlf.jsx"].map(name => runOn(name, "let a = 1; // x\r\na = '\\u2028\\r';\r\n").status), [0, 0], "a CRLF is a line break like any other");
 
   // A built file is left to its source, if that is there to be read.
   const built = from => `// GENERATED by tools/build-app.mjs from ${from} — do not edit.\nlv.label(p, { text: "é" });\n`;

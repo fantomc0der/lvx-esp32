@@ -83,6 +83,25 @@ const CONTEXTUAL = new Set(["of", "yield", "await"]);
 // The lines of `text`, as Node counts them in a stack trace.
 export const splitLines = text => text.split(LINE_END);
 
+// Where `src` first has a line break that the board does not read as Node does, as
+// { line, column, message }, or null. Both push.ps1 and the upload protocol drop a CR,
+// which puts what follows a // comment into it. To QuickJS a // comment takes the U+2028
+// or U+2029 that ends it along, so the `x` in `return // c` with an `x` on the next line
+// is returned, and it does not count one in a comment or a string as a line, so stack
+// traces would be off from there on.
+export function findOddLineEnd(src) {
+  const at = src.search(/\r(?!\n)|[\u2028\u2029]/);
+  if (at < 0) return null;
+  const lines = splitLines(src.slice(0, at));
+  const code = src.charCodeAt(at).toString(16).toUpperCase().padStart(4, "0");
+  return {
+    line: lines.length,
+    column: lines.at(-1).length + 1,
+    message: `line break U+${code} in the source.\n` +
+             `  The board does not read it as Node does. End the line with \\n, or write \\u${code} in a string.`,
+  };
+}
+
 export function transformJsx(src, file = "<input>", onElement = null, onText = null) {
   return reader(src, { file, onElement, onText })(null);
 }
@@ -91,7 +110,8 @@ export function transformJsx(src, file = "<input>", onElement = null, onText = n
 // `onToken` with { kind, from, to, sub } for each, where `kind` is "comment", "string",
 // "template", "regex", "number", "word" or "operator" (any other character is one of
 // its own), `from` and `to` are offsets and `sub` counts the template substitutions it
-// is inside. A word also has `property`, whether it follows a `.`, a `?.` or a `#` and so
+// is inside. The `${` and the `}` of each substitution are a "substitution", inside it
+// themselves. A word also has `property`, whether it follows a `.`, a `?.` or a `#` and so
 // names no variable. A template comes after the tokens in its substitutions, with
 // `pieces`, the [from, to] of its own text around them. Source that does not parse is read to its end
 // without an error. With `firstGroup`, stops once the first bracket opened is closed.
@@ -206,14 +226,16 @@ function reader(src, { file, onElement, onText, onToken }) {
         out += "${";
         i += 2;
         sub++;
+        token("substitution", i - 2);
         const save = [lastTok, lastWord];
         lastTok = "{"; lastWord = "";
         out += readCode("}");
         [lastTok, lastWord] = save;
-        sub--;
         if (src[i] !== "}" && !onToken) fail("unterminated ${ } in a template literal");
         out += "}";
         i++;
+        token("substitution", i - 1);
+        sub--;
         piece = i;
         continue;
       }

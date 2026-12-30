@@ -26,7 +26,7 @@ import { readFileSync, writeFileSync, readdirSync, existsSync, mkdirSync } from 
 import { join, basename, sep } from "node:path";
 import { execFileSync } from "node:child_process";
 import { compileFunction } from "node:vm";
-import { scanJs, stripComments, transformJsx } from "./jsx.mjs";
+import { findOddLineEnd, scanJs, stripComments, transformJsx } from "./jsx.mjs";
 
 const SRC = "app/src";
 const OUT = "app/apps";
@@ -69,9 +69,6 @@ function syntaxError(code) {
   try { compileFunction(code, [], { filename: RUNTIME }); return null; } catch (e) { return e; }
 }
 
-// The line breaks JavaScript knows besides \n, in a source whose CRLFs are read as one.
-const OTHER_LINE_END = /[\r\u2028\u2029]/;
-
 // Fails unless the runtime means the same with its lines joined by spaces. It has to
 // parse as written, since some code parses only once it is joined: `throw\nx`. The
 // scan finds what would change silently. Every other line break that matters is one
@@ -93,7 +90,7 @@ function checkLineBreaks(src) {
   };
   const either = joins + "\n  If a statement ends there, write its semicolon. If not, take the line break out.";
   // Each ends a line for JavaScript, but reflow() joins only the lines that end in \n.
-  const other = src.search(OTHER_LINE_END);
+  const other = src.search(/[\r\u2028\u2029]/);
   if (other >= 0) refuse(other, "a line break that is not \\n", "The build takes nothing else for the end of a line.");
   tokens.forEach(({ kind, from, to, pieces = [[from, to]], property }, k) => {
     const text = src.slice(from, to);
@@ -188,25 +185,11 @@ const BANNER_LINES = 3;
 function buildOne(name) {
   const srcPath = join(SRC, name + ".jsx");
   const jsx = readText(srcPath);
-  checkLineEnds(srcPath, jsx);
+  const odd = findOddLineEnd(jsx);
+  if (odd) throw new Error(`${srcPath}:${odd.line}:${odd.column}: ${odd.message}`);
   const directive = jsx.slice(0, 2000).match(/^\s*\/\/\s*@out\s+(\S+)\s*$/m);
   const outPath = directive ? directive[1].split("/").join(sep) : join(OUT, name + ".js");
   return { outPath, text: bundle(transformJsx(jsx, srcPath), name) };
-}
-
-// These work on the PC and do something else on the board. Both push.ps1 and the
-// upload protocol drop a CR, which puts what follows a // comment into it. To QuickJS
-// a // comment takes the U+2028 or U+2029 that ends it along, so the `x` in
-// `return // c` with an `x` on the next line is returned, and it does not count one in
-// a comment or a string as a line, so stack traces would be off from there on.
-function checkLineEnds(path, text) {
-  const at = text.search(OTHER_LINE_END);
-  if (at < 0) return;
-  const before = text.slice(0, at).split("\n");
-  const code = text.charCodeAt(at).toString(16).toUpperCase().padStart(4, "0");
-  throw new Error(
-    `${path}:${before.length}:${before.at(-1).length + 1}: line break U+${code} in the source.\n` +
-    `  The board does not read it as Node does. End the line with \\n, or write \\u${code} in a string.`);
 }
 
 // Control characters are the one thing `node --check` will not catch for us.

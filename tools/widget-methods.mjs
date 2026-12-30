@@ -33,10 +33,12 @@ import { scanJs, splitLines } from "./jsx.mjs";
 const SKIP = /\/\/.*\bcheck-js-api:\s*wrong kind on purpose\b/;
 
 // Returns { tokens, skipLines }. A token is { v, kind, line, dotted, sub }, where
-// `kind` is "name", "punc" or "value" (a string, number, template or regex —
+// `kind` is "name", "punc", "edge" or "value" (a string, number, template or regex —
 // anything that ends an expression), `dotted` marks an identifier reached
 // through `.`, `?.` or `#`, i.e. a property rather than a variable, and `sub` counts
-// the template substitutions the token is inside. A string token also has `str`,
+// the template substitutions the token is inside. The two ends of a substitution are
+// tokens of the kind "edge", inside it themselves, so that no token is next to one that
+// it does not follow in the source. A string token also has `str`,
 // what is between its quotes, escapes left as written. A string or a template has
 // `pieces`, its own text without the substitutions, each { text, line }.
 // With `firstGroup`, stops once the first bracket opened is closed.
@@ -63,6 +65,7 @@ export function tokenize(src, firstGroup = false) {
     }
     const t = { v: "", kind: "value", line: 0, dotted: false, sub };
     if (kind === "word") Object.assign(t, { v: text, kind: "name", dotted: property });
+    else if (kind === "substitution") t.kind = "edge";
     else if (kind === "operator") Object.assign(t, { v: text, kind: "punc" });
     else if (kind === "number") t.v = text;
     else if (kind === "string") { t.pieces = [piece([from + 1, to - 1])]; t.str = t.pieces[0].text; }
@@ -243,7 +246,8 @@ export function matchGroup(tokens, open) {
   return -1;
 }
 
-// Splits tokens[from, to) on an operator at nesting depth zero.
+// Splits tokens[from, to), which starts after a bracket, on an operator at nesting
+// depth zero and in no substitution.
 export function splitOn(tokens, from, to, op) {
   const parts = [];
   let start = from;
@@ -252,7 +256,7 @@ export function splitOn(tokens, from, to, op) {
       const close = matchGroup(tokens, k);
       if (close === -1) break;
       k = close;
-    } else if (isPunc(tokens[k], op)) {
+    } else if (isPunc(tokens[k], op) && tokens[k].sub === tokens[from - 1].sub) {
       parts.push([start, k]);
       start = k + 1;
     }
@@ -310,7 +314,6 @@ function memberBraces(tokens) {
   const opensBlock = k => {
     const before = tokens[k - 1];
     if (!before) return true;
-    if (before.sub < tokens[k].sub) return false;   // the first in a template's ${ }
     if (isName(before)) return /^(else|do|try|finally|catch|static)$/.test(before.v);
     if (/^([){};]|=>)$/.test(before.v)) return true;
     if (before.v !== ":") return false;
@@ -350,7 +353,7 @@ function shadowedNames(tokens) {
   // Whether the `{` or `[` at `k` can start a pattern.
   const patternAt = k => {
     const before = tokens[k - 1];
-    if (!before || before.line < tokens[k].line) return true;
+    if (!before || before.kind === "edge" || before.line < tokens[k].line) return true;
     if (isName(before)) return !before.dotted && BEFORE_PATTERN.has(before.v);
     return before.kind === "punc" && before.v !== "]";
   };

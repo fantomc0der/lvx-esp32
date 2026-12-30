@@ -99,7 +99,7 @@ function results(tokens, from, to, out) {
     const prev = k > from ? tokens[k - 1] : undefined;
     const next = tokens[k + 1];
     if (isPunc(t, "(") || isPunc(t, "[") || isPunc(t, "{")) {
-      const follows = prev && (prev.kind !== "punc" || isPunc(prev, ")") || isPunc(prev, "]"));
+      const follows = prev && prev.kind !== "edge" && (prev.kind !== "punc" || isPunc(prev, ")") || isPunc(prev, "]"));
       if (!follows && !isPunc(t, "{")) continue;
       k = matchGroup(tokens, k);
       if (k === -1) return;

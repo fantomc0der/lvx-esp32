@@ -350,6 +350,7 @@ for (const [what, runtime] of [
 }
 for (const [body, want] of [
   ["return `${1 +\n  2}\\n`;", "3\n"],
+  ["return `${{}}${/'/.source}`;", "[object Object]'"],   // a / that starts a substitution comes after none
   ["if (1) return 'a'\n", "a"],
   ["let a = [];\nfor (const x of [1, 2]) { if (x > 1) { break\n} a.push(x); }\nreturn a.length;", 1],
   ["for (;;) { break\n; }\nreturn 1;", 1],

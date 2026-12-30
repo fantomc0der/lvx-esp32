@@ -370,7 +370,7 @@ export function findBadProps(src, props, model) {
       if (close === -1 || isPunc(tokens[open + 1], "...")) return;
       const args = splitOn(tokens, open + 1, close, ",");
       const second = args[1]?.[0];
-      if (second !== undefined && tokens[second].sub === tokens[open].sub && isPunc(tokens[second], "{"))
+      if (second !== undefined && isPunc(tokens[second], "{"))
         check(second, tag, `lv.${tag}()`, props.all);
     },
     onMethod(tag, receiver, method, open) {
