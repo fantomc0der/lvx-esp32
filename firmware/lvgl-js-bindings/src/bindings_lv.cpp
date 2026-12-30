@@ -1133,6 +1133,8 @@ static const struct { const char *name; lv_event_code_t code; } kEvents[] = {
     // Fires while the finger is still down. LVGL sends "click" as well when it
     // lifts, so a handler that wants only the long press has to say so.
     {"longpress", LV_EVENT_LONG_PRESSED},
+    // Once for each "press", however the press ends: see end_heard_press() in jsvm_core.cpp.
+    {"release", LV_EVENT_RELEASED},
     // Emitted by the on-screen keyboard's tick and cross keys.
     {"ready", LV_EVENT_READY},
     {"cancel", LV_EVENT_CANCEL},
@@ -1149,7 +1151,7 @@ static JSValue js_widget_on(JSContext *ctx, JSValueConst this_val, int argc, JSV
     if (strcmp(name.c_str(), e.name) == 0) { code = e.code; break; }
   }
   if (code == LV_EVENT_ALL)
-    return JS_ThrowTypeError(ctx, "unknown event (click/change/press/pressing/longpress/ready/cancel)");
+    return JS_ThrowTypeError(ctx, "unknown event (click/change/press/pressing/longpress/release/ready/cancel)");
 
   lv_obj_t *obj = jsvm_arg_widget(ctx, this_val);
   if (!obj) return JS_EXCEPTION;
@@ -1240,9 +1242,17 @@ static lv_obj_t *g_keyboards = nullptr;
 
 static lv_obj_t *next_keyboard(lv_obj_t *kb) { return static_cast<lv_obj_t *>(lv_obj_get_user_data(kb)); }
 
+// A finger is taken off the textarea here too. LVGL does that itself, but only once the
+// label is gone, and a textarea whose style that changes looks for its cursor in it.
 static void textarea_deleted_cb(lv_event_t *e) {
+  lv_obj_t *gone = static_cast<lv_obj_t *>(lv_event_get_current_target(e));
   for (lv_obj_t *kb = g_keyboards; kb; kb = next_keyboard(kb))
-    if (lv_keyboard_get_textarea(kb) == lv_event_get_current_target(e)) lv_keyboard_set_textarea(kb, nullptr);
+    if (lv_keyboard_get_textarea(kb) == gone) lv_keyboard_set_textarea(kb, nullptr);
+  for (lv_indev_t *in = lv_indev_get_next(nullptr); in; in = lv_indev_get_next(in)) {
+    if (in->pointer.act_obj != gone && in->pointer.scroll_obj != gone) continue;
+    if (in->state != LV_INDEV_STATE_RELEASED) lv_indev_wait_release(in);
+    lv_indev_reset(in, gone);
+  }
 }
 
 static void keyboard_deleted_cb(lv_event_t *e) {

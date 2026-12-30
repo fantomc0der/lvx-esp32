@@ -21,6 +21,7 @@
 // luck, whereas here either one fails the build.
 
 #include <lvgl.h>
+#include <src/indev/lv_indev_private.h>
 #include <src/misc/lv_text_private.h>
 #include <src/widgets/arc/lv_arc_private.h>
 #include <src/widgets/buttonmatrix/lv_buttonmatrix_private.h>
@@ -925,10 +926,13 @@ const Trigger kTriggers[] = {
     {"field press", "", "ta", "press", nullptr},
     {"field pressing", "", "ta", "pressing", nullptr},
     {"field longpress", "", "ta", "longpress", nullptr},
+    {"field release", "", "ta", "release", nullptr},
     {"field click", "", "ta", "click", nullptr},
     {"keyboard press", "", "kb", "press", "q"},
     {"keyboard pressing", "", "kb", "pressing", "q"},
     {"keyboard longpress", "", "kb", "longpress", "q"},
+    {"keyboard release", "", "kb", "release", "q"},
+    {"keyboard release, tick", "", "kb", "release", LV_SYMBOL_OK},
     {"keyboard click", "", "kb", "click", "q"},
 };
 
@@ -1036,7 +1040,7 @@ void handlers_may_delete_what_lvgl_is_typing_with() {
 // deletes the widget it is running for, which the handler after it must not see.
 void a_handler_may_add_a_handler_and_delete_its_widget() {
   for (const char *tag : {"button", "obj", "slider"}) {
-    for (const char *event : {"press", "pressing", "longpress", "click"}) {
+    for (const char *event : {"press", "pressing", "longpress", "release", "click"}) {
       for (const char *gone : {"w.delete()", "box.clean()", "box.delete()", "lv.screen().clean()"}) {
         const std::string name = std::string("add then delete: ") + tag + " " + event + ", " + gone;
         if (!run_script((std::string(R"JS(
@@ -1777,29 +1781,29 @@ const Gesture kGestures[] = {
     }},
 };
 
-const char *const kEventNames[] = {"click", "change", "pressing", "press", "longpress", "ready", "cancel"};
+const char *const kEventNames[] = {"click", "change", "pressing", "press", "longpress", "release", "ready", "cancel"};
 
 // What each kind is made as, and which events a finger can raise on it. An event
 // missing from the list is one that none of the gestures raises.
 struct Handled { const char *tag, *make, *fires; };
-const char *const kTouchOnly = "click pressing press longpress";
+const char *const kTouchOnly = "click pressing press longpress release";
 const Handled kHandled[] = {
     {"obj", "lv.obj(box, { w: 200, h: 80 })", kTouchOnly},
     {"button", "lv.button(box, { w: 200, h: 80 })", kTouchOnly},
     {"label", "lv.label(box, { w: 200, h: 80, clickable: true })", kTouchOnly},
-    {"slider", "lv.slider(box, { w: 200, h: 30, value: 30 })", "click change pressing press longpress"},
-    {"switch", "lv.switch(box, { w: 100, h: 50 })", "click change pressing press longpress"},
-    {"arc", "lv.arc(box, { w: 110, h: 110, value: 30 })", "click change pressing press longpress"},
+    {"slider", "lv.slider(box, { w: 200, h: 30, value: 30 })", "click change pressing press longpress release"},
+    {"switch", "lv.switch(box, { w: 100, h: 50 })", "click change pressing press longpress release"},
+    {"arc", "lv.arc(box, { w: 110, h: 110, value: 30 })", "click change pressing press longpress release"},
     {"list", "lv.list(box, { w: 200, h: 80 })", kTouchOnly},
-    {"chart", "lv.chart(box, { w: 200, h: 80 })", "click change pressing press longpress"},
+    {"chart", "lv.chart(box, { w: 200, h: 80 })", "click change pressing press longpress release"},
     {"tabview", "lv.tabview(box, { w: 300, h: 110 })", "change"},
-    {"textarea", "lv.textarea(box, { w: 200, h: 40, value: 'ab' })", "click change pressing press longpress ready cancel"},
-    {"keyboard", "lv.keyboard(box, { w: '100%', h: 110 })", "click change pressing press longpress ready cancel"},
+    {"textarea", "lv.textarea(box, { w: 200, h: 40, value: 'ab' })", "click change pressing press longpress release ready cancel"},
+    {"keyboard", "lv.keyboard(box, { w: '100%', h: 110 })", "click change pressing press longpress release ready cancel"},
     {"bar", "lv.bar(box, { w: 200, h: 80, clickable: true })", kTouchOnly},
-    {"checkbox", "lv.checkbox(box, { text: 'pick me' })", "click change pressing press longpress"},
-    {"roller", "lv.roller(box, { options: ['a', 'b', 'c', 'd'], value: 1 })", "click change pressing press longpress"},
-    {"dropdown", "lv.dropdown(box, { w: 120, options: ['a', 'b', 'c', 'd'], value: 1 })", "click change pressing press longpress ready cancel"},
-    {"spinner", "lv.spinner(box, { w: 80, h: 80, clickable: true })", "click change pressing press longpress"},
+    {"checkbox", "lv.checkbox(box, { text: 'pick me' })", "click change pressing press longpress release"},
+    {"roller", "lv.roller(box, { options: ['a', 'b', 'c', 'd'], value: 1 })", "click change pressing press longpress release"},
+    {"dropdown", "lv.dropdown(box, { w: 120, options: ['a', 'b', 'c', 'd'], value: 1 })", "click change pressing press longpress release ready cancel"},
+    {"spinner", "lv.spinner(box, { w: 80, h: 80, clickable: true })", "click change pressing press longpress release"},
     {"led", "lv.led(box, { w: 80, h: 80, clickable: true })", kTouchOnly},
     {"list row", "lv.list(box, { w: 200, h: 80 }).add('row')", kTouchOnly},
     {"tab page", "tabs(lv.tabview(box, { w: 300, h: 110 }))", kTouchOnly},
@@ -1928,7 +1932,7 @@ void raised_again_events_are_heard_as_lvgl_raised_them() {
     const d = lv.dropdown(s, { w: 120, options: ["a", "b", "c", "d"], value: 1 });
     const l = lv.slider(s, { y: 150, w: 200, h: 30, value: 30 });
     for (const w of [d, l])
-      for (const e of ["press", "ready", "cancel", "change", "click"])
+      for (const e of ["press", "ready", "cancel", "change", "release", "click"])
         w.on(e, (_, x, y) => { heard.push(e + w.value()); where = where && x > 0 && y > 0; });
     globalThis.take = () => heard.splice(0).join();
   )JS"));
@@ -1936,22 +1940,22 @@ void raised_again_events_are_heard_as_lvgl_raised_them() {
   Finger finger;
   auto pick = [&](uint32_t row) { finger.tap(lv_dropdown_get_list(dd)->coords.x1 + 10, row_y(dd, row), 50); };
   finger.tap_middle(dd, 50);
-  check_js("raised again: opening", "take()", "press1,ready1,click1");
+  check_js("raised again: opening", "take()", "press1,ready1,release1,click1");
   pick(2);
   check_js("raised again: picking a row", "take()", "cancel2,change2");
   finger.tap_middle(dd, 50);
   pick(2);
-  check_js("raised again: picking the same row", "take()", "press2,ready2,click2,cancel2,change2");
+  check_js("raised again: picking the same row", "take()", "press2,ready2,release2,click2,cancel2,change2");
   finger.tap_middle(dd, 50);
   finger.tap_middle(dd, 50);
-  check_js("raised again: closing with a second tap", "take()", "press2,ready2,click2,press2,cancel2,click2");
+  check_js("raised again: closing with a second tap", "take()", "press2,ready2,release2,click2,press2,cancel2,release2,click2");
   finger.tap_middle(dd, 50);
   finger.tap(315, 5, 50);
-  check_js("raised again: closing with a tap elsewhere", "take()", "press2,ready2,click2,cancel2");
+  check_js("raised again: closing with a tap elsewhere", "take()", "press2,ready2,release2,click2,cancel2");
   finger.tap_middle(slider, 50);
   const std::string value = std::to_string(lv_slider_get_value(slider));
   check("raised again: the tap moved the slider", value != "30");
-  check_js("raised again: tapping a slider", "take()", ("press30,change" + value + ",click" + value).c_str());
+  check_js("raised again: tapping a slider", "take()", ("press30,change" + value + ",release" + value + ",click" + value).c_str());
 
   // While it is dragged, not only at the end.
   Finger::at = {slider->coords.x1 + 20, (slider->coords.y1 + slider->coords.y2) / 2};
@@ -1971,7 +1975,7 @@ void raised_again_events_are_heard_as_lvgl_raised_them() {
   lv_indev_wait_release(finger.indev);
   Finger::down = false;
   host_tick(50);
-  check_js("raised again: a slider that loses the press", "take().replace(/[0-9]/g, '')", "press,change");
+  check_js("raised again: a slider that loses the press", "take().replace(/[0-9]/g, '')", "press,change,release");
   uint32_t key = LV_KEY_RIGHT;
   lv_obj_send_event(slider, LV_EVENT_KEY, &key);
   check_js("raised again: a slider and a key", "take().replace(/[0-9]/g, '')", "change");
@@ -2377,9 +2381,11 @@ const char *const kHearAll = R"JS(
   globalThis.heard = [];
   globalThis.first = w.value();
   globalThis.act = null;
-  globalThis.take = () => [...new Set(heard.splice(0))].sort().join();
+  globalThis.owed = 0;   // presses heard, less releases
+  globalThis.take = but => [...new Set(heard.splice(0))].filter(e => e !== but).sort().join();
   globalThis.run = () => { const [, fn] = act; act = null; heard.length = 0; globalThis.kept = w.value(); fn(); };
-  for (const e of ["press", "pressing", "longpress", "click", "change", "ready", "cancel"])
+  w.on("press", () => { owed++; }).on("release", () => { owed--; });
+  for (const e of ["press", "pressing", "longpress", "release", "click", "change", "ready", "cancel"])
     w.on(e, () => { heard.push(e); if (act && act[0] === e) run(); });
 )JS";
 
@@ -2440,7 +2446,7 @@ void a_press_ends_when_the_widget_stops_taking_them() {
         jsvm_stop();
         host_settle();
       }
-      for (const char *from : {"press", "pressing", "longpress", "change", "ready", "cancel", "script", "timer"}) {
+      for (const char *from : {"press", "pressing", "longpress", "release", "change", "ready", "cancel", "script", "timer"}) {
         const bool outside = strcmp(from, "script") == 0 || strcmp(from, "timer") == 0;
         if (!outside && ("," + plain + ",").find(std::string(",") + from + ",") == std::string::npos) continue;
         for (const char *off : kOff) {
@@ -2454,7 +2460,8 @@ void a_press_ends_when_the_widget_stops_taking_them() {
           // A row that is picked closes the list, which raises "cancel", and then "change":
           // the finger has lifted by then, and the value it chose is in.
           const bool picked = strcmp(h.on, "its list") == 0 && strcmp(from, "cancel") == 0;
-          check_js((name + ", nothing more is heard").c_str(), "act + '/' + take()", picked ? "null/change" : "null/");
+          check_js((name + ", nothing more is heard").c_str(), "act + '/' + take('release')", picked ? "null/change" : "null/");
+          check_js((name + ", the press it heard has its release").c_str(), "owed", "0");
           check_js((name + ", the value stays").c_str(), "w.value() === kept", "true");
           check((name + ", it is not left pressed").c_str(),
                 !lv_obj_has_state(w, static_cast<lv_state_t>(LV_STATE_PRESSED | LV_STATE_SCROLLED)));
@@ -2488,7 +2495,7 @@ void a_scroll_ends_with_its_press() {
     globalThis.outer = lv.obj(lv.screen(), { w: 200, h: 120, pad: 0 });
     globalThis.box = lv.obj(outer, { w: 180, h: 100, pad: 0, border: 0 });
     globalThis.b = lv.button(box, { w: 160, h: 250 });
-    for (const e of ["press", "pressing", "longpress", "click"]) b.on(e, () => heard.push(e));
+    for (const e of ["press", "pressing", "longpress", "release", "click"]) b.on(e, () => heard.push(e));
   )JS";
   const struct { const char *js; bool ends; } cases[] = {
       {"box.set({ scroll: false })", true}, {"box.set({ scroll: false }).set({ scroll: true })", true},
@@ -2521,6 +2528,7 @@ void a_scroll_ends_with_its_press() {
       check((name + ", and goes on only if it may").c_str(), (lv_obj_get_scroll_y(box) == rest) == c.ends);
       check_js((name + ", as does the button under it").c_str(), "heard.length > 0", c.ends ? "false" : "true");
       lift();
+      check_js((name + ", which hears the finger lift, once").c_str(), "heard.filter(e => e !== 'pressing').join()", "release");
       host_tick(800);
       if (c.ends) check_eq((name + ", nothing is thrown").c_str(), lv_obj_get_scroll_y(box), rest);
       jsvm_stop();
@@ -2649,7 +2657,7 @@ void only_the_press_ends() {
     globalThis.heard = [];
     globalThis.w = lv.switch(lv.screen(), { w: 100, h: 50 });
     w.on("change", () => w.set({ clickable: false }).set({ clickable: true }));
-    for (const e of ["press", "change", "click"]) w.on(e, () => heard.push(e));
+    for (const e of ["press", "change", "release", "click"]) w.on(e, () => heard.push(e));
   )JS"));
   lv_obj_t *sw = on_screen(&lv_switch_class);
   lv_obj_update_layout(sw);
@@ -2661,7 +2669,7 @@ void only_the_press_ends() {
   for (int i = 0; i < 100 && lv_obj_has_state(sw, LV_STATE_CHECKED) == was; i++) host_tick(1);
   Finger::down = true;
   host_tick(100);
-  check_js("press ends: a touch right after it is heard, and no click", "heard.join()", "press,change,press");
+  check_js("press ends: a touch right after it is heard, and no click", "heard.join()", "press,change,release,press");
   lift();
   jsvm_stop();
   host_settle();
@@ -2682,6 +2690,328 @@ void only_the_press_ends() {
   check_js("press ends: and lifting it types nothing", "f.value().length", "3");
   jsvm_stop();
   host_settle();
+}
+
+// ---- one "release" for each "press" --------------------------------------------------
+
+// `heard` gets each event but "pressing" and "change", and where the finger was if there
+// is a place.
+const char *const kHearPress = R"JS(
+  globalThis.heard = [];
+  globalThis.take = () => heard.splice(0).join(" ");
+  globalThis.hear = (w, name = "") => {
+    for (const e of ["press", "longpress", "release", "click"])
+      w.on(e, (_, ...at) => heard.push(name + e + (e === "release" ? "@" + at : "")));
+  };
+)JS";
+
+void press_at(int32_t x, int32_t y) {
+  Finger::at = {x, y};
+  Finger::down = true;
+  host_tick(50);
+}
+
+// Every way a press can go, on widgets in a box that scrolls: one release each time, when
+// the finger lifts and not before, ahead of any click.
+void every_press_has_one_release() {
+  const struct { const char *name, *js; int32_t dx, dy; bool click; } kWays[] = {
+      {"a tap", "", 0, 0, true},
+      {"a finger that lifts elsewhere", "", 30, 0, true},
+      {"a scroll", "", 0, -8, false},
+      {"hidden", "w.set({ hidden: true })", 0, 0, false},
+      {"hidden with its box", "box.set({ hidden: true })", 0, 0, false},
+      {"not clickable", "w.set({ clickable: false })", 0, 0, false},
+      {"not clickable for a moment", "w.set({ clickable: false }).set({ clickable: true })", 0, 0, false},
+      {"hidden after it left", "w.set({ hidden: true })", 30, 0, false},
+      {"hidden while it scrolls", "w.set({ hidden: true })", 0, -8, false},
+  };
+  for (const char *make : {"button(box, { w: 90, h: 60 })", "slider(box, { w: 90, h: 30 })",
+                           "roller(box, { w: 90, options: ['a', 'b', 'c', 'd'], value: 1 })"}) {
+    for (auto &way : kWays) {
+      const std::string name = std::string("release: ") + std::string(make).substr(0, 6) + ", " + way.name;
+      check((name + ", script evaluates").c_str(), run_script((std::string(kHearPress) + R"JS(
+        globalThis.box = lv.obj(lv.screen(), { w: 310, h: 160, pad: 0, border: 0 });
+        globalThis.w = lv.)JS" + make + R"JS(;
+        lv.obj(box, { y: 400 });
+        hear(w);
+      )JS").c_str()));
+      Finger finger;
+      for (const char *time : {"", ", and again"}) {
+        jsvm_repl_line("w.set({ hidden: false, clickable: true }); box.set({ hidden: false })");
+        lv_obj_t *box = nth_child({0}), *w = nth_child({0, 0});
+        lv_obj_scroll_to_y(box, 0, LV_ANIM_OFF);
+        lv_obj_update_layout(box);
+        press_at((w->coords.x1 + w->coords.x2) / 2, (w->coords.y1 + w->coords.y2) / 2);
+        for (int i = 0; i < 6; i++) {
+          if (i == 3) jsvm_repl_line(way.js);
+          Finger::at.x += way.dx;
+          Finger::at.y += way.dy;
+          host_tick(40);
+        }
+        check_js((name + time + ", not before the finger lifts").c_str(), "take()", "press");
+        lift();
+        const std::string at = std::to_string(Finger::at.x) + "," + std::to_string(Finger::at.y);
+        check_js((name + time + ", then once").c_str(), "take()", ("release@" + at + (way.click ? " click" : "")).c_str());
+        host_tick(600);
+        check_js((name + time + ", and no more").c_str(), "take()", "");
+      }
+      jsvm_stop();
+      host_settle();
+    }
+  }
+}
+
+// No handler of it runs inside a call that a script makes, which may be half done with the
+// widget: the runtime calls .set() with a render half applied.
+void no_release_comes_inside_a_call() {
+  const struct { const char *js, *after; } kCalls[] = {
+      {"w.set({ hidden: true })", "release"},
+      {"w.set({ clickable: false })", "release"},
+      {"box.set({ hidden: true })", "release"},
+      {"lv.label(box, { text: 'new' })", "release"},
+      {"w.index(0)", "release"},
+      {"w.delete()", ""},
+      {"box.clean()", ""},
+  };
+  const struct { const char *name, *js; } kFrom[] = {
+      {"a press handler", "w.on('press', act)"},
+      {"a pressing handler", "w.on('pressing', act)"},
+      {"a longpress handler", "w.on('longpress', act)"},
+      {"a timer", "w.on('press', () => { const t = lv.timer(100, () => { t.stop(); act(); }); })"},
+  };
+  for (const char *make : {"button(box, { w: 90, h: 60 })", "slider(box, { w: 90, h: 30 })",
+                           "roller(box, { w: 90, options: ['a', 'b', 'c', 'd'], value: 1 })"}) {
+    for (auto &call : kCalls) {
+      for (auto &from : kFrom) {
+        const std::string name = std::string("release: ") + std::string(make).substr(0, 6) + ", " + call.js + " from " + from.name;
+        check((name + ", script evaluates").c_str(), run_script((std::string(R"JS(
+          globalThis.heard = [];
+          globalThis.take = () => heard.splice(0).join(" ");
+          globalThis.box = lv.obj(lv.screen(), { w: 310, h: 160, pad: 0, border: 0 });
+          globalThis.w = lv.)JS") + make + R"JS(;
+          let inside = false, done = false;
+          const act = () => {
+            if (done) return;
+            done = inside = true;
+            )JS" + call.js + R"JS(;
+            inside = false;
+            heard.push("called");
+          };
+          w.on("press", () => heard.push("press"));
+          w.on("release", () => heard.push(inside ? "release-inside" : "release"));
+          )JS" + from.js + ";").c_str()));
+        Finger finger;
+        draw_a_frame();
+        press_at(40, 15);
+        host_tick(600);
+        check_js((name + ", not while the finger is down").c_str(), "take()", "press called");
+        lift();
+        check_js((name + ", but when it lifts").c_str(), "take()", call.after);
+        jsvm_stop();
+        host_settle();
+      }
+    }
+  }
+}
+
+// LVGL takes the finger off a deleted widget once its children are gone, and a textarea
+// that was being scrolled goes to its label then. No handler has to be involved.
+void a_scrolled_textarea_may_be_deleted() {
+  for (int i = 0; i < 2 * static_cast<int>(std::size(kDeletions)); i++) {
+    const char *action = kDeletions[i / 2];
+    const bool held = i % 2 == 0;
+    if (strstr(action, "launch")) continue;
+    const std::string name = std::string("scrolled textarea: ") + action + (held ? " under a finger" : " while it glides");
+    check((name + ", script evaluates").c_str(), run_script((std::string(kHearPress) + R"JS(
+      globalThis.outer = lv.obj(lv.screen(), { w: "100%", h: "100%", pad: 0, border: 0 });
+      globalThis.box = lv.obj(outer, { w: "100%", h: "100%", pad: 0, border: 0 });
+      globalThis.w = lv.textarea(box, { w: 200, h: 60, value: "a\nb\nc\nd\ne\nf" });
+      hear(w);
+    )JS").c_str()));
+    lv_obj_t *w = nth_child({0, 0, 0});
+    draw_a_frame();
+    Finger finger;
+    press_at(50, 20);
+    for (int n = 0; n < 6; n++) { Finger::at.y += held ? 6 : -6; host_tick(20); }
+    if (!held) for (Finger::down = false; finger.indev->state == LV_INDEV_STATE_PRESSED;) host_tick(1);
+    check((name + ", it scrolls").c_str(), finger.indev->pointer.scroll_obj == w);
+    jsvm_repl_line("take()");
+    jsvm_repl_line(action);
+    jsvm_repl_line("lv.screen().clean(); hear(lv.screen())");
+    // A finger that is still down is not one on what was under the field, which would hear
+    // "longpress" from it even though it hears no "press". And one that
+    // was up already is not waited for.
+    if (held) {
+      draw_a_frame();
+      host_tick(500);
+      lift();
+      check_js((name + ", and nothing hears that finger again").c_str(), "take()", "");
+    }
+    finger.tap(250, 120, 50);
+    check_js((name + ", and the next touch counts").c_str(), "take()", "press release@250,120 click");
+    jsvm_stop();
+    host_settle();
+  }
+}
+
+void a_release_goes_to_what_was_pressed() {
+  check("release: script evaluates for the screen", run_script((std::string(kHearPress) + R"JS(
+    hear(lv.screen(), "screen ");
+    globalThis.b = lv.button(lv.screen(), { x: 100, y: 50, w: 80, h: 60 });
+    hear(b, "button ");
+  )JS").c_str()));
+  Finger finger;
+  // The screen object lets a finger slide onto a widget.
+  press_at(20, 80);
+  Finger::at.x = 140;
+  host_tick(50);
+  check_js("release: a slide off the screen object is not the end", "take()", "screen press");
+  lift();
+  check_js("release: the screen has it, and not the widget the finger is on", "take()", "screen release@140,80");
+
+  // A widget that is deleted hears nothing more, and the next press is a new one.
+  press_at(140, 80);
+  jsvm_repl_line("b.delete()");
+  lift();
+  check_js("release: none for a deleted widget", "take()", "button press");
+  finger.tap(20, 80, 50);
+  check_js("release: and the next press has its own", "take()", "screen press screen release@20,80 screen click");
+
+  // Nor does another script hear the end of a press that was not on it. LVGL still has the
+  // finger on the screen object, which is the same one, so that is clicked.
+  press_at(20, 80);
+  jsvm_stop();
+  check("release: the next script evaluates", run_script((std::string(kHearPress) + "hear(lv.screen());").c_str()));
+  lift();
+  check_js("release: none for the next script", "take()", "click");
+  jsvm_stop();
+  host_settle();
+
+  // A press that ends before its handlers run is one they never hear.
+  check("release: script evaluates for a chart", run_script((std::string(kHearPress) + R"JS(
+    globalThis.w = lv.chart(lv.screen(), { w: 200, h: 100 });
+    w.on("change", () => w.set({ clickable: false }));
+    hear(w);
+  )JS").c_str()));
+  finger.tap_middle(on_screen(&lv_chart_class), 50);
+  check_js("release: none without a press", "take()", "");
+  jsvm_stop();
+  host_settle();
+}
+
+// The layer raises a release itself when the press was ended. Its handler may do what any
+// other may.
+void an_ended_press_has_a_release_like_any_other() {
+  const char *const kButton = R"JS(
+    globalThis.outer = lv.obj(lv.screen(), { w: "100%", h: "100%", pad: 0, border: 0 });
+    globalThis.box = lv.obj(outer, { w: "100%", h: "100%", pad: 0, border: 0 });
+    globalThis.w = lv.button(box, { w: 90, h: 60 });
+    w.on("press", () => w.set({ clickable: false }).set({ clickable: true }));
+  )JS";
+  for (const char *action : kDeletions) {
+    const std::string name = std::string("release: ended, ") + action;
+    check((name + ", script evaluates").c_str(), run_script((std::string(kButton) + R"JS(
+      globalThis.ran = 0;
+      w.on("release", () => { ran++; )JS" + action + R"JS(; });
+      w.on("release", () => { ran += 10; });
+    )JS").c_str()));
+    Finger finger;
+    draw_a_frame();
+    fill_event_list(nth_child({0, 0, 0}));
+    finger.tap(40, 30, 50);
+    check_js(name.c_str(), "ran", strstr(action, "launch") ? "11" : "1");
+    jsvm_take_pending_launch();
+    jsvm_stop();
+    host_settle();
+  }
+
+  // LVGL reads the finger up and down again before jsvm_pump() has run.
+  for (const char *action : {"", "w.delete()", "w.set({ clickable: false })"}) {
+    const std::string name = std::string("release: a quick second touch, ") + action;
+    check((name + ", script evaluates").c_str(), run_script((std::string(kHearPress) + kButton + R"JS(
+      hear(w);
+      w.on("release", () => { )JS" + action + R"JS( });
+    )JS").c_str()));
+    Finger finger;
+    draw_a_frame();
+    press_at(40, 30);
+    // The press is over for LVGL, but the finger goes on.
+    Finger::at = {50, 35};
+    host_tick(50);
+    Finger::down = false;
+    host_clock_advance(10);
+    lv_indev_read(finger.indev);
+    Finger::at = {70, 20};
+    Finger::down = true;
+    host_clock_advance(10);
+    lv_indev_read(finger.indev);
+    check_js((name + ", the first press ends first").c_str(), "take()",
+             *action ? "press release@50,35" : "press release@50,35 press");
+    lift();
+    check_js((name + ", and then the second").c_str(), "take()", *action ? "" : "release@70,20");
+    jsvm_stop();
+    host_settle();
+  }
+
+  // Nor has jsvm_pump() run between any two reads here.
+  for (const bool ended : {false, true}) {
+    const std::string name = std::string("release: a whole press before the pump, ") + (ended ? "ended" : "not ended");
+    check((name + ", script evaluates").c_str(), run_script((std::string(kHearPress) + (ended ? kButton : R"JS(
+      globalThis.w = lv.button(lv.screen(), { w: 90, h: 60 });
+    )JS") + "hear(w);").c_str()));
+    Finger finger;
+    draw_a_frame();
+    const auto read = [&](lv_point_t at, bool down) {
+      Finger::at = at;
+      Finger::down = down;
+      host_clock_advance(10);
+      lv_indev_read(finger.indev);
+    };
+    read({40, 30}, true);
+    if (!ended) read({50, 35}, true);
+    read(Finger::at, false);
+    read({70, 20}, true);
+    check_js(name.c_str(), "take()", ended ? "press release@40,30 press" : "press release@50,35 click press");
+    lift();
+    jsvm_stop();
+    host_settle();
+  }
+
+  // An input device that is gone holds nothing.
+  check("release: script evaluates for a device that goes", run_script((std::string(kHearPress) + kButton + "hear(w);").c_str()));
+  {
+    Finger finger;
+    draw_a_frame();
+    press_at(40, 30);
+  }
+  Finger::down = false;
+  host_settle();
+  check_js("release: a device that is deleted lets go", "take()", "press release@40,30");
+  jsvm_stop();
+  host_settle();
+}
+
+// LVGL can pass a child's events on to its parent. No prop asks for that, but the press
+// is the child's all the same.
+void a_press_passed_on_is_the_childs() {
+  for (const bool heard : {true, false}) {
+    const std::string name = std::string("release: passed on by a child ") + (heard ? "that is heard" : "that is not");
+    check((name + ", script evaluates").c_str(), run_script((std::string(kHearPress) + R"JS(
+      globalThis.box = lv.obj(lv.screen(), { w: "100%", h: "100%", pad: 0, border: 0 });
+      const w = lv.button(box, { w: 90, h: 60 });
+      hear(box, "box ");
+    )JS" + (heard ? "hear(w, 'child ');" : "")).c_str()));
+    lv_obj_add_flag(nth_child({0, 0}), LV_OBJ_FLAG_EVENT_BUBBLE);
+    Finger finger;
+    draw_a_frame();
+    press_at(40, 30);
+    check_js((name + ", the press").c_str(), "take()", heard ? "child press box press" : "box press");
+    lift();
+    check_js((name + ", the lift").c_str(), "take()",
+             heard ? "child release@40,30 box release@40,30 child click box click" : "box release@40,30 box click");
+    jsvm_stop();
+    host_settle();
+  }
 }
 
 // ---- an input of the component runtime ----------------------------------------------
@@ -3299,7 +3629,7 @@ void a_prop_of_the_runtime_ends_a_press() {
         globalThis.v = v;
         globalThis.off = () => setBusy(true);
         const on = {};
-        for (const e of ["Press", "Pressing", "LongPress", "Click"]) on["on" + e] = () => heard.push(e);
+        for (const e of ["Press", "Pressing", "LongPress", "Release", "Click"]) on["on" + e] = () => heard.push(e);
         on.onChange = e => { heard.push("Change"); set(e.value); };
         return UI.h(")JS" + c.tag + "\", { ...on, ..." + c.props + ", ...(busy && " + c.busy + R"JS(),
                                        ref: w => { if (w) globalThis.w = w; } });
@@ -3319,8 +3649,9 @@ void a_prop_of_the_runtime_ends_a_press() {
     host_settle();
     jsvm_repl_line("heard.length = 0; globalThis.kept = v");
     for (int i = 0; i < 3; i++) { Finger::at.x += 5; host_tick(200); }
-    lift();
     check_js((name + ", nothing more is").c_str(), "heard.join()", "");
+    lift();
+    check_js((name + ", but the lift").c_str(), "heard.join()", "Release");
     if (strcmp(c.tag, "label") != 0)
       check_js((name + ", and it shows its prop").c_str(), "v !== 30 && v === kept && w.value() === v", "true");
     jsvm_stop();
@@ -3389,6 +3720,12 @@ int main() {
   a_scroll_ends_with_its_press();
   only_the_press_ends();
   a_prop_of_the_runtime_ends_a_press();
+  every_press_has_one_release();
+  no_release_comes_inside_a_call();
+  a_scrolled_textarea_may_be_deleted();
+  a_release_goes_to_what_was_pressed();
+  an_ended_press_has_a_release_like_any_other();
+  a_press_passed_on_is_the_childs();
   a_controlled_input_shows_its_prop();
   typing_in_the_middle_of_a_controlled_field();
   a_declined_drag_is_never_drawn();

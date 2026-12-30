@@ -282,7 +282,8 @@ export const MADE_FLEX = { list: "column", tabview: "column", row: "row" };
 
 const FLOWS = ["none", "row", "column", "row-wrap", "column-wrap"];
 
-// The events that a finger on the widget itself raises.
+// The events that a finger on the widget itself raises. "release" is not one, since it
+// comes to the widget that was pressed even if no finger can reach that any more.
 const TOUCHES = ["press", "pressing", "longpress", "click"];
 
 // The widgets a person can change by touch, or by typing.
@@ -525,13 +526,38 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
     return !!clickable && (w.tag !== "arc" || !!knob) && shown(w);
   }
 
+  let pressed = null;   // the widget that has heard "press" and not yet its "release"
+
+  const raise = (w, event, x, y) => { for (const fn of w.handlers[event] || []) fn(w, x, y); };
+
+  // The finger lifts, which the pressed widget hears wherever the finger is by then, and
+  // whatever became of the widget short of being deleted.
+  function lift(x, y) {
+    const w = pressed;
+    pressed = null;
+    if (w) raise(w, "release", x, y);
+  }
+
   function fire(w, event, x = 0, y = 0) {
+    if (event === "release") {
+      // By id, since each lv.screen() is another handle.
+      if (pressed?.id !== w.id) throw new Error(`there is no press on this ${w.tag} to end`);
+      lift(x, y);
+      return;
+    }
     if (TOUCHES.includes(event) && !reachable(w)) throw new Error(`a finger cannot reach this ${w.tag}`);
-    for (const fn of w.handlers[event] || []) fn(w, x, y);
+    // A click and the next press both come after the finger has lifted.
+    if (pressed && (event === "click" || event === "press")) {
+      lift(x, y);
+      if (w.dead || !reachable(w)) return;   // the handler took the widget away
+    }
+    if (event === "press") pressed = w;
+    raise(w, event, x, y);
   }
 
   function destroy(w) {
     w.dead = true;
+    if (pressed === w) pressed = null;
     stats.deleted++;
     for (const k of w.kids) destroy(k);
     w.kids = [];
@@ -661,7 +687,8 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
     // that wants the next readout and does not care when it was due.
     tick: () => { for (const t of newestFirst()) if (timers.has(t)) runTimer(t); },
     // Dispatch an event the way event_trampoline() does: the widget first, then
-    // the touch point.
+    // the touch point. "release" ends the "press" before it, and is raised on its own
+    // ahead of a "click" or another "press" if the test has not.
     fire,
     // A person drags, taps or types a widget to a new value: the value is set,
     // then `change` is raised.

@@ -888,6 +888,11 @@ check("on() accepts longpress", () => {
   return b.on("longpress", () => {}) === b;
 });
 
+check("on() accepts release", () => {
+  const b = lv.button(panel, { text: "r", w: 20, h: 20 });
+  return b.on("release", () => {}) === b;
+});
+
 // ---------------------------------------------------------------- sys / console
 check("sys.heap reports both pools", () => {
   const h = sys.heap();
