@@ -943,6 +943,144 @@ void every_maker_starts_as_the_table_says() {
   }
 }
 
+// How large each is with no `w` and no `h`, on the board's screen. `of_w` and `of_h` say
+// which part of its parent that is, "rest" for what a tab bar leaves, null for a size that
+// no parent changes. kSized[] is the same with props given. Both are the table under
+// "Default sizes" in docs/binding-api.md, which tools/test-check-js-api.mjs compares with
+// these rows as text.
+struct Size { const char *tag; int32_t w, h; const char *of_w = nullptr, *of_h = nullptr; };
+const Size kSizes[] = {
+    {"obj", 130, 130},
+    {"button", 26, 16},
+    {"label", 29, 16},
+    {"slider", 260, 13},
+    {"switch", 52, 30},
+    {"arc", 130, 130},
+    {"list", 195, 260},
+    {"chart", 320, 260, "100%"},
+    {"tabview", 320, 172, "100%", "100%"},
+    {"textarea", 260, 130},
+    {"keyboard", 320, 86, "100%", "50%"},
+    {"bar", 260, 13},
+    {"checkbox", 105, 20},
+    {"roller", 94, 130},
+    {"dropdown", 130, 36},
+    {"spinner", 130, 130},
+    {"led", 26, 26},
+    {"row", 165, 33, "100%"},
+    {"tab", 320, 107, "100%", "rest"},
+};
+
+struct Sized { const char *tag, *props; int32_t w, h; };
+const Sized kSized[] = {
+    {"button", "text: 'OK'", 48, 32},
+    {"button", "text: 'Start'", 61, 32},
+    {"label", "text: 'Hello'", 37, 16},
+    {"label", "text: 'a\\nb'", 10, 32},
+    {"label", "text: 'Hello', font: 28", 74, 30},
+    {"textarea", "oneLine: true", 260, 36},
+    {"textarea", "oneLine: true, font: 28", 260, 50},
+    {"checkbox", "text: 'Wi-Fi'", 66, 20},
+    {"checkbox", "text: 'Sound'", 76, 20},
+    {"roller", "options: ['Monday', 'Tuesday']", 90, 130},
+    {"roller", "options: ['Monday', 'Tuesday'], visibleRows: 3", 90, 100},
+    {"dropdown", "options: ['a long option that goes on and on']", 130, 36},
+    {"dropdown", "font: 28", 130, 50},
+    {"row", "text: 'a\\nb'", 165, 49},
+};
+
+// The widget of that kind in `parent`, which is `s` to the script, once it is laid out.
+// A row and a tab are in a list and a tabview that have no size of their own either.
+lv_obj_t *laid_out(const Made &m, const std::string &props, bool in_obj = false, const char *then = "") {
+  const std::string tag = m.tag;
+  const std::string make = tag == "row" ? "lv.list(s).add('row')" : tag == "tab" ? "lv.tabview(s).addTab('tab')"
+                                                                                : "lv." + tag + "(s)";
+  check(("sizes: " + tag + " is made").c_str(),
+        run_script((std::string("const s = ") + (in_obj ? "lv.obj(lv.screen())" : "lv.screen()") + ", w = " + make +
+                    ".set({ " + props + " });" + then).c_str()));
+  lv_obj_t *w = made_at(m, in_obj ? lv_obj_get_child(on_screen(0), 0) : on_screen(0));
+  lv_obj_update_layout(w);
+  return w;
+}
+
+// What `of` says of what the parent has inside. The bar is the tabview's first child.
+int32_t part_of(const char *of, int32_t inside, lv_obj_t *w) {
+  if (strcmp(of, "rest") != 0) return inside * atoi(of) / 100;
+  lv_obj_t *tabview = lv_obj_get_parent(lv_obj_get_parent(w));
+  return lv_obj_get_height(tabview) - lv_obj_get_height(lv_obj_get_child(tabview, 0));
+}
+
+void every_maker_has_the_size_the_table_says() {
+  for (auto &m : kMade) {
+    const std::string name = std::string("sizes: ") + m.tag;
+    const Size *size = nullptr;
+    for (auto &s : kSizes) if (strcmp(s.tag, m.tag) == 0) size = &s;
+    check((name + " has a row in kSizes[]").c_str(), size != nullptr);
+    if (!size) continue;
+    for (bool in_obj : {false, true}) {
+      lv_obj_t *w = laid_out(m, "", in_obj), *parent = lv_obj_get_parent(w);
+      const std::string where = name + (in_obj ? " in an obj" : " on the screen");
+      const int32_t width = lv_obj_get_width(w), height = lv_obj_get_height(w);
+      if (!in_obj || !size->of_w) check_eq((where + ", width").c_str(), width, size->w);
+      if (!in_obj || !size->of_h) check_eq((where + ", height").c_str(), height, size->h);
+      if (size->of_w)
+        check_eq((where + ", part of the width").c_str(), width, part_of(size->of_w, lv_obj_get_content_width(parent), w));
+      if (size->of_h)
+        check_eq((where + ", part of the height").c_str(), height, part_of(size->of_h, lv_obj_get_content_height(parent), w));
+      jsvm_stop();
+      host_settle();
+    }
+    for (auto &s : kSized) {
+      if (strcmp(s.tag, m.tag) != 0) continue;
+      lv_obj_t *w = laid_out(m, s.props);
+      check_eq((name + " { " + s.props + " }, width").c_str(), lv_obj_get_width(w), s.w);
+      check_eq((name + " { " + s.props + " }, height").c_str(), lv_obj_get_height(w), s.h);
+      jsvm_stop();
+      host_settle();
+    }
+  }
+}
+
+// The rest of what the docs say beside that table.
+void what_a_size_follows() {
+  auto size = [](const char *tag, const char *props, const char *then = "") {
+    for (auto &m : kMade) {
+      if (strcmp(m.tag, tag) != 0) continue;
+      lv_obj_t *w = laid_out(m, props, false, then);
+      const std::string got = std::to_string(lv_obj_get_width(w)) + " x " + std::to_string(lv_obj_get_height(w));
+      jsvm_stop();
+      host_settle();
+      return got;
+    }
+    return std::string("no such kind");
+  };
+  auto same = [&](const char *name, const char *tag, const char *props, const char *then = "") {
+    check_text((std::string("sizes: ") + name).c_str(), size(tag, props, then).c_str(), size(tag, "").c_str());
+  };
+  check_eq("sizes: an obj has 100 pixels inside", lv_obj_get_content_width(laid_out(kMade[0], "")), 100);
+  jsvm_stop();
+  host_settle();
+  const char *const kLong = "lv.label(w, { text: 'x'.repeat(99) });";
+  same("an obj does not follow what is in it", "obj", "", kLong);
+  same("nor a list its rows", "list", "", "for (let i = 0; i < 20; i++) w.add('a row');");
+  same("nor a textarea its text", "textarea", "value: 'one\\ntwo\\n'.repeat(9) + 'x'.repeat(99)");
+  same("nor a row a caption on one line", "row", "text: 'x'.repeat(99)");
+  check_text("sizes: a button follows the widgets in it",
+             size("button", "", "lv.label(w, { text: 'Start' });").c_str(), size("button", "text: 'Start'").c_str());
+  check_text("sizes: a roller's height does not follow how many options there are",
+             size("roller", "options: ['a']").c_str(), size("roller", "options: Array(20).fill('a')").c_str());
+
+  const auto label = [&](const char *props) {
+    int w = 0, h = 0;
+    sscanf(size("label", props).c_str(), "%d x %d", &w, &h);
+    return std::make_pair(w, h);
+  };
+  const auto one = label("text: 'a word '.repeat(20)"), wrapped = label("text: 'a word '.repeat(20), w: 100");
+  check("sizes: a label stays on one line, past the edge of the screen",
+        one.first > lv_display_get_horizontal_resolution(nullptr) && one.second == 16);
+  check("sizes: and wraps at the w it is given", wrapped.first == 100 && wrapped.second > 16);
+}
+
 struct Look {
   Panel panel;
   lv_obj_flag_t flags;
@@ -1740,6 +1878,8 @@ int main() {
   an_arc_takes_its_knob_off_and_puts_it_back();
   an_arcs_knob_and_clickable_are_separate();
   every_maker_starts_as_the_table_says();
+  every_maker_has_the_size_the_table_says();
+  what_a_size_follows();
   a_prop_can_be_set_and_set_back();
   a_place_keeps_what_is_not_given();
   a_render_that_changes_one_part_of_a_place_keeps_the_rest();

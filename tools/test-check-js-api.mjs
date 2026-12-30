@@ -521,6 +521,27 @@ for (const name of ["NOT_A_PROP", "EVENTS", "PARENT_MADE", "INPUT", "addTab"]) {
   eq(table(rows.flatMap(([names, ...cells]) =>
        names.split(/, (?:and )?/).map(name => [kindOf(name), ...cells.map(cell => cell.replace(/^`(.*)`$/, "$1"))]))),
      made, "docs/binding-api.md says what every kind is made with, as the mock makes it");
+
+  // How large each is without `w` and `h`. test_props measures what kSizes[] and kSized[]
+  // say, and the docs are held to both, the sizes given in passing included.
+  const hostTest = readFileSync("firmware/host-test/tests/test_props.cpp", "utf8");
+  const rowsOf = name => hostTest.match(new RegExp(`\\b${name}\\[\\] = \\{\\n([\\s\\S]*?)\\n\\};`))[1].split("\n")
+    .map(row => row.match(/^ +\{(.*)\},$/)[1].match(/"(?:[^"\\]|\\.)*"|[^\s,]+/g).map(cell => JSON.parse(cell)));
+  const sizes = rowsOf("kSizes");
+  eq(sizes.map(([tag]) => tag).sort(), [...kinds].sort(), "kSizes[] in test_props.cpp has every kind");
+
+  const sizeSection = readFileSync("docs/binding-api.md", "utf8").split("### Default sizes\n")[1].split("\n### ")[0];
+  const [sizeHead, , ...sizeRows] = sizeSection.split("\n").filter(line => line.startsWith("|"))
+    .map(line => line.slice(1, -1).split("|").map(cell => cell.trim()));
+  eq(sizeHead, ["Widget", "Width", "Height", "What it follows"], "the columns of the sizes table in docs/binding-api.md");
+  const cell = (n, of) => of === "rest" ? `${n} (the rest)` : of ? `${n} (\`"${of}"\`)` : `${n}`;
+  eq(table(sizeRows.map(([name, w, h]) => [kindOf(name), w, h])),
+     table(sizes.map(([tag, w, h, ofW, ofH]) => [tag, cell(w, ofW), cell(h, ofH)])),
+     "docs/binding-api.md says how large every kind is, as kSizes[] does");
+  eq(table(sizeRows.flatMap(([name, , , follows]) =>
+       [...follows.matchAll(/`([^`]+)` is (\d+) x (\d+)/g)].map(([, ...sized]) => [kindOf(name), ...sized]))),
+     table(rowsOf("kSized").map(([tag, props, ...size]) => [tag, props.replaceAll("'", '"'), ...size])),
+     "and with the props it gives a size for, as kSized[] does");
 }
 
 // ---------------------------------------------------------------- events
