@@ -576,8 +576,10 @@ it("the debounce in the binding reference saves once, after the last change", as
   const doc = readFileSync("docs/binding-api.md", "utf8");
   const [, code] = doc.slice(doc.indexOf("#### Doing something once")).match(/```js\r?\n([^]*?)```/);
   const written = [];
-  const fs = { write: (path, text) => written.push([path, text]) };
-  new Function("lv", "fs", code)(lv, fs);
+  let full = false;
+  const fs = { write: (path, text) => !full && written.push([path, text]) > 0 };
+  const sys = makeSys();
+  new Function("lv", "fs", "sys", code)(lv, fs, sys);
   await advance(2000);
   eq(written, [], "nothing changed yet");
   const [slider] = find(screen, w => w.tag === "slider");
@@ -588,6 +590,28 @@ it("the debounce in the binding reference saves once, after the last change", as
   change(slider, 40);
   await advance(2000);
   eq(written.length, 2, "and again for a later change");
+  change(slider, 50);
+  full = true;
+  await advance(2000);
+  eq(written.length, 2, "the card refused it");
+  full = false;
+  sys.nextApp();
+  eq(written[2], ["/settings.json", '{"level":50}'], "so it is still to be saved when the app is left");
+});
+
+it("the debounce in the binding reference saves at the exit what it has yet to save, and only that", async () => {
+  for (const [how, wait, want] of [["at once", 0, 1], ["after the timer", 700, 0], ["with no change", null, 0]]) {
+    const { lv, advance, change, screen } = makeLv();
+    const doc = readFileSync("docs/binding-api.md", "utf8");
+    const [, code] = doc.slice(doc.indexOf("#### Doing something once")).match(/```js\r?\n([^]*?)```/);
+    const written = [];
+    const sys = makeSys();
+    new Function("lv", "fs", "sys", code)(lv, { write: (path, text) => written.push(text) > 0 }, sys);
+    if (wait !== null) { change(find(screen, w => w.tag === "slider")[0], 30); await advance(wait); }
+    const before = written.length;
+    sys.nextApp();
+    eq(written.slice(before), Array(want).fill('{"level":30}'), `left ${how}`);
+  }
 });
 
 it("promises run between one timer pass and the next", async () => {
@@ -668,6 +692,46 @@ it("the next app starts at the board's level", () => {
   const board = "firmware/boards/waveshare-s3-touch-147/waveshare-s3-touch-147.ino";
   const [, level] = readFileSync(board, "utf8").match(/cfg\.backlight = (\d+);/) ?? [];
   eq(START_BACKLIGHT, Number(level), "the level in the board sketch");
+});
+
+it("exit handlers run at the switch, the newest first and once each", () => {
+  const sys = makeSys();
+  const log = [];
+  const said = name => (...args) => { log.push(name + args.length); };
+  const twice = said("twice");
+  const offs = [said("a"), twice, said("b"), twice].map(fn => sys.onExit(fn));
+  sys.onExit(() => { log.push("adds"); sys.onExit(said("added")); });
+  eq([offs[1](), offs[1]()], [undefined, undefined], "a handler is taken back once");
+  sys.backlight(5);
+  sys.onExit(() => { log.push(sys.backlight()); offs[2](); });
+  eq(log, [], "nothing runs before");
+  sys.nextApp();
+  eq(log, [5, "adds", "added0", "twice0", "a0"]);
+  offs[0]();
+  sys.nextApp();
+  eq(log.length, 5, "nor after");
+  for (const bad of [undefined, null, "f", {}]) throws(() => sys.onExit(bad), TypeError, "onExit(fn) needs a function");
+});
+
+it("an exit handler that throws keeps neither the others nor the next app from their turn", () => {
+  const sys = makeSys();
+  const log = [];
+  sys.onExit(() => log.push("a"));
+  sys.onExit(() => { throw new RangeError("first"); });
+  sys.onExit(() => { throw new TypeError("last in, so first"); });
+  sys.backlight(5);
+  throws(() => sys.nextApp(), TypeError, "last in");
+  eq([log, sys.backlight()], [["a"], START_BACKLIGHT]);
+});
+
+it("an exit handler cannot launch, and the app after it can", () => {
+  const launched = [];
+  const sys = makeSys({ launch: path => { launched.push(path); } });
+  sys.onExit(() => sys.launch("/late.js"));
+  sys.launch("/a.js");
+  sys.nextApp();
+  sys.launch("/b.js");
+  eq(launched, ["/a.js", "/b.js"]);
 });
 
 it("the dashboard's backlight slider starts at the level in force", () => {

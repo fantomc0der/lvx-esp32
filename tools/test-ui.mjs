@@ -16,7 +16,7 @@ import { readFileSync } from "node:fs";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { transformJsx } from "./jsx.mjs";
-import { makeLv, makeFs, MADE_WITHOUT, MADE_FLEX, MADE_ALIGN } from "./lv-mock.mjs";
+import { makeLv, makeFs, makeSys, MADE_WITHOUT, MADE_FLEX, MADE_ALIGN } from "./lv-mock.mjs";
 import { deriveModel } from "./widget-methods.mjs";
 import { derivePropModel } from "./widget-props.mjs";
 
@@ -53,6 +53,13 @@ function fresh() {
 function elsewhere() {
   const { lv } = fresh();
   return lv.obj(lv.screen());
+}
+
+// The runtime with a `sys` it can hear the exit from. sys.nextApp() leaves the app.
+function leavable(over) {
+  const env = makeLv(), sys = makeSys(over);
+  const load = new Function("lv", "sys", "console", readFileSync("app/lib/ui.js", "utf8") + "\n;return UI;");
+  return { ...env, sys, ui: load(env.lv, sys, console) };
 }
 
 const settle = () => new Promise(r => setImmediate(r));
@@ -4736,6 +4743,92 @@ function runBuiltApp(path, files) {
   new Function("lv", "fs", "console", src)(env.lv, fs, console);
   return { ...env, fs };
 }
+
+// ---------------------------------------------------------------- leaving the app
+
+it("leaving the app runs every cleanup once, while the widgets are there", async () => {
+  const { ui, lv, sys, stats, timers } = leavable();
+  const { h, render, useEffect, useInterval, useRef } = ui;
+  const log = [];
+  const Part = ({ name, children }) => {
+    const w = useRef(null);
+    useEffect(() => () => log.push(name + w.current.index()), []);
+    useInterval(() => {}, 1000);
+    return h("obj", { ref: w }, children);
+  };
+  const side = lv.obj(lv.screen()), pane = lv.obj(lv.screen());
+  const gone = render(h(Part, { name: "gone" }), side);
+  gone.unmount();
+  const inside = { current: null };
+  render([h(Part, { name: "a" }), h(Part, { name: "b" }, h("obj", { ref: inside }))], pane);
+  render(h(Part, { name: "in b" }), inside.current);
+  log.length = 0;
+  const deleted = stats.deleted;
+  sys.nextApp();
+  eq(log, ["a0", "b1", "in b0"]);
+  eq(inside.current, null, "refs are cleared");
+  eq(timers.size, 0, "intervals are stopped");
+  eq(stats.deleted, deleted, "the widgets are left for the firmware");
+  sys.nextApp();
+  eq(log.length, 3);
+});
+
+it("the app's own exit handlers run before the trees go", () => {
+  const { ui, lv, sys } = leavable();
+  const { h, render, useEffect } = ui;
+  const log = [], w = { current: null };
+  sys.onExit(() => log.push("first " + !!w.current));
+  const App = () => {
+    useEffect(() => sys.onExit(() => log.push("in an effect " + !!w.current)), []);
+    useEffect(() => () => log.push("cleanup"), []);
+    return h("label", { ref: w });
+  };
+  render(h(App), lv.obj(lv.screen()));
+  sys.nextApp();
+  eq(log, ["in an effect true", "first true", "cleanup"]);
+});
+
+it("firmware that has no sys.onExit() runs the runtime all the same", () => {
+  const { ui, dump } = leavable({ onExit: undefined });
+  ui.render(ui.h("label", { text: "up" }));
+  eq(dump(), 'label "up"\n');
+});
+
+it("a cleanup that renders at the exit does not go on for ever", () => {
+  const { ui, lv, sys } = leavable();
+  const { h, render, useEffect } = ui;
+  let times = 0;
+  const Again = () => {
+    useEffect(() => () => { if (++times < 100) render(h(Again), lv.obj(lv.screen())); }, []);
+    return h("label", { text: "x" });
+  };
+  render(h(Again), lv.obj(lv.screen()));
+  sys.nextApp();
+  eq(times, 1);
+});
+
+it("the debounced save in the docs saves once, and when the component or the app goes", async () => {
+  const doc = readFileSync("docs/ui-runtime.md", "utf8");
+  const [, jsx] = doc.slice(doc.indexOf("### Saving once a person stops")).match(/```jsx\r?\n([^]*?)```/);
+  const code = transformJsx(jsx);
+  for (const [how, wait] of [["app", 0], ["component", 0], ["app", 700], ["component", 700]]) {
+    const { ui, lv, sys, screen, change, advance } = leavable();
+    const fs = makeFs({});
+    const Settings = new Function("lv", "fs", "sys", ...Object.keys(ui), code + "\nreturn Settings;")(lv, fs, sys, ...Object.values(ui));
+    const tree = ui.render(ui.h(Settings), lv.obj(lv.screen()));
+    await advance(2000);
+    eq(fs.exists("/settings.json"), false, "nothing to save yet");
+    const slider = screen.kids[0].kids[0];
+    for (const v of [10, 20, 30]) { change(slider, v); await advance(200); }
+    eq(fs.exists("/settings.json"), false, "still being dragged");
+    await advance(wait);
+    eq(fs.exists("/settings.json"), wait > 0, "after " + wait);
+    if (wait) fs.remove("/settings.json");
+    if (how === "app") sys.nextApp(); else tree.unmount();
+    eq(fs.exists("/settings.json"), !wait, `${how} left after ${wait}`);
+    if (!wait) eq(fs.read("/settings.json"), '{"level":30}');
+  }
+});
 
 it("the built tasks app renders, reorders and persists", async () => {
   const { screen, dump, fire, stats, fs } = runBuiltApp("app/apps/tasks.js", {});

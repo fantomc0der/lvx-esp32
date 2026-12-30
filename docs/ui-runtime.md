@@ -207,7 +207,7 @@ Two things differ from React, both because of what this board is:
 
 - **`useState` bails out on an unchanged value.** Writing the same reading every second renders nothing at all, which is what a polling app does most of the time.
 - **`useInterval(fn, ms)` replaces `setInterval`, which does not exist here.** It owns an `lv.timer`: stopped when the component goes away, restarted when `ms` changes, and always calling the newest `fn` rather than the one that happened to be current when the timer started. Pass `null` for `ms` to stop it.
-- **There is no `useTimeout`**, because an effect with a [one-shot timer](binding-api.md#timers) is one: `useEffect(() => { const t = lv.timer(600, () => save(items), { once: true }); return () => t.stop(); }, [items])` saves once, 600 ms after `items` last changed. The cleanup stops the timer when `items` changes again and when the component goes away, so a save that is still waiting then is not made.
+- **There is no `useTimeout`**, because an effect with a [one-shot timer](binding-api.md#timers) is one: `useEffect(() => { const t = lv.timer(600, () => save(items), { once: true }); return () => t.stop(); }, [items])` saves once, 600 ms after `items` last changed. The cleanup stops the timer when `items` changes again and when the component goes away, so a save that is still waiting then is not made. [Saving once a person stops changing it](#saving-once-a-person-stops-changing-it) makes it.
 
 ```jsx
 function Vitals() {
@@ -218,6 +218,41 @@ function Vitals() {
 ```
 
 There is no `useContext`, no `useReducer`, no class components, no error boundaries, no portals, no Suspense, and no `React.memo`. A component that throws is reported over serial and the rest of the tree keeps running; [what a throw leaves behind](#when-a-render-throws) is spelled out below.
+
+### Leaving the app
+
+When the app is [left](binding-api.md#when-the-app-is-left), whether by `sys.launch()`, the corner button, BOOT or serial, the runtime unmounts every tree that is up: every effect's cleanup runs once, intervals stop and refs are cleared. React does not do this when a browser tab closes. Here going from one app to another is part of using the board, and a cleanup that stores something would otherwise work for a component that goes and not for an app that does.
+
+- **The widgets are still there** while the cleanups run, so one can read a widget that it kept a handle to. A `ref` of the component itself still points at its widget, as in any unmount.
+- **The app's own `sys.onExit()` handlers run first**, those registered in an effect included, with the trees up and the refs set.
+- **Nothing renders any more.** State that a cleanup or a handler writes is not shown, because the render would come after the script has gone. A tree that a cleanup mounts with `render()` goes without its own cleanups.
+- **The 2 seconds are for all of it.** A cleanup that is still running then is ended, and the ones after it do not run. One that throws is reported and stops nothing.
+- **Not on a reset or a power cut**, nor for a script that throws while it is first evaluated. Firmware without `sys.onExit()` runs no cleanups when the app is left.
+
+### Saving once a person stops changing it
+
+A slider reports every step of a drag, so the write waits until 600 ms after the last. A cleanup writes what is still waiting when the component goes, and so when the app is left:
+
+```jsx
+function Settings() {
+  const [level, setLevel] = useState(80);
+  const unsaved = useRef(null);   // what has yet to be written
+  const save = () => {
+    if (unsaved.current && fs.write("/settings.json", JSON.stringify(unsaved.current))) unsaved.current = null;
+  };
+
+  useEffect(() => {
+    const t = lv.timer(600, save, { once: true });
+    return () => t.stop();        // the next change puts it off
+  }, [level]);
+  useEffect(() => save, []);      // save is the cleanup here
+
+  return <slider align="center" w="80%" range={[0, 100]} value={level}
+                 onChange={e => { unsaved.current = { level: e.value }; setLevel(e.value); }} />;
+}
+```
+
+What is to be written is kept in a ref, because a cleanup sees the state of the render it came from: the one with `[]` would write the level of the first. An effect that writes on every change, as [`tasks.jsx`](../app/src/tasks.jsx) does, has nothing waiting and needs none of this.
 
 ## The build step
 
@@ -360,6 +395,7 @@ The same fake runs a whole app: evaluate its built file with `lv`, `sys`, `fs` a
 - **Flex.** `flow(widget)` is the `flex` a widget lays its children out by, which a script cannot read.
 - **LEDs.** `lamp(led)` is how brightly the board draws it, 0 to 255, which a script cannot read: its `brightness` while it is on, and 0 while it is off.
 - **Backlight.** `sys.backlight()` reads what the app last set, and starts at the board's level. `sys.nextApp()`, which only the fake has, puts it back as a switch to another app does, so run the next app with the same `sys` after it.
+- **Leaving.** `sys.nextApp()` first runs what the app gave `sys.onExit()`, in the board's order, and with it the effect cleanups. An exception in one reaches the test, after the others have run. The timers and widgets of the old app stay in its own `makeLv()`, so make a new one for the next. The 2 second limit is not there: a handler that never returns hangs the test.
 - **Storage.** `makeFs(files, dirs)` is an in-memory `fs` that, like the board's, will not write into a directory nobody made and returns `false` for removing a file that is not there. `fs.fail("write")` makes a call return what the board returns for a refusal, `fs.fail("read", { path, error })` makes it throw for one path, and `fs.unmount()` is a board with no storage at all. A read over 256 KB throws, as on the board.
 
 This does not replace [`app/selftest.js`](../app/selftest.js), which is still the only thing that tests the binding layer, and still needs the panel.

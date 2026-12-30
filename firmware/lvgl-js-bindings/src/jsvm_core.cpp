@@ -15,6 +15,8 @@
 //     to destroy the binding that invoked it (clean away its own widget). Never
 //     hand a stored JSValue straight to JS_Call. A timer's is the exception: its
 //     binding cannot go while its callback runs, even if that stops the timer.
+//   * The exit handlers are the last of a script to run. jsvm_stop() calls them before
+//     it takes anything down, and nothing after them calls into JS.
 //   * Every widget with bindings also sits in a global intrusive list;
 //     jsvm_stop() walks whatever LV_EVENT_DELETE didn't reach (the screen object,
 //     which lv_obj_clean() does not delete) before freeing the context.
@@ -52,6 +54,9 @@ static const size_t kStackReserve = 10 * 1024;
 // Less than this and no script worth the name would run.
 static const size_t kMinScriptStack = 8 * 1024;
 
+// What the running script got.
+static size_t g_script_stack = 0;
+
 // Gives the engine its share of the stack of the task it is called from, whatever size
 // the sketch made that. The engine counts from the top, which it takes to be here.
 // Returns that share, or 0 for a task with too little.
@@ -65,8 +70,9 @@ static size_t set_stack_limit() {
     return 0;
   }
   JS_UpdateStackTop(g_rt);
-  JS_SetMaxStackSize(g_rt, left - kStackReserve);
-  return left - kStackReserve;
+  g_script_stack = left - kStackReserve;
+  JS_SetMaxStackSize(g_rt, g_script_stack);
+  return g_script_stack;
 }
 
 // JS heap in PSRAM. usable_size must report 0: QuickJS treats it as writable
@@ -122,8 +128,16 @@ void jsvm_call_reporting(JSValue fn, int argc, JSValueConst *argv) {
 // is parked here and collected by the host from outside the VM.
 static char g_pending_launch[128];
 
+// The exit handlers are running. What comes next is settled by then, and a request
+// left in g_pending_launch would be the next script's.
+static bool g_leaving = false;
+
 bool jsvm_request_launch(const char *name) {
   if (strlen(name) >= sizeof(g_pending_launch)) return false;
+  if (g_leaving) {
+    Serial.printf("[js] sys.launch(\"%s\") does nothing: the script is being left already\n", name);
+    return true;
+  }
   strcpy(g_pending_launch, name);
   return true;
 }
@@ -469,6 +483,101 @@ static void timer_mark(JSRuntime *rt, JSValueConst self, JS_MarkFunc *mark) {
   if (b) JS_MarkValue(rt, b->fn, mark);
 }
 
+// ---------------------------------------------------------------- exit handlers
+
+// A script is always left between two passes of loop(), with none of it running, so
+// what it has registered here can be called like anything else, while all it made is
+// still there. Then comes the rest of jsvm_stop(), and nothing of the script runs again.
+struct ExitHandler {
+  JSValue fn;  // duped
+  int64_t id;  // what the function that removes it goes by
+  ExitHandler *next;
+};
+static ExitHandler *g_exits = nullptr;  // the newest first, which is the order they run in
+static int64_t g_last_exit_id = 0;
+
+// How long all of a script's handlers get together. The screen stands still meanwhile,
+// and a handler that never returned would leave the board with no way out of the script.
+static const int64_t kExitBudgetMs = 2000;
+static int64_t g_exit_deadline;
+static bool g_exit_interrupted;
+
+// Takes the handler `at` points at off the list. Its function is the caller's to free.
+static JSValue exit_take(ExitHandler **at) {
+  ExitHandler *h = *at;
+  const JSValue fn = h->fn;
+  *at = h->next;
+  js_free(jsvm_ctx, h);
+  return fn;
+}
+
+static void drop_exit_handlers() {
+  while (g_exits) JS_FreeValue(jsvm_ctx, exit_take(&g_exits));
+}
+
+static JSValue js_exit_remove(JSContext *ctx, JSValueConst, int, JSValueConst *, int, JSValueConst *data) {
+  int64_t id = 0;
+  JS_ToInt64(ctx, &id, data[0]);
+  for (ExitHandler **at = &g_exits; *at; at = &(*at)->next) {
+    if ((*at)->id != id) continue;
+    JS_FreeValue(ctx, exit_take(at));
+    break;
+  }
+  return JS_UNDEFINED;
+}
+
+JSValue jsvm_on_exit(JSContext *ctx, JSValueConst fn) {
+  JSValue id = JS_NewInt64(ctx, ++g_last_exit_id);
+  JSValue remove = JS_NewCFunctionData(ctx, js_exit_remove, 0, 0, 1, &id);
+  if (JS_IsException(remove)) return remove;
+  ExitHandler *h = static_cast<ExitHandler *>(js_malloc(ctx, sizeof(ExitHandler)));
+  if (!h) {
+    JS_FreeValue(ctx, remove);
+    return JS_EXCEPTION;
+  }
+  h->fn = JS_DupValue(ctx, fn);
+  h->id = g_last_exit_id;
+  h->next = g_exits;
+  g_exits = h;
+  return remove;
+}
+
+// The engine asks this every so often while script runs, and a true answer ends that
+// script with an error it cannot catch. The engine itself can, though: a Promise takes
+// what its executor throws for a rejection, and a loop that makes such promises would go
+// on for ever. So no function can be called from here on, for want of stack.
+static int exit_overdue(JSRuntime *rt, void *) {
+  if (jsvm_uptime_ms() < g_exit_deadline) return 0;
+  g_exit_interrupted = true;
+  JS_SetMaxStackSize(rt, 1);
+  return 1;
+}
+
+// Each is off the list before it is called, so that none runs twice. One that a handler
+// adds is the newest and runs next, in what is left of the time.
+static void run_exit_handlers() {
+  g_leaving = true;
+  g_exit_interrupted = false;
+  g_exit_deadline = jsvm_uptime_ms() + kExitBudgetMs;
+  JS_SetInterruptHandler(g_rt, exit_overdue, nullptr);
+  while (g_exits && jsvm_uptime_ms() < g_exit_deadline) {
+    JSValue fn = exit_take(&g_exits);
+    JSValue r = JS_Call(jsvm_ctx, fn, JS_UNDEFINED, 0, nullptr);
+    // Putting an error into words can call functions of the script's, which are held to
+    // the time like the handler was.
+    JS_SetMaxStackSize(g_rt, g_script_stack);
+    if (JS_IsException(r)) jsvm_report_exception();
+    JS_FreeValue(jsvm_ctx, r);
+    JS_FreeValue(jsvm_ctx, fn);
+  }
+  if (g_exits || g_exit_interrupted) {
+    Serial.printf("[js] the exit handlers had %u ms and were not done: something may not be saved\n",
+                  (unsigned)kExitBudgetMs);
+    drop_exit_handlers();
+  }
+  g_leaving = false;
+}
+
 // ---------------------------------------------------------------- setup / teardown
 
 static const JSClassDef kWidgetClassDef = { "LvWidget", nullptr, nullptr, nullptr, nullptr };
@@ -561,7 +670,12 @@ bool jsvm_start(const char *src, const char *filename) {
   const uint32_t t0 = millis();
   JSValue r = JS_Eval(jsvm_ctx, src, strlen(src), filename, JS_EVAL_TYPE_GLOBAL);
   const bool ok = !JS_IsException(r);
-  if (!ok) jsvm_report_exception();
+  if (!ok) {
+    jsvm_report_exception();
+    // It never got going, so there is nothing of a person's to save, and a handler could
+    // write defaults over a file that the script threw before it had read.
+    drop_exit_handlers();
+  }
   JS_FreeValue(jsvm_ctx, r);
   Serial.printf("[js] %s: eval %s in %lu ms\n", filename, ok ? "ok" : "FAILED",
                 (unsigned long)(millis() - t0));
@@ -595,6 +709,10 @@ void jsvm_pump() {
 
 void jsvm_stop() {
   if (!g_rt) return;
+
+  // The last script to run, so it goes before anything it could use, and all it leaves
+  // behind goes in what follows.
+  run_exit_handlers();
 
   // Order matters. Anything that can re-enter the VM dies first, so no callback
   // can fire into a half-dismantled world: module state holding callbacks, then
