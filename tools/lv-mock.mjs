@@ -53,7 +53,8 @@
 //     A textarea is changed by a keyboard, which types into one however it is.
 //   * A `flexAlign` turns flex on, in a row, except for a widget that was told
 //     `flex: "none"`. What a widget's children are laid out by is flow().
-//   * Timers run by advance() come due, and take their turns, the way LVGL's do.
+//   * Timers run by advance() come due, and take their turns, the way LVGL's do. A
+//     timer that stops or restarts itself does so when its callback returns.
 //
 // There is no layout engine here, so .bounds() is only ever what a test says it
 // is, and an exception in a callback reaches the test instead of being reported
@@ -548,7 +549,23 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
   // late once: it does not fire again to make up the runs it missed.
   function runTimer(t) {
     t.last = now;
-    t.fn();
+    t.calling = true;
+    t.again = !t.once;
+    try {
+      t.fn();
+    } finally {
+      t.calling = false;
+      if (!t.again) endTimer(t);
+    }
+  }
+
+  function startTimer(t) {
+    timers.add(t);
+    timersChanged = true;
+  }
+
+  function endTimer(t) {
+    if (timers.delete(t)) timersChanged = true;
   }
 
   // lv_timer_create() adds at the head of the list, so the newest goes first.
@@ -602,14 +619,18 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
       return handle;
     },
     size: () => ({ w: size.w, h: size.h }),
-    timer: (ms, fn) => {
-      const t = { ms: Math.max(10, Math.min(MAX_TIMER_MS, Math.trunc(ms) || 0)), fn, stopped: false, last: now };
-      t.stop = () => {
-        t.stopped = true;
-        if (timers.delete(t)) timersChanged = true;
+    timer: (ms, fn, options = {}) => {
+      if (typeof fn !== "function") throw new TypeError("timer(ms, fn) needs a function");
+      if (Object(options) !== options) throw new TypeError("timer(ms, fn, options) needs an object, as in { once: true }");
+      const t = { ms: Math.max(10, Math.min(MAX_TIMER_MS, Math.trunc(ms) || 0)), fn,
+                  once: !!options.once, calling: false, again: false, last: now };
+      t.stop = () => { if (t.calling) t.again = false; else endTimer(t); };
+      t.restart = () => {
+        t.last = now;
+        t.again = true;
+        if (!timers.has(t)) startTimer(t);
       };
-      timers.add(t);
-      timersChanged = true;
+      startTimer(t);
       return t;
     },
     symbol: Object.fromEntries(
@@ -638,7 +659,7 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
     wait: ms => { checkMs(ms); now += ms; },
     // Fire every timer once, due or not, without moving the clock. For a test
     // that wants the next readout and does not care when it was due.
-    tick: () => { for (const t of newestFirst()) if (!t.stopped) runTimer(t); },
+    tick: () => { for (const t of newestFirst()) if (timers.has(t)) runTimer(t); },
     // Dispatch an event the way event_trampoline() does: the widget first, then
     // the touch point.
     fire,

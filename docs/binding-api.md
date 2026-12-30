@@ -8,7 +8,7 @@ This page is the whole API, and everything below is what the firmware provides. 
 
 Six globals exist in every script: `lv`, `sys`, `fs`, `wifi`, `fetch`, and `console`. There is no module system and no `import`; one script file is the whole app, and `fs` is how it reaches storage.
 
-The full modern language is available (closures, template literals, BigInt, JSON, `Promise`, `async`/`await` — the host pumps QuickJS's job queue every loop, so promise reactions actually run). There is no `setTimeout`; use `lv.timer`.
+The full modern language is available (closures, template literals, BigInt, JSON, `Promise`, `async`/`await` — the host pumps QuickJS's job queue every loop, so promise reactions actually run). There is no `setTimeout`; use [`lv.timer` with `{ once: true }`](#timers).
 
 ## lv — widgets
 
@@ -33,7 +33,7 @@ The full modern language is available (closures, template literals, BigInt, JSON
 | `lv.dropdown(parent, props?)` | drop-down picker; `options`. `.value()` is the selected **index** |
 | `lv.spinner(parent, props?)` | indeterminate busy indicator; `duration` (ms per turn), `sweep` (arc degrees) |
 | `lv.led(parent, props?)` | status lamp; `color` is the lamp colour, `value` is on/off, `brightness` is how bright it is [while it is on](#an-leds-value-and-brightness) |
-| `lv.timer(ms, fn)` | LVGL timer; returns a handle with `.stop()`; 10 ms floor, and a period over 2^31 - 1 ms (24.8 days) is held to that |
+| `lv.timer(ms, fn, options?)` | calls `fn` every `ms` milliseconds, or once with `{ once: true }`; returns a handle with `.stop()` and `.restart()`, see [timers](#timers) |
 
 **What can be a parent.** Any widget but a roller, a tabview and a textarea, whose own children are the parts LVGL draws them from: a maker given one of those as its parent throws a `TypeError` that names it (`an lv.roller cannot have other widgets inside it`) and makes nothing. A tabview's content goes into the container `.addTab(name)` returns. Everything else takes widgets, the screen, list rows and tab pages included, so a badge on a button, a value in the middle of an arc and an icon in a list row all work. LVGL does not lay such a child out around what the parent draws, so place it with `align` (in a list row, which is a flex row, it follows the caption instead). [`tools/check-js-api.mjs`](../tools/check-js-api.mjs) reports a refused parent where it can see what the parent is, by the same rule as for [methods](#widget-methods), and with the same opt-out comment. Firmware older than this rule makes the widget, and there moving it to the front of a roller with `.index(0)` corrupts memory at the roller's next change of options.
 
@@ -381,6 +381,38 @@ On firmware older than this rule, setting a textarea's text raises `"change"` as
 
 Every method sits on one shared prototype, so the ones marked "lists only" and the like exist on every handle and refuse at the point of the call: `lv.label(p, {}).push(3)` throws `push() only works on lv.chart widgets`. [`tools/check-js-api.mjs`](../tools/check-js-api.mjs) catches that on the PC where it can see what the receiver is — a `const` bound straight to a maker call, and chains through `.set()` and `.on()`. A widget from `.add()` or `.addTab()`, a function parameter or anything reassigned is left to the board, so the failure above is still reachable; the check narrows the gap rather than closing it. A line that means to call the wrong method (the misuse section of [`app/selftest.js`](../app/selftest.js)) opts out with a `// check-js-api: wrong kind on purpose` comment.
 
+### Timers
+
+`lv.timer(ms, fn, options?)` calls `fn`, with no arguments, every `ms` milliseconds until it is stopped. `{ once: true }` makes a one-shot, which calls it once. Any true value will do for `once`, and without it, or with a false one, the timer repeats. It is the only option there is. Options that are not an object (`null` and `true` included) throw a `TypeError`, since ignoring them would leave a timer that repeats; `undefined` is the same as leaving them out.
+
+The time is a whole number of milliseconds, with the fraction dropped. Under 10, which includes 0, a negative number and `NaN`, it is 10, and over 2^31 - 1 (24.8 days) it is that. It is the least that passes, not an exact one: timers run between frames, so one that comes due during slow work is late, and a late one runs once rather than catching up.
+
+The handle has two methods, which work on both kinds and return nothing:
+
+| Method | On a timer that is waiting | On one that was stopped, or a one-shot that has fired |
+|---|---|---|
+| `.stop()` | it does not fire | does nothing |
+| `.restart()` | the whole period starts over from now | the timer starts again, with the same period, function and kind |
+
+So a handle can be used for as long as the script keeps it. A timer may stop or restart itself, stop or restart another, and make new ones from inside its own `fn`, and there the last of `.stop()` and `.restart()` counts. A one-shot whose `fn` throws has fired like any other. A script need not keep the handle: a timer nobody holds still fires. When the app is replaced or reloaded, its timers go without firing, a one-shot that is waiting included.
+
+#### Doing something once a person stops changing it
+
+A slider raises `change` for every step of a drag, and a file should not be written that often. One timer that every change puts off (a debounce) saves once, 600 ms after the last of them:
+
+```js
+let level = 80;
+const save = lv.timer(600, () => fs.write("/settings.json", JSON.stringify({ level })), { once: true });
+save.stop();   // nothing to save yet
+
+lv.slider(lv.screen(), { align: "center", w: "80%", range: [0, 100], value: level }).on("change", w => {
+  level = w.value();
+  save.restart();
+});
+```
+
+A change made less than 600 ms before the app is left is not saved, because the timer goes with the app and the script is [not told](#ownership-and-gc-rules-why-scripts-cant-crash-the-firmware). Keep the time short, and where the app itself switches with `sys.launch()`, write the file before that call.
+
 ## fs — files
 
 Paths are absolute. An unprefixed path uses the SD card, falling back to the flash partition when no card is fitted; a `flash:` prefix always means flash. Reads block the UI task and are capped at 256 KB, so this is for config, logs, and cached data rather than large media.
@@ -481,9 +513,9 @@ button.on("click", () => { lv.screen().clean(); showOtherScreen(); });
 
 This is the correctness core of the binding layer; the invariants, in script-author terms:
 
-- Every callback you pass to `.on()` or `lv.timer()` is retained by the C side (`JS_DupValue`) and released exactly once. Event callbacks are released by an `LV_EVENT_DELETE` hook on their widget, timer callbacks when `.stop()` is called or the app is torn down.
+- Every callback you pass to `.on()` or `lv.timer()` is retained by the C side (`JS_DupValue`) and released exactly once. Event callbacks are released by an `LV_EVENT_DELETE` hook on their widget, timer callbacks along with the timer's handle, once the timer is no longer running and the script has let go of the handle. A one-shot whose handle nobody kept lets go of its callback as soon as that has run.
 - A callback that throws is reported over serial (message + stack) and the app keeps running; exceptions never unwind into C.
-- A callback may destroy what invoked it. Stopping your own timer (`const t = lv.timer(200, () => t.stop())`, the one-shot idiom) and deleting the widget you are handling, or a container that holds it, are both safe: the binding layer holds its own references for the duration of the call.
+- A callback may destroy what invoked it. Stopping your own timer (`const t = lv.timer(200, () => t.stop())`) and deleting the widget you are handling, or a container that holds it, are both safe: the binding layer sees to it that the callback outlives the call.
 - Widget handles are weak: LVGL owns the widget tree, JS holds bare pointers. A handle kept across a `.clean()` of its container refers to a deleted widget, and using it throws `TypeError: widget has been deleted` rather than corrupting anything. Reloads are not a concern either way, since teardown destroys every handle along with the context.
 - `lv.screen()` returns a new handle on every call, and nothing else makes a second handle for a widget. So `lv.screen() === lv.screen()` is `false`, and a `Map` that has one as a key does not find it by another. They all stand for the one screen, and its `.index()` is -1, which no other widget's is. Any other widget has a single handle, the one its maker, `.add()` or `.addTab()` returned: the methods that return the widget return that one, and a handler is given the handle that `.on()` was called on.
 - Arguments are read and converted in full before a call does anything, because a getter, a `toString()` or a `valueOf()` on what you pass is your own code running inside the call. If it throws, or a value cannot be converted at all (a `Symbol`, or a `BigInt` where a number is wanted), the call throws the same error and has changed nothing: `.set()` leaves the widget as it was and `lv.<widget>(parent, props)` makes none. If it deletes the widget the call is for, the call throws `widget has been deleted`. `console.log()` is the exception, and leaves out an argument it cannot convert.

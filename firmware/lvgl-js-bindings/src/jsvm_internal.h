@@ -102,9 +102,10 @@ bool jsvm_bind_event(JSContext *ctx, lv_obj_t *obj, lv_event_code_t code,
 // widget's handler: by then it is too late to add one (see EventHub).
 bool jsvm_prepare_events(lv_obj_t *obj);
 
-// Creates an LVGL timer driving fn. Returns a JS handle with .stop(), or an
-// exception. Released by .stop(), or at teardown.
-JSValue jsvm_create_timer(JSContext *ctx, int32_t ms, JSValueConst fn);
+// Creates an LVGL timer driving fn, for one call if `once`. Returns a JS handle with
+// .stop() and .restart(), or an exception. fn is released with the handle, which the
+// core keeps for as long as the timer is running.
+JSValue jsvm_create_timer(JSContext *ctx, int32_t ms, bool once, JSValueConst fn);
 
 // ---------------------------------------------------------------- app switching
 // Records a launch request for the host to pick up after the current call

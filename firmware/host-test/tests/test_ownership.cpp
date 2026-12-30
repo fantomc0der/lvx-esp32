@@ -5,10 +5,10 @@
 // regression cases, and both are documented in docs/runtime-architecture.md:
 //
 //   1. A timer callback that stops its own timer. `const t = lv.timer(ms, () =>
-//      t.stop())` is the one-shot idiom, and it frees the binding holding the
-//      last reference to the closure that is mid-call. JS_Call only borrows
-//      func_obj, so without the trampoline's own dup this frees the running
-//      closure underneath the interpreter (a LoadProhibited panic on hardware).
+//      t.stop())` can leave nothing else holding the closure that is mid-call.
+//      JS_Call only borrows func_obj, so a binding let go there would free the
+//      running closure underneath the interpreter (a LoadProhibited panic on
+//      hardware). It is let go when the callback has returned.
 //      The layer has two trampolines and the same hazard on both, so the event
 //      one is here too: a click handler that cleans the screen it is attached to.
 //
@@ -93,6 +93,211 @@ void stopping_one_timer_leaves_others() {
 
   jsvm_stop();
   host_settle();
+}
+
+// ---- timers that fire once, and starting one again --------------------------
+
+// Lets time pass inside a callback, as slow work does.
+JSValue js_pass(JSContext *ctx, JSValueConst, int, JSValueConst *argv) {
+  int32_t ms = 0;
+  if (JS_ToInt32(ctx, &ms, argv[0])) return JS_EXCEPTION;
+  host_clock_advance(ms);
+  return JS_UNDEFINED;
+}
+
+// Runs src with `at`, a list for it to push to, and now(), the time since it started,
+// lets `ms` pass, and compares the list. Then checks that nothing is left behind.
+void timers_come_out_as(const char *name, const char *src, uint32_t ms, const char *want) {
+  const size_t base = host_heap_live_bytes();
+  run_script("const at = [], began = sys.uptime(), now = () => sys.uptime() - began;");
+  JSValue global = JS_GetGlobalObject(jsvm_ctx);
+  JS_SetPropertyStr(jsvm_ctx, global, "pass", JS_NewCFunction(jsvm_ctx, js_pass, "pass", 1));
+  JS_FreeValue(jsvm_ctx, global);
+  jsvm_repl_line(src);
+  host_tick(ms);
+  const size_t mark = host_serial_mark();
+  jsvm_repl_line("console.log('at=' + at)");
+  check_printed((std::string("timer: ") + name).c_str(), mark, "at", want);
+  jsvm_stop();
+  host_settle();
+  check_eq((std::string("timer: ") + name + ", and it leaks nothing").c_str(), host_heap_live_bytes(), base);
+}
+
+void one_shot_timers() {
+  timers_come_out_as("a one-shot fires once",
+                     "lv.timer(50, () => at.push(now()), { once: true })", 500, "50");
+  timers_come_out_as("any true value for once will do, and false or nothing repeats", R"JS(
+    lv.timer(50, () => at.push("a"), { once: [1] });
+    lv.timer(50, () => at.push("b"), { once: 0 });
+    lv.timer(50, () => at.push("c"), {});
+    lv.timer(50, () => at.push("d"), undefined);
+  )JS", 100, "d,c,b,a,d,c,b");
+  timers_come_out_as("a one-shot has the floor and the ceiling of any timer", R"JS(
+    for (const ms of [0, -5, NaN, 2 ** 31, Infinity]) lv.timer(ms, () => at.push(ms + ":" + now()), { once: true });
+  )JS", 100, "NaN:10,-5:10,0:10");
+  timers_come_out_as("options that are not an object are refused, and make no timer", R"JS(
+    for (const o of [true, null, 1, "once"]) {
+      try { lv.timer(20, () => at.push("ran"), o); } catch (e) { at.push(e instanceof TypeError); }
+    }
+  )JS", 100, "true,true,true,true");
+  timers_come_out_as("a one-shot stopped in time never fires", R"JS(
+    const t = lv.timer(50, () => at.push(now()), { once: true });
+    t.stop();
+    t.stop();
+  )JS", 200, "");
+  timers_come_out_as("stopping one that has fired is harmless", R"JS(
+    const t = lv.timer(50, () => at.push(now()), { once: true });
+    lv.timer(100, () => { t.stop(); at.push("stopped"); }, { once: true });
+  )JS", 200, "50,stopped");
+  timers_come_out_as("a one-shot may stop itself while it runs", R"JS(
+    const t = lv.timer(50, () => { t.stop(); t.stop(); at.push(now()); }, { once: true });
+  )JS", 300, "50");
+  timers_come_out_as("a one-shot that throws is over too",
+                     "lv.timer(50, () => { at.push(now()); throw new Error('mine'); }, { once: true })", 300, "50");
+  timers_come_out_as("a one-shot stops being one timer among others", R"JS(
+    lv.timer(20, () => at.push("a"));
+    lv.timer(20, () => at.push("b"), { once: true });
+    lv.timer(20, () => at.push("c"));
+  )JS", 60, "c,b,a,c,a,c,a");
+  timers_come_out_as("a one-shot may start another from its callback", R"JS(
+    lv.timer(50, () => { at.push(now()); lv.timer(30, () => at.push(now()), { once: true }); }, { once: true });
+  )JS", 300, "50,80");
+  // LVGL leaves a timer whose repeat count has run out for another period when one was
+  // deleted in the same pass.
+  timers_come_out_as("a one-shot that stops another timer still fires once", R"JS(
+    const other = lv.timer(20, () => at.push("other"));
+    const t = lv.timer(20, () => { at.push(now()); other.stop(); }, { once: true });
+  )JS", 200, "20");
+}
+
+void timers_started_again() {
+  timers_come_out_as("a one-shot put off fires once, a period after the last time", R"JS(
+    const t = lv.timer(50, () => at.push(now()), { once: true });
+    let n = 0;
+    const user = lv.timer(20, () => { if (++n === 5) user.stop(); t.restart(); });
+  )JS", 500, "150");
+  timers_come_out_as("a one-shot that has fired can be started again", R"JS(
+    const t = lv.timer(50, () => at.push(now()), { once: true });
+    lv.timer(100, () => t.restart(), { once: true });
+  )JS", 500, "50,150");
+  timers_come_out_as("one that was stopped can be started again", R"JS(
+    const t = lv.timer(50, () => at.push(now()), { once: true });
+    t.stop();
+    lv.timer(100, () => t.restart(), { once: true });
+  )JS", 500, "150");
+  timers_come_out_as("a one-shot that restarts itself fires that often", R"JS(
+    const t = lv.timer(50, () => { at.push(now()); if (at.length < 3) t.restart(); }, { once: true });
+  )JS", 500, "50,100,150");
+  timers_come_out_as("the last of stop() and restart() in a callback counts", R"JS(
+    const a = lv.timer(50, () => { at.push("a"); a.restart(); a.stop(); }, { once: true });
+    const b = lv.timer(50, () => { at.push("b"); b.stop(); if (at.length < 4) b.restart(); });
+  )JS", 500, "b,a,b,b");
+  timers_come_out_as("a repeating timer starts its period over and goes on", R"JS(
+    const t = lv.timer(50, () => at.push(now()));
+    lv.timer(30, () => t.restart(), { once: true });
+  )JS", 200, "80,130,180");
+  timers_come_out_as("a repeating timer that was stopped repeats again", R"JS(
+    const t = lv.timer(50, () => at.push(now()));
+    t.stop();
+    t.restart();
+    t.restart();
+  )JS", 120, "50,100");
+  timers_come_out_as("a timer that has fired is stopped from outside", R"JS(
+    const t = lv.timer(50, () => at.push(now()));
+    const o = lv.timer(50, () => at.push("once"), { once: true });
+    lv.timer(120, () => { t.stop(); o.restart(); o.stop(); }, { once: true });
+  )JS", 500, "once,50,100");
+  timers_come_out_as("the period of one that restarts itself runs from there", R"JS(
+    const t = lv.timer(50, () => { at.push(now()); pass(20); if (at.length < 2) t.restart(); }, { once: true });
+  )JS", 300, "50,120");
+  // LVGL goes round all the timers again after a callback that made one.
+  timers_come_out_as("one slower than its period leaves the others their turn", R"JS(
+    lv.timer(20, () => at.push("other"));
+    const t = lv.timer(20, () => {
+      at.push("slow");
+      if (at.length > 5) return;
+      t.stop();
+      t.restart();
+      pass(30);
+    }, { once: true });
+  )JS", 20, "slow,other");
+  timers_come_out_as("restart() of something else does nothing", R"JS(
+    const t = lv.timer(50, () => at.push(now()), { once: true });
+    t.restart.call({});
+    t.stop.call({});
+  )JS", 100, "50");
+}
+
+// Nobody keeps the handle, so the callback goes as soon as it has run.
+void a_one_shot_lets_go_of_its_callback() {
+  run_script(R"JS(
+    let ran = 0;
+    const burst = () => { for (let i = 0; i < 100; i++) lv.timer(20, () => { ran += i >= 0; }, { once: true }); };
+    burst();
+  )JS");
+  host_tick(40);
+  const size_t blocks = host_heap_live_blocks();
+  for (int i = 0; i < 20; i++) {
+    jsvm_repl_line("burst()");
+    host_tick(40);
+  }
+  const size_t mark = host_serial_mark();
+  jsvm_repl_line("console.log('ran=' + ran)");
+  check_printed("timer: every one of many fires", mark, "ran", "2100");
+  check("timer: the callbacks of those that fired are let go", host_heap_live_blocks() < blocks + 50);
+  jsvm_stop();
+  host_settle();
+}
+
+// Each callback refers to its own handle, which only the engine's collector can undo.
+void handles_their_callbacks_refer_to_are_collected() {
+  run_script(R"JS(
+    const burst = () => { for (let i = 0; i < 100; i++) { const t = lv.timer(20, () => t.stop(), { once: true }); } };
+    burst();
+  )JS");
+  host_tick(40);
+  JS_RunGC(JS_GetRuntime(jsvm_ctx));
+  const size_t blocks = host_heap_live_blocks();
+  for (int i = 0; i < 20; i++) {
+    jsvm_repl_line("burst()");
+    host_tick(40);
+  }
+  JS_RunGC(JS_GetRuntime(jsvm_ctx));
+  check("timer: callbacks that refer to their own timer are collected", host_heap_live_blocks() < blocks + 50);
+  jsvm_stop();
+  host_settle();
+}
+
+// The collector must leave alone a timer that no script can reach but LVGL will fire.
+void a_running_timer_survives_the_collector() {
+  const size_t mark = host_serial_mark();
+  run_script("{ const t = lv.timer(50, () => { t.stop(); console.log('kept=yes'); }, { once: true }); }");
+  JS_RunGC(JS_GetRuntime(jsvm_ctx));
+  host_tick(100);
+  check_printed("timer: one that nothing refers to still fires", mark, "kept", "yes");
+  jsvm_stop();
+  host_settle();
+}
+
+void one_shots_at_a_reload() {
+  const size_t base = host_heap_live_bytes();
+  const size_t mark = host_serial_mark();
+  run_script(R"JS(
+    const waiting = lv.timer(50, () => console.log("late=waiting"), { once: true });
+    const fired = lv.timer(10, () => {}, { once: true });
+    const stopped = lv.timer(50, () => console.log("late=stopped"), { once: true });
+    stopped.stop();
+    const again = lv.timer(10, () => { again.restart(); }, { once: true });
+    lv.timer(50, () => console.log("late=unheld"), { once: true });
+  )JS");
+  host_tick(30);
+  check("timer: the next script evaluates", run_script("lv.timer(100, () => console.log('next=ran'), { once: true })"));
+  host_tick(200);
+  check_printed("timer: the next script's one-shot fires", mark, "next", "ran");
+  check("timer: none waiting at a reload fires after it", !host_serial_contains_since(mark, "late="));
+  jsvm_stop();
+  host_settle();
+  check_eq("timer: a reload lets go of them all", host_heap_live_bytes(), base);
 }
 
 // ---- regression 2: a stale widget handle ----------------------------------
@@ -383,9 +588,9 @@ void timers_left_running_at_teardown_are_released() {
            host_heap_live_bytes(), base);
 }
 
-// Calling .stop() twice must be a no-op the second time. timer_release() sets
-// the wrapper's opaque to null precisely so a later .stop() finds nothing;
-// without that this is a double free.
+// Calling .stop() twice must be a no-op the second time. timer_end() clears the
+// binding's LVGL timer precisely so a later .stop() finds nothing; without that
+// this is a double free.
 void stopping_a_timer_twice_is_a_no_op() {
   const char *kSrc = R"JS(
     const t = lv.timer(20, () => {});
@@ -3130,6 +3335,12 @@ int main() {
 
   timer_stopping_itself_is_safe();
   stopping_one_timer_leaves_others();
+  one_shot_timers();
+  timers_started_again();
+  a_one_shot_lets_go_of_its_callback();
+  handles_their_callbacks_refer_to_are_collected();
+  a_running_timer_survives_the_collector();
+  one_shots_at_a_reload();
   stale_handle_throws_rather_than_corrupting();
   stale_handle_read_also_throws();
   event_trampoline_runs_the_handler();

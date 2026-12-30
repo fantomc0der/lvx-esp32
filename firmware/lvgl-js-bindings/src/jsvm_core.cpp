@@ -12,8 +12,9 @@
 //     lv_obj_add_event_cb() from a widget's own handler followed by that.
 //   * A trampoline holds its own reference to everything it passes into JS for
 //     the duration of the call: JS_Call only borrows, and a callback is allowed
-//     to destroy the binding that invoked it (stop its own timer, clean away
-//     its own widget). Never hand a stored JSValue straight to JS_Call.
+//     to destroy the binding that invoked it (clean away its own widget). Never
+//     hand a stored JSValue straight to JS_Call. A timer's is the exception: its
+//     binding cannot go while its callback runs, even if that stops the timer.
 //   * Every widget with bindings also sits in a global intrusive list;
 //     jsvm_stop() walks whatever LV_EVENT_DELETE didn't reach (the screen object,
 //     which lv_obj_clean() does not delete) before freeing the context.
@@ -314,63 +315,111 @@ bool jsvm_bind_event(JSContext *ctx, lv_obj_t *obj, lv_event_code_t code,
 
 // ---------------------------------------------------------------- timer bindings
 
+// What a timer handle holds, freed by the handle's finalizer. While its LVGL timer
+// exists the C side holds a reference to the handle, so a script need not keep one.
+// Once that timer is gone the script's own references decide, and a handle it still
+// has can be started again.
 struct TimerBinding {
-  JSValue fn;    // duped
-  JSValue self;  // duped timer wrapper — keeps opaque valid while stored
-  lv_timer_t *t;
+  JSValue fn;     // duped
+  JSValue self;   // the handle: a reference is held only while `t` is set
+  lv_timer_t *t;  // null once stopped, or fired for the only time
+  int32_t ms;
+  bool once;
+  bool calling;   // fn is running
+  bool again;     // while it is: whether the timer goes on afterwards
   TimerBinding *prev, *next;
 };
-static TimerBinding *g_timers = nullptr;
+static TimerBinding *g_timers = nullptr;  // those with an LVGL timer
 
-static void timer_release(TimerBinding *b, bool delete_lv_timer) {
-  if (b->prev) b->prev->next = b->next; else g_timers = b->next;
-  if (b->next) b->next->prev = b->prev;
-  if (delete_lv_timer) lv_timer_delete(b->t);
-  JS_SetOpaque(b->self, nullptr);  // make a later .stop() a no-op
-  JS_FreeValue(jsvm_ctx, b->fn);
-  JS_FreeValue(jsvm_ctx, b->self);
-  free(b);
-}
+static void timer_trampoline(lv_timer_t *t);
 
-static void timer_trampoline(lv_timer_t *t) {
-  TimerBinding *b = static_cast<TimerBinding *>(lv_timer_get_user_data(t));
-  // Hold our own reference across the call. The callback may stop its own
-  // timer — `const t = lv.timer(ms, () => t.stop())` is the one-shot idiom —
-  // which frees this binding and its JSValues. JS_Call only *borrows*
-  // func_obj, so dropping the last reference mid-call frees the closure
-  // underneath the running interpreter (verified: LoadProhibited panic).
-  JSValue fn = JS_DupValue(jsvm_ctx, b->fn);
-  jsvm_call_reporting(fn, 0, nullptr);
-  JS_FreeValue(jsvm_ctx, fn);
-}
-
-static JSValue js_timer_stop(JSContext *ctx, JSValueConst this_val, int, JSValueConst *) {
-  TimerBinding *b = static_cast<TimerBinding *>(JS_GetOpaque(this_val, g_timer_class));
-  if (b) timer_release(b, true);
-  return JS_UNDEFINED;
-}
-
-JSValue jsvm_create_timer(JSContext *ctx, int32_t ms, JSValueConst fn) {
-  if (ms < 10) ms = 10;  // floor: a 0ms JS timer would starve rendering
-
-  TimerBinding *b = static_cast<TimerBinding *>(malloc(sizeof(TimerBinding)));
-  if (!b) return JS_ThrowOutOfMemory(ctx);
-  JSValue self = JS_NewObjectClass(ctx, g_timer_class);
-  JS_SetOpaque(self, b);
-  b->fn = JS_DupValue(ctx, fn);
-  b->self = JS_DupValue(ctx, self);
-  b->t = lv_timer_create(timer_trampoline, ms, b);
+static void timer_start(TimerBinding *b) {
+  JS_DupValue(jsvm_ctx, b->self);
+  b->t = lv_timer_create(timer_trampoline, b->ms, b);
   b->prev = nullptr;
   b->next = g_timers;
   if (g_timers) g_timers->prev = b;
   g_timers = b;
+}
+
+// May free b, with the last reference to its handle.
+static void timer_end(TimerBinding *b) {
+  if (b->prev) b->prev->next = b->next; else g_timers = b->next;
+  if (b->next) b->next->prev = b->prev;
+  lv_timer_delete(b->t);
+  b->t = nullptr;
+  JS_FreeValue(jsvm_ctx, b->self);
+}
+
+static void timer_trampoline(lv_timer_t *t) {
+  TimerBinding *b = static_cast<TimerBinding *>(lv_timer_get_user_data(t));
+  // The callback may stop its own timer, or start it again. JS_Call only *borrows*
+  // func_obj, so the closure must outlive the call (verified: LoadProhibited panic).
+  // It does because the timer is ended here, afterwards, and never by the callback.
+  // LVGL's repeat count is not used: how soon LVGL deletes a timer that has run out
+  // depends on whether another was deleted in the same pass.
+  b->calling = true;
+  b->again = !b->once;
+  jsvm_call_reporting(b->fn, 0, nullptr);
+  b->calling = false;
+  if (!b->again) timer_end(b);
+}
+
+static JSValue js_timer_stop(JSContext *ctx, JSValueConst this_val, int, JSValueConst *) {
+  TimerBinding *b = static_cast<TimerBinding *>(JS_GetOpaque(this_val, g_timer_class));
+  if (b && b->calling) b->again = false;
+  else if (b && b->t) timer_end(b);
+  return JS_UNDEFINED;
+}
+
+// A timer that exists keeps its LVGL timer. After a callback that made one, LVGL goes
+// round all its timers again, so a callback slower than its period that got a new one
+// each time would keep the screen from ever being drawn.
+static JSValue js_timer_restart(JSContext *ctx, JSValueConst this_val, int, JSValueConst *) {
+  TimerBinding *b = static_cast<TimerBinding *>(JS_GetOpaque(this_val, g_timer_class));
+  if (!b) return JS_UNDEFINED;
+  b->again = true;
+  if (b->t) lv_timer_reset(b->t);
+  else timer_start(b);
+  return JS_UNDEFINED;
+}
+
+JSValue jsvm_create_timer(JSContext *ctx, int32_t ms, bool once, JSValueConst fn) {
+  JSValue self = JS_NewObjectClass(ctx, g_timer_class);
+  if (JS_IsException(self)) return self;
+  // From the engine's heap, which is what decides when it collects handles that only
+  // their own callbacks refer to.
+  TimerBinding *b = static_cast<TimerBinding *>(js_mallocz(ctx, sizeof(TimerBinding)));
+  if (!b) {
+    JS_FreeValue(ctx, self);
+    return JS_EXCEPTION;
+  }
+  b->fn = JS_DupValue(ctx, fn);
+  b->self = self;
+  b->ms = ms < 10 ? 10 : ms;  // floor: a 0ms JS timer would starve rendering
+  b->once = once;
+  JS_SetOpaque(self, b);
+  timer_start(b);
   return self;
+}
+
+static void timer_finalizer(JSRuntime *rt, JSValueConst self) {
+  TimerBinding *b = static_cast<TimerBinding *>(JS_GetOpaque(self, g_timer_class));
+  if (!b) return;
+  JS_FreeValueRT(rt, b->fn);
+  js_free_rt(rt, b);
+}
+
+// Lets the engine see a callback that refers to its own handle, and collect the two.
+static void timer_mark(JSRuntime *rt, JSValueConst self, JS_MarkFunc *mark) {
+  TimerBinding *b = static_cast<TimerBinding *>(JS_GetOpaque(self, g_timer_class));
+  if (b) JS_MarkValue(rt, b->fn, mark);
 }
 
 // ---------------------------------------------------------------- setup / teardown
 
 static const JSClassDef kWidgetClassDef = { "LvWidget", nullptr, nullptr, nullptr, nullptr };
-static const JSClassDef kTimerClassDef = { "LvTimer", nullptr, nullptr, nullptr, nullptr };
+static const JSClassDef kTimerClassDef = { "LvTimer", timer_finalizer, timer_mark, nullptr, nullptr };
 
 static void install_core_globals(JSContext *ctx) {
   JSValue global = JS_GetGlobalObject(ctx);
@@ -378,6 +427,7 @@ static void install_core_globals(JSContext *ctx) {
   // Timer prototype: the class is core's, since core owns the binding it wraps.
   JSValue tproto = JS_NewObject(ctx);
   JS_SetPropertyStr(ctx, tproto, "stop", JS_NewCFunction(ctx, js_timer_stop, "stop", 0));
+  JS_SetPropertyStr(ctx, tproto, "restart", JS_NewCFunction(ctx, js_timer_restart, "restart", 0));
   JS_SetClassProto(ctx, g_timer_class, tproto);
 
   // console is core, not part of the optional sys module: a script that cannot
@@ -498,7 +548,7 @@ void jsvm_stop() {
 #if JSVM_WITH_WIFI
   js_teardown_wifi();
 #endif
-  while (g_timers) timer_release(g_timers, true);
+  while (g_timers) timer_end(g_timers);
 
   // Deleting the widget tree fires LV_EVENT_DELETE, releasing per-widget
   // bindings while the context is still alive.
