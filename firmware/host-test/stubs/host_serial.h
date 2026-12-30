@@ -26,3 +26,8 @@ void host_clock_advance(uint32_t ms);
 // that has been up for weeks. Only ever forwards: LVGL reads a step back as an
 // interval of most of 49.7 days.
 void host_clock_set_us(int64_t us);
+
+// From here on each reading of the 64-bit clock (sys.uptime() is one) finds it `ms`
+// further, for script that never returns and so gives a test no chance to advance it.
+// 0 stops that.
+void host_clock_run(uint32_t ms);

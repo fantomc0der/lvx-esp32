@@ -103,6 +103,11 @@ static JSValue js_sys_launch(JSContext *ctx, JSValueConst, int argc, JSValueCons
   return JS_UNDEFINED;
 }
 
+static JSValue js_sys_on_exit(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
+  if (argc < 1 || !JS_IsFunction(ctx, argv[0])) return JS_ThrowTypeError(ctx, "onExit(fn) needs a function");
+  return jsvm_on_exit(ctx, argv[0]);
+}
+
 // ---------------------------------------------------------------- pinning
 
 static const char *kPrefsNamespace = "jsvm-app";
@@ -185,6 +190,7 @@ void js_install_sys(JSContext *ctx) {
   JS_SetPropertyStr(ctx, sys, "backlight", JS_NewCFunction(ctx, js_sys_backlight, "backlight", 1));
   JS_SetPropertyStr(ctx, sys, "info", JS_NewCFunction(ctx, js_sys_info, "info", 0));
   JS_SetPropertyStr(ctx, sys, "launch", JS_NewCFunction(ctx, js_sys_launch, "launch", 1));
+  JS_SetPropertyStr(ctx, sys, "onExit", JS_NewCFunction(ctx, js_sys_on_exit, "onExit", 1));
   JS_SetPropertyStr(ctx, sys, "pin", JS_NewCFunction(ctx, js_sys_pin, "pin", 1));
   JS_SetPropertyStr(ctx, sys, "unpin", JS_NewCFunction(ctx, js_sys_unpin, "unpin", 0));
   JS_SetPropertyStr(ctx, sys, "pinned", JS_NewCFunction(ctx, js_sys_pinned, "pinned", 0));
