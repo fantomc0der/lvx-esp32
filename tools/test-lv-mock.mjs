@@ -578,16 +578,28 @@ it("a range is held to the width the board allows, from its first end", () => {
   for (const tag of ["slider", "bar", "arc"]) {
     const top = (range, value) => lv[tag](lv.screen(), { range, value }).value();
     eq([top([0, 2 ** 24], 2 ** 24), top([5, 4000005], 9e6), top([-(2 ** 31), 2 ** 31 - 1], 0)],
-       [4000000, 4000005, 4000000 - 2e9], tag);
+       [4000000, 4000005, 4000000 - 2 ** 31], tag);
+    const low = range => top(range, -(2 ** 31));
+    eq([low([5e6, 0]), low([2 ** 31 - 1, 0])], [1e6, 2 ** 31 - 1 - 4e6], `${tag}: the other way round`);
   }
-  const low = range => lv.slider(lv.screen(), { range, value: range[1] }).value();
-  eq([low([5e6, 0]), low([2 ** 31 - 1, 0])], [1e6, 1996000000], "the other way round");
+});
+
+// The rows of kWide in test_props.cpp about ends that are no 32-bit whole number.
+it("an end of a range is converted as the board does", () => {
+  const { lv } = makeLv();
+  for (const tag of ["slider", "bar", "arc"]) {
+    for (const [range, value, held] of [
+      [[0, 3e9], 2 ** 31 - 1, 4000000], [[0, 3e9], -1, 0], [[-3e9, 0], 0, 4000000 - 2 ** 31],
+      [[-3e9, 0], -(2 ** 31), -(2 ** 31)], [[3e9, 4e9], 0, 2 ** 31 - 1], [[0, Infinity], 9e6, 4000000],
+      [[0, -Infinity], -9e6, -4000000], [[NaN, 10], -5, 0], [[5], -5, 0], [[null, 10], -5, 0],
+      [[1.9, 10.9], -5, 1], [[1.9, 10.9], 50, 10], [[-1.9, 10], -5, -1], [["5", "10"], 0, 5],
+    ]) eq(lv[tag](lv.screen(), { range, value }).value(), held, `${tag}: ${range}, ${value}`);
+  }
 });
 
 it("the limits are the ones in the C", () => {
   const c = readFileSync("firmware/lvgl-js-bindings/src/bindings_lv.cpp", "utf8"), mock = readFileSync("tools/lv-mock.mjs", "utf8");
-  for (const [inC, here] of [["kMaxChartPoints", "MAX_CHART_POINTS"], ["kMaxRangeSpan", "MAX_RANGE_SPAN"],
-                             ["kMaxRangeStart", "MAX_RANGE_START"]]) {
+  for (const [inC, here] of [["kMaxChartPoints", "MAX_CHART_POINTS"], ["kMaxRangeSpan", "MAX_RANGE_SPAN"]]) {
     const limit = c.match(new RegExp(`constexpr int32_t ${inC} = (\\d+);`))?.[1];
     if (!limit) throw new Error(`could not find ${inC} in bindings_lv.cpp`);
     eq(mock.match(new RegExp(`const ${here} = (\\d+);`))?.[1], limit, here);
