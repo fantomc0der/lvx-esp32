@@ -349,7 +349,7 @@ A widget may have several handlers for one event, which run in the order they we
 
 It also comes when the script itself [ended the press](#touch-and-scrolling), by hiding the widget for instance. It still waits for the finger to lift, so nothing a script does raises it, its handler never runs inside a `.set()` or any other call, and by then the widget may be hidden or take no touches.
 
-The handler always gets `x, y`, the last place the finger was. If it ends the press or deletes the widget, the `"click"` that would have followed does not come.
+The handler gets `x, y`, the last place that finger was. (One exception: when the panel reports a lift and a new touch between two passes of the firmware's loop, and the new touch lands on a widget with no handlers, the first press's `"release"` waits for the second lift and carries its place.) If it ends the press or deletes the widget, the `"click"` that would have followed does not come.
 
 There is no `"release"` when the widget is deleted before the finger lifts, or another script is started, since its handlers go with it. And there is none without a `"press"` before it, so a finger that came down on `lv.screen()` and [slid onto a widget](#events) raises none there.
 
