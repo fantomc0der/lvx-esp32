@@ -309,8 +309,7 @@ h("textarea", Object.assign({}, {ref: hold("oneLine"), w: 100, h: 90}, prop("one
 h("textarea", Object.assign({}, {ref: hold("maxLength"), value: "three"}, prop("maxLength", 2))),
 h("label", Object.assign({}, {ref: hold("x"), text: "x"}, prop("x", 30))),
 h("label", Object.assign({}, {ref: hold("y"), text: "y"}, prop("y", 30))),
-h("label", Object.assign({}, {ref: hold("align"), text: "align"}, prop("align", "bottom-mid"))),
-h("keyboard", Object.assign({}, {ref: hold("keyboard"), w: 60, h: 40}, prop("align", "top-left"))))
+h("label", Object.assign({}, {ref: hold("align"), text: "align"}, prop("align", "bottom-mid"))))
 
   );
 }
@@ -319,8 +318,16 @@ const goingAre = () => ({
   flexAlign: going.flexAlign.bounds().x, slider: going.slider.value(), arc: going.arc.value(), bar: going.bar.value(),
   oneLine: going.oneLine.bounds().h, maxLength: going.maxLength.value(),
   x: going.x.bounds().x, y: going.y.bounds().y,
-  align: going.align.bounds().y, keyboard: going.keyboard.bounds().y,
+  align: going.align.bounds().y,
 });
+
+// On its own, because LVGL's heap has no room for a keyboard beside all of those.
+const keys = {};
+function Keys() {
+  const [props, set] = useState({});
+  keys.set = set;
+  return h("keyboard", Object.assign({}, {ref: w => { if (w) keys.w = w; }, w: 60, h: 40, pad: 0, border: 0}, props));
+}
 
 // Three siblings with one key.
 const twins = { refs: [], set: null };
@@ -751,6 +758,15 @@ async function run() {
   }
   check("a render that changes one of x, y and align, or leaves x or y out, keeps the rest", () =>
     places.join(" ") === "9,20 9,7 59,32 50,32 59,25" || places.join(" "));
+
+  render(h(Keys, {}), stage);
+  const stands = [];
+  for (const props of [{}, { align: "top-left" }, {}]) {
+    keys.set(props);
+    await frame();
+    stands.push(keys.w.bounds().y - stage.bounds().y);
+  }
+  check("a keyboard whose align goes is at the bottom again", () => stands.join() === "60,0,60" || stands.join());
 
   const said = [], { error: say } = console;
   console.error = (...args) => { said.push(args.join(" ")); };
