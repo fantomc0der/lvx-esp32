@@ -17,30 +17,15 @@
 // reassigned variable — all stay unchecked. The value of this check is that a
 // red result always means something, and a guess would cost exactly that.
 
+import { scanJs } from "./jsx.mjs";
+
 // ---------------------------------------------------------------- tokenizer
 
-// Enough of a JS tokenizer to tell code from the things that merely look like
-// it. A regex holding a `.push(`, a `//` line about `.addTab()`, a template
-// literal — a plain regex pass reports all three, and a report that has to be
-// double-checked by hand is not worth having.
-
-const ID_START = /[A-Za-z_$]/;
-const ID_CHAR = /[A-Za-z0-9_$]/;
-
-// After one of these a `/` opens a regex; after a value, `)`, `]` or `}` it is
-// division. `}` is genuinely ambiguous (a block ends, an object literal ends);
-// division is the reading that misfires less often, and it is the one
-// tools/jsx.mjs already takes.
-const EXPR_KEYWORDS = new Set([
-  "return", "case", "in", "of", "typeof", "instanceof", "new", "delete", "void",
-  "do", "else", "yield", "await", "throw",
-]);
-
-const PUNCT = [
-  ">>>=", "...", "===", "!==", "**=", "<<=", ">>=", ">>>", "&&=", "||=", "??=",
-  "=>", "==", "!=", "<=", ">=", "&&", "||", "??", "?.", "++", "--", "**",
-  "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<", ">>",
-];
+// Tells code from the things that merely look like it. A regex holding a
+// `.push(`, a `//` line about `.addTab()`, a template literal — a plain regex
+// pass reports all three, and a report that has to be double-checked by hand is
+// not worth having. What is a regex and what is a division is decided in
+// tools/jsx.mjs, and the C sources are read with the same rules.
 
 // A line marked this way is skipped. app/selftest.js is the reason it exists:
 // its whole point in places is to call a method on a widget that does not have
@@ -54,153 +39,37 @@ const SKIP = /\/\/.*\bcheck-js-api:\s*wrong kind on purpose\b/;
 // the template substitutions the token is inside. A string token also has `str`,
 // what is between its quotes, escapes left as written. A string or a template has
 // `pieces`, its own text without the substitutions, each { text, line }.
-export function tokenize(src) {
+// With `firstGroup`, stops once the first bracket opened is closed.
+export function tokenize(src, firstGroup = false) {
   const tokens = [];
   const skipLines = new Set();
-  const n = src.length;
-  let i = 0;
+
+  // The line that offset `to` is on, counted from the offset asked about before it.
+  let at = 0;
   let line = 1;
-  let sub = 0;
-
-  const last = () => tokens[tokens.length - 1];
-
-  const push = (v, kind) => {
-    const prev = last();
-    const dotted = kind === "name" && !!prev &&
-                   prev.kind === "punc" && (prev.v === "." || prev.v === "?.");
-    tokens.push({ v, kind, line, dotted, sub });
+  const lineAt = to => {
+    while (at < to) if (src[at++] === "\n") line++;
+    while (at > to) if (src[--at] === "\n") line--;
+    return line;
   };
+  const piece = ([from, to]) => ({ text: src.slice(from, to), line: lineAt(from) });
 
-  const regexOpens = () => {
-    const p = last();
-    if (!p) return true;
-    if (p.kind === "name") return EXPR_KEYWORDS.has(p.v);
-    if (p.kind === "value") return false;
-    return p.v !== ")" && p.v !== "]" && p.v !== "}";
-  };
-
-  const advance = to => {
-    for (let p = i; p < to; p++) if (src[p] === "\n") line++;
-    i = to;
-  };
-
-  const readString = () => {
-    const q = src[i++];
-    const from = i;
-    const start = line;
-    while (i < n) {
-      const c = src[i];
-      if (c === "\\") { advance(i + 2); continue; }
-      i++;
-      if (c === "\n") line++;
-      if (c === q) break;
+  scanJs(src, ({ kind, from, to, sub, pieces }) => {
+    const text = src.slice(from, to);
+    if (kind === "comment") {
+      if (text.startsWith("//") && SKIP.test(text)) skipLines.add(lineAt(from));
+      return;
     }
-    push("", "value");
-    last().str = src.slice(from, i - 1);
-    last().pieces = [{ text: last().str, line: start }];
-  };
-
-  const readRegex = () => {
-    i++;
-    let inClass = false;
-    while (i < n) {
-      const c = src[i];
-      if (c === "\\") { advance(i + 2); continue; }
-      i++;
-      if (c === "[") inClass = true;
-      else if (c === "]") inClass = false;
-      else if (c === "/" && !inClass) break;
-      else if (c === "\n") { line++; break; }   // unterminated; do not run away
-    }
-    while (i < n && ID_CHAR.test(src[i])) i++;
-    push("", "value");
-  };
-
-  // A template's substitutions are code, so they are tokenized in place. The
-  // template itself contributes one value token at the end, which is what the
-  // regex/division rule needs to see afterwards.
-  const readTemplate = () => {
-    i++;   // `
-    const pieces = [];
-    let from = i;
-    let start = line;
-    const cut = () => pieces.push({ text: src.slice(from, i), line: start });
-    for (;;) {
-      if (i >= n) break;
-      const c = src[i];
-      if (c === "\\") { advance(i + 2); continue; }
-      if (c === "`") { cut(); i++; break; }
-      if (c === "$" && src[i + 1] === "{") {
-        cut();
-        i += 2;
-        sub++;
-        run(true);
-        sub--;
-        if (src[i] === "}") i++;
-        from = i;
-        start = line;
-        continue;
-      }
-      if (c === "\n") line++;
-      i++;
-    }
-    push("", "value");
-    last().pieces = pieces;
-  };
-
-  // Reads tokens until EOF, or — when `inSub` — until the `}` that closes the
-  // template substitution we are inside, which is left for the caller.
-  function run(inSub) {
-    let depth = 0;
-    while (i < n) {
-      const c = src[i];
-
-      if (c === "\n") { line++; i++; continue; }
-      if (c === " " || c === "\t" || c === "\r") { i++; continue; }
-
-      if (c === "/" && src[i + 1] === "/") {
-        const end = src.indexOf("\n", i);
-        const text = src.slice(i, end === -1 ? n : end);
-        if (SKIP.test(text)) skipLines.add(line);
-        advance(end === -1 ? n : end);
-        continue;
-      }
-      if (c === "/" && src[i + 1] === "*") {
-        const end = src.indexOf("*/", i + 2);
-        advance(end === -1 ? n : end + 2);
-        continue;
-      }
-
-      if (c === '"' || c === "'") { readString(); continue; }
-      if (c === "`") { readTemplate(); continue; }
-      if (c === "/" && regexOpens()) { readRegex(); continue; }
-
-      if (ID_START.test(c)) {
-        let j = i;
-        while (j < n && ID_CHAR.test(src[j])) j++;
-        push(src.slice(i, j), "name");
-        i = j;
-        continue;
-      }
-      if (/[0-9]/.test(c)) {
-        let j = i;
-        while (j < n && /[0-9a-fA-FxXoObBeE._n]/.test(src[j])) j++;
-        push(src.slice(i, j), "value");
-        i = j;
-        continue;
-      }
-
-      if (inSub && c === "}" && depth === 0) return;
-      if (c === "{") depth++;
-      else if (c === "}") depth--;
-
-      const op = PUNCT.find(p => src.startsWith(p, i));
-      push(op ?? c, "punc");
-      i += op ? op.length : 1;
-    }
-  }
-
-  run(false);
+    const prev = tokens.at(-1);
+    const t = { v: "", kind: "value", line: 0, dotted: false, sub };
+    if (kind === "word") Object.assign(t, { v: text, kind: "name", dotted: isPunc(prev, ".") || isPunc(prev, "?.") });
+    else if (kind === "operator") Object.assign(t, { v: text, kind: "punc" });
+    else if (kind === "number") t.v = text;
+    else if (kind === "string") { t.pieces = [piece([from + 1, to - 1])]; t.str = t.pieces[0].text; }
+    else if (kind === "template") t.pieces = pieces.map(piece);
+    t.line = lineAt(to);
+    tokens.push(t);
+  }, firstGroup);
   return { tokens, skipLines };
 }
 

@@ -194,9 +194,9 @@ Two consequences worth knowing. `app/apps/*.js` is generated and committed, so e
 
 ### What the transform does not handle
 
-Entity escapes (`&amp;`), namespaced attributes (`xlink:href`), and TypeScript. Comments work around attributes, around the `=` of one, and inside any `{…}`, in both forms: braces among the children that hold only comments are no child, an attribute value or a spread that holds only comments is an error naming the line, and comments beside an expression change nothing. A bare comment among the children is text, as in any JSX.
+Entity escapes (`&amp;`), namespaced attributes (`xlink:href`), and TypeScript. Comments work around attributes, around the `=` of one, in a closing tag, and inside any `{…}`, in both forms: braces among the children that hold only comments are no child, an attribute value or a spread that holds only comments is an error naming the line, and comments beside an expression change nothing. A bare comment among the children is text, as in any JSX.
 
-The scanner tells a regular expression from a division, and an element from a comparison, by what comes before the `/` or the `<`, on the same line or an earlier one, and these it can get wrong. After a variable named `of`, `yield` or `await`, a `/` starts a regular expression and a `<` directly before a name starts an element: put the variable in parentheses, as in `(of) / 2`. After a `}`, both are operators on the same line and start a statement on a later one, whatever the `}` closes. After the last name in a list like `let a, b`, when it has no value, both are operators on a later line too: end the list with a semicolon. [`tools/test-jsx.mjs`](../tools/test-jsx.mjs) covers the cases that matter, including the ones that only look like JSX (`a < b`, `/<label>/`, a tag inside a string or a comment).
+The scanner tells a regular expression from a division, and an element from a comparison, by what comes before the `/` or the `<`, on the same line or an earlier one, and these it can get wrong. After a variable named `yield` or `await`, a `/` starts a regular expression and a `<` directly before a name starts an element: put the variable in parentheses, as in `(yield) / 2`. So it is with one named `of` that starts a line, when no semicolon ends the statement before it. After a `}`, both are operators on the same line and start a statement on a later one, whatever the `}` closes, and a line break inside a comment counts. After the last name in a list like `let a, b`, when it has no value, both are operators on a later line too: end the list with a semicolon. A `/` with no other after it on its line is never taken for a regular expression, since one cannot span lines. [`tools/test-jsx.mjs`](../tools/test-jsx.mjs) covers the cases that matter, including the ones that only look like JSX (`a < b`, `/<label>/`, a tag inside a string or a comment). The build's comment stripper and [`tools/check-js-api.mjs`](../tools/check-js-api.mjs) read JavaScript with the same scanner, so they have the same limits.
 
 ## How the reconciler works, and where it stops
 
@@ -287,7 +287,7 @@ The reconciler is pure bookkeeping over `lv` calls, so a fake `lv` proves the bo
 node tools/test-jsx.mjs     # the transform
 node tools/test-ui.mjs      # the runtime, and the built tasks app end to end
 node tools/test-lv-mock.mjs # the fake itself
-node tools/test-build-app.mjs  # the build's limit on line length
+node tools/test-build-app.mjs  # the build's limit on line length, and what it does to the runtime
 ```
 
 The assertions that matter are about what the runtime *did not* do: a re-render that creates no widgets, a reorder that moves rather than rebuilds, a handler swapped without a second `.on()`. Counting calls is not enough — sending every prop every time is still one `.set()` — so the mock records what was in each one.
