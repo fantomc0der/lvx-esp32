@@ -113,6 +113,8 @@ it("index(n) counts back from the end and ignores what is out of range", () => {
   }
   const { lv } = makeLv();
   eq([lv.screen().index(), lv.screen().index(0).index()], [-1, -1], "the screen");
+  eq([lv.screen() === lv.screen(), lv.obj(lv.screen()).index()], [false, 0], "another handle on every call, to the one screen");
+  lv.screen().clean();
   const l = lv.label(lv.screen());
   throws(() => l.index(Symbol("no")), TypeError, "convert");
   throws(() => l.index({ valueOf() { l.delete(); return 0; } }), TypeError, "widget has been deleted");

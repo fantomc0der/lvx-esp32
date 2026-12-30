@@ -88,6 +88,17 @@ function Leaver() {
   return <label text="leaving" />;
 }
 
+// Logs the place of its widget as it goes, or that the widget went first. Something else
+// can be at its address by then, and that has a place too.
+const replaced = { log: [], ticks: 0, set: null };
+function Replaced() {
+  const w = useRef(null);
+  replaced.set = useState("up")[1];
+  useInterval(() => { replaced.ticks++; }, 20);
+  useEffect(() => () => { replaced.log.push(threw(() => w.current.index()) ? "gone" : w.current.index()); }, []);
+  return <label ref={w} text="replaced" />;
+}
+
 // One of every tag that is not exercised above, so the JSX path to each maker
 // is covered rather than just the reconciler's bookkeeping. Hidden: this is
 // about the props arriving, not about what it looks like.
@@ -489,6 +500,38 @@ async function run() {
   leaving.tree.update(<Leaver />);
   check("an effect that takes its component down has its cleanup run once, and is the last", () =>
     leaving.log.join() === "cleanup" && count(hall) === 0 || `${leaving.log.join()}; ${count(hall)} widgets`);
+
+  const reports = [];
+  const { error: report } = console;
+  console.error = (...args) => { reports.push(args.join(" ")); };
+  const oldTree = render(<Replaced />, hall);
+  await frame();
+  const ticked = replaced.ticks, setOld = replaced.set;
+  render(<obj ref={w => { if (w) render(<Replaced />, w); }} />, hall);
+  setOld("late");
+  oldTree.update(<label text="late" />);
+  oldTree.unmount();
+  check("a second render() into a parent unmounts the first tree, once, and its handle does nothing", () =>
+    ticked > 0 && replaced.log.join() === "0" && count(hall) === 1 || `${ticked} ticks, cleanups: ${replaced.log.join()}`);
+  render(null, hall);
+  const ticksThen = replaced.ticks;
+  await frame();
+  await frame();
+  check("and a tree inside a widget of that one, and their intervals stop", () =>
+    replaced.log.join() === "0,0" && replaced.ticks === ticksThen || `${replaced.log.join()}; ${replaced.ticks - ticksThen} ticks`);
+  const own = lv.obj(hall);
+  render(<Replaced />, own);
+  own.clean();
+  lv.label(hall, { text: "the app's own" });
+  render(null, own);
+  check("a tree whose widgets the app deleted is unmounted too, and what was made since stays", () =>
+    replaced.log.length === 3 && count(hall) === 2 || `${replaced.log.join()}; ${count(hall)} widgets`);
+  render(<Replaced />, own);
+  own.delete();
+  render(null, hall);
+  check("and one whose parent the app deleted", () => replaced.log.length === 4 || replaced.log.join());
+  check("none of which reports an error", () => reports.length === 0 || reports.join());
+  console.error = report;
   hall.delete();
 
   // The page that is shown is the one in the tabview's place, and the next is a width
@@ -591,6 +634,13 @@ async function run() {
   drop();
   console.error = error;
   pane.delete();
+
+  // lv.screen() returns another handle each time here, and the screen has the one tree.
+  const cleanups = replaced.log.length;
+  render(<Replaced />);
+  render(null, lv.screen());
+  check("a second render() onto the screen unmounts the first tree", () =>
+    replaced.log.length === cleanups + 1 && box.current === null && count(lv.screen()) === 0);
 
   console.log(`UISELFTEST ${pass} passed, ${fail} failed`);
   lv.label(lv.screen(), {

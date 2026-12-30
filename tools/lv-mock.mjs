@@ -12,6 +12,8 @@
 //   * A handle to a deleted widget throws, the way jsvm_arg_widget() does with
 //     lv_obj_is_valid(). A runtime bug that writes through a stale handle fails
 //     here instead of corrupting the heap on the panel.
+//   * lv.screen() is a new handle on every call, so two of them are not ===. Any other
+//     widget has the one handle its maker returned.
 //   * A method called on the wrong kind of widget, target() given anything but a
 //     textarea or null, or a maker given a parent of a kind that takes no widgets
 //     (MADE_OF_PARTS), throws the TypeError the board does.
@@ -582,7 +584,11 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
   }
 
   const lv = {
-    screen: () => screen,
+    screen: () => {
+      const handle = new Proxy(screen, {});
+      widgets.add(handle);
+      return handle;
+    },
     size: () => ({ w: size.w, h: size.h }),
     timer: (ms, fn) => {
       const t = { ms: Math.max(10, Math.min(MAX_TIMER_MS, Math.trunc(ms) || 0)), fn, stopped: false, last: now };
