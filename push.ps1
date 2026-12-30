@@ -37,6 +37,9 @@
 #   4. the checksum of its copy. This comes last because it is one more script
 #      for the board to run, which would hold up the timers of a selftest.
 #
+# A push that was stopped can leave the board discarding what it is sent. If
+# that takes app-begin, it goes out again once the board takes input.
+#
 # -TimeoutSec is how long the board gets to take app-begin, and then how long it
 # gets for everything after app-end.
 #
@@ -48,17 +51,34 @@
 # copy is still checked, since a damaged file is one reason for them, and 2 is
 # the code if it is damaged.
 
+# No type here that a value could fail to convert to, and nothing mandatory:
+# PowerShell would turn the call down before the first line of this script, and
+# leave $LASTEXITCODE at what the last command set.
 param(
-    [Parameter(Mandatory = $true)][string]$Path,
+    [string]$Path,
     [string]$Dest,
     [string]$Port,
-    [int]$LineDelayMs = 25,
+    $LineDelayMs = 25,
     [switch]$NoVerify,
-    [regex]$Until,
-    [ValidateRange(1, 86400)][int]$TimeoutSec = 300
+    $Until,
+    $TimeoutSec = 300,
+    [Parameter(ValueFromRemainingArguments = $true)]$Rest
 )
 
 $ErrorActionPreference = 'Stop'
+
+# Every error below that nothing catches ends here, after any finally on the way.
+# An uncaught one is only an exit code to a process of its own.
+trap {
+    Write-Host "`n$_" -ForegroundColor Red
+    exit 1
+}
+
+if ($Rest) { throw "push.ps1 has no use for: $Rest" }
+if (-not $Path) { throw 'Say which script to push: .\push.ps1 app\apps\weather.js' }
+if (($LineDelayMs -as [int]) -notin 0..60000) { throw '-LineDelayMs is a whole number of milliseconds from 0 to 60000.' }
+if (($TimeoutSec -as [int]) -notin 1..86400) { throw '-TimeoutSec is a whole number of seconds from 1 to 86400.' }
+try { $Until = [regex]$Until } catch { throw "-Until is not a regular expression: $_" }
 
 $Local = Resolve-Path $Path
 $AppRoot = Join-Path $PSScriptRoot 'app'
@@ -139,12 +159,15 @@ function Get-ScriptSum([string]$s) {
 
 # Prints what the board says until a line matches one of $Answers (name =
 # pattern), and returns the name: 'timeout' if none comes in time, 'restarted'
-# if the board's boot ROM speaks. $said is then the line.
-function Wait-Board([hashtable]$Answers) {
+# if the board's boot ROM speaks. $said is then the line. The time is what is left
+# of $TimeoutSec on $clock, or $Seconds from now.
+function Wait-Board([hashtable]$Answers, [double]$Seconds) {
+    $limit = $TimeoutSec
+    if ($Seconds) { $limit = $clock.Elapsed.TotalSeconds + $Seconds }
     while ($true) {
         $end = $script:heard.IndexOf("`n")
         if ($end -lt 0) {
-            if ($clock.Elapsed.TotalSeconds -ge $TimeoutSec) { return 'timeout' }
+            if ($clock.Elapsed.TotalSeconds -ge $limit) { return 'timeout' }
             Start-Sleep -Milliseconds 20
             $script:heard += $sp.ReadExisting()
             continue
@@ -182,6 +205,9 @@ $sp.Encoding = $utf8
 $sp.DtrEnable = $true
 $sp.RtsEnable = $false
 $sp.ReadTimeout = 1500
+# A write is infinite without this, so a device that stops taking data would hang
+# the script. No write of a 50 KB push took 6 ms on the board.
+$sp.WriteTimeout = 5000
 $sp.Open()
 
 # What the firmware prints about a push (firmware/lvgl-js-bindings/src/,
@@ -204,8 +230,34 @@ try {
 
     $clock.Restart()
     $uploading = $true
-    Send-Line "app-begin $Dest"
-    $answer = Wait-Board @{ ready = "^\[app\] receiving into $to; " }
+    # The board may first have to read what a push that was stopped left it: an
+    # app-begin and the overlong line from the finally below. It then discards what
+    # comes behind them, this app-begin included, until 2 s of silence, and says so
+    # when that is over. If the leftovers filled its receive buffer it discards
+    # until 50 ms of silence, and only says so at the start.
+    do {
+        Send-Line "app-begin $Dest"
+        $sent = $clock.Elapsed.TotalSeconds
+        do {
+            $answer = Wait-Board @{
+                ready   = "^\[app\] receiving into $to; "
+                again   = '^\[app\] no app-end, accepting input again$'
+                ignored = '^\[app\] input ignored: '
+            }
+            if ($answer -eq 'ready') {
+                # It may be the answer to the app-begin that was left. The board
+                # gives up on that one some 15 ms later.
+                $next = Wait-Board @{ aborted = '^\[app\] upload aborted: ' } 0.5
+                if ($next -ne 'timeout') { $answer = $next }
+            } elseif ($answer -eq 'ignored') {
+                $next = Wait-Board @{ ready = "^\[app\] receiving into $to; " } 0.5
+                if ($next -ne 'timeout') { $answer = $next }
+            }
+            # Had this app-begin been discarded, the 2 s would have started over with
+            # it. So if they end sooner the board has yet to read it, and a second
+            # one would become a line of the file.
+        } while ($answer -eq 'aborted' -or ($answer -eq 'again' -and $clock.Elapsed.TotalSeconds - $sent -lt 1))
+    } while ($answer -in 'again', 'ignored')
     if ($answer -eq 'restarted') { Stop-Push 8 'RESTARTED - the board restarted before it took the file, so nothing was written.' }
     if ($answer -eq 'timeout') {
         Stop-Push 6 ("NO ANSWER - the board did not answer app-begin in $TimeoutSec s, so the file was not sent. " +
@@ -286,12 +338,14 @@ try {
     # Read it back. A dropped burst leaves a file that still parses, so
     # "it reloaded without an error" is not evidence that it arrived intact.
     # A board that is busy again answers when it is done, since the line waits
-    # in its receive buffer.
+    # in its receive buffer. It answers lines in order, so the answer to a second
+    # line means that the first one has had whatever answer it gets.
     $js = '(() => { try { const s = fs.read("' + $Dest + '"); let h = 0; ' +
           'for (let i = 0; i < s.length; i++) h = (h + (i + 1) * s.charCodeAt(i)) % 2147483647; ' +
           'return "SUM " + s.length + " " + h; } catch (e) { return "SUM failed: " + e; } })()'
     Send-Line $js
-    $answer = Wait-Board @{ sum = '^\[repl\] SUM \d+ \d+$'; unread = '^\[repl\] SUM failed: ' }
+    Send-Line '"SUM asked"'
+    $answer = Wait-Board @{ sum = '^\[repl\] SUM \d+ \d+$'; unread = '^\[repl\] (SUM asked|no VM running)$' }
     switch ($answer) {
         'unread' { Stop-Push 2 "NOT VERIFIED - the board could not read $Dest back. $problem" }
         'restarted' { Stop-Push 8 "RESTARTED - the board restarted before it read $Dest back. $problem" }
@@ -319,6 +373,6 @@ try {
 } finally {
     # Left in the middle of an upload, the board would take the next push as more
     # of this file. A line over its cap makes it drop the upload.
-    try { if ($uploading) { $sp.Write(('x' * ($MaxLineBytes + 1)) + "`n") } } catch { }
+    try { if ($uploading) { Send-Line ('x' * ($MaxLineBytes + 1)) } } catch { }
     $sp.Close()
 }
