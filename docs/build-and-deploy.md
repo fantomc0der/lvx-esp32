@@ -90,7 +90,7 @@ Note that the stored copy always ends with exactly one more newline than the fil
 It takes about 4 seconds on the board, after about 35 to send it. It exercises the binding surface and prints a `PASS`/`FAIL` line per check, or `SKIP` and why for one that the board's state rules out, ending with a count:
 
 ```
-SELFTEST 164 passed, 0 failed, 1 skipped
+SELFTEST 165 passed, 0 failed, 1 skipped
 ```
 
 Anything other than `0 failed` means the bindings regressed. One check needs Wi-Fi to be connected and one needs it not to be, so one is always skipped; run it connected after a change to `fetch()`. It covers widget construction, props, values, chaining, misuse rejection, `sys.*`, `fs.*`, timers, promise resolution, and the `.delete()`/`.index()` pair the component runtime is built on, plus regression checks for two use-after-free bugs that were found on hardware (a timer callback stopping its own timer, and a widget handle used after its container was cleaned). The last checks are what one app leaves the next, so the script finishes by launching a second one it writes to `/selftest-next.js`, which makes those checks, prints the `SELFTEST` line and has already deleted its own file; a `reload` after that runs `/app.js` again. Touch-driven behaviour is not covered, since a tap cannot be synthesized, and neither is any answer from a network. Run it after any change to the binding library, then re-deploy `app.js`.
