@@ -30,7 +30,7 @@ The full modern language is available (closures, template literals, BigInt, JSON
 | `lv.bar(parent, props?)` | progress bar: a slider with no knob, whose value no touch changes. `range`, `value` |
 | `lv.checkbox(parent, props?)` | `text` is its label, `value` is the boolean |
 | `lv.roller(parent, props?)` | scrolling picker; `options`, `visibleRows`, `infinite`. `.value()` is the selected **index** |
-| `lv.dropdown(parent, props?)` | drop-down picker; `options`. `.value()` is the selected **index** |
+| `lv.dropdown(parent, props?)` | drop-down picker; `options`. `.value()` is the selected **index**. [Its list](#a-dropdowns-list) opens over the screen, and has a look of its own |
 | `lv.spinner(parent, props?)` | indeterminate busy indicator; `duration` (ms per turn), `sweep` (arc degrees) |
 | `lv.led(parent, props?)` | status lamp; `color` is the lamp colour, `value` is on/off, `brightness` is how bright it is [while it is on](#an-leds-value-and-brightness) |
 | `lv.timer(ms, fn, options?)` | calls `fn` every `ms` milliseconds, or once with `{ once: true }`; returns a handle with `.stop()` and `.restart()`, see [timers](#timers) |
@@ -245,6 +245,81 @@ Options and a mode that are the same as before change nothing when no `value` co
 On firmware older than these rules, `options` without a `value` select the first one and turn `infinite` off unless it is in the same call, `infinite` alone does nothing, and an infinite roller takes a `value` past the end for a row further round. Passing `value` and `infinite` with every change of `options` works on both.
 
 A dropdown's options may be set while the user has its list open, by a timer or a `fetch()` for instance. The list stays open, shows the new options, and is resized and placed to fit them. It also stays where the user scrolled it, unless a `value` in the same call selects another row, in which case it scrolls to that. A finger that is on the list at that moment picks whatever row is under it when it lifts. Hiding a dropdown, or what contains it, does not close its list, which LVGL keeps on the screen itself, though it does [take a finger off it](#touch-and-scrolling); deleting either one takes the list along.
+
+### A dropdown's list
+
+A dropdown near the top of the screen, where its list has the most room, and a label that shows what was picked:
+
+```js
+const TIMES = ["5 min", "15 min", "30 min", "1 hour"];
+const pick = lv.dropdown(lv.screen(), { align: "top-mid", y: 4, w: 140, options: TIMES, value: 1 });
+const shown = lv.label(lv.screen(), { align: "bottom-mid", y: -8, text: TIMES[1] });
+pick.on("change", w => shown.set({ text: TIMES[w.value()] }));
+```
+
+The same with [the component runtime](ui-runtime.md):
+
+```jsx
+const TIMES = ["5 min", "15 min", "30 min", "1 hour"];
+
+function Picker() {
+  const [row, setRow] = useState(1);
+  return (
+    <>
+      <dropdown align="top-mid" y={4} w={140} options={TIMES} value={row} onChange={e => setRow(e.value)} />
+      <label align="bottom-mid" y={-8} text={TIMES[row]} />
+    </>
+  );
+}
+
+render(<Picker />);
+```
+
+Only a finger opens and closes the list. There is no prop or method for that, or for the side it opens on. The numbers in this section are for this board, as measured in [the host build](host-test.md).
+
+#### Where it opens and how large it is
+
+**Below the dropdown if all of it fits there, and otherwise on the side with more room**, above or below, cut to the height of that room. It then scrolls under a finger. What counts is where the dropdown is on the screen at that moment, not the size of what it is in. A row takes 32 pixels, and `n` options need `32 * n + 14`. So on this screen, 172 high, a dropdown at the top or the bottom has the most room, and one in the middle the least:
+
+| The dropdown is at the | Most of the list there is room for, 172 high | Rows in view | On a display 320 high | Rows in view |
+|---|---|---|---|---|
+| top | 136 | 4 | 260 | 8 |
+| middle | 68 | 2 | 142 | 4 |
+| bottom | 135 | 4 | 260 | 8 |
+
+260 is the most a list is given, however high the display. The list opens with the selected row at its top, or as near to that as the end of the list allows.
+
+**It is as wide as the dropdown or as its longest option, whichever is more**, and starts at the dropdown's left edge. An option too long for the room from there to the right of the screen goes off it, and dragging the list then scrolls the whole screen sideways. So keep the options of a dropdown at the right short, or put it further left. A `w` makes a list wider, never narrower than its options.
+
+It is placed when it opens, and again when it is given [other options](#what-a-picker-has-selected) while open. Moving the dropdown in between, or scrolling a container it is in, leaves the list where it was. Scrolling the screen itself moves the two together, since the list is the screen's child.
+
+#### What it looks like
+
+The list is a widget of its own, in the theme's dark gray with light text. No prop of the dropdown changes how it looks: `font`, `color`, `bg`, `radius`, `border`, `borderColor` and `pad` are for the closed button only, and `w` reaches the list only as its least width. Nor do those of the container it is in. It takes its font from the screen, so `lv.screen().set({ font: 20 })` makes its rows larger and easier to hit, along with the text of every widget that has no `font` of its own or from its container. A row is then 34 pixels high for 16, 38 for 20, 46 for 28 and 60 for 40.
+
+#### Whose child it is
+
+The list is a child of the screen, wherever the dropdown is. So the dropdown's container does not cut it off, and has no more children for it: `.index()` in there counts the dropdown alone. The screen does have one more, hidden while the list is closed. It comes right after a dropdown that is on the screen itself, so a widget made next has an `.index()` one higher than you might expect, and it moves to the end of the screen's children when it opens, which takes that one off again.
+
+Being last, an open list is over everything the screen had by then, and takes the touches there. A widget made on the screen while it is open goes on top of it. [The firmware's corner button](#apps-and-getting-back) is always on top, and a tap on it leaves the app, so the part of a list that is under it cannot be used. Under the component runtime the list stays on top, whatever [a render adds](ui-runtime.md#how-the-reconciler-works-and-where-it-stops).
+
+**Deleting the dropdown takes the list along, open or not**, and so does deleting or emptying anything it is in, or starting another script. **Hiding does not.** The open list of a dropdown that gets hidden, that is in something that does, or that is on a tab that is no longer shown stays on the screen, and a row of it can still be picked. A dropdown that has to disappear while its list may be open is better deleted.
+
+#### What a finger does
+
+| The finger | What the dropdown raises, in order | `.value()` in the handlers |
+|---|---|---|
+| taps the closed dropdown, which opens the list as it lifts | `"press"`, `"ready"`, `"release"`, `"click"` | the selected row |
+| is on the list, or scrolls it | nothing | |
+| lifts from a row, which closes the list | `"cancel"`, `"change"` | the new row in both, also when it was the selected one already |
+| taps the dropdown again, which closes the list as it lifts | `"press"`, `"cancel"`, `"release"`, `"click"` | the selected row |
+| comes down on anything else but a keyboard, which closes the list at once | `"cancel"` | the selected row |
+
+There is a `"pressing"` after each `"press"` too, as on [any widget](#events). A finger that comes down on the list, or beside it, is not a press of the dropdown, so the dropdown raises no `"release"` for it. While the list is open `.value()` is the row that is selected, not the one under the finger, until that is picked. Nothing a script does to an open list raises any of these, [new options](#what-a-picker-has-selected) included.
+
+**A touch beside the list is not used up by closing it.** The widget there gets it as well, so a tap meant only to dismiss the list presses the button it lands on. A tap on a second dropdown closes the first and opens the second: `"cancel"` on the one as the finger comes down, then `"ready"`, `"release"` and `"click"` on the other as it lifts. No two are open at a time.
+
+**A row is picked where the finger lifts, not where it came down.** On a list with room for all its options, a finger that slides to another row picks that one, though the one it came down on stays marked, and one that slides off the side of the list still picks the row at that height. Where the list or the screen scrolls, a finger that has scrolled picks nothing, and the list stays open.
 
 ### Which tab is shown
 
