@@ -233,6 +233,30 @@ function Book() {
   );
 }
 
+// Props that come and go. What they come to is read off places, sizes and a text, so the
+// ones that change none of those (scroll, clickable, knob, password, infinite) are not here.
+const GONE = { "left out": () => ({}), "null": k => ({ [k]: null }), "undefined": k => ({ [k]: undefined }) };
+const going = {};
+function Going() {
+  const [how, set] = useState("null");
+  going.set = set;
+  const prop = (k, v) => how === "given" ? { [k]: v } : GONE[how](k);
+  const hold = name => w => { if (w) going[name] = w; };
+  return (
+    h("obj", {w: "100%", h: "100%", border: 0, pad: 0, scroll: false},
+h("obj", {flex: "row"}, h("label", Object.assign({}, {text: "one"}, prop("hidden", true))), h("label", {ref: hold("hidden"), text: "two"})),
+h("obj", Object.assign({}, prop("flex", "row")), h("label", {text: "one"}), h("label", {ref: hold("flex"), text: "two"})),
+h("list", Object.assign({}, {w: 150, h: 90}, prop("flex", "row")), h("row", {text: "one"}), h("row", {ref: hold("list"), text: "two"})),
+h("textarea", Object.assign({}, {ref: hold("oneLine"), w: 100, h: 90}, prop("oneLine", true))),
+h("textarea", Object.assign({}, {ref: hold("maxLength"), value: "three"}, prop("maxLength", 2))))
+
+  );
+}
+const goingAre = () => ({
+  hidden: going.hidden.bounds().x, flex: going.flex.bounds().x, list: going.list.bounds().y,
+  oneLine: going.oneLine.bounds().h, maxLength: going.maxLength.value(),
+});
+
 // As deep as docs/ui-runtime.md promises: this and 14 cards of two elements each, and
 // the label.
 const DEEP = 14;
@@ -488,6 +512,20 @@ async function run() {
     at.push(book.w.value());
   }
   check("a <tabview> with a value is on that tab as tabs come and go", () => String(at) === "2,3,2,0,1" || String(at));
+
+  render(h(Going, {}), stage);
+  const made = goingAre();
+  for (const how in GONE) {
+    going.set("given");
+    await frame();
+    const given = goingAre();
+    going.set(how);
+    await frame();
+    const now = goingAre();
+    check(`a prop that is ${how} is back to what the widget was made with`, () =>
+      Object.keys(made).filter(k => given[k] === made[k] || now[k] !== made[k]).join() ||
+      made.maxLength === "three" && given.maxLength === "th");
+  }
   stage.delete();
 
   // The stack is the board's own, so only a board can say what fits on it.
@@ -554,8 +592,9 @@ const HOST_TAGS = ["obj", "button", "label", "slider", "switch", "arc", "list", 
 "roller", "dropdown", "spinner", "led"]; const PARENT_MADE = { row: "list", tab: "tabview" }; const FIXED_ORDER = { tabview: true };
 const TEXT_PROP = { label: true, button: true, row: true, checkbox: true }; const PLACEHOLDER = { label: true, checkbox: true }; const EVENTS = {
 onClick: "click", onChange: "change", onPress: "press", onPressing: "pressing", onLongPress: "longpress", onReady: "ready", onCancel: "cancel", };
-const CREATE_ONLY = { seriesColor: true, name: true }; const RESET = { hidden: false, scroll: true, clickable: true, knob: true }; const MADE_WITHOUT = {
-scroll: { button: true, row: true, slider: true, bar: true, switch: true, arc: true, spinner: true, checkbox: true, roller: true }, clickable: { label: true, spinner: true }, };
+const CREATE_ONLY = { seriesColor: true, name: true }; const RESET = { hidden: false, scroll: true, clickable: true, knob: true, flex: "none",
+password: false, oneLine: false, infinite: false, maxLength: 0 }; const MADE_WITHOUT = { scroll: { button: true, row: true, slider: true, bar: true, switch: true, arc: true,
+spinner: true, checkbox: true, roller: true }, clickable: { label: true, spinner: true }, }; const MADE_FLEX = { list: "column", tabview: "column", row: "row" };
 const INPUT = { slider: true, switch: true, arc: true, checkbox: true, roller: true, dropdown: true, textarea: true, tabview: true };
 const NOT_A_PROP = { key: true, ref: true, children: true, defaultValue: true }; const AS_TEXT = { text: true, placeholder: true }; function h(type, props, ...kids) { const p = {};
 for (const k in props) p[k] = props[k]; if (kids.length) p.children = kids.length === 1 ? kids[0] : kids; return { type,
@@ -626,11 +665,14 @@ if (!shows(inst.w, v)) inst.w.value(v); } catch (e) { console.error("[ui] <" + i
 return at === (typeof at === "number" ? v | 0 : typeof at === "boolean" ? !!v : String(v)); } function updateEvents(inst, props) { for (const prop in EVENTS) {
 const fn = props[prop]; inst.handlers[prop] = typeof fn === "function" ? fn : null; } bindEvents(inst, props); } function textOf(vnode) { if (!TEXT_PROP[vnode.type]) return null;
 if (!noText(vnode.props.text)) return String(vnode.props.text); if (!vnode.kids.length) return null; if (!vnode.kids.every(isText)) return null; return vnode.kids.join(""); }
-function diffProps(inst, oldVnode, newVnode) { const oldProps = oldVnode.props, newProps = newVnode.props; const patchProps = {}; let any = false; for (const k in newProps) {
-if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k] || AS_TEXT[k]) continue; if (eq(newProps[k], oldProps[k])) continue; if (k === "value" && INPUT[inst.tag]) { inst.touched = false;
-if (shows(inst.w, newProps.value)) continue; } patchProps[k] = newProps[k]; any = true; } for (const k in oldProps) { if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k]) continue;
-if (k in newProps || !(k in RESET)) continue; patchProps[k] = RESET[k] && !(MADE_WITHOUT[k] && MADE_WITHOUT[k][inst.tag]); any = true; }
-if (patchProps.options) patchProps.options = rowsOf(patchProps.options); if ((patchProps.options != null || patchProps.range != null) && newProps.value !== undefined)
+function madeWith(k, tag, props) { if (k === "flex") return MADE_FLEX[tag] || (props.flexAlign == null ? RESET.flex : "row");
+return MADE_WITHOUT[k] && MADE_WITHOUT[k][tag] ? false : RESET[k]; } function diffProps(inst, oldVnode, newVnode) { const oldProps = oldVnode.props, newProps = newVnode.props;
+const patchProps = {}; let any = false; for (const k in newProps) { if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k] || AS_TEXT[k]) continue;
+if (newProps[k] == null || eq(newProps[k], oldProps[k])) continue; if (k === "value" && INPUT[inst.tag]) { inst.touched = false; if (shows(inst.w, newProps.value)) continue; }
+patchProps[k] = newProps[k]; any = true; } for (const k in oldProps) { if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k]) continue;
+if (newProps[k] != null || oldProps[k] == null || !(k in RESET)) continue; patchProps[k] = madeWith(k, inst.tag, newProps); any = true; }
+if (patchProps.flexAlign != null && newProps.flex == null) patchProps.flex = madeWith("flex", inst.tag, newProps);
+if (patchProps.options) patchProps.options = rowsOf(patchProps.options); if ((patchProps.options != null || patchProps.range != null) && newProps.value != null)
 patchProps.value = newProps.value; if (patchProps.maxLength != null && newProps.value != null && !shows(inst.w, newProps.value)) patchProps.value = newProps.value;
 const oldText = textOf(oldVnode), newText = textOf(newVnode); if (newText !== oldText) { patchProps.text = newText || ""; any = true; }
 if (hintOf(newProps) !== hintOf(oldProps)) { patchProps.placeholder = hintOf(newProps) || ""; any = true; } if (any) inst.w.set(patchProps); } function eq(a, b) {

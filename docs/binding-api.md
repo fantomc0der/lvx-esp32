@@ -44,8 +44,8 @@ Accepted at creation and via `.set(props)`. Unknown keys are ignored (scripts sh
 | Key | Value |
 |---|---|
 | `w`, `h` | pixels (`120`), a percentage of the parent's content area (`"50%"`), or `"content"` to shrink-wrap children |
-| `flex` | `"row"`, `"column"`, `"row-wrap"`, `"column-wrap"` — children position themselves instead of being placed by hand. `"none"` turns that off again, and they go back to their own `x`, `y` and `align` |
-| `flexAlign` | `"center"`, or `["main", "cross"]`; each of `start`, `end`, `center`, `between`, `around`, `evenly` |
+| `flex` | `"row"`, `"column"`, `"row-wrap"`, `"column-wrap"` — children position themselves instead of being placed by hand. `"none"` turns that off again, and they go back to their own `x`, `y` and `align`. A list and a tabview are made with `"column"` and a list's row with `"row"`, the rest with `"none"` |
+| `flexAlign` | `"center"`, or `["main", "cross"]`; each of `start`, `end`, `center`, `between`, `around`, `evenly`. On a widget with no `flex` it turns that on, as `"row"`, unless the widget was told `"none"` |
 | `align` | `center`, `top-left`, `top-mid`, `top-right`, `left-mid`, `right-mid`, `bottom-left`, `bottom-mid`, `bottom-right`; `x`/`y` become offsets from it |
 | `x`, `y` | offsets with `align`, absolute position without |
 | `text` | labels, buttons, list rows and checkboxes |
