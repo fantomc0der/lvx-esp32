@@ -103,10 +103,11 @@ function checkLineBreaks(src) {
     // Old JavaScript's other comments, which run to the end of the line.
     if (src.startsWith("<!--", from) || (startsLine && src.startsWith("-->", from))) refuse(from, "an HTML comment");
     // Here the scanner can take a division for a regular expression or the other way
-    // round, and then a comment for code.
-    const before = prev && src.slice(prev.from, prev.to);
-    if (text[0] === "/" && !prev?.property && /^(\}|yield|await|of)$/.test(before))
-      refuse(from, `a / after ${before}`, "The build cannot tell whether it divides. Write that another way.");
+    // round, and then a comment for code. A ++ or a -- in between does not help it.
+    const word = t => t && src.slice(t.from, t.to);
+    const before = /^(\+\+|--)$/.test(word(prev)) ? tokens[k - 2] : prev;
+    if (text[0] === "/" && !before?.property && /^(\}|yield|await|of)$/.test(word(before)))
+      refuse(from, `a / after ${word(before)}`, "The build cannot tell whether it divides. Write that another way.");
     // On a later line than a value it goes with what follows, and on the same line with
     // the value. Only a `;` or a brace is taken to say that no value comes before it.
     if ((text === "++" || text === "--") && prev && startsLine && !/[;{}]/.test(src[prev.from]))

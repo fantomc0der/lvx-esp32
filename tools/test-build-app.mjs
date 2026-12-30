@@ -103,10 +103,15 @@ for (const [body, line, want] of [
   ["let of = 1, b = of / 2; b = 3 // c\n+ 1;\nreturn b;", 2, "a / after of"],
   ["let await = 1, b = await / 2; b = 3 // c\n+ 1;\nreturn b;", 2, "a / after await"],
   ["let yield = 1, b = yield / 2; b = 3 // c\n+ 1;\nreturn b;", 2, "a / after yield"],
+  ["let b = 1; if (b) {} ++/'/.x; // '\nb = 2;\nreturn b;", 2, "a / after }"],
+  ["let b = 1; if (b) {} --/'/.x; // '\nb = 2;\nreturn b;", 2, "a / after }"],
   ["let n = 5; <!-- x\nreturn n;", 2, "an HTML comment"],
   ["let n = 5;\nn\n--> 0\nreturn n;", 4, "an HTML comment"],
 ]) refusesRuntime(JSON.stringify(body), runtimeOf(body), `app/lib/ui.js:${line}: ${want}.\n`);
 refusesRuntime("an HTML comment on the first line", "--> x\n" + runtimeOf("return 1;"), "app/lib/ui.js:1: an HTML comment.\n");
+
+// Here a comment that is left in would take the rest of the runtime with it, and still parse.
+refusesRuntime("a / after } ++ at the top", runtimeOf("return 1;") + "if (UI) {} ++/'/.x; // '\nUI.render = null;\n", "app/lib/ui.js:4: a / after }.\n");
 
 // What to do about it, or why it matters.
 for (const [body, want] of [
