@@ -297,6 +297,17 @@ const goingAre = () => ({
   oneLine: going.oneLine.bounds().h, maxLength: going.maxLength.value(),
 });
 
+const placed = {};
+function Placed() {
+  const [place, set] = useState({ x: 5, y: 20, align: "top-left" });
+  placed.set = set;
+  return (
+    h("obj", {ref: w => { if (w) placed.box = w; }, w: 120, h: 60, border: 0, pad: 0, scroll: false},
+h("obj", Object.assign({}, {ref: w => { if (w) placed.w = w; }, w: 20, h: 10, border: 0, pad: 0}, place)))
+
+  );
+}
+
 // As deep as docs/ui-runtime.md promises: this and 14 cards of two elements each, and
 // the label.
 const DEEP = 14;
@@ -640,6 +651,17 @@ async function run() {
       Object.keys(made).filter(k => given[k] === made[k] || now[k] !== made[k]).join() ||
       made.maxLength === "three" && given.maxLength === "th");
   }
+
+  render(h(Placed, {}), stage);
+  const places = [];
+  for (const next of [{ x: 9, y: 20, align: "top-left" }, { x: 9, y: 7, align: "top-left" }, { x: 9, y: 7, align: "center" }]) {
+    placed.set(next);
+    await frame();
+    const box = placed.box.bounds(), w = placed.w.bounds();
+    places.push(`${w.x - box.x},${w.y - box.y}`);
+  }
+  check("a render that changes one of x, y and align keeps the other two", () =>
+    places.join(" ") === "9,20 9,7 59,32" || places.join(" "));
   stage.delete();
 
   // The stack is the board's own, so only a board can say what fits on it.

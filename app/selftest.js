@@ -157,6 +157,19 @@ check("flex can be turned off again, whatever flexAlign says", () => {
   return during !== before && after === before && still === before || `${before} ${during} ${after} ${still}`;
 });
 
+check("x, y and align each keep the other two", () => {
+  const box = lv.obj(scr, { w: 120, h: 60, pad: 0, border: 0, scroll: false });
+  const a = lv.obj(box, { w: 20, h: 10, pad: 0, border: 0, x: 5, y: 20 });
+  const { x, y } = box.bounds(), at = [];
+  const seen = () => { const b = a.bounds(); at.push(`${b.x - x},${b.y - y}`); };
+  for (const props of [{ x: 9 }, { y: 7 }, { align: "center" }, { x: -9 }, { y: 0 }, { align: "bottom-right" }, { align: "nowhere", y: -4 }]) {
+    a.set(props);
+    seen();
+  }
+  box.delete();
+  return at.join(" ") === "9,20 9,7 59,32 41,32 41,25 91,50 91,46" || at.join(" ");
+});
+
 check("flexAlign accepts a pair", () => {
   const box = lv.obj(scr, { w: 60, h: 30, flex: "row", flexAlign: ["center", "center"] });
   lv.label(box, { text: "c" });

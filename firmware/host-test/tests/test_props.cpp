@@ -843,12 +843,14 @@ const Made kMade[] = {
     {"tab", "lv.tabview(s, { w: 200, h: 120 }).addTab('tab').set(P)", true, true},
 };
 
-lv_obj_t *made(const Made &m) {
-  lv_obj_t *w = on_screen(0);
+// The one that m made at w: itself, or the row or tab in it.
+lv_obj_t *made_at(const Made &m, lv_obj_t *w) {
   if (strcmp(m.tag, "row") == 0) return lv_obj_get_child(w, 0);
   if (strcmp(m.tag, "tab") == 0) return lv_obj_get_child(lv_tabview_get_content(w), 0);
   return w;
 }
+
+lv_obj_t *made(const Made &m) { return made_at(m, on_screen(0)); }
 
 void make_one(const Made &m, const std::string &props) {
   std::string js = m.make;
@@ -979,6 +981,63 @@ void a_prop_can_be_set_and_set_back() {
     }
 }
 
+// ---- x, y and align ----------------------------------------------------------
+
+// What a script gives of a widget's place, null being nothing.
+struct Place { const char *x, *y, *align; };
+
+std::string place_props(const Place &p) {
+  std::string out = "{ w: 60, h: 40";
+  if (p.x) out += std::string(", x: ") + p.x;
+  if (p.y) out += std::string(", y: ") + p.y;
+  if (p.align) out += std::string(", align: ") + p.align;
+  return out + " }";
+}
+
+// Whether the binding takes it for a value.
+bool counts(const char *value) { return value && strcmp(value, "null") != 0 && strcmp(value, "'nowhere'") != 0; }
+
+// A widget that is made with some of x, y and align and then given some of them stands where
+// a new one does that is given the last of each.
+void a_place_keeps_what_is_not_given() {
+  std::vector<Place> starts, sets = {{"null", "null", "null"}};
+  const char *const none = nullptr;
+  for (const char *x : {none, "5"})
+    for (const char *y : {none, "20"})
+      for (const char *align : {none, "'bottom-right'"}) starts.push_back({x, y, align});
+  for (const char *x : {none, "9", "0"})
+    for (const char *y : {none, "-30", "0"})
+      for (const char *align : {none, "'center'", "'nowhere'"}) sets.push_back({x, y, align});
+
+  auto last = [](const char *before, const char *given) { return counts(given) ? given : before; };
+  for (auto &m : kMade) {
+    auto make = [&](const std::string &props) {
+      std::string js = m.make;
+      return js.replace(js.find("P)"), 1, props);
+    };
+    int wrong = 0;
+    for (auto &a : starts)
+      for (auto &b : sets) {
+        const Place want = {last(a.x, b.x), last(a.y, b.y), last(a.align, b.align)};
+        run_script(("const s = lv.obj(lv.screen(), { w: 300, h: 160, pad: 0, border: 0 }); " + make(place_props(a)) +
+                    ".set(" + place_props(b) + "); " + make(place_props(want)) + ";").c_str());
+        lv_obj_t *box = on_screen(0);
+        lv_obj_update_layout(box);
+        lv_obj_t *w = made_at(m, lv_obj_get_child(box, 0)), *fresh = made_at(m, lv_obj_get_child(box, 1));
+        const int32_t x = lv_obj_get_style_x(w, LV_PART_MAIN), y = lv_obj_get_style_y(w, LV_PART_MAIN);
+        const bool right = w != fresh && x == (want.x ? atoi(want.x) : 0) && y == (want.y ? atoi(want.y) : 0) &&
+                           lv_obj_get_style_align(w, LV_PART_MAIN) == lv_obj_get_style_align(fresh, LV_PART_MAIN) &&
+                           lv_obj_get_x(w) == lv_obj_get_x(fresh) && lv_obj_get_y(w) == lv_obj_get_y(fresh);
+        if (!right && !wrong++)
+          printf("place: %s made with %s, then %s, is at %d, %d\n", m.tag, place_props(a).c_str(),
+                 place_props(b).c_str(), static_cast<int>(x), static_cast<int>(y));
+        jsvm_stop();
+        host_settle();
+      }
+    check_eq((std::string("place: ") + m.tag + " keeps what it is not given").c_str(), wrong, 0);
+  }
+}
+
 std::string read_file(const char *path) {
   std::string out;
   if (FILE *f = fopen(path, "rb")) {
@@ -1087,6 +1146,31 @@ void the_runtime_puts_back_what_a_widget_was_made_with() {
       jsvm_stop();
       host_settle();
     }
+}
+
+// diffProps() sends only what changed, so the rest of the place is the binding's to keep.
+void a_render_that_changes_one_part_of_a_place_keeps_the_rest() {
+  const std::string ui = read_file(UI_RUNTIME_PATH);
+  mount_one(ui, kMade[0], "{ x: 5, y: 20 }");
+  lv_obj_t *w = on_screen(0);
+  static const struct { const char *props; int32_t x, y; lv_align_t align; } kSteps[] = {
+      {"{ x: 9, y: 20 }", 9, 20, LV_ALIGN_DEFAULT},
+      {"{ x: 9, y: 3 }", 9, 3, LV_ALIGN_DEFAULT},
+      {"{ x: 9, y: 3, align: 'center' }", 9, 3, LV_ALIGN_CENTER},
+      {"{ x: 7, y: 3, align: 'center' }", 7, 3, LV_ALIGN_CENTER},
+      {"{ x: 7, y: 0, align: 'center' }", 7, 0, LV_ALIGN_CENTER},
+      {"{ x: 7, y: 0, align: 'top-mid' }", 7, 0, LV_ALIGN_TOP_MID},
+  };
+  for (auto &s : kSteps) {
+    update_one(s.props);
+    const std::string name = std::string("place: a render with ") + s.props;
+    check((name + ", is the same widget").c_str(), on_screen(0) == w);
+    check_eq((name + ", x").c_str(), lv_obj_get_style_x(w, LV_PART_MAIN), s.x);
+    check_eq((name + ", y").c_str(), lv_obj_get_style_y(w, LV_PART_MAIN), s.y);
+    check_eq((name + ", align").c_str(), lv_obj_get_style_align(w, LV_PART_MAIN), s.align);
+  }
+  jsvm_stop();
+  host_settle();
 }
 
 // A `flexAlign` without a `flex` lays out as on a new widget, whatever `flex` there was.
@@ -1481,6 +1565,8 @@ int main() {
   an_arcs_knob_and_clickable_are_separate();
   every_maker_starts_as_the_table_says();
   a_prop_can_be_set_and_set_back();
+  a_place_keeps_what_is_not_given();
+  a_render_that_changes_one_part_of_a_place_keeps_the_rest();
   one_line_and_h_are_separate();
   the_runtime_puts_back_what_a_widget_was_made_with();
   the_runtime_lays_out_by_flex_align_alone();
