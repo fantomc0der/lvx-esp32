@@ -518,7 +518,7 @@ it("a prop that goes is back to what that kind of widget is made with, however i
 // Whether a prop that each method of PropReader in bindings_lv.cpp reads takes a word or a
 // pair, which false is not. It is not about what the method makes of a false: pair() reads
 // one as [0, 0], while color() and options(), which take neither, ignore it.
-const REFUSES_FALSE = { word: true, pair: true, flex_align: true, number: false, flag: false, text: false,
+const REFUSES_FALSE = { word: true, pair: true, flex_align: true, number: false, held_number: false, flag: false, text: false,
                         value: false, size: false, color: false, options: false };
 
 it("NEVER_FALSE has the props that the C layer reads as a word or a pair, and no others", () => {

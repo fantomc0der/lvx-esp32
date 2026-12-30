@@ -7,7 +7,7 @@
 // `change`, how storage fails) are pinned down here.
 
 import { readFileSync } from "node:fs";
-import { makeLv, makeFs, makeSys, makeWifi, MADE_OF_PARTS, ALIGNS, START_BACKLIGHT } from "./lv-mock.mjs";
+import { makeLv, makeFs, makeSys, makeWifi, MADE_OF_PARTS, ALIGNS, RAISES, START_BACKLIGHT } from "./lv-mock.mjs";
 import { deriveModel } from "./widget-methods.mjs";
 
 let passed = 0;
@@ -729,17 +729,106 @@ it("a range is held to the width the board allows, from its first end", () => {
   }
 });
 
-// The rows of kWide in test_props.cpp about ends that are no 32-bit whole number.
-it("an end of a range is converted as the board does", () => {
+// A table of test_props.cpp, which the host build tries on the board's code: a row for each of
+// its own, with the strings as they are and the rest as numbers.
+const HOST_TEST = readFileSync("firmware/host-test/tests/test_props.cpp", "utf8");
+function hostTable(name) {
+  const body = HOST_TEST.match(new RegExp(`\\b${name}\\[\\] = \\{\\n([\\s\\S]*?)\\};\\n`))?.[1].replace(/\/\/.*/g, "");
+  const rows = [...(body ?? "").matchAll(/\{((?:"[^"]*"|[^"{}])*)\}/g)]
+    .map(([, row]) => row.match(/"[^"]*"|-?\d+/g).map(cell => JSON.parse(cell)));
+  if (!rows.length || rows.length !== body.split('{"').length - 1) throw new Error(`could not read ${name}[] in test_props.cpp`);
+  return rows;
+}
+const js = (text, lv) => new Function("lv", "s", `return ${text};`)(lv, lv?.screen());
+
+it("a range and the value in it are converted as the board does", () => {
+  const { lv } = makeLv();
+  for (const tag of ["slider", "bar", "arc"])
+    for (const [range, value, held] of hostTable("kWide"))
+      eq(lv[tag](lv.screen(), { range: js(range), value: js(value) }).value(), held, `${tag}: ${range}, ${value}`);
+});
+
+it("a value past 32 bits is the nearest in them, on every kind that has a number for one", () => {
+  const { lv } = makeLv();
+  const rows = hostTable("kPast32");
+  for (const [widget, given, reads] of rows) {
+    eq(js(widget, lv).set({ value: js(given) }).value(), reads, `${widget}, set to ${given}`);
+    eq(js(widget, lv).value(js(given)).value(), reads, `${widget}, .value(${given})`);
+  }
+  const tabs = lv.tabview(lv.screen(), { value: 3e9 });
+  for (const name of "abc") tabs.addTab(name);
+  eq(tabs.value(), 2, "a tabview made with one, before its tabs");
+  eq(["slider", "bar", "arc", "roller", "dropdown", "tabview"].filter(tag => !rows.some(([w]) => w.includes(`lv.${tag}(`))),
+     [], "kinds with no row");
+});
+
+it("so is a pushed one, a brightness and a number of points", () => {
+  const { lv, lamp } = makeLv();
+  for (const [given, drawn] of hostTable("kPushed")) {
+    const chart = lv.chart(lv.screen());
+    js(`c => c.push(${given})`)(chart);
+    eq(chart.pushed, [drawn === "_" ? 2 ** 31 - 1 : +drawn], `push(${given})`);
+  }
+  for (const [given, lit] of hostTable("kLamps"))
+    eq(lamp(lv.led(lv.screen(), { brightness: js(given) })), lit, `brightness ${given}`);
+  for (const [given, held] of hostTable("kCases"))
+    eq(lv.chart(lv.screen(), { points: js(given) }).props.points, held, `points ${given}`);
+});
+
+it("a value that is not given is 0 or the nearest to it", () => {
   const { lv } = makeLv();
   for (const tag of ["slider", "bar", "arc"]) {
-    for (const [range, value, held] of [
-      [[0, 3e9], 2 ** 31 - 1, 4000000], [[0, 3e9], -1, 0], [[-3e9, 0], 0, 4000000 - 2 ** 31],
-      [[-3e9, 0], -(2 ** 31), -(2 ** 31)], [[3e9, 4e9], 0, 2 ** 31 - 1], [[0, Infinity], 9e6, 4000000],
-      [[0, -Infinity], -9e6, -4000000], [[NaN, 10], -5, 0], [[5], -5, 0], [[null, 10], -5, 0],
-      [[1.9, 10.9], -5, 1], [[1.9, 10.9], 50, 10], [[-1.9, 10], -5, -1], [["5", "10"], 0, 5],
-    ]) eq(lv[tag](lv.screen(), { range, value }).value(), held, `${tag}: ${range}, ${value}`);
+    eq(lv[tag](lv.screen()).value(), 0, tag);
+    for (const [range, reads] of hostTable("kRanges")) {
+      eq(lv[tag](lv.screen(), { range: js(range) }).value(), reads, `${tag}: ${range}`);
+      eq(lv[tag](lv.screen()).set({ range: js(range) }).value(), reads, `${tag}: ${range} later`);
+    }
   }
+});
+
+it("an arc's angles are brought within a turn or two, by whole turns", () => {
+  const { lv } = makeLv();
+  const once = a => a > 360 ? a - 360 : a;   // which LVGL does as they are set
+  for (const [angles, start, end] of hostTable("kTurns"))
+    eq(lv.arc(lv.screen(), { angles: js(angles) }).props.angles.map(once), [start, end], angles);
+});
+
+it("on() takes the names that the board takes, on any widget, and needs a function", () => {
+  const { lv, stats } = makeLv();
+  const label = lv.label(lv.screen()), hear = () => {};
+  const gone = lv.label(lv.screen());
+  gone.delete();
+  for (const name of Object.keys(RAISES)) eq(label.on(name, hear) === label, true, name);
+  const had = stats.handlers;
+  for (const name of ["tap", "Click", "", "toString", undefined, null, 1]) {
+    throws(() => label.on(name, hear), TypeError, "unknown event (click/");
+    throws(() => lv.screen().on(name, hear), TypeError, "unknown event (click/");
+    throws(() => gone.on(name, hear), TypeError, "unknown event (click/");
+  }
+  throws(() => gone.on("click", hear), TypeError, "widget has been deleted");
+  for (const fn of [undefined, null, "f", {}]) throws(() => label.on("click", fn), TypeError, "on(event, fn) needs a function");
+  throws(() => label.on("tap"), TypeError, "on(event, fn) needs a function");
+  eq(stats.handlers, had, "none of those was added");
+});
+
+it("fire() raises only what this kind of widget raises on the board", () => {
+  const { lv, fire } = makeLv();
+  const heard = [];
+  const list = lv.list(lv.screen()), tabs = lv.tabview(lv.screen());
+  const made = { row: list.add("row"), tab: tabs.addTab("tab"), list, tabview: tabs, screen: lv.screen() };
+  for (const tag of ["obj", "button", "label", "slider", "switch", "arc", "chart", "textarea", "keyboard", "bar", "checkbox",
+                     "roller", "dropdown", "spinner", "led"]) made[tag] = lv[tag](lv.screen(), { clickable: true });
+  for (const [tag, w] of Object.entries(made)) {
+    for (const event of ["change", "ready", "cancel"]) {
+      w.on(event, () => heard.push(event));
+      if (RAISES[event].includes(tag)) fire(w, event);
+      else throws(() => fire(w, event), Error, `a ${tag} never raises "${event}"`);
+      eq(heard.splice(0), RAISES[event].includes(tag) ? [event] : [], `${tag}: ${event}`);
+    }
+    fire(w, "press");
+    fire(w, "click");
+  }
+  throws(() => fire(list, "tap"), Error, "unknown event (click/");
 });
 
 it("the limits are the ones in the C", () => {

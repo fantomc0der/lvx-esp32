@@ -109,6 +109,21 @@ struct OptionText {
   size_t used_ = 0, room_ = 0, count_ = 0;
 };
 
+// The whole number in 32 bits that is nearest to n, for what is held to limits: a value, an
+// end of a range. JS_ToInt32() keeps the low 32 bits instead, which makes 3e9 a negative
+// number and 2 ** 32 zero.
+static int32_t nearest_int32(double n) {
+  return isnan(n) ? 0 : static_cast<int32_t>(LV_CLAMP(INT32_MIN, n, INT32_MAX));
+}
+
+// False with an exception pending if v cannot be a number.
+static bool to_nearest_int32(JSContext *ctx, JSValueConst v, int32_t *out) {
+  double n = 0;
+  if (JS_ToFloat64(ctx, &n, v)) return false;
+  *out = nearest_int32(n);
+  return true;
+}
+
 // What `value` was given as, in the one of these that the widget's kind takes.
 struct WidgetValue {
   int32_t n = 0;
@@ -126,7 +141,7 @@ static bool read_value(JSContext *ctx, JSValueConst v, const lv_obj_class_t *cls
   }
   if (cls == &lv_slider_class || cls == &lv_bar_class || cls == &lv_arc_class ||
       cls == &lv_roller_class || cls == &lv_dropdown_class || cls == &lv_tabview_class)
-    return JS_ToInt32(ctx, &out->n, v) == 0;
+    return to_nearest_int32(ctx, v, &out->n);
   return true;
 }
 
@@ -140,6 +155,11 @@ class PropReader {
 
   void number(const char *key, Prop<int32_t> *out) {
     read(key, out, [&](JSValueConst v) { return JS_ToInt32(ctx_, &out->v, v) == 0; });
+  }
+
+  // One that the widget holds to limits of its own.
+  void held_number(const char *key, Prop<int32_t> *out) {
+    read(key, out, [&](JSValueConst v) { return to_nearest_int32(ctx_, v, &out->v); });
   }
 
   void flag(const char *key, Prop<bool> *out) {
@@ -264,14 +284,10 @@ class PropReader {
     JS_FreeValue(ctx_, v);
   }
 
-  // A number past 32 bits is the nearest in them. JS_ToInt32() keeps the low 32 bits,
-  // which would turn the range [0, 3e9] round.
   bool item(JSValueConst list, uint32_t i, int32_t *out) {
     JSValue v = JS_GetPropertyUint32(ctx_, list, i);
-    double n = 0;
-    const bool ok = JS_ToFloat64(ctx_, &n, v) == 0;  // fails for an exception too
+    const bool ok = to_nearest_int32(ctx_, v, out);  // fails for an exception too
     JS_FreeValue(ctx_, v);
-    *out = isnan(n) ? 0 : static_cast<int32_t>(LV_CLAMP(INT32_MIN, n, INT32_MAX));
     return ok;
   }
 
@@ -357,7 +373,7 @@ static bool read_props(JSContext *ctx, JSValueConst props, const lv_obj_class_t 
     in.flag("knob", &p->knob);
   }
   if (cls == &lv_chart_class) {
-    in.number("points", &p->points);
+    in.held_number("points", &p->points);
     in.pair("divs", &p->divs);
   }
   if (cls == &lv_tabview_class) in.number("bar", &p->bar);
@@ -366,7 +382,7 @@ static bool read_props(JSContext *ctx, JSValueConst props, const lv_obj_class_t 
     in.flag("infinite", &p->infinite);
     in.number("visibleRows", &p->visible_rows);
   }
-  if (cls == &lv_led_class) in.number("brightness", &p->brightness);
+  if (cls == &lv_led_class) in.held_number("brightness", &p->brightness);
   if (cls == &lv_spinner_class) {
     in.number("duration", &p->duration);
     in.number("sweep", &p->sweep);
@@ -489,10 +505,10 @@ static void chart_values_to_pixels(lv_obj_t *obj) {
   lv_chart_t *chart = reinterpret_cast<lv_chart_t *>(obj);
   const int32_t h = lv_obj_get_content_height(obj);
   const int64_t from = chart->ymin[0], span = chart->ymax[0] - from;
-  if (LV_ABS(span) * h <= INT32_MAX) return;
+  lv_chart_series_t *ser = chart_series(obj);
+  if (LV_ABS(span) * h <= INT32_MAX || !ser || chart->point_cnt > static_cast<uint32_t>(kMaxChartPoints)) return;
 
   const int64_t top = LV_MIN(h, INT32_MAX / h);  // fewer steps than pixels, if those are too many as well
-  lv_chart_series_t *ser = chart_series(obj);
   g_chart_values = ser->y_points;
   for (uint32_t i = 0; i < chart->point_cnt; i++) {
     const int32_t v = g_chart_values[i];
@@ -596,6 +612,12 @@ static void after_lvgl_cb(lv_event_t *e) {
 // handling at the time. A widget's callbacks run after LVGL's own handler for it, so
 // by then LVGL is done. For a row that is picked it is the "change" that follows the
 // "cancel", which LVGL does check. The one that waits is kept in user_data.
+//
+// LVGL closes a dropdown's list whenever the dropdown loses the focus, and raises "cancel"
+// then even if the list is closed. So whether its "ready" has come is kept there too, and
+// only the "cancel" after one is a script's to hear.
+static constexpr uintptr_t kListOpen = 0x10000;  // above every event code
+
 static void postpone_event_cb(lv_event_t *e) {
   static char again;  // its address marks an event as raised here
   if (lv_event_get_param(e) == &again) return;
@@ -605,9 +627,11 @@ static void postpone_event_cb(lv_event_t *e) {
   const bool too_early = lv_obj_check_type(obj, &lv_dropdown_class)
                              ? code == LV_EVENT_READY || code == LV_EVENT_CANCEL
                              : code == LV_EVENT_VALUE_CHANGED;
+  const uintptr_t kept = reinterpret_cast<uintptr_t>(lv_obj_get_user_data(obj));
   if (too_early) {
-    if (obj != g_muted) lv_obj_set_user_data(obj, reinterpret_cast<void *>(static_cast<uintptr_t>(code)));
     lv_event_stop_processing(e);
+    if (obj == g_muted || (code == LV_EVENT_CANCEL && !(kept & kListOpen))) return;
+    lv_obj_set_user_data(obj, reinterpret_cast<void *>(code | (code == LV_EVENT_READY ? kListOpen : 0)));
     return;
   }
 
@@ -625,9 +649,9 @@ static void postpone_event_cb(lv_event_t *e) {
     default:  // LVGL may still be in the middle: it raises others while it opens a list
       return;
   }
-  const uintptr_t waiting = reinterpret_cast<uintptr_t>(lv_obj_get_user_data(obj));
+  const uintptr_t waiting = kept & ~kListOpen;
   if (!waiting) return;
-  lv_obj_set_user_data(obj, nullptr);
+  lv_obj_set_user_data(obj, reinterpret_cast<void *>(kept & kListOpen));
   lv_obj_send_event(obj, static_cast<lv_event_code_t>(waiting), &again);  // may delete obj
 }
 
@@ -980,6 +1004,13 @@ static void arc_set_range(lv_obj_t *obj, int32_t from, int32_t to) {
   lv_arc_set_range(obj, LV_MIN(from, to), LV_MAX(from, to));
 }
 
+// LVGL takes 360 off an angle once when it is set, and as often as it goes when it draws,
+// which for one near the end of 32 bits is millions of times for every frame. So one more
+// than a turn from the circle is brought nearer by whole turns, and points the same way.
+static int32_t within_turns(int32_t angle) {
+  return angle > 720 ? angle % 360 + 360 : angle < -360 ? angle % 360 : angle;
+}
+
 // obj has to be of the class the props were read for.
 static void apply_props(lv_obj_t *obj, const Props &p) {
   if (p.w.given) lv_obj_set_width(obj, p.w.v);
@@ -1045,7 +1076,7 @@ static void apply_props(lv_obj_t *obj, const Props &p) {
 
   if (lv_obj_check_type(obj, &lv_arc_class)) {
     if (p.rotation.given) lv_arc_set_rotation(obj, p.rotation.v);
-    if (p.angles.given) lv_arc_set_bg_angles(obj, p.angles.v.a, p.angles.v.b);
+    if (p.angles.given) lv_arc_set_bg_angles(obj, within_turns(p.angles.v.a), within_turns(p.angles.v.b));
     if (p.knob.given || p.clickable.given) arc_set_touch(obj, p.knob, p.clickable);
   }
 
@@ -1135,7 +1166,9 @@ static const struct { const char *name; lv_event_code_t code; } kEvents[] = {
     {"longpress", LV_EVENT_LONG_PRESSED},
     // Once for each "press", however the press ends: see end_heard_press() in jsvm_core.cpp.
     {"release", LV_EVENT_RELEASED},
-    // Emitted by the on-screen keyboard's tick and cross keys.
+    // From a keyboard, for its tick key and for the one that shows a keyboard or a cross, and
+    // from the textarea it types into. From a textarea with one line, "ready" for its enter
+    // key. From a dropdown, when its list has opened and closed: see postpone_event_cb().
     {"ready", LV_EVENT_READY},
     {"cancel", LV_EVENT_CANCEL},
 };
@@ -1223,8 +1256,11 @@ static JSValue js_widget_add_tab(JSContext *ctx, JSValueConst this_val, int argc
 
 // chart.push(n) — append to the single series, shifting left when full
 static JSValue js_widget_push(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-  int32_t n = 0;
-  if (argc >= 1 && JS_ToInt32(ctx, &n, argv[0])) return JS_EXCEPTION;
+  double given = 0;
+  if (argc >= 1 && JS_ToFloat64(ctx, &given, argv[0])) return JS_EXCEPTION;
+  // The largest number in 32 bits is LVGL's mark for a point with no value, which is not
+  // what one that is larger still should come to.
+  const int32_t n = given > LV_CHART_POINT_NONE ? LV_CHART_POINT_NONE - 1 : nearest_int32(given);
   lv_obj_t *obj = jsvm_arg_widget(ctx, this_val);
   if (!obj) return JS_EXCEPTION;
   if (!lv_obj_check_type(obj, &lv_chart_class))
@@ -1478,6 +1514,9 @@ static JSValue js_lv_make(JSContext *ctx, JSValueConst, int argc, JSValueConst *
   if (magic == W_DROPDOWN || magic == W_SLIDER)  // ahead of any handler too, for the same reason
     lv_obj_add_event_cb(obj, postpone_event_cb, LV_EVENT_ALL, nullptr);
   if (magic == W_LED) led_set(obj, true, 255);
+  // LVGL makes an arc with no value, which reads as -32768 and is drawn as half full. This is
+  // what a slider has, and a `range` holds it the same way.
+  if (magic == W_ARC) lv_arc_set_value(obj, 0);
   if (magic == W_KEYBOARD) {
     lv_obj_remove_event_cb(obj, lv_keyboard_def_event_cb);
     lv_obj_add_event_cb(obj, keyboard_key_cb, LV_EVENT_VALUE_CHANGED, nullptr);

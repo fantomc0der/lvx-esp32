@@ -227,6 +227,28 @@ check("an end of a range past 32 bits is the nearest number in them", () => {
   });
   return got.every(s => s === "3000000,2147483647") || got.join(" ");
 });
+check("a value past 32 bits is the nearest in them", () => {
+  const options = ["a", "b", "c"], tabs = lv.tabview(forms, {});
+  for (const name of options) tabs.addTab(name);
+  const made = [lv.slider(forms, {}), lv.bar(forms, {}), lv.arc(forms, {}), lv.roller(forms, { options }),
+                lv.dropdown(forms, { options }), tabs];
+  const got = made.map(w => {
+    const seen = [w.value(3e9).value(), w.value(-3e9).value(), w.set({ value: Infinity }).value(), w.set({ value: -(2 ** 32) + 1 }).value()];
+    w.delete();
+    return seen.join();
+  }).join(" ");
+  return got === "100,0,100,0 ".repeat(3) + "2,0,2,0 2,0,2,0 2,0,2,0" || got;
+});
+check("without a value, an arc reads 0 or the nearest to it, as a slider does", () => {
+  const got = ["slider", "bar", "arc"].map(kind => {
+    const w = lv[kind](forms), at = lv[kind](forms, { range: [-60, -20] });
+    const seen = [w.value(), at.value(), w.set({ range: [20, 60] }).value()];
+    w.delete();
+    at.delete();
+    return seen.join();
+  });
+  return got.every(s => s === "0,-20,20") || got.join(" ");
+});
 check("a range that goes down holds a value, on an arc too", () => {
   const got = ["slider", "bar", "arc"].map(kind => {
     const w = lv[kind](forms, { range: [10, 0], value: 7 });
