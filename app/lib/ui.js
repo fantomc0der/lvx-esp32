@@ -575,12 +575,15 @@ function renderComponent(inst) {
 // run out of stack either, so it keeps a list instead of recursing: a tree that grew
 // one level at a time can be deeper than anything that walks it in one go.
 //
-// `todo` holds pairs, an instance and whether its children have been seen to. `bare` is
-// for widgets that the caller is about to clear away in one go, or that are gone already.
+// `todo` holds an instance, whether its children have been seen to, and whether to leave
+// its widget alone. `bare` says that for all of them: the caller is about to clear them
+// away in one go, or they are gone already. What is inside a widget goes with that one,
+// and is left alone too, a tree of its own included: if the app has emptied the widget
+// itself, a handle from in there can have come to stand for one that was made since.
 function unmount(top, bare) {
-  const todo = [top, false];
+  const todo = [top, false, bare];
   while (todo.length) {
-    const left = todo.pop(), inst = todo.pop();
+    const leave = todo.pop(), left = todo.pop(), inst = todo.pop();
     if (left) {
       if (inst.kind === "frag") {
         roots.delete(inst.at);
@@ -588,26 +591,25 @@ function unmount(top, bare) {
       }
       moveRef(inst, null);
       // Deleting the widget fires LV_EVENT_DELETE, which is what releases the
-      // event trampolines the C layer holds for it. Its child widgets go with it,
-      // so they are visited only for their refs and effect cleanups.
-      if (!bare) safely(() => inst.w.delete(), "widget delete");
+      // event trampolines the C layer holds for it and for its child widgets.
+      if (!leave) safely(() => inst.w.delete(), "widget delete");
       continue;
     }
     if (inst.gone) continue;
     inst.gone = true;
     if (inst.kind === "host") {
-      todo.push(inst, true);
+      todo.push(inst, true, leave);
       const inner = roots.get(inst.w);
-      if (inner && !inner.busy) todo.push(inner, false);   // or else unmountLost() has it
+      if (inner && !inner.busy) todo.push(inner, false, true);   // or else unmountLost() has it
     } else if (inst.kind === "comp") {
       for (const s of inst.hooks) {
         if (s && s.cleanup) { safely(s.cleanup, "effect cleanup"); s.cleanup = null; }
       }
     } else {
       inst.busy = true;
-      todo.push(inst, true);
+      todo.push(inst, true, leave);
     }
-    for (let i = inst.kids.length - 1; i >= 0; i--) todo.push(inst.kids[i], false);
+    for (let i = inst.kids.length - 1; i >= 0; i--) todo.push(inst.kids[i], false, leave || inst.kind === "host");
   }
   if (!bare) unmountLost();
 }
@@ -824,6 +826,7 @@ function patch(inst, vnode) {
   // text is cleared first, for the same reason.
   const text = textOf(vnode);
   if (text !== null) diffKids(inst, []);
+  if (inst.gone) return;   // a cleanup in there took it down
 
   // Recorded once the widget has the props, so that a .set() that throws is sent
   // again by the next render instead of being taken for done.
@@ -846,6 +849,10 @@ function patch(inst, vnode) {
 // settled before anything is touched, then what is going away goes, then the
 // rest is patched or mounted. A ref passed from a removed child to its
 // replacement is therefore cleared before it is set.
+//
+// What runs on the way (a component's body, a function ref, a cleanup) can take the owner
+// down, or call .update() on the tree and give the owner other children. Either ends this
+// diff, because unmount() would not find what it mounted from there on.
 function diffKids(ownerInst, newKids) {
   const old = ownerInst.kids;
   const box = ownerInst.kind === "host" ? ownerInst.w : ownerInst.box;
@@ -859,17 +866,22 @@ function diffKids(ownerInst, newKids) {
   const structural = next.some((k, i) => k !== old[i]);
 
   room();
-  for (const o of old) if (next.indexOf(o) < 0) unmount(o);
+  for (const o of old) {
+    if (next.indexOf(o) < 0) unmount(o);
+    if (!holds(ownerInst, old)) return;
+  }
 
   // The owner lists exactly what is alive from here on, one slot at a time: a
   // component patched below may reorder this owner's widgets from its own diff,
   // and a throw below ends the diff wherever it has got to.
   ownerInst.kids = next;
   try {
-    for (let i = 0; i < next.length; i++) {
+    for (let i = 0; i < next.length && holds(ownerInst, next); i++) {
       const inst = next[i];
-      if (inst.gone) next[i] = mount(newKids[i], box, owner);
-      else if (inst.kind === "comp") {
+      if (inst.gone) {
+        next[i] = mount(newKids[i], box, owner);
+        if (!holds(ownerInst, next)) unmount(next[i], owner.gone);
+      } else if (inst.kind === "comp") {
         inst.vnode = newKids[i];
         inst.dirty = false;
         if (passing) inst.own = 0;
@@ -878,9 +890,12 @@ function diffKids(ownerInst, newKids) {
     }
   } finally {
     // Where LVGL owns the order, `value` is a place in it, and names another child now.
-    if (structural && owner) (FIXED_ORDER[owner.tag] ? showProp : reorder)(owner);
+    if (structural && owner && !owner.gone) (FIXED_ORDER[owner.tag] ? showProp : reorder)(owner);
   }
 }
+
+// Whether these are still the children of an instance that is still there.
+function holds(inst, kids) { return inst.kids === kids && !inst.gone; }
 
 // The instance that each new child is to go on in, or a vacancy where it needs one of
 // its own.
@@ -967,6 +982,7 @@ function reorder(owner) {
 function collect(owner) {
   const out = [], todo = [];
   for (let at = owner; at; at = todo.pop()) {
+    if (at.gone) continue;
     if (at !== owner && at.kind === "host") {
       out.push(at.w);
     } else {
@@ -1020,8 +1036,10 @@ function takeOver(root) {
 
 // A root can be in a widget that the app made itself, inside one that goes. Nothing here
 // leads from the one to the other, so this asks each root whether its box is still there.
-// It has to be asked before anything new is made, which could get the same address. A
-// TypeError is the answer that it is gone, and any other says nothing about it.
+// It is asked as soon as the widgets are gone, because a new one can get the address of a
+// box, which then seems to be there. That is before the runtime makes any, but not before
+// the cleanups that unmount() has yet to run, and one that makes a widget can hide a box.
+// A TypeError is the answer that it is gone, and any other says nothing about it.
 function unmountLost() {
   for (const root of roots.values()) {
     try {
@@ -1035,12 +1053,12 @@ function unmountLost() {
 }
 
 // Ends a piece of work on a tree, which was busy already if `was`. A tree that loses its
-// box part way through is only marked as lost, because a diff goes on with the children it
-// has matched and would mount again any that were taken down under it. All of it goes
-// here, what was mounted since included, before any effect of that has run.
+// box part way through is only marked as lost, because what a first render has under way is
+// not listed yet, and unmount() would not find it. All of it goes here, what was mounted
+// since included, before any effect of that has run.
 function doneWith(root, was) {
   root.busy = was;
-  if (root.lost && !was) unmount(root, true);
+  if (root.lost) unmount(root, true);
 }
 
 // ---------------------------------------------------------------- entry point

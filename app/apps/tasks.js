@@ -206,19 +206,19 @@ if (text === null) for (const k of vnode.kids) inst.kids.push(mount(k, inst.w, i
 const asked = inst.pending.length; const outer = acting; joinRound(inst); if (!inst.mounted) inst.depth = outer.depth + (outer.mounted ? 1 : 0); acting = inst; try {
 const prevInst = current, prevHook = hookAt; current = inst; hookAt = 0; let out; try { out = inst.fn(inst.vnode.props); } finally { current = prevInst; hookAt = prevHook; }
 const kids = flatten(out); if (inst.mounted) { diffKids(inst, kids); } else { for (const k of kids) inst.kids.push(mount(k, inst.box, inst.owner)); inst.mounted = true; }
-} catch (e) { forgetEffects(inst, asked); throw e; } acting = outer; if (inst.pending.length) effectQueue.push(inst); } function unmount(top, bare) { const todo = [top, false];
-while (todo.length) { const left = todo.pop(), inst = todo.pop(); if (left) { if (inst.kind === "frag") { roots.delete(inst.at); continue; } moveRef(inst, null);
-if (!bare) safely(() => inst.w.delete(), "widget delete"); continue; } if (inst.gone) continue; inst.gone = true; if (inst.kind === "host") { todo.push(inst, true);
-const inner = roots.get(inst.w); if (inner && !inner.busy) todo.push(inner, false); } else if (inst.kind === "comp") { for (const s of inst.hooks) {
-if (s && s.cleanup) { safely(s.cleanup, "effect cleanup"); s.cleanup = null; } } } else { inst.busy = true; todo.push(inst, true); }
-for (let i = inst.kids.length - 1; i >= 0; i--) todo.push(inst.kids[i], false); } if (!bare) unmountLost(); } function moveRef(inst, ref) { if (inst.ref === ref) return;
-clearRef(inst.ref, inst.w); inst.ref = ref; setRef(ref, inst.w); } function setRef(ref, value) { if (!ref) return; if (typeof ref === "function") safely(() => ref(value), "ref");
-else ref.current = value; } function clearRef(ref, w) { if (!ref) return; if (typeof ref === "function") safely(() => ref(null), "ref");
-else if (ref.current === w) ref.current = null; } function bindEvents(inst, props) { for (const prop in EVENTS) { const name = EVENTS[prop];
-if (typeof props[prop] === "function") inst.handlers[prop] = props[prop]; else if (name !== "change" || !controlled(inst)) continue; if (inst.bound[prop]) continue;
-inst.w.on(name, name === "change" ? (w, x, y) => changed(inst, w, x, y) : (w, x, y) => { const fn = inst.handlers[prop]; if (fn) fn({ target: w, type: name, x, y }); });
-inst.bound[prop] = true; } } function changed(inst, w, x, y) { inst.touched = true; touched.push(inst); try { const fn = inst.handlers.onChange;
-if (fn) fn({ target: w, type: "change", x, y, value: w.value() }); } finally { if (!scheduled) putBack(); } } const touched = [];
+} catch (e) { forgetEffects(inst, asked); throw e; } acting = outer; if (inst.pending.length) effectQueue.push(inst); } function unmount(top, bare) {
+const todo = [top, false, bare]; while (todo.length) { const leave = todo.pop(), left = todo.pop(), inst = todo.pop(); if (left) { if (inst.kind === "frag") {
+roots.delete(inst.at); continue; } moveRef(inst, null); if (!leave) safely(() => inst.w.delete(), "widget delete"); continue; } if (inst.gone) continue; inst.gone = true;
+if (inst.kind === "host") { todo.push(inst, true, leave); const inner = roots.get(inst.w); if (inner && !inner.busy) todo.push(inner, false, true);
+} else if (inst.kind === "comp") { for (const s of inst.hooks) { if (s && s.cleanup) { safely(s.cleanup, "effect cleanup"); s.cleanup = null; } } } else { inst.busy = true;
+todo.push(inst, true, leave); } for (let i = inst.kids.length - 1; i >= 0; i--) todo.push(inst.kids[i], false, leave || inst.kind === "host"); } if (!bare) unmountLost(); }
+function moveRef(inst, ref) { if (inst.ref === ref) return; clearRef(inst.ref, inst.w); inst.ref = ref; setRef(ref, inst.w); } function setRef(ref, value) { if (!ref) return;
+if (typeof ref === "function") safely(() => ref(value), "ref"); else ref.current = value; } function clearRef(ref, w) { if (!ref) return;
+if (typeof ref === "function") safely(() => ref(null), "ref"); else if (ref.current === w) ref.current = null; } function bindEvents(inst, props) { for (const prop in EVENTS) {
+const name = EVENTS[prop]; if (typeof props[prop] === "function") inst.handlers[prop] = props[prop]; else if (name !== "change" || !controlled(inst)) continue;
+if (inst.bound[prop]) continue; inst.w.on(name, name === "change" ? (w, x, y) => changed(inst, w, x, y) : (w, x, y) => { const fn = inst.handlers[prop];
+if (fn) fn({ target: w, type: name, x, y }); }); inst.bound[prop] = true; } } function changed(inst, w, x, y) { inst.touched = true; touched.push(inst); try {
+const fn = inst.handlers.onChange; if (fn) fn({ target: w, type: "change", x, y, value: w.value() }); } finally { if (!scheduled) putBack(); } } const touched = [];
 function controlled(inst) { return INPUT[inst.tag] && inst.vnode.props.value != null; } function putBack() { while (touched.length) { const inst = touched.pop();
 if (inst.touched && !inst.gone) showProp(inst); } } function showProp(inst) { if (!controlled(inst)) return; const v = inst.vnode.props.value; try {
 if (!shows(inst.w, v)) inst.w.value(v); } catch (e) { console.error("[ui] <" + inst.tag + "> could not be put back:", e); } } function shows(w, v) { const at = w.value();
@@ -243,13 +243,14 @@ if (typeof vnode.type === "function") return inst.kind === "comp" && inst.fn ===
 if (FIXED_ORDER[vnode.type]) return onlyAppends(inst.kids, vnode.kids); if (inst.tag === "tab") return tabName(inst.vnode.props) === tabName(vnode.props); return true; }
 function onlyAppends(old, newKids) { let at = -1; for (const inst of matchKids(old, newKids)) { const was = inst.gone ? old.length : old.indexOf(inst); if (was < at) return false;
 at = was; } return true; } function patch(inst, vnode) { if (isText(vnode)) vnode = h("label", { text: String(vnode) }); const text = textOf(vnode);
-if (text !== null) diffKids(inst, []); diffProps(inst, inst.vnode, vnode); inst.vnode = vnode; updateEvents(inst, vnode.props); moveRef(inst, vnode.props.ref);
-if (text === null) diffKids(inst, vnode.kids); } function diffKids(ownerInst, newKids) { const old = ownerInst.kids;
+if (text !== null) diffKids(inst, []); if (inst.gone) return; diffProps(inst, inst.vnode, vnode); inst.vnode = vnode; updateEvents(inst, vnode.props);
+moveRef(inst, vnode.props.ref); if (text === null) diffKids(inst, vnode.kids); } function diffKids(ownerInst, newKids) { const old = ownerInst.kids;
 const box = ownerInst.kind === "host" ? ownerInst.w : ownerInst.box; const owner = ownerInst.kind === "host" ? ownerInst : ownerInst.owner; const next = matchKids(old, newKids);
-const structural = next.some((k, i) => k !== old[i]); room(); for (const o of old) if (next.indexOf(o) < 0) unmount(o); ownerInst.kids = next; try {
-for (let i = 0; i < next.length; i++) { const inst = next[i]; if (inst.gone) next[i] = mount(newKids[i], box, owner); else if (inst.kind === "comp") { inst.vnode = newKids[i];
-inst.dirty = false; if (passing) inst.own = 0; renderComponent(inst); } else patch(inst, newKids[i]); } } finally {
-if (structural && owner) (FIXED_ORDER[owner.tag] ? showProp : reorder)(owner); } } function matchKids(old, newKids) { const keyed = old.some(i => i.key !== null) ||
+const structural = next.some((k, i) => k !== old[i]); room(); for (const o of old) { if (next.indexOf(o) < 0) unmount(o); if (!holds(ownerInst, old)) return; }
+ownerInst.kids = next; try { for (let i = 0; i < next.length && holds(ownerInst, next); i++) { const inst = next[i]; if (inst.gone) { next[i] = mount(newKids[i], box, owner);
+if (!holds(ownerInst, next)) unmount(next[i], owner.gone); } else if (inst.kind === "comp") { inst.vnode = newKids[i]; inst.dirty = false; if (passing) inst.own = 0;
+renderComponent(inst); } else patch(inst, newKids[i]); } } finally { if (structural && owner && !owner.gone) (FIXED_ORDER[owner.tag] ? showProp : reorder)(owner); } }
+function holds(inst, kids) { return inst.kids === kids && !inst.gone; } function matchKids(old, newKids) { const keyed = old.some(i => i.key !== null) ||
 newKids.some(v => !isText(v) && v.key !== null); const next = []; const reused = new Set(); if (!keyed) { for (let i = 0; i < newKids.length; i++) { const o = old[i];
 if (o && compatible(o, newKids[i])) { reused.add(o); next.push(o); } else { next.push(vacancy(null)); } } } else { const pool = new Map(); for (const o of old) {
 if (o.key === null) continue; const type = tagOf(o); let byKey = pool.get(type); if (!byKey) pool.set(type, byKey = new Map()); byKey.set(o.key, o); } let unkeyedAt = 0;
@@ -258,13 +259,13 @@ for (const v of newKids) { const key = isText(v) ? null : v.key; let o = null; i
 reused.add(o); next.push(o); } else { next.push(vacancy(key)); } } } return next; } function vacancy(key) { return { kind: "vacant", key, kids: [], gone: true }; }
 function tagOf(inst) { return inst.kind === "comp" ? inst.fn : inst.tag; } function typeOf(vnode) { return isText(vnode) ? "label" : vnode.type; } function reorder(owner) {
 const widgets = collect(owner); for (let i = 0; i < widgets.length; i++) { if (widgets[i].index() !== i) widgets[i].index(i); } } function collect(owner) {
-const out = [], todo = []; for (let at = owner; at; at = todo.pop()) { if (at !== owner && at.kind === "host") { out.push(at.w); } else {
+const out = [], todo = []; for (let at = owner; at; at = todo.pop()) { if (at.gone) continue; if (at !== owner && at.kind === "host") { out.push(at.w); } else {
 for (let i = at.kids.length - 1; i >= 0; i--) todo.push(at.kids[i]); } } return out; } const roots = new Map(); function rootOf(inst) { let at = inst.owner;
 while (at.owner !== at) at = at.owner; return at; } function takeOver(root) { room(); const box = root.box; const at = box.index() < 0 ? null : box;
 for (const r of roots.values()) { if (r.busy && (at === null || r.at === at)) throw new Error("render() cannot replace a tree that is being rendered or taken down: " +
 "call it from an effect or an event handler"); } const old = roots.get(at); if (old) unmount(old, true); root.at = at; root.busy = true; roots.set(at, root); box.clean();
 unmountLost(); } function unmountLost() { for (const root of roots.values()) { try { root.box.index(); } catch (e) { if (!(e instanceof TypeError)) continue;
-if (root.busy) root.lost = true; else unmount(root, true); } } } function doneWith(root, was) { root.busy = was; if (root.lost && !was) unmount(root, true); }
+if (root.busy) root.lost = true; else unmount(root, true); } } } function doneWith(root, was) { root.busy = was; if (root.lost) unmount(root, true); }
 function render(tree, parent) { const box = parent || lv.screen(); const root = { kind: "frag", key: null, vnode: null, kids: [], box, owner: null,
 gone: false, round, depth: acting ? acting.depth : 0, own: 0, fed: 0, mounted: !!acting, at: undefined, busy: false, lost: false }; root.owner = root; const outer = enter(root);
 try { takeOver(root); for (const k of flatten(tree)) root.kids.push(mount(k, box, root)); reorder(root); } catch (e) { unmount(root, root.lost); throw e; } finally {

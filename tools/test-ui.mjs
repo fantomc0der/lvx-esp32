@@ -3275,7 +3275,7 @@ it("a tree whose parent goes with a cleanup of its own, part way through its wor
   eq([log.length, timers.size, errors], [2, 0, []]);
 }));
 
-it("a tree that loses its parent and is then updated from inside its own render goes once that render is over", () => reporting(async errors => {
+it("a tree that loses its parent and is then updated from inside its own render goes, once", () => reporting(async errors => {
   const { ui, lv } = fresh();
   const { h, render, useEffect } = ui;
   const log = [];
@@ -3362,6 +3362,106 @@ it("a component that unmounts its own tree as it renders still has it replaced b
   eq(log, ["up kid", "down kid 0"]);
   eq(dump(), 'label "next"\n');
 });
+
+// Trees that something on the way through a render takes down, or updates again. Each is
+// given Part, which has an interval and an effect and no widget unless `shows`, and returns
+// its elements before and in that render: kids(false) and kids(true). `act` does the
+// taking down, once, and `left` is which parts are up when the render is over.
+const PART_WAY = {
+  "a body that calls .unmount()": { act: tree => tree.unmount(), left: "",
+    kids: ({ h, act, Part }) => { const Kid = ({ go }) => { if (go) act(); return h(Part, { name: "a" }); }; return go => h(Kid, { go }); } },
+  "a body that calls .unmount() and returns something else": { act: tree => tree.unmount(), left: "",
+    kids: ({ h, act, Part }) => { const Kid = ({ go }) => { if (go) act(); return h(Part, { name: go ? "b" : "a", key: go, shows: true }); }; return go => h(Kid, { go }); } },
+  "a body that calls .update(null)": { act: tree => tree.update(null), left: "",
+    kids: ({ h, act, Part }) => { const Kid = ({ go }) => { if (go) act(); return h(Part, { name: "a" }); }; return go => h(Kid, { go }); } },
+  "a body further down that calls .unmount(), with a keyed sibling to mount": { act: tree => tree.unmount(), left: "",
+    kids: ({ h, act, Part }) => {
+      const Deep = ({ go }) => { if (go) act(); return null; };
+      const Kid = ({ go }) => [h(Deep, { key: "deep", go }), go && h(Part, { key: "b", name: "b" })];
+      return go => h(Kid, { go });
+    } },
+  "a function ref that calls .unmount(), with a child to mount": { act: tree => tree.unmount(), left: "",
+    kids: ({ h, act, Part }) => go => h("obj", { ref: w => { if (go && w) act(); } }, go && h(Part, { name: "b" })) },
+  "a body that calls .update(null), with siblings after it": { act: tree => tree.update(null), left: "",
+    kids: ({ h, act, Part }) => { const Kid = ({ go }) => { if (go) act(); return null; }; return go => [h(Kid, { go }), h(Part, { name: "a" }), go && h(Part, { name: "b" })]; } },
+  "a body that calls .update(null) as it mounts": { act: tree => tree.update(null), left: "",
+    kids: ({ h, act, Part }) => { const Kid = () => { act(); return h(Part, { name: "b" }); }; return go => [h(Part, { name: "a" }), go && h(Kid)]; } },
+  "a body that calls .update() with another tree as it mounts": { act: (tree, h, Part) => tree.update(h(Part, { name: "c" })), left: "c",
+    kids: ({ h, act, Part }) => { const Kid = () => { act(); return h(Part, { name: "b", shows: true }); }; return go => [go && h("obj", null, h(Kid)), h(Part, { name: "a" })]; } },
+  "a body that calls .unmount() as it mounts, two widgets down": { act: tree => tree.unmount(), left: "",
+    kids: ({ h, act, Part }) => { const Kid = () => { act(); return h(Part, { name: "b" }); }; return go => h("obj", null, h(Part, { name: "a" }), go && h("obj", null, h(Kid))); } },
+  "a cleanup that calls .update() with another tree": { act: (tree, h, Part) => tree.update([h(Part, { key: "c", name: "c" }), h(Part, { key: "d", name: "d", shows: true })]), left: "cd",
+    kids: ({ h, act, Part, ui }) => { const Goes = () => { ui.useEffect(() => act, []); return null; }; return go => [!go && h(Goes), !go && h(Part, { name: "a" }), go && h(Part, { name: "b" })]; } },
+  "a cleanup that calls .unmount(), as its widget is given a text": { act: tree => tree.unmount(), left: "",
+    kids: ({ h, act, ui, Part }) => {
+      const Goes = () => { ui.useEffect(() => act, []); return null; };
+      return go => h("obj", null, go ? h("button", null, "text") : h("button", null, h(Goes)), !go && h(Part, { name: "a" }));
+    } },
+  "a body that calls .unmount() between widgets that come and go": { act: tree => tree.unmount(), left: "b",
+    kids: ({ h, act, Part }) => {
+      const Kid = ({ go }) => { if (go) act(); return null; };
+      return go => [h("label", { key: "l" }, "first"), h(Kid, { key: "k", go }), go && h(Part, { key: "b", name: "b", shows: true })];
+    } },
+  "a body that calls .unmount() inside a <tabview> that changes": { act: tree => tree.unmount(), left: "",
+    kids: ({ h, act, Part }) => {
+      const Kid = ({ go }) => { if (go) act(); return h(Part, { name: "a" }); };
+      return go => h("tabview", { value: 0 }, h("tab", { name: "x" }, h(Kid, { go })), go && h("tab", { name: "y" }, h(Part, { name: "b" })));
+    } },
+};
+
+const THEN = {
+  "the next render() there": ({ render }) => { render(null); },
+  "the handle's .unmount()": (_, tree) => { tree.unmount(); },
+};
+
+for (const [what, { act, kids: make, left }] of Object.entries(PART_WAY)) for (const [then, end] of Object.entries(THEN)) for (const how of ["an .update()", "a state write"]) {
+  it(`${what}, in ${how}, leaves nothing that ${then} does not take down`, () => reporting(async errors => {
+    const { ui, timers, advance, dump } = fresh();
+    const { h, render, useState, useEffect, useInterval } = ui;
+    const up = {}, late = [];
+    let over = false, acted = 0, tree = null, write;
+    function Part({ name, shows }) {
+      useInterval(() => { if (over) late.push(name); }, 1000);
+      useEffect(() => { up[name] = (up[name] || 0) + 1; return () => { up[name]--; }; }, []);
+      return shows ? h("label", null, name) : null;
+    }
+    const kids = make({ h, ui, Part, act: () => { if (!acted++) act(tree, h, Part); } });
+    function App() { const [go, set] = useState(false); write = set; return kids(go); }
+    const state = how === "a state write";
+    tree = render(state ? h(App) : kids(false));
+    if (state) { write(true); await settle(); } else tree.update(kids(true));
+    ok(acted, "it was reached");
+    const names = () => Object.keys(up).filter(k => up[k]).sort().join("");
+    // Under a component that went itself, there is nothing for the render to go on with.
+    const stays = state && act.toString().includes("unmount") ? "" : left;
+    eq([names(), timers.size], [stays, stays.length], "up after the render");
+    end(ui, tree);
+    over = true;
+    await advance(2000);
+    eq([names(), timers.size, late, dump()], ["", 0, [], ""]);
+    ok(Object.values(up).every(n => n === 0), "each cleanup once: " + JSON.stringify(up));
+    eq(errors, [], "errors");
+  }));
+}
+
+for (const around of [true, false]) it(`a widget that goes takes ${around ? "one inside it, with a tree in there," : "a tree in it"} along in one go`, () => reporting(async errors => {
+  const { ui, lv, timers } = fresh();
+  const { h, render, useInterval } = ui;
+  const deleted = [], refs = [];
+  let pane;
+  function Inner() {
+    useInterval(() => {}, 1000);
+    return h("obj", { ref: w => { if (w) watch(w, "inner"); else refs.push("inner"); } }, h("label", null, "in"));
+  }
+  const watch = (w, name) => { const del = w.delete; w.delete = () => { deleted.push(name); return del(); }; };
+  const inside = h("obj", { ref: w => { if (w) { pane = w; watch(w, "pane"); } else refs.push("pane"); } });
+  const tree = render(around ? h("obj", { ref: w => { if (w) watch(w, "outer"); } }, inside) : inside);
+  render(h(Inner), pane);
+  pane.clean();
+  lv.label(pane, { text: "the app's own" });
+  tree.update(null);
+  eq([deleted, refs, timers.size, errors], [[around ? "outer" : "pane"], ["inner", "pane"], 0, []]);
+}));
 
 it("a function ref can render into its own widget again with every render of the tree", () => reporting(async errors => {
   const { ui, dump } = fresh();

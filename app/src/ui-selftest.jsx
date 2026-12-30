@@ -105,6 +105,11 @@ function Headless({ name }) {
   useEffect(() => { headless.log.push("up " + name); return () => headless.log.push("down " + name); }, []);
   return null;
 }
+const quitting = { tree: null };
+function Quits({ go }) {
+  if (go) quitting.tree.unmount();
+  return <Headless name="a" />;
+}
 const toasting = on => [<Headless name="a" />, on ? <label text="toast" /> : <Headless name="b" />];
 function Toasting() {
   const [on, set] = useState(true);
@@ -557,12 +562,28 @@ async function run() {
     await frame();
     lost.unmount();
   }
+  const lostLog = headless.log.join();
+  const from = {
+    "a body": go => <Quits go={go} />,
+    "a function ref": go => <obj ref={w => { if (go && w) quitting.tree.unmount(); }}>{go && <Headless name="a" />}</obj>,
+  };
+  const quits = [];
+  for (const how in from) {
+    headless.log.length = 0;
+    quitting.tree = render(from[how](false), hall);
+    quitting.tree.update(from[how](true));
+    render(null, hall);
+    quits.push(headless.log.join());
+  }
   const ticksGone = headless.ticks;
   await frame();
   await frame();
   check("a tree whose parent the app deleted goes for good when it is the one to take something down", () =>
-    headless.log.join() === "up a,down a,up a,down a" && headless.ticks === ticksGone ||
-    `${headless.log.join()}; ${headless.ticks - ticksGone} ticks`);
+    lostLog === "up a,down a,up a,down a" && headless.ticks === ticksGone ||
+    `${lostLog}; ${headless.ticks - ticksGone} ticks`);
+  check("a component that takes its tree down as it renders again mounts nothing more", () =>
+    quits.join("; ") === "up a,down a; " && headless.ticks === ticksGone ||
+    `${quits.join("; ")}; ${headless.ticks - ticksGone} ticks`);
   console.error = report;
   hall.delete();
 
