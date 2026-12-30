@@ -808,12 +808,52 @@ async function run() {
   check("a second render() onto the screen unmounts the first tree", () =>
     replaced.log.length === cleanups + 1 && box.current === null && count(lv.screen()) === 0);
 
+  leave();
+}
+
+// Leaving the app unmounts its trees, which only the next app can see. So that is one
+// written here from the source of nextApp(), which uses nothing from outside itself but
+// summarize(). It removes its own file, so a reload after it finds nothing and falls back
+// to the launcher.
+const NEXT_APP = "/ui-selftest-next.js", EXIT_LOG = "/ui-selftest-exit.txt";
+
+function Saver() {
+  const w = useRef(null), unsaved = useRef(null);
+  useEffect(() => { unsaved.current = "typed"; }, []);
+  useEffect(() => () => fs.append(EXIT_LOG, `${unsaved.current} ${w.current.value()}`), []);
+  return h("slider", {ref: w, value: 40});
+}
+
+function summarize(pass, fail) {
   console.log(`UISELFTEST ${pass} passed, ${fail} failed`);
   lv.label(lv.screen(), {
     align: "bottom-mid", y: -2, font: 16,
     color: fail === 0 ? "#4CAF50" : "#FF5252",
     text: fail === 0 ? `all ${pass} checks passed` : `${fail} of ${pass + fail} FAILED`,
   });
+}
+
+function nextApp(path, log, pass, fail) {
+  const name = "leaving the app runs the cleanups, after its own exit handlers";
+  const said = fs.read(log);
+  if (said === "app,typed 40") { pass++; console.log("PASS " + name); }
+  else { fail++; console.log(`FAIL ${name}: got ${said}`); }
+  fs.remove(path);
+  fs.remove(log);
+  summarize(pass, fail);
+}
+
+function leave() {
+  const args = [NEXT_APP, EXIT_LOG, pass, fail].map(a => JSON.stringify(a));
+  const source = `${summarize}\n${nextApp}\nnextApp(${args});\n`;
+  if (!fs.available() || !fs.write(NEXT_APP, source) || fs.read(NEXT_APP) !== source) {
+    check("leaving the app runs the cleanups", () => "no storage to put a second app on");
+    summarize(pass, fail);
+    return;
+  }
+  sys.onExit(() => fs.write(EXIT_LOG, "app,"));
+  render(h(Saver, {}));
+  sys.launch(NEXT_APP);
 }
 
 run().catch(e => console.log("FAIL ui-selftest threw — " + e.message + "\n" + e.stack));
@@ -954,6 +994,7 @@ const outer = enter(root); try { takeOver(root); for (const k of flatten(tree)) 
 if (replaced() || root.leaving) return; const outer = enter(root), was = root.busy; root.busy = true; root.over = false; roots.set(root.at, root);
 try { diffKids(root, flatten(next)); } finally { root.over = true; doneWith(root, was); leave(outer); } }, unmount() { if (replaced()) return; room();
 const was = root.busy, leaving = root.leaving; root.busy = root.leaving = true; for (const k of root.kids) unmount(k); root.busy = was; root.over = true; root.leaving = leaving;
-if (was) return; root.kids = []; roots.delete(root.at); }, }; } const UI = { h, Fragment, render, useState, useEffect, useRef, useMemo, useCallback, useInterval };
+if (was) return; root.kids = []; roots.delete(root.at); }, }; } if (typeof sys === "object" && sys.onExit) sys.onExit(() => {
+for (const root of [...roots.values()]) unmount(root, true); }); const UI = { h, Fragment, render, useState, useEffect, useRef, useMemo, useCallback, useInterval };
 return UI; })();
 __app();

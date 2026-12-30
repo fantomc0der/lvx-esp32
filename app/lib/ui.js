@@ -1168,6 +1168,15 @@ function render(tree, parent) {
   };
 }
 
+// Leaving the app unmounts its trees, so that a cleanup can store what has yet to be
+// stored. The widgets are left for the firmware, which deletes them next. This is
+// registered before the app can register anything, and the first one in is the last to
+// run, so the app's own handlers still find the trees up. The list is copied, because a
+// cleanup can render another tree.
+if (typeof sys === "object" && sys.onExit) sys.onExit(() => {
+  for (const root of [...roots.values()]) unmount(root, true);
+});
+
 // The public surface, and the last statement in the file for a reason:
 // tools/build-app.mjs wraps everything above in a function and returns this, so
 // an app gets these nine names and none of the internals. Running the file as
