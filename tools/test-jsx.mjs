@@ -114,6 +114,135 @@ same(`const f = a / b / c;`, "division is not a regex");
 same(`const v = arr[0] < arr[1];`, "less-than after an index");
 same(`const s = "a < b and c > d";`, "comparisons inside a string");
 
+// What comes before a `<` or a `/` says what it is. In each piece of code here, E is
+// where an expression starts, so it is written once as an element and once as a
+// regular expression, whose quote would hide the element after it if it were taken
+// for a division. SP is the space in front, in every form it can take.
+const parses = code => new vm.Script(`async function* f() {\n${code.replace(/^export default/, "void")
+  .replace(/^(import|export) .*"/, "debugger")}\n}`);
+
+function exactly(input, expected, what) {
+  let actual;
+  try {
+    actual = transformJsx(input);
+    parses(actual);
+  } catch (e) {
+    failures.push([what, JSON.stringify(expected), `${e.message}, from ${JSON.stringify(actual ?? input)}`]);
+    return;
+  }
+  if (actual === expected) passed++;
+  else failures.push([what, JSON.stringify(expected), JSON.stringify(actual)]);
+}
+
+const A = 'h("a", {})';
+const ONE_LINE = [" ", "\t", "\u00a0", "/**/", " /* return */ "];
+const LINES = ["\n", "\r\n", " // x\n", "\n\n  ", " /* x\n */ "];
+
+for (const [code, spaces] of [
+  ["returnSPE;", [...ONE_LINE, ...LINES]],
+  ["if (x) return 1; elseSPreturn E;", [...ONE_LINE, ...LINES]],
+  ["if (x) return 1; else returnSPE;", ONE_LINE],
+  ["do return E; while (0)", [""]],
+  ["if (x) y(); else throwSPE;", ONE_LINE],
+  ["export defaultSPE", [...ONE_LINE, ...LINES]],
+  ["switch (x) { caseSPE: }", [...ONE_LINE, ...LINES]],
+  ["switch (x) { case y: return E; }", [""]],
+  ["switch (x) { case y: E; default: E }", [""]],
+  ["if (x) y(); elseSPE;", [...ONE_LINE, ...LINES]],
+  ["doSPE; while (0)", [...ONE_LINE, ...LINES]],
+  ["yieldSPE;", [...ONE_LINE, ...LINES]],
+  ["yield*SPE;", ONE_LINE],
+  ["x = yield awaitSPE;", [...ONE_LINE, ...LINES]],
+  ["return typeofSPE;", [...ONE_LINE, ...LINES]],
+  ["return voidSPE;", [...ONE_LINE, ...LINES]],
+  ["return deleteSPE;", [...ONE_LINE, ...LINES]],
+  ["return newSPE;", [...ONE_LINE, ...LINES]],
+  ["return x inSPE;", [...ONE_LINE, ...LINES]],
+  ["return x instanceofSPE;", [...ONE_LINE, ...LINES]],
+  ["for (const y ofSPE);", [...ONE_LINE, ...LINES]],
+  ["for (;;) if (x) breakSPE", LINES],
+  ["for (;;) if (x) continueSPE", LINES],
+  ["debuggerSPE", LINES],
+  // A label, which is on the line of its keyword. On a later one it is a statement.
+  ["x: for (;;) if (y) break xSPE", LINES],
+  ["x: for (;;) { if (y) continue xSPE }", LINES],
+  ["x: { if (y) break /* z */ xSPE }", LINES],
+  ["of: for (;;) if (y) break ofSPE", LINES],
+  ["let: for (;;) if (y) continue letSPE", LINES],
+  // A declaration without a value, and a module's import and export.
+  ["let xSPE", LINES],
+  ["varSPxSPE", LINES],
+  ["let ofSPE", LINES],
+  ['import "x"SPE', LINES],
+  ["import x from \"y\"SPE", LINES],
+  ["export * from \"y\"SPE", LINES],
+  // The parentheses of a statement, which may hold others.
+  ["if (x)SPE;", ["", ...ONE_LINE, ...LINES]],
+  ["if (f(x) && (y))SPE;", ["", ...ONE_LINE, ...LINES]],
+  ["while /* x */ (x)SPE;", ["", ...LINES]],
+  ["for (const y of x)SPE;", ["", ...LINES]],
+  ["for await (const y of x)SPE;", ["", ...LINES]],
+  ["with (x)SPE;", ["", ...LINES]],
+  // A line of its own after a block, and after what cannot end an expression.
+  ["if (x) { y(); }SPE;", LINES],
+  ["return (SPE);", LINES],
+  ["return () =>SPE;", LINES],
+  ["return x &&SPE;", LINES],
+  ["return x ?SPE :SPE;", LINES],
+  ["return [x,SPE];", LINES],
+  ["x = {\n  return:SPE };", LINES],
+  ["f(...SPE);", ["", ...ONE_LINE, ...LINES]],
+  ["f(...awaitSPE);", [...ONE_LINE, ...LINES]],
+]) {
+  for (const sp of spaces) {
+    const at = code.replaceAll("SP", sp);
+    for (const [first, what] of [["", "an element"], ["/'/ + ", "a regex"]]) {
+      exactly(at.replaceAll("E", `${first}<a/>`), at.replaceAll("E", first + A), `${what} in ${JSON.stringify(at)}`);
+    }
+  }
+}
+
+// After each of these a `<` and a `/` are operators, on the same line or a later one.
+// Read as an element, the `<b` would not end; read as a regular expression, the
+// division would run to the slash in the string and hide the element.
+for (const before of [
+  "x", "myreturn", "return_", "$return", "return$", "_in", "returns", "return1", "do0", "elsereturn",
+  "\u00e9return", "return\u00e9", "x.return", "x?.return", "x.case", "x.in", "x\n.of", "x. /* x */ typeof",
+  "x.default", "1", "1.5", "1.", "0x1f", "1_000", '"return"', "'x'", "`return`", "`${x}`", "/return/g",
+  "f(x)", "(x)", "x[0]", "x.if(y)", "xif(y)", "if (x) (y)", "if (x) f(y)", "if (x) y", "return x", "await (x)",
+  "return []", "return ({})", "if (x) []",
+  "x++", "x--", "x ++", "x[0]++", "f(x)[0]--", "-x++", "return x++", "x = y + z--",
+  "for (;;) if (x) break\ny", "for (;;) if (x) continue // z\ny", "for (;;) if (x) break /*\n*/ y",
+  "for (;;) if (x) break; y", "x: for (;;) if (y) break x\nz", "let x\ny", "let x\n'y'", "x.let\ny",
+  "var let\ny", "let: for (;;) if (x) break let\ny", "x;\ny++",
+  "from\n[0]", "import('x')", "x.break",
+]) {
+  for (const sp of ["", " ", "\t", "\u00a0", "/* return */", ...LINES, " /* x\n */ "]) {
+    const less = `${before}${sp}<b;`;
+    exactly(less, less, `a comparison in ${JSON.stringify(less)}`);
+    const over = `${before}${sp}/ b, "/", <a/>;`;
+    exactly(over, over.replace("<a/>", A), `a division in ${JSON.stringify(over)}`);
+  }
+}
+exactly('x = class { #in; f() { this.#in<b; this.#in / b, "/", <a/>; } };',
+        `x = class { #in; f() { this.#in<b; this.#in / b, "/", ${A}; } };`, "a private name that is a keyword");
+// In front of its operand, a ++ or a -- is followed by an expression.
+for (const code of ["x = y + ++SP/'/.z + <a/>;", "xSP--/'/.z + <a/>;", "x = --SP<a/>.y;"]) {
+  for (const sp of LINES) {
+    const at = code.replace("SP", sp);
+    exactly(at, at.replace("<a/>", A), `a prefix operator in ${JSON.stringify(at)}`);
+  }
+}
+exactly('let x = y\n/ b + "/" + <a/>;', `let x = y\n/ b + "/" + ${A};`, "a division in a declaration");
+exactly("while (x++<b) { --x; }", "while (x++<b) { --x; }", "a comparison after a postfix ++");
+// What the transform gets wrong, as docs/ui-runtime.md says.
+same("let x, y\n<a/>;", "a line after a list of names is no statement");
+same("if (x) { } <a/>;", "nor is what follows a } on its line");
+exactly('x = {} / b, "/", <a/>;', `x = {} / b, "/", ${A};`, "a division on the line of a }");
+exactly('x = [\n{} / b, "/", <a/>];', `x = [\n{} / b, "/", ${A}];`, "a division on the line of a } that starts one");
+exactly("return <><b x={m\n<n} />{m\n/ n}{m\n<n}{...<a/>}</>;",
+        `return h(Fragment, {}, h("b", {x: m\n<n}), m\n/ n, m\n<n, ...${A});`, "operators that start a line in braces");
+
 // ---------------------------------------------------------------- line numbers
 
 // Every line of the source has to stay on its own line of the output, or a
@@ -208,6 +337,11 @@ for (const [input, expected, what] of [
   ["<obj {.../* a */ m} {...n // b\n} />", 'h("obj", Object.assign({}, /* a */ m, n // b\n))', "comments in a spread"],
   ["<obj {/* a */ // b\n ...m} />", 'h("obj", Object.assign({},\nm))', "comments before the dots of a spread"],
   ["<obj>{...m /* a */}{/* b */ .../* c */ n}</obj>", 'h("obj", {}, ...m /* a */, /* b */ .../* c */ n)', "comments in a spread child"],
+  // Around the = of an attribute.
+  ["<obj a=/* c */{1} b /* c */ ={2} c/* c */=/* c */'d' />", 'h("obj", {a: 1, b: 2, c: "d"})', "/* */ comments around an ="],
+  ["<obj a=// c\n{1} b // c\n={2}/>", 'h("obj", {a:\n1, b:\n2})', "// comments around an ="],
+  ["<obj a=/* c\n */<b /> {...m} c /* c\n */ =\n'd' />", 'h("obj", Object.assign({}, {a:\nh("b", {})}, m, {c:\n\n"d"}))', "comments around an = beside a spread"],
+  ["<obj a /* = */ b // = {1}\n/>", 'h("obj", {a: true, b: true})\n', "comments after a bare attribute"],
   // Not comments, though they hold the characters of one.
   ['<obj>{"/*" + m + "*/"}{"//"}</obj>', 'h("obj", {}, "/*" + m + "*/", "//")', "comment characters in a string"],
   ["<obj>{`/* ${`// ${m /* a */}`} */`}</obj>", 'h("obj", {}, `/* ${`// ${m /* a */}`} */`)', "comment characters in a template"],
@@ -247,6 +381,8 @@ for (const [input, expected, what] of [
     "a line break before =": "<obj m1\n  ={m2} m3\n  =\"m4\" m5={m6} />",
     "a line break after =": "<obj m1=\n  {m2} m3=\n  \"m4\" m5=\n  <label m6={m7} /> m8={m9} />",
     "a line break after = beside a spread": "<obj {...m1} m2=\n  {m3} m4=\n  \"m5\" m6=\n  <label m7={m8} /> m9={m10} />",
+    "comments around =": "<obj m1 /* x\n  */ = // x\n  {m2} m3=/* x\n\n  */\"m4\" // x\n  m5 // x\n  m6={m7} />",
+    "a line that starts with an operator": "<obj m1={m2\n  / m3\n  <m4} m5={(m6)\n  /m7}>\n  {m8\n  <m9}\n  {[0][0] // x\n  / m10}\n</obj>",
     "a line break inside the braces of a value": "<obj m1={\n  m2\n} m3={m4} />",
     "a quoted value over several lines": "<obj m1=\"m2\n  x\n  x\" m3={m4}\n  m5='m6\n  x'\n/>",
     "a quoted value over several lines beside a spread": "<obj {...m1} m2=\"m3\n  x\" m4={m5}\n  m6={m7} {...m8} />",
@@ -343,6 +479,9 @@ for (const [input, expected] of [
   ["<obj>\n  {...}\n</obj>", "x.jsx:2: <obj> has an empty {...}"],
   ["<obj>{// b\n  ...// c\n  }</obj>", "x.jsx:2: <obj> has an empty {...}"],
   ["<obj a={/* b */", "x.jsx:1: unterminated {} in attribute a"],
+  ["x = 1;\nof<b;", 'x.jsx:2: unexpected ";" in <b>'],
+  ["<obj\n  a=/* b */ />", 'x.jsx:2: attribute a needs a "string" or a {value}'],
+  ["<obj\n  a /* b", "x.jsx:2: unterminated <obj>"],
   ["<obj>{/* b */", "x.jsx:1: unterminated {} in children"],
   ["<obj>{/* b }</obj>", "x.jsx:1: unterminated {} in children"],
 ]) {
