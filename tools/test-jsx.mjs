@@ -239,7 +239,7 @@ for (const before of [
   "for (;;) if (x) break; y", "x: for (;;) if (y) break x\nz", "let x\ny", "let x\n'y'", "x.let\ny",
   "var let\ny", "let: for (;;) if (x) break let\ny", "x;\ny++",
   "from\n[0]", "import('x')", "x.break",
-  "of", "return of", "x = of", "x + of", "if (x) of", "of\n.x", "1e-3", "0xff.in", ".5.in", "1..in",
+  "of", "return of", "x = of", "x + of", "if (x) of", "of\n.x", "a\\u{69}in", "\\u{61}in", "a\\u0069 in b", "1e-3", "0xff.in", ".5.in", "1..in",
 ]) {
   for (const sp of ["", " ", "\t", "\u00a0", "/* return */", ...LINES, " /* x\n */ "]) {
     const less = `${before}${sp}<b;`;
@@ -254,6 +254,12 @@ exactly('x = class { #in; f() { this.#in<b; this.#in / b, "/", <a/>; } };',
 for (const sp of ["", " ", ...LINES]) {
   const at = op => `x = class { #in; f() { this.#in${sp}${op} b /* ' */, "/", c; } };`;
   readsLike(at("/"), "/", at("%"), "%");
+}
+// A class can extend a call or a member, and no sum.
+for (const sp of [...ONE_LINE, ...LINES]) {
+  const at = parent => `x = class extends${sp}${parent}.y { };`;
+  exactly(at("<a/>"), at(A), `an element in ${JSON.stringify(at("<a/>"))}`);
+  readsLike(at("/[/*]'/"), "/[/*]'/", at('"E"'), '"E"');
 }
 // In front of its operand, a ++ or a -- is followed by an expression.
 for (const code of ["x = y + ++SP/'/.z + <a/>;", "xSP--/'/.z + <a/>;", "x = --SP<a/>.y;"]) {
@@ -305,6 +311,7 @@ const texts = (src, firstGroup) => tokenize(src, firstGroup).tokens.map(t => t.v
 equal(texts("1.5 1. .5 1e-3 0xffn 1_0 1..x a?.5:b?.c x>>>=y"),
       ["1.5", "1.", ".5", "1e-3", "0xffn", "1_0", "1.", ".", "x", "a", "?", ".5", ":", "b", "?.", "c", "x", ">>>=", "y"], "numbers and operators");
 equal(texts("\u00e9t\u00e9.\u{20000}x"), ["\u00e9t\u00e9", ".", "\u{20000}x"], "names in any alphabet");
+equal(texts("a\\u0069n+\\u{61}in"), ["a\\u0069n", "+", "\\u{61}in"], "names with escapes");
 equal(texts("f([{ a }, `${{}}`]) + b", true), ["f", "(", "[", "{", "a", "}", ",", "{", "}", "", "]", ")"], "the first group alone");
 equal(texts("a = b[0] + c", true), ["a", "=", "b", "[", "0", "]"], "after an operator");
 equal(texts("x = <b/>/c/"), ["x", "=", "<", "b", "/", ">", ""], "a < where an element could start");

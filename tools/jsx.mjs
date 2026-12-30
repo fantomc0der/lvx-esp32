@@ -47,8 +47,8 @@
 const ID_START = /[A-Za-z_$]/;
 const ID_CHAR = /[A-Za-z0-9_$]/;
 // What a word in the code is made of: any alphabet, so that the end of a longer
-// name is never taken for a keyword.
-const WORD = /[\p{ID_Continue}$]+/uy;
+// name is never taken for a keyword. A name can have escapes in it, a keyword cannot.
+const WORD = /(?:[\p{ID_Continue}$]|\\u(?:[\da-fA-F]{4}|\{[\da-fA-F]+\}))+/uy;
 // A number takes its dots with it, so that the word after `1.` is no property.
 const NUMBER = /(?:\d[\d_]*\.?[\d_]*(?:[eE][-+]?\d+)?|\.\d[\d_]*(?:[eE][-+]?\d+)?)[\p{ID_Continue}$]*/uy;
 // It cannot span lines, so a `/` that nothing closes on its own line is an operator.
@@ -65,6 +65,7 @@ const EXPR_AFTER = new Set([
 const EXPR_KEYWORDS = new Set([
   "return", "case", "in", "of", "typeof", "instanceof", "new", "delete", "void",
   "do", "else", "yield", "await", "throw", "default", "debugger",
+  "extends",
 ]);
 // A name on the same line as one of these is a label, and a line break ends the
 // statement, with a label or without.
