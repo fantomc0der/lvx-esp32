@@ -216,7 +216,26 @@ check("a range wider than 4000000 is held to that, from its first end", () => {
   const down = lv.slider(forms, { range: [2147483647, -2147483648], value: -2147483648 });
   ends.push(down.value());
   down.delete();
-  return ends.join() === "4000000,-1996000000,4000005,".repeat(3) + "1996000000" || ends.join();
+  return ends.join() === "4000000,-2143483648,4000005,".repeat(3) + "2143483647" || ends.join();
+});
+check("an end of a range past 32 bits is the nearest number in them", () => {
+  const got = ["slider", "bar", "arc"].map(kind => {
+    const w = lv[kind](forms, { range: [0, 3e9], value: 3000000 });
+    const seen = [w.value(), w.set({ range: [3e9, 4e9] }).value()];
+    w.delete();
+    return seen.join();
+  });
+  return got.every(s => s === "3000000,2147483647") || got.join(" ");
+});
+check("a range that goes down holds a value, on an arc too", () => {
+  const got = ["slider", "bar", "arc"].map(kind => {
+    const w = lv[kind](forms, { range: [10, 0], value: 7 });
+    const seen = [w.value(), w.value(3).value(), w.value(20).value(), w.value(-1).value()];
+    seen.push(w.value(4).set({ range: [0, 10] }).value());
+    w.delete();
+    return seen.join();
+  });
+  return got.every(s => s === "7,3,10,0,4") || got.join(" ");
 });
 
 const cb = lv.checkbox(forms, { text: "Enable", value: true });
@@ -966,6 +985,7 @@ const cramped = [
   { w: 60, h: 60, pad: 31, points: 5 }, { w: 60, h: 60, pad: 32, points: 5 }, { w: 60, h: 60, pad: 33, points: 5 },
   { w: 60, h: 60, pad: 34, points: 5 }, { w: 60, h: 60, border: 40, points: 4 }, { w: 0, points: 1 },
   { w: 60, h: 60, points: -1 }, { w: 60, h: 60, points: 1e6 }, { w: 60, h: 60, points: 2 ** 30 },
+  { w: 60, h: 60, points: 5, range: [-3e9, 3e9] },  // the layer stands in for LVGL's arithmetic here
 ];
 let crampedBox, crampedCharts;
 const drawing = lv.timer(100, () => {
@@ -975,6 +995,7 @@ const drawing = lv.timer(100, () => {
       console.log("next: making a chart " + JSON.stringify(props) + " (a halt or a reset here is its points)");
       const c = lv.chart(crampedBox, { border: 0, x: (i % 6) * 50, y: i < 6 ? 0 : 62, ...props });
       for (const v of [10, 90, 40, 60]) c.push(v);
+      if (props.range) c.set({ points: 3 });
       return c;
     });
     console.log("next: drawing charts with no room (a panic here means that LVGL got at one)");

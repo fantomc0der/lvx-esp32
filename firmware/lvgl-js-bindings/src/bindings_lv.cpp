@@ -264,10 +264,14 @@ class PropReader {
     JS_FreeValue(ctx_, v);
   }
 
+  // A number past 32 bits is the nearest in them. JS_ToInt32() keeps the low 32 bits,
+  // which would turn the range [0, 3e9] round.
   bool item(JSValueConst list, uint32_t i, int32_t *out) {
     JSValue v = JS_GetPropertyUint32(ctx_, list, i);
-    const bool ok = JS_ToInt32(ctx_, out, v) == 0;  // fails for an exception too
+    double n = 0;
+    const bool ok = JS_ToFloat64(ctx_, &n, v) == 0;  // fails for an exception too
     JS_FreeValue(ctx_, v);
+    *out = isnan(n) ? 0 : static_cast<int32_t>(LV_CLAMP(INT32_MIN, n, INT32_MAX));
     return ok;
   }
 
@@ -465,6 +469,63 @@ static bool has_room(lv_obj_t *obj) {
   return LV_MIN(in_w, in_h) >= 2 && lv_arc_get_min_value(obj) != lv_arc_get_max_value(obj);  // a radius of 1
 }
 
+// LVGL keeps 4 bytes a point in its own heap, the LV_MEM_SIZE of a board's lv_conf.h, and
+// halts when a chart does not fit in it. On a 32-bit chip a large enough count also makes
+// that size come round to next to nothing. Points past one for each pixel across only
+// share columns, so this is more than a small panel can show, for 4 KB of what may be 48.
+static constexpr int32_t kMaxChartPoints = 1024;
+
+// LVGL works out how high a chart's point is by multiplying how far its value is into the
+// range by the chart's height, in 32 bits, and past those the line goes somewhere else. How
+// wide a range can be then depends on a height that only LVGL knows. So for as long as LVGL
+// draws a chart for which that is too much, it is given the pixels that the values come to
+// for values, and the height for a range.
+static int32_t g_chart_pixels[kMaxChartPoints], g_chart_range[2];
+static int32_t *g_chart_values = nullptr;
+
+static lv_chart_series_t *chart_series(lv_obj_t *obj) { return static_cast<lv_chart_series_t *>(lv_obj_get_user_data(obj)); }
+
+static void chart_values_to_pixels(lv_obj_t *obj) {
+  lv_chart_t *chart = reinterpret_cast<lv_chart_t *>(obj);
+  const int32_t h = lv_obj_get_content_height(obj);
+  const int64_t from = chart->ymin[0], span = chart->ymax[0] - from;
+  if (LV_ABS(span) * h <= INT32_MAX) return;
+
+  const int64_t top = LV_MIN(h, INT32_MAX / h);  // fewer steps than pixels, if those are too many as well
+  lv_chart_series_t *ser = chart_series(obj);
+  g_chart_values = ser->y_points;
+  for (uint32_t i = 0; i < chart->point_cnt; i++) {
+    const int32_t v = g_chart_values[i];
+    g_chart_pixels[i] = v == LV_CHART_POINT_NONE ? v : static_cast<int32_t>(LV_CLAMP(0, (v - from) * top / span, top));
+  }
+  ser->y_points = g_chart_pixels;
+  g_chart_range[0] = chart->ymin[0];
+  g_chart_range[1] = chart->ymax[0];
+  chart->ymin[0] = 0;
+  chart->ymax[0] = static_cast<int32_t>(top);
+}
+
+static void chart_pixels_to_values(lv_obj_t *obj) {
+  if (!g_chart_values) return;
+  lv_chart_t *chart = reinterpret_cast<lv_chart_t *>(obj);
+  chart_series(obj)->y_points = g_chart_values;
+  chart->ymin[0] = g_chart_range[0];
+  chart->ymax[0] = g_chart_range[1];
+  g_chart_values = nullptr;
+}
+
+// LVGL adds the start of a slider's range to how far along the finger is, before it holds
+// the sum to the range. For a finger that is many times the slider's length past its end
+// the sum does not fit in 32 bits when the range starts far from 0. So the range starts at
+// 0 for as long as LVGL looks at the finger.
+static int32_t g_slider_start = 0;
+
+static void slider_move_range(lv_obj_t *obj, int64_t by) {
+  lv_bar_t *bar = reinterpret_cast<lv_bar_t *>(obj);
+  for (int32_t *n : {&bar->min_value, &bar->max_value, &bar->start_value, &bar->cur_value})
+    *n = static_cast<int32_t>(*n + by);
+}
+
 // The events that LVGL divides in. It raises others in the middle of these, which are to
 // change nothing.
 static bool divides_in(lv_obj_t *obj, lv_event_code_t code) {
@@ -475,7 +536,16 @@ static bool divides_in(lv_obj_t *obj, lv_event_code_t code) {
 static void before_lvgl_cb(lv_event_t *e) {
   const lv_event_code_t code = lv_event_get_code(e);
   lv_obj_t *obj = static_cast<lv_obj_t *>(lv_event_get_current_target(e));
-  if (!divides_in(obj, code) || has_room(obj)) return;
+  if (!divides_in(obj, code)) return;
+  if (has_room(obj)) {
+    if (code == LV_EVENT_DRAW_MAIN) {
+      chart_values_to_pixels(obj);
+    } else if (lv_obj_check_type(obj, &lv_slider_class)) {
+      g_slider_start = reinterpret_cast<lv_bar_t *>(obj)->min_value;
+      slider_move_range(obj, -static_cast<int64_t>(g_slider_start));
+    }
+    return;
+  }
   if (lv_obj_check_type(obj, &lv_chart_class)) {
     lv_chart_t *chart = reinterpret_cast<lv_chart_t *>(obj);
     chart->type = LV_CHART_TYPE_NONE;
@@ -504,6 +574,7 @@ static void after_lvgl_cb(lv_event_t *e) {
   if (!divides_in(obj, code)) return;
   if (lv_obj_check_type(obj, &lv_chart_class)) {
     lv_chart_t *chart = reinterpret_cast<lv_chart_t *>(obj);
+    chart_pixels_to_values(obj);
     if (chart->type != LV_CHART_TYPE_NONE) return;
     chart->type = LV_CHART_TYPE_LINE;
     if (code != LV_EVENT_DRAW_MAIN) return;
@@ -511,6 +582,8 @@ static void after_lvgl_cb(lv_event_t *e) {
     chart->vdiv_cnt = g_hidden_grid[1];
     return;
   }
+  if (g_slider_start) slider_move_range(obj, g_slider_start);
+  g_slider_start = 0;
   if (!g_hidden_finger) return;
   g_hidden_finger->type = LV_INDEV_TYPE_POINTER;
   g_hidden_finger = nullptr;
@@ -861,46 +934,50 @@ static void dropdown_set_options(lv_obj_t *obj, const char *options, const Prop<
 
 // ---------------------------------------------------------------- applying props
 
-// LVGL keeps 4 bytes a point in its own heap, the LV_MEM_SIZE of a board's lv_conf.h, and
-// halts when a chart does not fit in it. On a 32-bit chip a large enough count also makes
-// that size come round to next to nothing. Points past one for each pixel across only
-// share columns, so this is more than a small panel can show, for 4 KB of what may be 48.
-static constexpr int32_t kMaxChartPoints = 1024;
-
 // A chart that is given more points draws what it would if it had always had them: its
 // values at the right end, and the new points, empty, to the left of them. LVGL puts the
 // new ones after the newest value, so the next .push() would leave a gap and take the
 // oldest value off. And it empties the newest as well when its ring starts at the first
-// point, which is after as many values as there are points.
+// point, which is after as many values as there are points. Of a chart that is given fewer,
+// LVGL keeps the points that its ring starts with, so the ring is made to start further on.
 static void chart_set_points(lv_obj_t *obj, int32_t points) {
   const uint32_t before = lv_chart_get_point_count(obj), now = static_cast<uint32_t>(LV_CLAMP(1, points, kMaxChartPoints));
-  lv_chart_series_t *ser = static_cast<lv_chart_series_t *>(lv_obj_get_user_data(obj));  // none yet in the maker
+  lv_chart_series_t *ser = chart_series(obj);  // none yet in the maker
   if (!ser) {
     lv_chart_set_point_count(obj, now);
     return;
   }
-  const bool emptied = lv_chart_get_x_start_point(obj, ser) == 0;
+  const uint32_t start = lv_chart_get_x_start_point(obj, ser);
+  if (now < before) lv_chart_set_x_start_point(obj, ser, (start + before - now) % before);
   const int32_t newest = lv_chart_get_series_y_array(obj, ser)[before - 1];
   lv_chart_set_point_count(obj, now);
   // With no more points than before neither changes a thing: LVGL ignores a point past the
   // last one, and the newest value of as many points is where it was.
-  if (emptied) lv_chart_set_series_value_by_id(obj, ser, before - 1, newest);
+  if (start == 0) lv_chart_set_series_value_by_id(obj, ser, before - 1, newest);
   lv_chart_set_x_start_point(obj, ser, before);
 }
 
 // LVGL works out where a slider, a bar and an arc stand by multiplying a part of the range,
 // in 32 bits, by a length in pixels or by up to 360 degrees. Past those bits the knob is
-// drawn somewhere else, and jumps under a finger. This span leaves room for 536 pixels. A
-// finger that is off the end of a slider also makes a value outside the range, which LVGL
-// cuts to it afterwards, so the ends stay clear of what 32 bits can hold.
+// drawn somewhere else, and jumps under a finger. This span leaves room for 536 pixels.
 static constexpr int32_t kMaxRangeSpan = 4000000;
-static constexpr int32_t kMaxRangeStart = 2000000000;
 
 // The second end is brought as near the first as it has to be.
 static void set_held_range(lv_obj_t *obj, void (*set)(lv_obj_t *, int32_t, int32_t), const Pair &range) {
-  const int32_t from = LV_CLAMP(-kMaxRangeStart, range.a, kMaxRangeStart);
-  const int64_t span = static_cast<int64_t>(range.b) - from;
-  set(obj, from, static_cast<int32_t>(from + LV_CLAMP(-kMaxRangeSpan, span, kMaxRangeSpan)));
+  const int64_t span = static_cast<int64_t>(range.b) - range.a;
+  set(obj, range.a, static_cast<int32_t>(range.a + LV_CLAMP(-kMaxRangeSpan, span, kMaxRangeSpan)));
+}
+
+// LVGL holds an arc's value to a minimum that is the larger end as if it were the smaller,
+// which leaves room for only one value. Its reverse mode is what a range that goes down is
+// for a slider: the arc starts at the larger end, and is filled from the smaller.
+static void arc_set_range(lv_obj_t *obj, int32_t from, int32_t to) {
+  const lv_arc_mode_t mode = from > to ? LV_ARC_MODE_REVERSE : LV_ARC_MODE_NORMAL;
+  if (mode != lv_arc_get_mode(obj)) {
+    lv_arc_set_mode(obj, mode);
+    lv_arc_set_bg_start_angle(obj, lv_arc_get_bg_angle_start(obj));  // which leaves a value of -1 as it was drawn
+  }
+  lv_arc_set_range(obj, LV_MIN(from, to), LV_MAX(from, to));
 }
 
 // obj has to be of the class the props were read for.
@@ -936,7 +1013,7 @@ static void apply_props(lv_obj_t *obj, const Props &p) {
   if (p.range.given) {
     if (lv_obj_check_type(obj, &lv_slider_class)) set_held_range(obj, lv_slider_set_range, p.range.v);
     else if (lv_obj_check_type(obj, &lv_bar_class)) set_held_range(obj, lv_bar_set_range, p.range.v);
-    else if (lv_obj_check_type(obj, &lv_arc_class)) set_held_range(obj, lv_arc_set_range, p.range.v);
+    else if (lv_obj_check_type(obj, &lv_arc_class)) set_held_range(obj, arc_set_range, p.range.v);
     else if (lv_obj_check_type(obj, &lv_chart_class))
       lv_chart_set_axis_range(obj, LV_CHART_AXIS_PRIMARY_Y, p.range.v.a, p.range.v.b);
   }
@@ -1150,7 +1227,7 @@ static JSValue js_widget_push(JSContext *ctx, JSValueConst this_val, int argc, J
   if (!obj) return JS_EXCEPTION;
   if (!lv_obj_check_type(obj, &lv_chart_class))
     return JS_ThrowTypeError(ctx, "push() only works on lv.chart widgets");
-  lv_chart_series_t *ser = static_cast<lv_chart_series_t *>(lv_obj_get_user_data(obj));
+  lv_chart_series_t *ser = chart_series(obj);
   if (ser) lv_chart_set_next_value(obj, ser, n);
   return JS_DupValue(ctx, this_val);
 }
