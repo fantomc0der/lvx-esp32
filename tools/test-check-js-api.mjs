@@ -20,6 +20,7 @@ import { derivePropModel, deriveJsxModel, findBadProps, findBadJsxProps, findWro
 import { SYMBOLS, deriveSymbols, findUnknownSymbols, findUndrawable, describeUndrawable }
   from "./font-glyphs.mjs";
 import { transformJsx } from "./jsx.mjs";
+import { MADE_WITHOUT, MADE_FLEX } from "./lv-mock.mjs";
 
 let passed = 0;
 const failures = [];
@@ -476,6 +477,39 @@ for (const name of ["NOT_A_PROP", "EVENTS", "PARENT_MADE", "INPUT", "addTab"]) {
   let threw = false;
   try { deriveJsxModel(uiSource.replaceAll(name, "moved"), props, model); } catch { threw = true; }
   ok(threw, `${name} missing from the runtime stops the tool`);
+}
+
+// ---------------------------------------------------------------- what a widget is made with
+
+// test_props in the host build holds kMade[] to LVGL and the runtime to both, and
+// test-ui.mjs holds the runtime to the mock. Here the mock is held to kMade[] and the
+// docs to the mock, over every maker the C has and what a parent makes.
+{
+  const kinds = [...model.classOfTag.keys(), ...jsx.parentOf.keys()];
+  const table = rows => rows.map(r => r.join(" ")).sort();
+  const made = table(kinds.map(tag =>
+    [tag, !MADE_WITHOUT.clickable.includes(tag), !MADE_WITHOUT.scroll.includes(tag), `"${MADE_FLEX[tag] ?? "none"}"`]));
+  eq([...MADE_WITHOUT.clickable, ...MADE_WITHOUT.scroll, ...Object.keys(MADE_FLEX)].filter(tag => !kinds.includes(tag)),
+     [], "the mock's tables name only kinds there are");
+
+  const kMade = readFileSync("firmware/host-test/tests/test_props.cpp", "utf8").match(/\bkMade\[\] = \{\n([\s\S]*?)\n\};/)[1];
+  eq(table([...kMade.matchAll(/\{"(\w+)", "[^"]*", (\w+), (\w+)(?:, ("[\w-]+"))?\}/g)]
+       .map(([, tag, clickable, scroll, flex]) => [tag, clickable, scroll, flex ?? '"none"'])),
+     made, "kMade[] in test_props.cpp has every kind, as the mock makes it");
+
+  // "the row `.add()` returns" is the tag that the kind with that method makes.
+  const kindOf = name => {
+    const method = name.match(/^the \w+ `\.(\w+)\(\)` returns$/)?.[1];
+    const maker = [...jsx.parentOf].find(([, parent]) => model.classesOfMethod.get(method)?.has(model.classOfTag.get(parent)));
+    return maker?.[0] ?? name;
+  };
+  const section = readFileSync("docs/binding-api.md", "utf8").split("### Touch and scrolling\n")[1].split("\n### ")[0];
+  const [head, , ...rows] = section.split("\n").filter(line => line.startsWith("|"))
+    .map(line => line.slice(1, -1).split("|").map(cell => cell.trim()));
+  eq(head, ["Widget", "`clickable`", "`scroll`", "`flex`"], "the columns of the table in docs/binding-api.md");
+  eq(table(rows.flatMap(([names, ...cells]) =>
+       names.split(/, (?:and )?/).map(name => [kindOf(name), ...cells.map(cell => cell.replace(/^`(.*)`$/, "$1"))]))),
+     made, "docs/binding-api.md says what every kind is made with, as the mock makes it");
 }
 
 // ---------------------------------------------------------------- symbols

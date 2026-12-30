@@ -16,6 +16,7 @@ import { readFileSync } from "node:fs";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { makeLv, makeFs, MADE_WITHOUT, MADE_FLEX } from "./lv-mock.mjs";
+import { deriveModel } from "./widget-methods.mjs";
 
 let passed = 0, failed = 0;
 const failures = [];
@@ -455,15 +456,21 @@ it("a removed prop reverts to its neutral value", async () => {
   eq(screen.kids[0].props.hidden, false, "hidden after the prop went away");
 });
 
-const ALL_TAGS = ["obj", "button", "label", "slider", "switch", "arc", "list", "chart", "tabview", "textarea",
-                  "keyboard", "bar", "checkbox", "roller", "dropdown", "spinner", "led", "row", "tab"];
+// The runtime's own tables, so that a prop or a tag that joins them is tested here with no
+// new case.
+const { RESET, PARENT_MADE } =
+  new Function(readFileSync("app/lib/ui.js", "utf8") + "\n;return { RESET, PARENT_MADE };")();
+
+// Every maker the C layer has, and the tags that a parent makes.
+const ALL_TAGS = [...deriveModel(readFileSync("firmware/lvgl-js-bindings/src/bindings_lv.cpp", "utf8")).classOfTag.keys(),
+                  ...Object.keys(PARENT_MADE)];
 
 // Mounts <tag> with the props, inside the parent it needs. `w` is its widget, and
 // update() renders it with others.
 function mountTag(tag, props) {
   const env = fresh();
   const { h, render } = env.ui;
-  const under = { row: "list", tab: "tabview" }[tag];
+  const under = PARENT_MADE[tag];
   const tree = p => under ? h(under, null, h(tag, { name: "n", ...p })) : h(tag, p);
   const root = render(tree(props));
   const w = under ? env.screen.kids[0].kids[0] : env.screen.kids[0];
@@ -474,8 +481,6 @@ function mountTag(tag, props) {
 // The ways for a prop not to be there.
 const GONE = { "left out": () => ({}), "null": k => ({ [k]: null }), "undefined": k => ({ [k]: undefined }) };
 
-// The runtime's own table, so that a prop that joins it is tested here with no new case.
-const RESET = new Function(readFileSync("app/lib/ui.js", "utf8") + "\n;return RESET;")();
 const valuesOf = k => ({ boolean: [true, false], number: [2, 9], string: ["row", "column", "none"] })[typeof RESET[k]];
 
 it("a prop that goes is back to what that kind of widget is made with, however it goes", () => {
