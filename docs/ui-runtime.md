@@ -133,7 +133,7 @@ The change is undone as soon as the handler returns if it set no state, which is
 
 Only a widget that shows something else than its prop is written to, and that matters for a `<textarea>`: writing its text sends the cursor to the end. Typing in the middle of a field whose handler stores the text leaves the cursor alone. A handler that changes the text, to upper case or to a shorter one, does move it to the end, and so does one that declines the key.
 
-A slider or an arc raises `change` at every step of a drag, and one that is put back raises it again for as long as the finger is down, even at rest, because it is not where the finger is. An arc also turns only a few degrees at a time from where it stands, so a handler that rounds to steps larger than that holds it in place: store the value as it comes and round what is made of it. A slider jumps to the finger and can be rounded.
+A slider or an arc raises `change` at every step of a drag, and one that is put back raises it again for as long as the finger is down, even at rest, because it is not where the finger is. An arc also turns [only a few degrees at a time](binding-api.md#an-arc-as-a-dial) from where it stands, so a handler that rounds to steps larger than that holds it in place: store the value as it comes and round what is made of it. A slider jumps to the finger and can be rounded.
 
 A change that is stored costs a `.value()` call where there would be a write. One that is undone costs a `.value()` call and a write.
 
