@@ -125,7 +125,7 @@ h("label", {align: "top-left", x: SCAN_W + 8, y: 8, font: 14, text: status}),
 
 h("list", {w: S.w - 48, h: TAB_H - 36, align: "bottom-left"},
 nets.map(n => (
-          h("row", {key: n.ssid + " " + n.rssi, text: `${n.ssid}  ${n.rssi}dBm`})
+          h("row", {text: `${n.ssid}  ${n.rssi}dBm`})
         )))
 )
 
