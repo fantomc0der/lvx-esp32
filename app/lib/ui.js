@@ -323,11 +323,15 @@ function flush() {
       continue;
     }
     passing = !inst.outside;
+    const root = rootOf(inst);
+    root.busy = true;
     try {
       renderComponent(inst);
     } catch (e) {
       acting = null;
       console.error("[ui] " + nameOf(inst.fn) + " failed to render:", e);
+    } finally {
+      doneWith(root, false);
     }
   }
   leave(null);
@@ -396,11 +400,13 @@ function forgetEffects(inst, from) {
   pending.length = from;
 }
 
+// Never throws, which unmount() needs: a script can put a console.error of its own in
+// place of the board's, and that one can.
 function safely(fn, what) {
   try {
     return fn();
   } catch (e) {
-    console.error("[ui] " + what + " threw:", e);
+    try { console.error("[ui] " + what + " threw:", e); } catch (e2) { /* no way to say so */ }
     return null;
   }
 }
@@ -569,29 +575,43 @@ function renderComponent(inst) {
 // run out of stack either, so it keeps a list instead of recursing: a tree that grew
 // one level at a time can be deeper than anything that walks it in one go.
 //
-// `todo` holds pairs, an instance and whether its children have been seen to.
-function unmount(top) {
-  const todo = [top, false];
+// `todo` holds an instance, whether its children have been seen to, and whether to leave
+// its widget alone. `bare` says that for all of them: the caller is about to clear them
+// away in one go, or they are gone already. What is inside a widget goes with that one,
+// and is left alone too, a tree of its own included: if the app has emptied the widget
+// itself, a handle from in there can have come to stand for one that was made since.
+function unmount(top, bare) {
+  const todo = [top, false, bare];
   while (todo.length) {
-    const left = todo.pop(), inst = todo.pop();
+    const leave = todo.pop(), left = todo.pop(), inst = todo.pop();
     if (left) {
+      if (inst.kind === "frag") {
+        roots.delete(inst.at);
+        continue;
+      }
       moveRef(inst, null);
       // Deleting the widget fires LV_EVENT_DELETE, which is what releases the
-      // event trampolines the C layer holds for it. Its child widgets go with it,
-      // so they are visited only for their refs and effect cleanups.
-      safely(() => inst.w.delete(), "widget delete");
+      // event trampolines the C layer holds for it and for its child widgets.
+      if (!leave) safely(() => inst.w.delete(), "widget delete");
       continue;
     }
     if (inst.gone) continue;
     inst.gone = true;
-    if (inst.kind === "host") todo.push(inst, true);
-    else if (inst.kind === "comp") {
+    if (inst.kind === "host") {
+      todo.push(inst, true, leave);
+      const inner = roots.get(inst.w);
+      if (inner && !inner.busy) todo.push(inner, false, true);   // or else unmountLost() has it
+    } else if (inst.kind === "comp") {
       for (const s of inst.hooks) {
         if (s && s.cleanup) { safely(s.cleanup, "effect cleanup"); s.cleanup = null; }
       }
+    } else {
+      inst.busy = true;
+      todo.push(inst, true, leave);
     }
-    for (let i = inst.kids.length - 1; i >= 0; i--) todo.push(inst.kids[i], false);
+    for (let i = inst.kids.length - 1; i >= 0; i--) todo.push(inst.kids[i], false, leave || inst.kind === "host");
   }
+  if (!bare) unmountLost();
 }
 
 // inst.ref is the ref that was last given this widget, and so the one to clear.
@@ -806,6 +826,7 @@ function patch(inst, vnode) {
   // text is cleared first, for the same reason.
   const text = textOf(vnode);
   if (text !== null) diffKids(inst, []);
+  if (inst.gone) return;   // a cleanup in there took it down
 
   // Recorded once the widget has the props, so that a .set() that throws is sent
   // again by the next render instead of being taken for done.
@@ -828,6 +849,10 @@ function patch(inst, vnode) {
 // settled before anything is touched, then what is going away goes, then the
 // rest is patched or mounted. A ref passed from a removed child to its
 // replacement is therefore cleared before it is set.
+//
+// What runs on the way (a component's body, a function ref, a cleanup) can take the owner
+// down, or call .update() on the tree and give the owner other children. Either ends this
+// diff, because unmount() would not find what it mounted from there on.
 function diffKids(ownerInst, newKids) {
   const old = ownerInst.kids;
   const box = ownerInst.kind === "host" ? ownerInst.w : ownerInst.box;
@@ -841,17 +866,22 @@ function diffKids(ownerInst, newKids) {
   const structural = next.some((k, i) => k !== old[i]);
 
   room();
-  for (const o of old) if (next.indexOf(o) < 0) unmount(o);
+  for (const o of old) {
+    if (next.indexOf(o) < 0) unmount(o);
+    if (!holds(ownerInst, old)) return;
+  }
 
   // The owner lists exactly what is alive from here on, one slot at a time: a
   // component patched below may reorder this owner's widgets from its own diff,
   // and a throw below ends the diff wherever it has got to.
   ownerInst.kids = next;
   try {
-    for (let i = 0; i < next.length; i++) {
+    for (let i = 0; i < next.length && holds(ownerInst, next); i++) {
       const inst = next[i];
-      if (inst.gone) next[i] = mount(newKids[i], box, owner);
-      else if (inst.kind === "comp") {
+      if (inst.gone) {
+        next[i] = mount(newKids[i], box, owner);
+        if (!holds(ownerInst, next)) unmount(next[i], owner.gone);
+      } else if (inst.kind === "comp") {
         inst.vnode = newKids[i];
         inst.dirty = false;
         if (passing) inst.own = 0;
@@ -860,9 +890,12 @@ function diffKids(ownerInst, newKids) {
     }
   } finally {
     // Where LVGL owns the order, `value` is a place in it, and names another child now.
-    if (structural && owner) (FIXED_ORDER[owner.tag] ? showProp : reorder)(owner);
+    if (structural && owner && !owner.gone) (FIXED_ORDER[owner.tag] ? showProp : reorder)(owner);
   }
 }
+
+// Whether these are still the children of an instance that is still there.
+function holds(inst, kids) { return inst.kids === kids && !inst.gone; }
 
 // The instance that each new child is to go on in, or a vacancy where it needs one of
 // its own.
@@ -949,6 +982,7 @@ function reorder(owner) {
 function collect(owner) {
   const out = [], todo = [];
   for (let at = owner; at; at = todo.pop()) {
+    if (at.gone) continue;
     if (at !== owner && at.kind === "host") {
       out.push(at.w);
     } else {
@@ -958,41 +992,126 @@ function collect(owner) {
   return out;
 }
 
+// ---------------------------------------------------------------- roots
+
+// The root that is up in each widget something was rendered into, by its handle. A
+// maker's handle is the only one its widget ever has, but lv.screen() returns a new one
+// each time, so the screen's root is under null.
+//
+// An entry goes when its root is unmounted, by its handle, by the next render() there or
+// because the widget goes. Until then it stays, whether or not the app kept the handle.
+const roots = new Map();
+
+function rootOf(inst) {
+  let at = inst.owner;
+  while (at.owner !== at) at = at.owner;
+  return at;
+}
+
+// Makes `root` the one in its box, in place of whatever was there. The old tree goes
+// first, while its widgets are still there for its cleanups to read, and the box is
+// cleared in one go, because after an app has deleted some of them itself a handle can
+// come to stand for a widget that was made since.
+//
+// A tree that is part way through a render, or through being taken down, goes on using
+// its widgets afterwards, so it cannot be replaced from inside that. Everything is on
+// the screen, so there it is any tree.
+function takeOver(root) {
+  room();
+  const box = root.box;
+  const at = box.index() < 0 ? null : box;
+  for (const r of roots.values()) {
+    if (r.busy && (at === null || r.at === at))
+      throw new Error("render() cannot replace a tree that is being rendered or taken down: " +
+                      "call it from an effect or an event handler");
+  }
+  const old = roots.get(at);
+  if (old) unmount(old, true);
+  root.at = at;
+  root.busy = true;
+  roots.set(at, root);
+  box.clean();
+  unmountLost();
+}
+
+// A root can be in a widget that the app made itself, inside one that goes. Nothing here
+// leads from the one to the other, so this asks each root whether its box is still there.
+// It is asked as soon as the widgets are gone, because a new one can get the address of a
+// box, which then seems to be there. That is before the runtime makes any, but not before
+// the cleanups that unmount() has yet to run, and one that makes a widget can hide a box.
+// A TypeError is the answer that it is gone, and any other says nothing about it.
+function unmountLost() {
+  for (const root of roots.values()) {
+    try {
+      root.box.index();
+    } catch (e) {
+      if (!(e instanceof TypeError)) continue;
+      if (root.busy) root.lost = true;
+      else unmount(root, true);
+    }
+  }
+}
+
+// Ends a piece of work on a tree, which was busy already if `was`. A tree that loses its
+// box part way through is only marked as lost, because what a first render has under way is
+// not listed yet, and unmount() would not find it. All of it goes here, what was mounted
+// since included, before any effect of that has run.
+function doneWith(root, was) {
+  root.busy = was;
+  if (root.lost) unmount(root, true);
+}
+
 // ---------------------------------------------------------------- entry point
 
 // render(tree, parent?) — mount a tree and keep it up to date.
 //
-// The parent becomes the runtime's: it is emptied first, because ordering
-// assumes every child under it came from this tree. Returns a handle with
-// .update() for a tree that is redrawn from outside (a plain script driving it
-// without components) and .unmount(), which apps rarely need since a reload
-// destroys the VM anyway.
+// The parent becomes the runtime's: the tree an earlier render() put there is
+// unmounted and the parent is emptied, because ordering assumes every child under
+// it came from this tree. Returns a handle with .update() for a tree that is
+// redrawn from outside (a plain script driving it without components) and
+// .unmount(), which apps rarely need since a reload destroys the VM anyway. Both
+// do nothing once another tree has the parent, or the tree went with its parent.
 function render(tree, parent) {
   const box = parent || lv.screen();
   const root = { kind: "frag", key: null, vnode: null, kids: [], box, owner: null,
-                 gone: false, round, depth: acting ? acting.depth : 0, own: 0, fed: 0, mounted: !!acting };
+                 gone: false, round, depth: acting ? acting.depth : 0, own: 0, fed: 0, mounted: !!acting,
+                 at: undefined, busy: false, lost: false };
   root.owner = root;   // the root owns its own box, so reorder() has a start point
   const outer = enter(root);
   try {
-    box.clean();
+    takeOver(root);
     for (const k of flatten(tree)) root.kids.push(mount(k, box, root));
     reorder(root);
   } catch (e) {
-    for (const k of root.kids) unmount(k);
+    unmount(root, root.lost);
     throw e;
   } finally {
+    doneWith(root, false);
     leave(outer);
   }
+  const replaced = () => root.gone || (roots.has(root.at) && roots.get(root.at) !== root);
   return {
-    // A child that did render gets its effects even if a later one throws.
+    // A child that did render gets its effects even if a later one throws. After an
+    // .unmount() this mounts the tree again.
     update(next) {
-      const outer = enter(root);
-      try { diffKids(root, flatten(next)); } finally { leave(outer); }
+      if (replaced()) return;
+      const outer = enter(root), was = root.busy;
+      root.busy = true;
+      roots.set(root.at, root);
+      try { diffKids(root, flatten(next)); } finally { doneWith(root, was); leave(outer); }
     },
+    // From inside a render of this tree, that render goes on, and may mount more, so the
+    // root keeps its parent and its list of children.
     unmount() {
+      if (replaced()) return;
       room();
+      const was = root.busy;
+      root.busy = true;
       for (const k of root.kids) unmount(k);
+      root.busy = was;
+      if (was) return;
       root.kids = [];
+      roots.delete(root.at);
     },
   };
 }

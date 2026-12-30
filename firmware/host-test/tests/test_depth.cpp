@@ -271,6 +271,7 @@ const char *const kTree = R"JS(
   globalThis.write = () => go(1);
   globalThis.update = () => root.update([h(App), h(Other)]);
   globalThis.drop = () => root.unmount();
+  globalThis.replace = () => { root = render([h(App), h(Other)]); };
   0
 )JS";
 
@@ -409,6 +410,28 @@ void a_render_that_runs_out_of_stack_leaves_a_tree_to_go_on_from() {
     if (wrong.empty() && (eval("refs") != 0 || eval("effects") != 0 || !dump().empty())) wrong = when + ": " + dump();
   }
   check("runs out: the unmounts did", unmounts_failed > 20);
+
+  // A render() in place of another tree has taken all of that one down or none of it.
+  int kept = 0, emptied = 0;
+  for (size_t bytes = by; bytes < enough && wrong.empty(); bytes += by) {
+    eval("first = 0; mount()");
+    jsvm_pump();
+    limit(bytes);
+    const bool replaced = call_global("replace");
+    limit(kPlenty);
+    const std::string when = "a second render() with " + std::to_string(bytes) + " bytes";
+    if (!replaced) {
+      const bool empty = dump().empty() && eval("refs") == 0 && eval("effects") == 0;
+      (empty ? emptied : kept)++;
+      if (!empty) expect(0, when);
+      eval("mount()");
+    }
+    jsvm_pump();
+    if (wrong.empty()) expect(0, when + (replaced ? "" : ", then again"));
+    eval("root.unmount(); 0");
+    if (wrong.empty() && (eval("refs") != 0 || eval("effects") != 0 || !dump().empty())) wrong = when + ", then unmounted";
+  }
+  check("runs out: the second renders did, before the old tree went and after", kept > 20 && emptied > 100);
   if (wrong.empty()) ok("runs out: at every point, the next render has it right");
   else bad("runs out: at every point, the next render has it right", wrong);
   check("runs out: the mounts did", mounts_failed > 100);

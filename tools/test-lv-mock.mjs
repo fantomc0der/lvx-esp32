@@ -69,6 +69,16 @@ it("target() takes a textarea or null, and only on a keyboard", () => {
   throws(() => kb.target(ta), TypeError, "widget has been deleted");
 });
 
+it("a maker refuses a parent that has been deleted, once it has read the props", () => {
+  const { lv, stats } = makeLv();
+  const gone = lv.obj(lv.screen()), going = lv.obj(lv.screen());
+  gone.delete();
+  const made = stats.created;
+  throws(() => lv.label(gone), TypeError, "widget has been deleted");
+  throws(() => lv.label(going, { get text() { going.delete(); return "x"; } }), TypeError, "widget has been deleted");
+  eq(stats.created, made, "widgets made");
+});
+
 it("clean() refuses the widgets the firmware does and empties the rest", () => {
   const c = readFileSync("firmware/lvgl-js-bindings/src/bindings_lv.cpp", "utf8");
   const refused = [...deriveModel(c).refusedByMethod.get("clean")].sort();
@@ -113,6 +123,8 @@ it("index(n) counts back from the end and ignores what is out of range", () => {
   }
   const { lv } = makeLv();
   eq([lv.screen().index(), lv.screen().index(0).index()], [-1, -1], "the screen");
+  eq([lv.screen() === lv.screen(), lv.obj(lv.screen()).index()], [false, 0], "another handle on every call, to the one screen");
+  lv.screen().clean();
   const l = lv.label(lv.screen());
   throws(() => l.index(Symbol("no")), TypeError, "convert");
   throws(() => l.index({ valueOf() { l.delete(); return 0; } }), TypeError, "widget has been deleted");
