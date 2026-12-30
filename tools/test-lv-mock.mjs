@@ -455,6 +455,139 @@ it("a stalled timer fires once and does not catch up", async () => {
   eq(uptime() - start, 500);
 });
 
+// Runs src(env, at), which pushes to `at`, lets `ms` pass, and compares. now() is the
+// time since the start. The cases are those of test_ownership.cpp.
+async function timersComeOutAs(what, src, ms, want) {
+  const env = makeLv();
+  const start = env.uptime(), at = [];
+  src({ ...env, now: () => env.uptime() - start }, at);
+  await env.advance(ms);
+  eq(at, want, what);
+  return env;
+}
+const once = { once: true };
+
+it("a one-shot timer fires once", async () => {
+  const { timers } = await timersComeOutAs("plain", ({ lv, now }, at) => {
+    lv.timer(50, () => at.push(now()), once);
+  }, 500, [50]);
+  eq(timers.size, 0);
+  await timersComeOutAs("what counts as once", ({ lv }, at) => {
+    lv.timer(50, () => at.push("a"), { once: [1] });
+    lv.timer(50, () => at.push("b"), { once: 0 });
+    lv.timer(50, () => at.push("c"), {});
+    lv.timer(50, () => at.push("d"), undefined);
+  }, 100, ["d", "c", "b", "a", "d", "c", "b"]);
+  await timersComeOutAs("floor and ceiling", ({ lv, now }, at) => {
+    for (const ms of [0, -5, NaN, 2 ** 31, Infinity]) lv.timer(ms, () => at.push(`${ms}:${now()}`), once);
+  }, 100, ["NaN:10", "-5:10", "0:10"]);
+  await timersComeOutAs("stopped in time", ({ lv, now }, at) => {
+    const t = lv.timer(50, () => at.push(now()), once);
+    t.stop();
+    t.stop();
+  }, 200, []);
+  await timersComeOutAs("stopped after it fired", ({ lv, now }, at) => {
+    const t = lv.timer(50, () => at.push(now()), once);
+    lv.timer(100, () => { t.stop(); at.push("stopped"); }, once);
+  }, 200, [50, "stopped"]);
+  await timersComeOutAs("stops itself", ({ lv, now }, at) => {
+    const t = lv.timer(50, () => { t.stop(); t.stop(); at.push(now()); }, once);
+  }, 300, [50]);
+  await timersComeOutAs("starts another", ({ lv, now }, at) => {
+    lv.timer(50, () => { at.push(now()); lv.timer(30, () => at.push(now()), once); }, once);
+  }, 300, [50, 80]);
+});
+
+it("a one-shot timer whose callback throws is over", async () => {
+  const { lv, advance, timers } = makeLv();
+  let ran = 0;
+  lv.timer(10, () => { ran++; throw new TypeError("boom"); }, once);
+  await rejects(advance(10), TypeError, "boom");
+  await advance(100);
+  eq([ran, timers.size], [1, 0]);
+});
+
+it("timer() refuses what the board refuses", () => {
+  const { lv, timers } = makeLv();
+  throws(() => lv.timer(50, "nope"), TypeError, "needs a function");
+  for (const options of [true, null, 1, "once"]) throws(() => lv.timer(50, () => {}, options), TypeError, "needs an object");
+  eq(timers.size, 0);
+});
+
+it("a timer can be started again", async () => {
+  await timersComeOutAs("put off", ({ lv, now }, at) => {
+    const t = lv.timer(50, () => at.push(now()), once);
+    let n = 0;
+    const user = lv.timer(20, () => { if (++n === 5) user.stop(); t.restart(); });
+  }, 500, [150]);
+  await timersComeOutAs("after it fired", ({ lv, now }, at) => {
+    const t = lv.timer(50, () => at.push(now()), once);
+    lv.timer(100, () => t.restart(), once);
+  }, 500, [50, 150]);
+  await timersComeOutAs("after it was stopped", ({ lv, now }, at) => {
+    const t = lv.timer(50, () => at.push(now()), once);
+    t.stop();
+    lv.timer(100, () => t.restart(), once);
+  }, 500, [150]);
+  await timersComeOutAs("by itself", ({ lv, now }, at) => {
+    const t = lv.timer(50, () => { at.push(now()); if (at.length < 3) t.restart(); }, once);
+  }, 500, [50, 100, 150]);
+  await timersComeOutAs("the last call in a callback counts", ({ lv }, at) => {
+    const a = lv.timer(50, () => { at.push("a"); a.restart(); a.stop(); }, once);
+    const b = lv.timer(50, () => { at.push("b"); b.stop(); if (at.length < 4) b.restart(); });
+  }, 500, ["b", "a", "b", "b"]);
+  await timersComeOutAs("a repeating one", ({ lv, now }, at) => {
+    const t = lv.timer(50, () => at.push(now()));
+    lv.timer(30, () => t.restart(), once);
+  }, 200, [80, 130, 180]);
+  await timersComeOutAs("a repeating one that was stopped", ({ lv, now }, at) => {
+    const t = lv.timer(50, () => at.push(now()));
+    t.stop();
+    t.restart();
+    t.restart();
+  }, 120, [50, 100]);
+  await timersComeOutAs("stopped from outside once it has fired", ({ lv, now }, at) => {
+    const t = lv.timer(50, () => at.push(now()));
+    const o = lv.timer(50, () => at.push("once"), once);
+    lv.timer(120, () => { t.stop(); o.restart(); o.stop(); }, once);
+  }, 500, ["once", 50, 100]);
+  await timersComeOutAs("a slow one", ({ lv, now, wait }, at) => {
+    const t = lv.timer(50, () => { at.push(now()); wait(20); if (at.length < 2) t.restart(); }, once);
+  }, 300, [50, 120]);
+});
+
+it("a timer slower than its period that restarts itself leaves the others their turn", async () => {
+  await timersComeOutAs("both", ({ lv, wait }, at) => {
+    lv.timer(20, () => at.push("other"));
+    const t = lv.timer(20, () => {
+      at.push("slow");
+      if (at.length > 5) return;
+      t.stop();
+      t.restart();
+      wait(30);
+    }, once);
+  }, 20, ["slow", "other"]);
+});
+
+it("the debounce in the binding reference saves once, after the last change", async () => {
+  const { lv, advance, change, screen } = makeLv();
+  const doc = readFileSync("docs/binding-api.md", "utf8");
+  const [, code] = doc.slice(doc.indexOf("#### Doing something once")).match(/```js\r?\n([^]*?)```/);
+  const written = [];
+  const fs = { write: (path, text) => written.push([path, text]) };
+  new Function("lv", "fs", code)(lv, fs);
+  await advance(2000);
+  eq(written, [], "nothing changed yet");
+  const [slider] = find(screen, w => w.tag === "slider");
+  for (const v of [10, 20, 30]) { change(slider, v); await advance(200); }
+  eq(written, [], "still being dragged");
+  await advance(400);
+  eq(written, [["/settings.json", '{"level":30}']]);
+  change(slider, 40);
+  await advance(2000);
+  eq(written.length, 2, "and again for a later change");
+});
+
 it("promises run between one timer pass and the next", async () => {
   const { lv, advance } = makeLv();
   const log = [];
@@ -492,6 +625,16 @@ it("tick() fires everything once, due or not, and leaves the clock alone", async
   eq(slow, 1, "the period starts again from the tick");
   await advance(1);
   eq(slow, 2);
+});
+
+it("tick() passes over a timer that has fired or that another stops", () => {
+  const { lv, tick } = makeLv();
+  const at = [];
+  const older = lv.timer(50, () => at.push("older"));
+  lv.timer(50, () => { at.push("newer"); older.stop(); }, once);
+  tick();
+  tick();
+  eq(at, ["newer"]);
 });
 
 it("sys.uptime() can follow the clock, and is frozen without it", async () => {
