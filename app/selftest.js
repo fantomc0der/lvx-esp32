@@ -618,6 +618,11 @@ check("timer() throws on a period it cannot convert", () => {
   const got = periods.map(ms => threw(() => lv.timer(ms, () => { strayTicks++; })));
   return got.every(Boolean) || `${got}`;
 });
+check("timer() throws on options that are not an object or that throw", () => {
+  const options = [true, null, 1, "once", { get once() { throw new Error("mine"); } }];
+  const got = options.map(o => threw(() => lv.timer(50, () => { strayTicks++; }, o)));
+  return got.every(Boolean) || `${got}`;
+});
 check("an argument that throws is reported before a deleted widget", () => {
   const o = lv.obj(scr, { w: 10, h: 10 });
   o.delete();
@@ -936,10 +941,10 @@ check("sys.backlight still accepts 0 deliberately", () => {
 check("console.log accepts many args", () => { console.log("  (console ok)", 1, true); return true; });
 
 // ---------------------------------------------------------------- async
-let asyncPending = 5;
+let asyncPending = 6;
 const asyncDone = () => { if (--asyncPending === 0) switchApps(); };
 
-// REGRESSION: the one-shot idiom. Stopping your own timer from inside its
+// REGRESSION: a timer that stops itself. Stopping your own timer from inside its
 // callback used to free the running closure and panic the board.
 let oneshotRan = 0;
 const oneshot = lv.timer(120, () => {
@@ -976,7 +981,56 @@ const clock = lv.timer(300, () => {
     return (took >= 300 && took < 1000) || took;
   });
   check("a 30-day timer has not fired", () => farFired === 0);
-  check("a period that could not be converted made no timer", () => strayTicks === 0 || strayTicks);
+  check("a call to timer() that threw made no timer", () => strayTicks === 0 || strayTicks);
+  asyncDone();
+});
+
+// Timers that fire once, and starting one again. Each list holds when its timer fired.
+const fires = { plain: [], late: [], self: [], stopped: [], revived: [], again: [], repeating: [] };
+const o0 = sys.uptime();
+let lastRestart = 0;
+const oneShot = (name, ms, then = () => {}, options = { once: true }) => {
+  const t = lv.timer(ms, () => { fires[name].push(sys.uptime() - o0); then(t); }, options);
+  return t;
+};
+check("a one-shot timer can be stopped and started again", () => {
+  oneShot("plain", 60);
+  oneShot("self", 60, t => { t.stop(); if (fires.self.length < 3) t.restart(); });
+  oneShot("stopped", 60).stop();
+  const revived = oneShot("revived", 60);
+  revived.stop();
+  revived.restart();
+  const again = oneShot("again", 60);
+  lv.timer(200, () => again.restart(), { once: true });
+  const repeating = oneShot("repeating", 100, t => { if (fires.repeating.length === 3) t.stop(); }, {});
+  repeating.stop();
+  repeating.restart();
+  const late = oneShot("late", 100);
+  let puts = 0;
+  const user = lv.timer(40, () => {
+    late.restart();
+    lastRestart = sys.uptime() - o0;
+    if (++puts === 5) user.stop();
+  });
+  return true;
+});
+const settled = lv.timer(900, () => {
+  settled.stop();
+  const seen = name => `${name}: ${fires[name]}`;
+  check("a one-shot timer fires once, when it is due", () => {
+    const [at, ...more] = fires.plain;
+    return (at >= 60 && at < 200 && more.length === 0) || seen("plain");
+  });
+  check("a one-shot timer put off fires once, a period after the last time", () => {
+    const [at, ...more] = fires.late;
+    return (at >= lastRestart + 99 && at < lastRestart + 250 && more.length === 0) || `${seen("late")}, last put off at ${lastRestart}`;
+  });
+  check("a one-shot timer may restart itself", () => fires.self.length === 3 || seen("self"));
+  check("a one-shot timer stopped in time never fires", () => fires.stopped.length === 0 || seen("stopped"));
+  check("a stopped one-shot that is restarted fires once", () => fires.revived.length === 1 || seen("revived"));
+  check("a one-shot that has fired fires once more if restarted", () =>
+    (fires.again.length === 2 && fires.again[1] >= 259) || seen("again"));
+  check("a stopped repeating timer that is restarted repeats", () => fires.repeating.length === 3 || seen("repeating"));
   asyncDone();
 });
 
