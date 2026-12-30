@@ -2000,6 +2000,109 @@ void raised_again_events_are_heard_as_lvgl_raised_them() {
   host_settle();
 }
 
+// LVGL closes a dropdown's list, and says so, whenever the dropdown loses the focus or a
+// key or an encoder leaves it, whether or not the list is open. Each way it can do that to
+// a closed one is followed by a touch elsewhere, which is one more, and then by a list that
+// does open and close, which has to be heard.
+void a_dropdown_raises_cancel_only_when_its_list_closes() {
+  static const struct { const char *name; void (*act)(Finger &, lv_obj_t *); const char *heard; } kWays[] = {
+      {"nothing", [](Finger &, lv_obj_t *) {}, ""},
+      {"a row picked",
+       [](Finger &f, lv_obj_t *dd) {
+         f.tap_middle(dd, 50);
+         f.tap(lv_dropdown_get_list(dd)->coords.x1 + 10, row_y(dd, 2), 50);
+       },
+       "ready cancel change "},
+      {"a second tap", [](Finger &f, lv_obj_t *dd) { f.tap_middle(dd, 50); f.tap_middle(dd, 50); }, "ready cancel "},
+      {"a scroll that began on it",
+       [](Finger &, lv_obj_t *dd) {
+         Finger::at = {dd->coords.x1 + 20, dd->coords.y1 + 20};
+         Finger::down = true;
+         host_tick(50);
+         for (int i = 0; i < 6; i++) { Finger::at.y -= 10; host_tick(20); }
+         check("cancel: the box scrolled", lv_obj_get_scroll_y(lv_obj_get_parent(dd)) > 0);
+         Finger::down = false;
+         host_tick(800);
+       },
+       ""},
+      {"a press that a script ended",
+       [](Finger &, lv_obj_t *dd) {
+         Finger::at = {dd->coords.x1 + 20, dd->coords.y1 + 20};
+         Finger::down = true;
+         host_tick(50);
+         jsvm_repl_line("d.set({ clickable: false }).set({ clickable: true })");
+         Finger::down = false;
+         host_tick(50);
+       },
+       ""},
+      {"a tap, and new options", [](Finger &f, lv_obj_t *dd) {
+         f.tap_middle(dd, 50);
+         f.tap_middle(dd, 50);
+         jsvm_repl_line("d.set({ options: ['x', 'y'] }).set({ options: ['a', 'b', 'c', 'd'], value: 0 })");
+       }, "ready cancel "},
+      {"new options while it is open", [](Finger &f, lv_obj_t *dd) {
+         f.tap_middle(dd, 50);
+         jsvm_repl_line("d.set({ options: ['a', 'b', 'c', 'e'] })");
+         f.tap(310, 160, 50);
+       }, "ready cancel "},
+      {"lv_dropdown_close()", [](Finger &, lv_obj_t *dd) { lv_dropdown_close(dd); }, ""},
+      {"being left", [](Finger &, lv_obj_t *dd) { lv_obj_send_event(dd, LV_EVENT_LEAVE, nullptr); }, ""},
+      {"the escape key", [](Finger &, lv_obj_t *dd) {
+         uint32_t key = LV_KEY_ESC;
+         lv_obj_send_event(dd, LV_EVENT_KEY, &key);
+       }, ""},
+      {"an encoder that moves on to it", [](Finger &, lv_obj_t *) {
+         lv_indev_t *encoder = lv_indev_create();
+         lv_indev_set_type(encoder, LV_INDEV_TYPE_ENCODER);
+         lv_indev_set_read_cb(encoder, [](lv_indev_t *, lv_indev_data_t *) {
+           lv_obj_send_event(find_dropdown(lv_screen_active()), LV_EVENT_FOCUSED, nullptr);
+         });
+         lv_indev_read(encoder);
+         lv_indev_delete(encoder);
+       }, ""},
+  };
+  for (const auto &way : kWays) {
+    const std::string name = std::string("cancel: ") + way.name;
+    check((name + ", script evaluates").c_str(), run_script(R"JS(
+      const box = lv.obj(lv.screen(), { w: 300, h: 150, pad: 0, border: 0 });
+      globalThis.d = lv.dropdown(box, { y: 10, w: 120, options: ["a", "b", "c", "d"], value: 1 });
+      lv.obj(box, { y: 400 });   // so that the box scrolls
+      globalThis.heard = "";
+      for (const e of ["ready", "cancel", "change"]) d.on(e, () => { heard += e + " "; console.log("raised", e); });
+      globalThis.take = () => { const was = heard; heard = ""; return was; };
+    )JS"));
+    Finger finger;
+    lv_obj_t *dd = find_dropdown(lv_screen_active());
+    draw_a_frame();
+    way.act(finger, dd);
+    check_js((name + ", raises").c_str(), "take()", way.heard);
+    check((name + ", the list is closed").c_str(), !lv_dropdown_is_open(dd));
+    finger.tap(310, 160, 50);
+    finger.tap(310, 160, 50);
+    check_js((name + ", then a touch elsewhere").c_str(), "take()", "");
+    lv_obj_scroll_to_y(lv_obj_get_parent(dd), 0, LV_ANIM_OFF);
+    draw_a_frame();
+    finger.tap_middle(dd, 50);
+    check_js((name + ", then it is opened").c_str(), "take()", "ready ");
+    finger.tap(310, 160, 50);
+    check_js((name + ", and closed").c_str(), "take()", "cancel ");
+
+    // Its end is no "cancel" either, nor that of a list that is open.
+    for (const bool open : {false, true}) {
+      if (open) finger.tap_middle(dd, 50);
+      check((name + ", open or not before the end").c_str(), lv_dropdown_is_open(dd) == open);
+      const size_t mark = host_serial_mark();
+      if (open) jsvm_stop();
+      else jsvm_repl_line("d.delete(); globalThis.d = lv.dropdown(lv.screen(), {}); d.on('cancel', () => console.log('raised', 'cancel'))");
+      if (!open) dd = find_dropdown(lv_screen_active());
+      draw_a_frame();
+      check((name + (open ? ", a new script raises none" : ", deleting it raises none")).c_str(),
+            host_serial_since(mark).find("raised") == std::string::npos);
+    }
+    host_settle();
+  }
+}
+
 // ---- who raises "change" -------------------------------------------------------
 
 // A person does, and nothing a script calls. `heard` gets the value each one came with.
@@ -3709,6 +3812,7 @@ int main() {
   what_a_widget_shows_may_be_replaced();
   any_handler_may_delete_its_own_widget();
   raised_again_events_are_heard_as_lvgl_raised_them();
+  a_dropdown_raises_cancel_only_when_its_list_closes();
   nothing_a_script_does_raises_change();
   setting_a_fields_text_is_silent_and_typing_is_not();
   a_field_is_held_to_its_max_length();

@@ -35,16 +35,20 @@
 //   * A tabview's value is its active tab, held to the tabs there are. One past the last
 //     is remembered until a person or a script picks another tab, or a tab is deleted.
 //   * A textarea's text is cut to maxLength characters, whichever of the two came first.
-//   * A chart's `points` is held to what the board allows, in w.props.
+//   * A chart's `points` is held to what the board allows, in w.props, and an arc's
+//     `angles` are brought within a turn or two of the circle there.
+//   * .on() takes the names that the board takes, on any widget, and throws for another.
+//     fire() throws as well for an event that this kind of widget never raises (RAISES).
 //   * .index(n) counts a negative n from the end, and does nothing for one that is out
 //     of range.
 //   * New options for a roller or a dropdown keep the option that is selected, by its
 //     text, or else the row, and a value is held to the rows there are. `infinite`
 //     stays as it was last given, in w.props. An open list is not modelled.
 //   * .value() returns what the board does, whatever was written: a whole number, held
-//     to the range there is, a boolean or a string. A range is held to the width the
-//     board allows, from its first end, and an end past 32 bits to the nearest in them.
-//     It may go down, on every kind that has one.
+//     to the range there is, a boolean or a string. Without a value it is 0, held the same
+//     way. A range is held to the width the board allows, from its first end, and may go
+//     down, on every kind that has one. A value, a pushed one, an end of a range, an
+//     angle, a `brightness` and `points` past 32 bits are the nearest in them.
 //   * An LED's value and brightness are separate, and brightness does not change
 //     what .value() returns. What the two come to on the panel is lamp().
 //   * A finger reaches a widget that is clickable and is not hidden, nor inside one that
@@ -284,17 +288,21 @@ const RANGED = ["slider", "bar", "arc"];
 // kMaxRangeSpan in the C.
 const MAX_RANGE_SPAN = 4000000;
 
-// An end of a range, as PropReader::item() converts it.
-const endOf = v => Math.trunc(Math.max(-(2 ** 31), Math.min(+v, 2 ** 31 - 1))) || 0;
+// A number as to_nearest_int32() converts it, which is what the board does with a value, an
+// entry of a pair, a `brightness` and `points`. The rest keep their low 32 bits, as `| 0` does.
+const nearest32 = v => Math.trunc(Math.max(-(2 ** 31), Math.min(+v, 2 ** 31 - 1))) || 0;
+
+// An angle, as within_turns() in the C has it.
+const withinTurns = a => a > 720 ? a % 360 + 360 : a < -360 ? a % 360 || 0 : a;
 
 // What a value comes to on a widget, as widget_set_value() converts it.
 function valueOf(tag, v, range) {
   if (tag === "switch" || tag === "checkbox" || tag === "led") return !!v;
   if (tag === "textarea") return String(v);
   if (!RANGED.includes(tag)) return undefined;
-  const [from, to] = range ?? [0, 100], a = endOf(from);
-  const b = a + Math.max(-MAX_RANGE_SPAN, Math.min(endOf(to) - a, MAX_RANGE_SPAN));
-  return Math.max(Math.min(a, b), Math.min(v | 0, Math.max(a, b)));
+  const [from, to] = range ?? [0, 100], a = nearest32(from);
+  const b = a + Math.max(-MAX_RANGE_SPAN, Math.min(nearest32(to) - a, MAX_RANGE_SPAN));
+  return Math.max(Math.min(a, b), Math.min(nearest32(v ?? 0), Math.max(a, b)));
 }
 
 // The kinds LVGL makes without a flag that a prop turns on, as test_props in the host
@@ -308,6 +316,18 @@ export const MADE_WITHOUT = {
 export const MADE_FLEX = { list: "column", tabview: "column", row: "row" };
 
 const FLOWS = ["none", "row", "column", "row-wrap", "column-wrap"];
+
+// Every event there is, kEvents[] in the C, with the kinds that raise it, or null for any that
+// can be touched. test_ownership in the host build finds out which do, for kHandled[].
+export const RAISES = {
+  click: null, press: null, pressing: null, longpress: null, release: null,
+  change: ["slider", "switch", "arc", "chart", "tabview", "textarea", "keyboard", "checkbox", "roller",
+           "dropdown", "spinner"],
+  ready: ["textarea", "keyboard", "dropdown"],
+  cancel: ["textarea", "keyboard", "dropdown"],
+};
+
+const UNKNOWN_EVENT = "unknown event (click/change/press/pressing/longpress/release/ready/cancel)";
 
 // The events that a finger on the widget itself raises. "release" is not one, since it
 // comes to the widget that was pressed even if no finger can reach that any more.
@@ -385,8 +405,9 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
         if (names.includes("value") || (names.includes("maxLength") && max > 0 && [...text].length > max))
           w.props.value = fieldText(w, text);
       } else if (tag === "chart") {
-        if (w.props.points !== undefined) w.props.points = Math.max(1, Math.min(w.props.points | 0, MAX_CHART_POINTS));
+        if (w.props.points !== undefined) w.props.points = Math.max(1, Math.min(nearest32(w.props.points), MAX_CHART_POINTS));
       } else if ("value" in w.props) w.props.value = valueOf(tag, w.props.value, w.props.range);
+      if (tag === "arc" && w.props.angles) w.props.angles = [0, 1].map(i => withinTurns(nearest32(w.props.angles[i])));
     };
 
     w.set = p => {
@@ -399,6 +420,8 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
     };
 
     w.on = (event, fn) => {
+      if (typeof fn !== "function") throw new TypeError("on(event, fn) needs a function");
+      if (!Object.hasOwn(RAISES, event)) throw new TypeError(UNKNOWN_EVENT);
       live();
       stats.handlers++;
       (w.handlers[event] ??= []).push(fn);
@@ -434,7 +457,8 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
     w.push = n => {
       live();
       if (tag !== "chart") throw new TypeError("push() only works on lv.chart widgets");
-      w.pushed.push(n | 0);   // the C layer takes an int32
+      // The largest number in 32 bits is LVGL's mark for a point with no value.
+      w.pushed.push(n > 2 ** 31 - 1 ? 2 ** 31 - 2 : nearest32(n ?? 0));
       return w;
     };
     w.target = (...args) => {
@@ -502,11 +526,11 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
   }
 
   // The row a value selects: a whole number, and the last row for one past the end.
-  const heldTo = (rows, v) => Math.max(0, Math.min(v | 0, rows.length - 1));
+  const heldTo = (rows, v) => Math.max(0, Math.min(nearest32(v), rows.length - 1));
 
   // As tabview_select() does in the C.
   function selectTab(w, v) {
-    w.waiting = (v | 0) >= w.kids.length ? v | 0 : null;
+    w.waiting = nearest32(v) >= w.kids.length ? nearest32(v) : null;
     w.active = heldTo(w.kids, v);
     return w;
   }
@@ -566,6 +590,8 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
   }
 
   function fire(w, event, x = 0, y = 0) {
+    if (!Object.hasOwn(RAISES, event)) throw new Error(UNKNOWN_EVENT);
+    if (RAISES[event] && !RAISES[event].includes(w.tag)) throw new Error(`a ${w.tag} never raises "${event}"`);
     if (event === "release") {
       // By id, since each lv.screen() is another handle.
       if (pressed?.id !== w.id) throw new Error(`there is no press on this ${w.tag} to end`);
@@ -744,7 +770,7 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
     // brightness while it is on, and 0 while it is off.
     lamp: w => {
       if (w.tag !== "led") throw new Error(`a ${w.tag} is not a lamp`);
-      return w.value() ? Math.min(255, Math.max(0, (w.props.brightness ?? 255) | 0)) : 0;
+      return w.value() ? Math.min(255, Math.max(0, nearest32(w.props.brightness ?? 255))) : 0;
     },
     // The `flex` a widget lays its children out by, which no script can read.
     flow: w => w.flow ?? "none",
