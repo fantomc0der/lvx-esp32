@@ -176,9 +176,11 @@ const BigButton = props => <button h={48} font={20} {...props} />;
 **A child that is `false`, `true`, `null` or `undefined` does not hold its place, as it would in React.** It is dropped before children are matched. (`0` and `""` are not: they [are text](#what-counts-as-text), and make a `<label>` that has a place.) So in `{error && <Banner />}<Form />` the form is the first child without an error and the second with one, and it is mounted again, with new state, whenever the banner comes or goes. Were the two of the same type, the one that comes would take over the widget and the state of the other. Children before the one that comes and goes are not affected. Give that one a `key` and those after it are not either, whether or not they have keys themselves, because children without one are matched by their position among each other:
 
 ```jsx
-{error && <Banner key="error" text={error} />}
+{error ? <Banner key="error" text={error} /> : null}
 <Form />
 ```
+
+The example says `error ? … : null` and not `error && …` because an `error` that is `""` or `0` would itself be the child, as text with a place and no key.
 
 **An array does not hold a place either.** Its entries become siblings of whatever stands beside it, and so do those of `{children}` in a wrapper, where React gives an array one place and keys of its own. What comes after a list without keys is therefore matched against something else when the list changes length, and two lists side by side share one set of keys. A fragment or a component does hold one place, whatever it renders and even when that is nothing, and the keys inside it are its own. So `<>{rows}</>` keeps a list apart from its neighbours, for one more [level of nesting](#how-deep-a-tree-can-nest).
 
