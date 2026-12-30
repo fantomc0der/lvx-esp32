@@ -111,8 +111,8 @@ const isText = v => typeof v === "string" || typeof v === "number";
 
 // The values that are no text in a prop, which are the ones flatten() drops. So
 // text={error && error.message} is safe to write. It calls nothing, and its callers
-// call String() themselves, because they run at the bottom of the mount recursion and
-// the board's JavaScript stack is 20 KB.
+// call String() themselves, because they run at the bottom of the mount recursion, and
+// what they need of the stack comes off the depth a tree can have.
 function noText(v) { return v === undefined || v === null || typeof v === "boolean"; }
 
 const tabName = props => noText(props.name) ? "" : String(props.name);
@@ -150,8 +150,8 @@ function useState(initial) {
       // Bailing out on an unchanged value is what lets a poll loop write the
       // same reading every second and render nothing.
       if (Object.is(v, c.v)) return;
+      invalidate(inst);   // first, so that a write that throws can be made again
       c.v = v;
-      invalidate(inst);
     };
     return c;
   });
@@ -225,30 +225,38 @@ let scheduled = false;
 //   own    renders in a row for state the component set itself, or on a root,
 //          render() and .update() calls from inside a render, ref or effect
 //   fed    renders for state something else set
-//   depth  how many instances above it have rendered for state of their own.
-//          A tree that mounts a new copy of itself per write never renders the
-//          same instance often, but it does go deeper
+//   depth  how many mounts led to it, each by a component from the one before. It
+//          is one more than that of the component that mounted it, or the same if
+//          that was still being mounted itself. A tree that mounts a new copy of
+//          itself per write never renders the same instance often, but this goes
+//          up. Rendering again does not count, however many levels pass it on.
+//          A root that is made from inside a render or an effect counts as mounted
+//
+// The limit on `depth` is lower, because the JavaScript stack bounds it too: this one
+// has to be reached first, or the runaway is reported as a stack overflow each time it
+// is rendered. It leaves room for three elements a copy at the depth the docs promise.
+// The same number of render() and .update() calls fit inside each other.
 //
 // An outside write starts `own` again and gets twice the limit, because a
 // component that a runaway keeps writing to renders as often as the runaway
 // does, and more often if it works something out from each write. It has to
 // outlast the runaway to show the last write and not be taken for the culprit.
 //
-// Renders passed down by a parent are not counted: the parent's own were.
+// Renders passed down by a parent are not counted: the parent's own were. One that comes
+// from state an ancestor set itself also starts `own` again, since it brings a new prop
+// to settle on: where every level copies what it is given into state, the levels further
+// down render more often. In a loop, whatever is highest up never has that happen.
 const LIMIT = 50;
+const NEST = 10;
 let round = 0;
 let acting = null;   // whose render, ref or effect is running, or the root
+let passing = false; // whether what flush() last rendered had set its state itself
 
 function joinRound(inst) {
   if (inst.round === round) return;
   inst.round = round;
   inst.depth = inst.own = inst.fed = 0;
   inst.stopped = false;
-}
-
-// The depth of whatever is made or rendered by the instance that is acting.
-function depthHere() {
-  return acting ? acting.depth + (acting.own || acting.fed ? 1 : 0) : 0;
 }
 
 function nameOf(fn) {
@@ -264,19 +272,22 @@ function invalidate(inst) {
     inst.by = acting && nameOf(acting.fn);
   }
   if (inst.dirty) return;
-  inst.dirty = true;
-  dirty.push(inst);
+  // Each of these calls can run out of stack, so a flag is only set once what it stands
+  // for is done, here and in schedule(). One that is set for a flush that is not coming,
+  // or for an instance that is not in the list, would keep later writes from rendering.
   schedule();
+  dirty.push(inst);
+  inst.dirty = true;
 }
 
 function schedule() {
   if (scheduled) return;
-  scheduled = true;
   // A microtask, not lv.timer: the host drains QuickJS's job queue at the
   // bottom of loop(), so this runs after lv_timer_handler() has finished
   // dispatching and before the next frame. Nothing here is reachable from
   // inside an event callback, which is the whole safety argument.
   Promise.resolve().then(flush);
+  scheduled = true;
 }
 
 function flush() {
@@ -291,13 +302,16 @@ function flush() {
     if (inst.stopped) continue;
     if (inst.outside) { inst.fed++; inst.own = 0; }
     else inst.own++;
-    if (inst.depth + (inst.outside ? inst.fed / 2 : inst.own) > LIMIT) {
+    const nested = inst.depth >= NEST;
+    if (nested || (inst.outside ? inst.fed / 2 : inst.own) > LIMIT) {
       inst.stopped = true;
       console.error("[ui] runaway render: " + nameOf(inst.fn) + " stopped after " +
-                    (inst.outside ? 2 * LIMIT : LIMIT) + " renders in a row" +
+                    (nested ? NEST + " components each mounted by the last" :
+                     (inst.outside ? 2 * LIMIT : LIMIT) + " renders in a row") +
                     (inst.by ? ", its state set by " + inst.by : ""));
       continue;
     }
+    passing = !inst.outside;
     try {
       renderComponent(inst);
     } catch (e) {
@@ -312,20 +326,25 @@ function flush() {
 
 // render() and .update() go between these two. Called from inside a render or an
 // effect they are nested, and then the outermost work runs the effects: running
-// them here would recurse once per call instead of looping.
+// them here would recurse once per call instead of looping. A call from a render does
+// recurse, so `inside` counts those that are still going on.
+let inside = 0;
+
 function enter(root) {
   const outer = acting;
   joinRound(root);
-  if (outer && root.depth + ++root.own > LIMIT)
-    throw new Error("runaway render: " + nameOf(outer.fn) +
-                    " called render() or .update() after " + LIMIT + " in a row");
+  if (outer && (root.depth + ++root.own > LIMIT || inside > NEST))
+    throw new Error("runaway render: " + nameOf(outer.fn) + " called render() or .update() after " +
+                    (inside > NEST ? NEST + " inside each other" : LIMIT + " in a row"));
+  inside++;
   acting = root;
   return outer;
 }
 
 function leave(outer) {
   acting = outer;
-  if (outer) return;
+  if (outer) { inside--; return; }
+  inside = 0;
   try {
     runEffects();
   } finally {
@@ -343,7 +362,7 @@ function runEffects() {
     inst.pending = [];
     acting = inst;
     for (let i = 0; i < pending.length; i += 3) {
-      if (inst.gone) break;
+      if (inst.gone) break;   // taken down since it rendered, or by its last effect
       const s = pending[i], fn = pending[i + 1];
       if (s.cleanup) { safely(s.cleanup, "effect cleanup"); s.cleanup = null; }
       const r = safely(fn, "effect");
@@ -380,11 +399,20 @@ function safely(fn, what) {
 //
 // A `kids` entry can also be a vacancy(): a slot with nothing mounted in it.
 //
+// Mounting and patching recurse, on a stack that holds a few dozen levels, so what
+// runs once a level is kept to two calls: mount() and mountHost() or
+// renderComponent() on the way in, diffKids() and patch() or renderComponent() on an
+// update. That is why the loop over the children is written out in each of them, and
+// why whatever can be is a call of its own beside that path, where its variables are
+// off the stack again before the next level. docs/ui-runtime.md has the depth that
+// this buys, and firmware/host-test/tests/test_depth.cpp fails if it shrinks.
+//
 // A throw leaves no half-built instance behind. A mount that throws takes down
 // what it had already made, and a diff that throws has every live child listed
 // and in order, so the next render of the same component starts from a tree
 // that matches the screen. The exception itself goes on up to flush() or to
-// whoever called render().
+// whoever called render(). Each child is listed as soon as it exists, so that
+// unmounting its parent after a throw reaches it.
 //
 // Two fields decide where a child's widget goes:
 //
@@ -393,7 +421,15 @@ function safely(fn, what) {
 //          pass both through unchanged, which is why a component can render one
 //          element or five without the parent knowing the difference.
 
+// The stack can run out at any call, and one that runs out in the middle of taking a
+// tree down would leave part of it on the screen. So a mount, a diff and the handle's
+// .unmount() first go as deep as taking down needs, which throws while there is nothing
+// to undo.
+const ROOM = 10;
+function room(n = ROOM) { if (n) room(n - 1); }
+
 function mount(vnode, box, owner) {
+  room();
   if (isText(vnode)) {
     // A bare string where a widget belongs gets one, so <obj>hi</obj> renders.
     const inst = mountHost(h("label", { text: String(vnode) }), box, owner);
@@ -466,18 +502,12 @@ function mountHost(vnode, box, owner) {
     moveRef(inst, props.ref);
 
     // A widget with text has no child widgets: see textOf().
-    if (text === null) mountKids(inst, vnode.kids, inst.w, inst);
+    if (text === null) for (const k of vnode.kids) inst.kids.push(mount(k, inst.w, inst));
   } catch (e) {
     unmount(inst);
     throw e;
   }
   return inst;
-}
-
-// Each child is listed as soon as it exists, so that unmounting `into` after a
-// throw reaches the ones that were already made.
-function mountKids(into, kids, box, owner) {
-  for (const k of kids) into.kids.push(mount(k, box, owner));
 }
 
 // A component's own render: call it, then reconcile what it returned against
@@ -488,7 +518,7 @@ function renderComponent(inst) {
   const asked = inst.pending.length;
   const outer = acting;
   joinRound(inst);
-  inst.depth = Math.max(inst.depth, depthHere());
+  if (!inst.mounted) inst.depth = outer.depth + (outer.mounted ? 1 : 0);
   acting = inst;
   try {
     const prevInst = current, prevHook = hookAt;
@@ -505,8 +535,8 @@ function renderComponent(inst) {
     if (inst.mounted) {
       diffKids(inst, kids);
     } else {
+      for (const k of kids) inst.kids.push(mount(k, inst.box, inst.owner));
       inst.mounted = true;
-      mountKids(inst, kids, inst.box, inst.owner);
     }
   } catch (e) {
     forgetEffects(inst, asked);
@@ -518,23 +548,32 @@ function renderComponent(inst) {
 
 // Never throws, whatever the app's cleanups and refs do and even if the app has
 // already deleted the widget: a diff relies on getting to the end of what it is
-// removing, and a failed mount on reporting its own exception.
-function unmount(inst) {
-  if (inst.gone) return;
-  inst.gone = true;
-  if (inst.kind === "comp") {
-    for (const s of inst.hooks) {
-      if (s && s.cleanup) { safely(s.cleanup, "effect cleanup"); s.cleanup = null; }
+// removing, and a failed mount on reporting its own exception. For that it must not
+// run out of stack either, so it keeps a list instead of recursing: a tree that grew
+// one level at a time can be deeper than anything that walks it in one go.
+//
+// `todo` holds pairs, an instance and whether its children have been seen to.
+function unmount(top) {
+  const todo = [top, false];
+  while (todo.length) {
+    const left = todo.pop(), inst = todo.pop();
+    if (left) {
+      moveRef(inst, null);
+      // Deleting the widget fires LV_EVENT_DELETE, which is what releases the
+      // event trampolines the C layer holds for it. Its child widgets go with it,
+      // so they are visited only for their refs and effect cleanups.
+      safely(() => inst.w.delete(), "widget delete");
+      continue;
     }
-    inst.pending.length = 0;
-  }
-  for (const k of inst.kids) unmount(k);
-  if (inst.kind === "host") {
-    moveRef(inst, null);
-    // Deleting the widget fires LV_EVENT_DELETE, which is what releases the
-    // event trampolines the C layer holds for it. Its child widgets go with it,
-    // so the walk above is only for their refs and effect cleanups.
-    safely(() => inst.w.delete(), "widget delete");
+    if (inst.gone) continue;
+    inst.gone = true;
+    if (inst.kind === "host") todo.push(inst, true);
+    else if (inst.kind === "comp") {
+      for (const s of inst.hooks) {
+        if (s && s.cleanup) { safely(s.cleanup, "effect cleanup"); s.cleanup = null; }
+      }
+    }
+    for (let i = inst.kids.length - 1; i >= 0; i--) todo.push(inst.kids[i], false);
   }
 }
 
@@ -724,15 +763,9 @@ function sameTabs(a, b) {
   return true;
 }
 
+// A component is patched by renderComponent(), straight from diffKids().
 function patch(inst, vnode) {
   if (isText(vnode)) vnode = h("label", { text: String(vnode) });
-
-  if (inst.kind === "comp") {
-    inst.vnode = vnode;
-    inst.dirty = false;
-    renderComponent(inst);
-    return inst;
-  }
 
   // Child widgets go before the text is set, because the C layer writes a
   // button's text into the first label it finds inside. The other way round the
@@ -747,7 +780,6 @@ function patch(inst, vnode) {
   updateEvents(inst, vnode.props);
   moveRef(inst, vnode.props.ref);
   if (text === null) diffKids(inst, vnode.kids);
-  return inst;
 }
 
 // The children diff. Two modes, chosen by whether anything carries a key:
@@ -766,6 +798,41 @@ function diffKids(ownerInst, newKids) {
   const old = ownerInst.kids;
   const box = ownerInst.kind === "host" ? ownerInst.w : ownerInst.box;
   const owner = ownerInst.kind === "host" ? ownerInst : ownerInst.owner;
+  const next = matchKids(old, newKids);
+
+  // Whatever is created, removed or moved lands somewhere other than where the
+  // tree says it belongs, so the widgets need putting back into declaration
+  // order. A vacancy is a new object, so filling one counts. Losing children off
+  // the end does not: the rest are already in order.
+  const structural = next.some((k, i) => k !== old[i]);
+
+  room();
+  for (const o of old) if (next.indexOf(o) < 0) unmount(o);
+
+  // The owner lists exactly what is alive from here on, one slot at a time: a
+  // component patched below may reorder this owner's widgets from its own diff,
+  // and a throw below ends the diff wherever it has got to.
+  ownerInst.kids = next;
+  try {
+    for (let i = 0; i < next.length; i++) {
+      const inst = next[i];
+      if (inst.gone) next[i] = mount(newKids[i], box, owner);
+      else if (inst.kind === "comp") {
+        inst.vnode = newKids[i];
+        inst.dirty = false;
+        if (passing) inst.own = 0;
+        renderComponent(inst);
+      } else patch(inst, newKids[i]);
+    }
+  } finally {
+    // Skipped where LVGL owns the order.
+    if (structural && owner && !FIXED_ORDER[owner.tag]) reorder(owner);
+  }
+}
+
+// The instance that each new child is to go on in, or a vacancy where it needs one of
+// its own.
+function matchKids(old, newKids) {
   const keyed = old.some(i => i.key !== null) ||
                 newKids.some(v => !isText(v) && v.key !== null);
 
@@ -818,27 +885,7 @@ function diffKids(ownerInst, newKids) {
     }
   }
 
-  // Whatever is created, removed or moved lands somewhere other than where the
-  // tree says it belongs, so the widgets need putting back into declaration
-  // order. A vacancy is a new object, so filling one counts. Losing children off
-  // the end does not: the rest are already in order.
-  const structural = next.some((k, i) => k !== old[i]);
-
-  for (const o of old) if (!reused.has(o)) unmount(o);
-
-  // The owner lists exactly what is alive from here on, one slot at a time: a
-  // component patched below may reorder this owner's widgets from its own diff,
-  // and a throw below ends the diff wherever it has got to.
-  ownerInst.kids = next;
-  try {
-    for (let i = 0; i < next.length; i++) {
-      if (next[i].gone) next[i] = mount(newKids[i], box, owner);
-      else patch(next[i], newKids[i]);
-    }
-  } finally {
-    // Skipped where LVGL owns the order.
-    if (structural && owner && !FIXED_ORDER[owner.tag]) reorder(owner, box);
-  }
+  return next;
 }
 
 // A slot with nothing mounted in it, either because its child is still to be
@@ -854,24 +901,27 @@ function typeOf(vnode) { return isText(vnode) ? "label" : vnode.type; }
 // it should have. Cheap at the widget counts a 172x320 panel holds, and it is
 // what makes a keyed reorder a move instead of a rebuild.
 //
-// It assumes every child of `box` came from this tree, which render() arranges
-// by emptying the root before it mounts anything.
-function reorder(owner, box) {
-  const widgets = [];
-  collect(owner, widgets, box);
+// It assumes every child of the owner's box came from this tree, which render()
+// arranges by emptying the root before it mounts anything.
+function reorder(owner) {
+  const widgets = collect(owner);
   for (let i = 0; i < widgets.length; i++) {
     if (widgets[i].index() !== i) widgets[i].index(i);
   }
 }
 
-function collect(inst, out, box) {
-  for (const k of inst.kids) {
-    if (k.kind === "host") {
-      if (k.box === box) out.push(k.w);
+// The widgets in the owner's own box: a component's are, and what is inside another
+// widget is not. Keeps a list for the reason unmount() does.
+function collect(owner) {
+  const out = [], todo = [];
+  for (let at = owner; at; at = todo.pop()) {
+    if (at !== owner && at.kind === "host") {
+      out.push(at.w);
     } else {
-      collect(k, out, box);
+      for (let i = at.kids.length - 1; i >= 0; i--) todo.push(at.kids[i]);
     }
   }
+  return out;
 }
 
 // ---------------------------------------------------------------- entry point
@@ -886,13 +936,13 @@ function collect(inst, out, box) {
 function render(tree, parent) {
   const box = parent || lv.screen();
   const root = { kind: "frag", key: null, vnode: null, kids: [], box, owner: null,
-                 gone: false, round, depth: depthHere(), own: 0, fed: 0 };
+                 gone: false, round, depth: acting ? acting.depth : 0, own: 0, fed: 0, mounted: !!acting };
   root.owner = root;   // the root owns its own box, so reorder() has a start point
   const outer = enter(root);
   try {
     box.clean();
-    mountKids(root, flatten(tree), box, root);
-    reorder(root, box);
+    for (const k of flatten(tree)) root.kids.push(mount(k, box, root));
+    reorder(root);
   } catch (e) {
     for (const k of root.kids) unmount(k);
     throw e;
@@ -905,7 +955,11 @@ function render(tree, parent) {
       const outer = enter(root);
       try { diffKids(root, flatten(next)); } finally { leave(outer); }
     },
-    unmount() { for (const k of root.kids) unmount(k); root.kids = []; },
+    unmount() {
+      room();
+      for (const k of root.kids) unmount(k);
+      root.kids = [];
+    },
   };
 }
 

@@ -1,6 +1,6 @@
 # The component runtime
 
-An optional way to write apps: describe the screen as a function of state, and let a reconciler work out which widgets to touch. It is JSX and a small set of React's hooks, implemented in [`app/lib/ui.js`](../app/lib/ui.js) — about 580 lines of plain JavaScript, not counting comments, over the same `lv` bindings a hand-written script uses.
+An optional way to write apps: describe the screen as a function of state, and let a reconciler work out which widgets to touch. It is JSX and a small set of React's hooks, implemented in [`app/lib/ui.js`](../app/lib/ui.js) — about 600 lines of plain JavaScript, not counting comments, over the same `lv` bindings a hand-written script uses.
 
 Nothing in the firmware knows it exists. It is not a second API; it is a library that calls the first one. An app can use it, ignore it, or mix the two.
 
@@ -208,11 +208,13 @@ What stays on screen is always a tree the next render can work from. A component
 
 An effect, a cleanup or a function ref that throws is reported on its own and stops nothing: the component stays mounted.
 
+All of this holds for a render that runs out of stack, which throws `RangeError: Maximum call stack size exceeded`. The runtime makes sure of the stack that taking a tree down needs before it mounts or removes anything. A state write or an `.unmount()` that throws it has changed nothing and can be made again. What it cannot vouch for is an effect cleanup or a ref of yours that needs more than a few calls of its own.
+
 ### When state never settles
 
 The host drains the promise queue until it is empty, so a component that sets state on every render would hold it there with the panel frozen. The runtime stops such a component. It counts in rounds: a round is all the work between two moments with nothing left to render, so an ordinary state write is one short round.
 
-- **What is bounded.** In one round a component renders at most 50 times in a row for state it keeps setting itself, whether from its body, an effect, an effect cleanup or a function ref. It renders at most 100 times for state set by something else (a child, another component's effect, a promise), and each of those starts the 50 again. That is what lets a component that a runaway keeps writing to, and that sets state of its own in answer, outlast the runaway instead of being stopped for it. Renders passed down by a parent do not count. A component that mounts another copy of itself on every state write is stopped 50 levels down, whatever fragments, wrappers or lists the copies are mounted through. A tree takes at most 50 `render()` or `.update()` calls made from inside a render, a ref or an effect.
+- **What is bounded.** In one round a component renders at most 50 times in a row for state it keeps setting itself, whether from its body, an effect, an effect cleanup or a function ref. It renders at most 100 times for state set by something else (a child, another component's effect, a promise), and each of those starts the 50 again. That is what lets a component that a runaway keeps writing to, and that sets state of its own in answer, outlast the runaway instead of being stopped for it. Renders passed down by a parent do not count, and one that an ancestor's own state write passes down starts the 50 again. So a prop that every level copies into state of its own, from an effect or while rendering, settles in a tree of any depth that fits. A component that mounts another copy of itself on every state write is stopped once 10 components have each been mounted by a state write of the last, whatever fragments, wrappers or lists the copies are mounted through. Only mounting counts for this, not rendering again, but it cannot tell a tree that would have ended by itself: one that opens level by level in a single round, each level mounted by an effect of the one above, stops after 10 as well. Open such a tree in one render, or a level per `lv.timer`. That limit is lower because it has to be reached before [the stack runs out](#how-deep-a-tree-can-nest), and it is for copies of up to three elements inside each other; taller ones, or one that starts far down a tree, can run out first, and then each attempt is reported as a throw. A tree takes at most 50 `render()` or `.update()` calls made from inside a render, a ref or an effect, and at most 10 can be going on inside each other.
 - **What is reported.** One line per stopped component per round, naming it and whoever set its state: `[ui] runaway render: <Parent> stopped after 100 renders in a row, its state set by <Child>`. A `render()` or `.update()` past its limit throws an error that names the calling component instead.
 - **What is left.** The stopped component keeps the widgets and effects of its last render. Its state keeps the last value written, which is therefore newer than what it shows, and the next write that changes it, or the next render of its parent, brings it up to date. Everything else that was queued renders normally, and every count starts again with the next round.
 
@@ -220,17 +222,35 @@ Calling a setter during render is fine as long as it settles, which is how state
 
 Effects asked for by a `render()` or `.update()` call made inside a render or an effect run after that render or effect has finished, not before the call returns.
 
-Three loops are out of reach. One that goes through a promise of the app's own (`useEffect(() => { Promise.resolve().then(() => setN(n + 1)); })`) leaves the runtime with nothing to do between renders, so each turn is a new round; the host still never gets past the queue. Repeat on `useInterval` instead. A loop inside a single call, such as `while (true)`, never comes back to the runtime at all. And a component that mounts two or more copies of itself on every state write doubles at each level, so it runs out of memory long before it is 50 deep.
+Three loops are out of reach. One that goes through a promise of the app's own (`useEffect(() => { Promise.resolve().then(() => setN(n + 1)); })`) leaves the runtime with nothing to do between renders, so each turn is a new round; the host still never gets past the queue. Repeat on `useInterval` instead. A loop inside a single call, such as `while (true)`, never comes back to the runtime at all. And a component that mounts two or more copies of itself on every state write doubles at each level, so it is stopped only when there are 1,024 of them, with a line for each, if the memory lasts that long.
 
 ### Limits
 
-Three limits are real and worth reading before you hit them:
+Four limits are real and worth reading before you hit them:
 
 **A prop that disappears usually keeps its last value.** `.set()` ignores `undefined`, so "removed" and "never there" are indistinguishable at the binding layer. The runtime carries a small table of props whose neutral value is knowable (`hidden`, `text`, `placeholder`, `scroll`, `clickable`, and an arc's `knob`) and resets those; everything else stays, `value` included ([what that means for an input](#controlled-inputs)). Pass a value rather than omitting the prop: `bg={active ? BLUE : GREY}`, not `{...(active && { bg: BLUE })}`.
 
 **Tabviews are rebuilt when their tabs change.** LVGL has no remove-tab or rename-tab, so a different set of `<tab>` names replaces the whole `<tabview>`. Tab *contents* update in place as normal. Keep the tab set static and this never comes up.
 
 **`seriesColor` is read once.** It is set when the chart's series is created, so changing it later does nothing. The runtime knows this and does not waste a `.set()` discovering it.
+
+### How deep a tree can nest
+
+**Keep a tree within 30 levels.** A level is an element inside another, whether it is a component, a widget or a fragment: `<App>` returning `<obj><Row /></obj>` with a `<label>` in `Row` is four. The apps in this repo use three to seven.
+
+The bound is the C stack, which the JavaScript engine recurses on, and mounting or updating a tree recurses once per level. A tree that is too deep throws a `RangeError` and is handled like [any other throw](#when-a-render-throws). What was measured on the board, as the deepest tree that worked for each way of nesting (components, widgets, fragments, and components and widgets in turn), each with a label, a keyed list, a dropdown, a roller, a textarea and a component with hooks at the bottom:
+
+| | Before | Now |
+|---|---|---|
+| `loopTask` stack, and the part scripts get | 32 KB, 20 KB | 48 KB, 37 KB |
+| Calls a function can make to itself, in a file, a promise and a timer | 48, 49, 51 | 93, 95, 97 |
+| Deepest first render | 11 | 32 |
+| Deepest update from the top, with every element re-rendered | 10 to 12 | 32 to 33 |
+| Deepest tree filled in one level per render | 10 to 14 | 33 to 35 |
+
+Part of the gain is the runtime using fewer calls per level, which on the old stack took the shallowest of these from 10 to 14, and the rest is the stack. A render that a state write causes always starts from the promise queue, whatever handler or timer wrote the state, so it has the figures above. A `render()` or `.update()` that you call yourself starts as deep as you call it from. From an event handler that includes the LVGL frames that raised the event, which has not been measured, and each call of your own on the way costs a third to a half of a level.
+
+[`app/depth-probe.js`](../app/depth-probe.js) does the measuring, and fails if any of the trees no longer gets to 30 ([how to run it](build-and-deploy.md#checking-the-component-runtime)). [`test_depth`](host-test.md#what-is-covered) checks the same trees in CI, against the board's figure for plain calls. A board whose sketch gives the task another stack gets another depth, so run the probe on it.
 
 ## Testing without a board
 

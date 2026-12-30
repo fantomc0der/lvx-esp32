@@ -68,9 +68,7 @@ void a_widget_of_another_kind_at_the_address(const char *call) {
 
 int main() {
   host_lvgl_begin();
-  // The parser needs more stack under ASan than a script gets on the board.
   run_script("");
-  JS_SetMaxStackSize(JS_GetRuntime(jsvm_ctx), 256 * 1024);
   jsvm_repl_line(kSetup);
 
   a_widget_of_another_kind_at_the_address("set");
