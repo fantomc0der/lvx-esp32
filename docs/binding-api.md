@@ -72,7 +72,7 @@ Accepted at creation and via `.set(props)`. Unknown keys are ignored (scripts sh
 
 ### How wide a range can be
 
-LVGL works out where a slider, a bar and an arc stand in 32-bit numbers, by multiplying the range by a length in pixels or by an angle. A `range` too wide for that would draw them in the wrong place and make the value jump under a finger, so the layer holds the second end to no more than 4000000 from the first. The first end is the one that stays, so `[0, 16777215]` becomes `[0, 4000000]` and `[10000000, 0]` becomes `[10000000, 6000000]`, and a `value` outside that is the nearest end, as it is for any range. An end that does not fit in 32 bits is first taken for the nearest number that does, from -2147483648 to 2147483647, so `[0, 3e9]` is `[0, 4000000]` too. That goes for the ends only: a `value` or a `.push()` past 32 bits keeps its low 32 bits, and comes out as some other number. For numbers wider apart than that, such as a count of bytes, divide them and the value by the same number first.
+LVGL works out where a slider, a bar and an arc stand in 32-bit numbers, by multiplying the range by a length in pixels or by an angle. A `range` too wide for that would draw them in the wrong place and make the value jump under a finger, so the layer holds the second end to no more than 4000000 from the first. The first end is the one that stays, so `[0, 16777215]` becomes `[0, 4000000]` and `[10000000, 0]` becomes `[10000000, 6000000]`, and a `value` outside that is the nearest end, as it is for any range. An end that does not fit in 32 bits is first taken for the nearest number that does, from -2147483648 to 2147483647, so `[0, 3e9]` is `[0, 4000000]` too. A `value` that does not fit is taken for the nearest that does as well, on every kind that has a number for one, so `3e9` and `Infinity` are the top of a slider and the last option of a roller. So are a `.push()`, an LED's `brightness`, a chart's `points`, and what is in `angles` and `divs`. Any other number, such as `w` or `x`, keeps its low 32 bits and comes out as some other number. For numbers wider apart than that, such as a count of bytes, divide them and the value by the same number first.
 
 That leaves room for a slider or a bar up to 536 pixels long. A longer one, or one a finger is more than 536 pixels from the start of, can still go wrong with a range near the limit. A chart's `range` can be as wide as 32 bits hold, at any height.
 
@@ -392,7 +392,7 @@ function Dial() {
 render(<Dial />);
 ```
 
-Give a dial a `value` from the start, `w` and `h` that are the same, and a `range` at least 20 wide. An arc made without a `value` reads back -32768. The rest of this section says why the box is square and the range that wide, and what else a finger does. The numbers in it are for this board, as measured in [the host build](host-test.md).
+Give a dial `w` and `h` that are the same, and a `range` at least 20 wide. Without a `value` it starts at 0, or at the end of its `range` that is nearer to 0 if that is not in it, as a slider does. (On older firmware an arc without a `value` can read back -32768, and is then drawn half full.) The rest of this section says why the box is square and the range that wide, and what else a finger does. The numbers in it are for this board, as measured in [the host build](host-test.md).
 
 #### Where a finger turns it
 
@@ -423,7 +423,7 @@ Once the finger is turning the dial, only its direction from the center counts. 
 
 Angles are whole degrees, clockwise, from 0 at the right: 90 is the bottom, 180 the left and 270 the top. The ring goes clockwise from the first of `angles` to the second, and `[135, 45]` is what an arc starts with: 270 degrees, with a gap of 90 at the bottom. `rotation` is added to both. It may be negative or more than 360.
 
-`[0, 360]` is a full circle, and `rotation` says where it begins, so `angles: [0, 360], rotation: 270` begins at the top. Two angles that are the same, or are once 360 is taken off the second (`[90, 450]`), make a ring of no length: only the knob is drawn, and it cannot be turned.
+`[0, 360]` is a full circle, and `rotation` says where it begins, so `angles: [0, 360], rotation: 270` begins at the top. Two angles that are the same, or are once 360 is taken off the second (`[90, 450]`), make a ring of no length: only the knob is drawn, and it cannot be turned. An angle above 720 or below -360 is brought back between them by whole turns, so one that a script keeps adding to goes on pointing round.
 
 Values go clockwise as well, from the first of `range` at the start of the ring to the second at its end. With the larger one first, `[100, 0]`, they go down clockwise, and the filled part is the one from the knob to the end.
 
@@ -474,7 +474,7 @@ On firmware older than these rules, `knob: true` does nothing once the knob is g
 | `"click"` | any clickable widget | the finger lifts and has scrolled nothing. It need not lift on the widget, and it may have been a long press or a drag along a slider. A roller that was turned raises none |
 | `"change"` | slider, switch, arc, chart, tabview, textarea, keyboard, checkbox, roller, dropdown, spinner | a person did what counts as a change for that kind of widget, which [Who raises change](#who-raises-change) lists. A value that it changed is already the new one |
 | `"ready"` | textarea, keyboard, dropdown | the tick key of a keyboard is let go: on the keyboard, then on the textarea it types into. Enter in a textarea with `oneLine`: on the textarea only, as the key goes down and again each time it repeats. A dropdown: its list has opened |
-| `"cancel"` | textarea, keyboard, dropdown | the key of a keyboard that shows a keyboard or a cross is let go: on the keyboard, then on the textarea. A dropdown: its list has closed, and in one more case below |
+| `"cancel"` | textarea, keyboard, dropdown | the key of a keyboard that shows a keyboard or a cross is let go: on the keyboard, then on the textarea. A dropdown: its list has closed |
 
 Clickable is [a prop](#touch-and-scrolling), and which kinds start with it differs. The bar and the pages of a tabview cover it, so a finger only reaches the tabview itself where a `pad` leaves room.
 
@@ -488,7 +488,7 @@ Clickable is [a prop](#touch-and-scrolling), and which kinds start with it diffe
 
 **`"ready"` and `"cancel"` leave the keyboard and the text as they are.** Neither hides the one nor changes the other, so what the keys mean is up to the handler.
 
-**A dropdown's `"cancel"` is not the opposite of a pick.** The list also closes when a row is picked, and then `"cancel"` comes first, with `.value()` already the new row, and `"change"` after it. The other ways to close it are a second tap on the dropdown and a touch on anything but the list or a keyboard. That touch raises `"cancel"` even if the list is closed by then, or never opened, as long as the dropdown was the last widget touched, not counting its list and keyboards. So `"cancel"` may come more often than `"ready"`.
+**A dropdown's `"cancel"` is not the opposite of a pick.** It says that the list has closed, once for each `"ready"` unless the dropdown is deleted first. The list also closes when a row is picked, and then `"cancel"` comes first, with `.value()` already the new row, and `"change"` after it. The other ways to close it are a second tap on the dropdown and a touch on anything but the list or a keyboard. On older firmware such a touch raises a `"cancel"` even if the list is closed already, or never opened.
 
 **The screen does not hold on to a finger, and every other widget does.** One that comes down on `lv.screen()` itself and slides onto a widget, without scrolling the screen, raises `"pressing"` and `"longpress"` there, without a `"press"` before them or a `"release"` or `"click"` after. The screen, which had the `"press"`, gets the `"release"` when the finger lifts.
 
@@ -538,7 +538,7 @@ On firmware older than this rule, setting a textarea's text raises `"change"` as
 - `.value()` / `.value(n)` — get/set for slider, bar, arc, switch, checkbox, led, textarea, the two pickers (where it is the selected index, so a script indexes its own `options` array rather than parsing a string back) and tabview (the [active tab's index](#which-tab-is-shown)). Setting it, here or with `.set({ value })`, [raises no `"change"`](#who-raises-change)
 - `.add(text)` — lists only; returns the row's button handle, whose text `.set({ text })` changes
 - `.addTab(name)` — tabviews only; returns the tab's content container
-- `.push(n)` — charts only; appends to the series, shifting left when full
+- `.push(n)` — charts only; appends to the series, shifting left when full. A number outside the `range` is drawn at its edge, one [too large for 32 bits](#how-wide-a-range-can-be) too. 2147483647 itself is LVGL's mark for no value, and leaves a gap
 - `.target(textarea)` — keyboards only; types into that field from now on. `null` detaches the keyboard, so its keys type nowhere. Anything else throws a `TypeError`, `undefined` and a missing argument included. Deleting the field detaches the keyboard by itself, and a handler of either one may delete the other as well as its own
 - `.clean()` — deletes all children (their callbacks are released via the DELETE hooks). Throws a `TypeError` on a textarea, a roller and a tabview, which LVGL builds out of children they cannot do without. The other fourteen kinds, list rows and tab pages allow it
 - `.delete()` — deletes this one widget and its subtree, leaving its siblings alone. Any handler may delete its own widget, or anything that contains it, on the spot, with this or with `.clean()`: the rest of the handler still runs, the widget's other handlers do not, and every handle to what was deleted throws from then on. Deleting a tab page takes its tab out of the bar as well. The page that is shown stays, and if it is the one deleted, the next takes its place, or the one before when there is none after. No `"change"` is raised, and a tabview with no tabs left takes new ones. Firmware older than this rule leaves the tab in the bar, where it and those after it each show the page of the next. Throws on the screen itself

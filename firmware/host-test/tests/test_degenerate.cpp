@@ -147,6 +147,7 @@ const State kStates[] = {
     {"arc", "", "range: [10, 0], value: 4"}, {"arc", "", "range: [3e9, 4e9], value: 0"},
     {"slider", "", "range: [3e9, 4e9], value: 0, w: 6, h: 4"},
     {"arc", "", "angles: [90, 90]"}, {"arc", "", "angles: [0, 360]"}, {"arc", "", "angles: [0, 0], range: [5, 5]"},
+    {"arc", "", "angles: [0, Infinity]"}, {"arc", "", "angles: [-Infinity, 0]"}, {"arc", "", "angles: [3e9, -3e9], rotation: 90"},
     {"arc", "", "w: 21, h: 21, pad: 10"}, {"arc", "", "w: 22, h: 22, pad: 10"},
     {"chart", "", "range: [5, 5]"}, {"chart", "", "range: [10, 0]"}, {"chart", "", "points: 0"}, {"chart", "", "points: 1"},
     {"chart", "", "points: 2"}, {"chart", "", "points: -1"}, {"chart", "", "points: 1, w: 0"},
