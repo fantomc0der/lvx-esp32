@@ -194,7 +194,7 @@ Two consequences worth knowing. `app/apps/*.js` is generated and committed, so e
 
 ### What the transform does not handle
 
-Entity escapes (`&amp;`), namespaced attributes (`xlink:href`), and TypeScript. A regular-expression literal containing an unbalanced brace or quote, written inside a JSX expression container, will also confuse the scanner — hoist it to a `const` outside the JSX. [`tools/test-jsx.mjs`](../tools/test-jsx.mjs) covers the cases that matter, including the ones that only look like JSX (`a < b`, `/<label>/`, a tag inside a string or a comment).
+Entity escapes (`&amp;`), namespaced attributes (`xlink:href`), and TypeScript. A regular-expression literal containing an unbalanced brace or quote, written inside a JSX expression container, will also confuse the scanner — hoist it to a `const` outside the JSX. Comments work inside any `{…}`, in both forms: braces among the children that hold only comments are no child, an attribute value or a spread that holds only comments is an error naming the line, and comments beside an expression change nothing. A division whose `/` is the first thing on its line is read as the start of a regular expression, so end the line before with the `/` instead. [`tools/test-jsx.mjs`](../tools/test-jsx.mjs) covers the cases that matter, including the ones that only look like JSX (`a < b`, `/<label>/`, a tag inside a string or a comment).
 
 ## How the reconciler works, and where it stops
 

@@ -456,6 +456,8 @@ for (const code of ["text", "f()", "f(1)", '"a" + b', 'on && "hi"', "`${a}`", "`
 nested(`<obj>{"hi"}{1}</obj>`, [], "a literal where text is fine");
 nested(`<obj>text<label />{x}<roller /><button>a<led /></button><arc><label /></arc></obj>`, [], "what other elements hold");
 nested(`<roller>\n  {/* nothing */}\n</roller>`, [], "a roller with only a comment in it");
+nested(`<roller>\n  {// nothing\n  }\n</roller>`, [], "or a // comment");
+nested(`<roller>{/* a */ "hi" /* b */}</roller>`, [INSIDE], "a literal between two comments");
 nested(`<roller><Rows /></roller>`, [], "a component, which may render nothing");
 nested(`<roller><Card><label /></Card></roller>`, [], "or do anything with its own children");
 nested(`<roller options={f(<label />)} /> `, [], "an element in an attribute");
