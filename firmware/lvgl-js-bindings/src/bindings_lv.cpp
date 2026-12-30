@@ -417,9 +417,13 @@ static void mute_event_cb(lv_event_t *e) {
 // made, and divide by the width of the pages, which is zero for a tabview that has been
 // given no room. Only the end of a finger's own scroll, which is the one that comes with
 // the device it was made with, gets through to LVGL, and only while there is a width.
+// The state that says the pages are being scrolled is LVGL's to clear then, and has to go
+// for the others too.
 static void tabview_scrolled_cb(lv_event_t *e) {
   lv_obj_t *content = static_cast<lv_obj_t *>(lv_event_get_current_target(e));
-  if (!lv_event_get_param(e) || lv_obj_get_content_width(content) <= 0) lv_event_stop_processing(e);
+  if (lv_event_get_param(e) && lv_obj_get_content_width(content) > 0) return;
+  lv_obj_remove_state(content, LV_STATE_SCROLLED);
+  lv_event_stop_processing(e);
 }
 
 // A `value` past the last tab shows the last one, and is kept in user_data, one higher so
@@ -857,6 +861,12 @@ static void dropdown_set_options(lv_obj_t *obj, const char *options, const Prop<
 
 // ---------------------------------------------------------------- applying props
 
+// LVGL keeps 4 bytes a point in its own heap, the LV_MEM_SIZE of a board's lv_conf.h, and
+// halts when a chart does not fit in it. On a 32-bit chip a large enough count also makes
+// that size come round to next to nothing. Points past one for each pixel across only
+// share columns, so this is more than a small panel can show, for 4 KB of what may be 48.
+static constexpr int32_t kMaxChartPoints = 1024;
+
 // obj has to be of the class the props were read for.
 static void apply_props(lv_obj_t *obj, const Props &p) {
   if (p.w.given) lv_obj_set_width(obj, p.w.v);
@@ -928,7 +938,7 @@ static void apply_props(lv_obj_t *obj, const Props &p) {
   }
 
   if (lv_obj_check_type(obj, &lv_chart_class)) {
-    if (p.points.given) lv_chart_set_point_count(obj, p.points.v < 1 ? 1 : p.points.v);
+    if (p.points.given) lv_chart_set_point_count(obj, LV_CLAMP(1, p.points.v, kMaxChartPoints));
     if (p.divs.given) lv_chart_set_div_line_count(obj, p.divs.v.a, p.divs.v.b);
   }
 

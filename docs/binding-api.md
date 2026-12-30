@@ -66,7 +66,7 @@ Accepted at creation and via `.set(props)`. Unknown keys are ignored (scripts sh
 | `password`, `oneLine` | textarea only: booleans, `false` until set. A field with `oneLine` is as tall as its line whatever its `h`, which it has again when that is turned off |
 | `rotation`, `angles` | arc only: start rotation, and `[bgStart, bgEnd]` angles |
 | `knob` | arc only: boolean, `true` until set. `false` makes the arc [a pure indicator](#an-arcs-knob), with no knob and not touchable, and `true` makes it a dial again |
-| `points`, `divs` | chart only: point count, at least 1, `[hDiv, vDiv]` grid lines |
+| `points`, `divs` | chart only: point count, from 1 to 1024 (one outside that is the nearest), `[hDiv, vDiv]` grid lines. A point takes 4 bytes of LVGL's own heap, 48 KB on this board, which halts when a chart does not fit in what is left |
 | `seriesColor` | chart only, **at creation only**: the line color. Ignored by `.set()`, since the series is created with the widget. |
 | `bar` | tabview only: tab-bar height in pixels |
 

@@ -1898,6 +1898,9 @@ void a_field_is_held_to_its_max_length() {
       {"characters of two and three bytes", "{ maxLength: 4 }", "ta.value('\u00b0\u2022\u00b0\u2022\u00b0')", "\u00b0\u2022\u00b0\u2022", 4},
       {"the same, cut later", "{ value: '\u00b0\u2022\u00b0\u2022\u00b0' }", "ta.set({ maxLength: 3 })", "\u00b0\u2022\u00b0", 3},
       {"a line break in one line", "{ maxLength: 4, oneLine: true }", "ta.value('a\\nbcdef')", "abcd", 4},
+      {"a line break a later limit leaves alone", "{ value: 'a\\nb', oneLine: true }", "ta.set({ maxLength: 9 })", "a\\nb", 3},
+      {"a line break in a text of just the limit", "{ value: 'a\\nb', oneLine: true }", "ta.set({ maxLength: 3 })", "a\\nb", 3},
+      {"a line break in a text that is cut", "{ value: 'a\\nb', oneLine: true }", "ta.set({ maxLength: 2 })", "ab", 2},
       {"a line break in several", "{ maxLength: 4 }", "ta.value('a\\nbcdef')", "a\\nbc", 4},
       {"password turned on and off", "{ maxLength: 4, value: 'longer' }", "for (const password of [true, false, true, false]) ta.set({ password })", "long", 4},
       {"nothing", "{ maxLength: 4, value: 'long' }", "ta.value('')", "", 0},
@@ -2616,6 +2619,11 @@ bool one_is_shown(const std::string &tabs) {
 const char *const kTabNames[] = {"a", "b", "c", "d"};
 
 // `n` tabs, of which the finger goes to `active`. pages[i] is what a script holds.
+// LVGL marks the pages while they scroll, whoever scrolls them.
+void check_at_rest(const std::string &name, lv_obj_t *tv) {
+  check((name + ", the pages are at rest").c_str(), !lv_obj_has_state(lv_tabview_get_content(tv), LV_STATE_SCROLLED));
+}
+
 lv_obj_t *make_tabs(const std::string &name, Finger &finger, int n, int active) {
   check((name + ", script evaluates").c_str(), run_script(R"JS(
     globalThis.box = lv.obj(lv.screen(), { w: "100%", h: "100%", pad: 0, border: 0 });
@@ -2663,6 +2671,7 @@ void a_deleted_tab_page_takes_its_button_along() {
         draw_a_frame();
         host_tick(50);
         check((name + ", later " + tabs_on(tv)).c_str(), tabs_on(tv) == want);
+        check_at_rest(name, tv);
         jsvm_repl_line("add('new')");
         want += n > 1 ? " new" : "[new]*";
         check((name + ", and one more " + tabs_on(tv)).c_str(), tabs_on(tv) == want);
@@ -2715,6 +2724,7 @@ void a_tab_page_may_go_while_the_pages_move() {
                 left ? one_is_shown(now) : now.empty());
           check((name + ", with the right tab").c_str(), now.find(" for ") == std::string::npos &&
                 now.find("without") == std::string::npos && now.find("none of them") == std::string::npos);
+          check_at_rest(name, tv);
           if (!held || !left) check_js((name + ", nor later").c_str(), "heard", "0");
           jsvm_repl_line("add('new')");
           check((name + ", and one more " + tabs_on(tv)).c_str(), one_is_shown(tabs_on(tv)));
@@ -2860,6 +2870,7 @@ void the_tab_shown_stays_whatever_else_a_script_does() {
           }
           check_js((name + ", the swipes are heard").c_str(), "heard + ' ' + tv.value()",
                    (std::to_string(active) + " " + std::to_string(active)).c_str());
+          if (!moving) check_at_rest(name + ", after the swipes", tv);
           std::string rest = steps;
           while (!rest.empty()) {
             const size_t at = rest.find('|');
@@ -2875,6 +2886,7 @@ void the_tab_shown_stays_whatever_else_a_script_does() {
           if (!moving) check((name + ": " + tabs_on(tv)).c_str(), tabs_on(tv) == want);
           host_tick(600);
           check((name + ", later: " + tabs_on(tv)).c_str(), tabs_on(tv) == want);
+          check_at_rest(name, tv);
           check_js((name + ", nothing more is heard").c_str(), "heard + ' ' + tv.value()",
                    (std::to_string(active) + " " + std::to_string(active)).c_str());
           jsvm_stop();
@@ -2930,6 +2942,7 @@ void a_tabviews_value_is_its_tab() {
     check_js((name + ", at once").c_str(), "tv.value() + ' ' + heard", (std::to_string(c.tab) + " 0").c_str());
     draw_a_frame();
     check((name + ": " + tabs_on(tv)).c_str(), tabs_on(tv) == c.want);
+    check_at_rest(name, tv);
     check_js((name + ", later").c_str(), "tv.value() + ' ' + heard", (std::to_string(c.tab) + " 0").c_str());
     // Which a person can go on from.
     finger.tap_middle(lv_tabview_get_tab_button(tv, c.tab ? 0 : 1), 50);

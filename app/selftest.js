@@ -882,7 +882,7 @@ check("sys.backlight still accepts 0 deliberately", () => {
 check("console.log accepts many args", () => { console.log("  (console ok)", 1, true); return true; });
 
 // ---------------------------------------------------------------- async
-let asyncPending = 4;
+let asyncPending = 5;
 const asyncDone = () => { if (--asyncPending === 0) switchApps(); };
 
 // REGRESSION: the one-shot idiom. Stopping your own timer from inside its
@@ -923,6 +923,39 @@ const clock = lv.timer(300, () => {
   });
   check("a 30-day timer has not fired", () => farFired === 0);
   check("a period that could not be converted made no timer", () => strayTicks === 0 || strayTicks);
+  asyncDone();
+});
+
+// LVGL sizes a buffer by the room inside a chart's padding, and when that is less than
+// nothing it can write past the end: five points and a padding just over half the width
+// are enough for a panic. Making a chart with -1 points or a million halts firmware that
+// does not hold the count to what fits. Neither the count nor the drawing can be read
+// back, so the check is that the board gets past both.
+const cramped = [
+  { w: 60, h: 60, pad: 31, points: 400, divs: [3, 5] }, { w: 60, h: 60, pad: 30, points: 400 },
+  { w: 60, h: 60, pad: 31, points: 5 }, { w: 60, h: 60, pad: 32, points: 5 }, { w: 60, h: 60, pad: 33, points: 5 },
+  { w: 60, h: 60, pad: 34, points: 5 }, { w: 60, h: 60, border: 40, points: 4 }, { w: 0, points: 1 },
+  { w: 60, h: 60, points: -1 }, { w: 60, h: 60, points: 1e6 }, { w: 60, h: 60, points: 2 ** 30 },
+];
+let crampedBox, crampedCharts;
+const drawing = lv.timer(100, () => {
+  if (!crampedBox) {
+    crampedBox = lv.obj(scr, { w: 320, h: 130, pad: 0, border: 0, scroll: false });
+    crampedCharts = cramped.map((props, i) => {
+      console.log("next: making a chart " + JSON.stringify(props) + " (a halt or a reset here is its points)");
+      const c = lv.chart(crampedBox, { border: 0, x: (i % 6) * 50, y: i < 6 ? 0 : 62, ...props });
+      for (const v of [10, 90, 40, 60]) c.push(v);
+      return c;
+    });
+    console.log("next: drawing charts with no room (a panic here means that LVGL got at one)");
+    return;
+  }
+  drawing.stop();
+  check("charts with no room or too many points are drawn and still answer", () => {
+    const boxes = crampedCharts.map(c => c.set({ w: 60, h: 60, pad: 0, border: 0 }).bounds());
+    crampedBox.delete();
+    return boxes.every(b => b.w === 60 && b.h === 60) || JSON.stringify(boxes);
+  });
   asyncDone();
 });
 

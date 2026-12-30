@@ -131,8 +131,11 @@ const State kStates[] = {
     {"arc", "", "w: 21, h: 21, pad: 10"}, {"arc", "", "w: 22, h: 22, pad: 10"},
     {"chart", "", "range: [5, 5]"}, {"chart", "", "range: [10, 0]"}, {"chart", "", "points: 0"}, {"chart", "", "points: 1"},
     {"chart", "", "points: 2"}, {"chart", "", "points: -1"}, {"chart", "", "points: 1, w: 0"},
+    {"chart", "", "points: 2147483647"}, {"chart", "", "points: 2147483647, w: 60, h: 60, pad: 31"},
     {"chart", "", "points: 2, w: 60, h: 60, pad: 31"}, {"chart", "", "points: 400, w: 60, h: 60, pad: 31"},
     {"chart", "", "points: 400, w: 60, h: 60, pad: 30, border: 0"},
+    // This one panics the board when it is only drawn.
+    {"chart", "", "points: 5, w: 60, h: 60, pad: 31, border: 0"},
     {"chart", "", "divs: [0, 0]"}, {"chart", "", "divs: [1, 1]"}, {"chart", "", "divs: [-1, -1]"},
     {"chart", "", "divs: [2, 2], w: 0, h: 0"},
     {"roller", "", "visibleRows: 0"}, {"roller", "", "visibleRows: -3"}, {"roller", "", "visibleRows: 200"},

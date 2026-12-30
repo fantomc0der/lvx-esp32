@@ -203,6 +203,8 @@ it("a field holds maxLength characters, whichever way they came", () => {
     eq([0, -1].map(maxLength => field({ maxLength, value: "longer" }).value()), ["longer", "longer"], "no limit");
     eq(field({ maxLength: 4, oneLine: true, value: "a\nbcdef" }).value(), "abcd", "a line break takes no room in one line");
     eq(field({ oneLine: true, value: "a\nb" }).value(), "a\nb", "and stays when there is no limit");
+    eq([9, 3, 2, 0, -1].map(maxLength => field({ oneLine: true, value: "a\nb" }).set({ maxLength }).value()),
+       ["a\nb", "a\nb", "ab", "a\nb", "a\nb"], "or a later one that cuts nothing");
     const typed = field({ maxLength: 3 });
     change(typed, "abcd");
     eq(typed.value(), "abc", "typed");
@@ -523,6 +525,14 @@ it("a chart keeps what it was given, as the integers the C layer takes", () => {
   chart.push(1).push(2.9).push(-3);
   eq(chart.pushed, [1, 2, -3]);
   throws(() => lv.label(lv.screen()).push(1), TypeError, "push() only works on lv.chart widgets");
+});
+
+it("a chart's points are held to what the board allows", () => {
+  const { lv } = makeLv();
+  const counts = [-1, 0, 1, 2.9, 1023, 1024, 1025, 2 ** 30, 2 ** 31 - 1];
+  const held = [1, 1, 1, 2, 1023, 1024, 1024, 1024, 1024];
+  eq(counts.map(points => lv.chart(lv.screen(), { points }).props.points), held);
+  eq(counts.map(points => lv.chart(lv.screen(), { points: 8 }).set({ points }).props.points), held, "later");
 });
 
 it("nothing done from code raises change, on any widget", () => {

@@ -31,6 +31,7 @@
 //   * A tabview's value is its active tab, held to the tabs there are. One past the last
 //     is remembered until a person or a script picks another tab, or a tab is deleted.
 //   * A textarea's text is cut to maxLength characters, whichever of the two came first.
+//   * A chart's `points` is held to what the board allows, in w.props.
 //   * .index(n) counts a negative n from the end, and does nothing for one that is out
 //     of range.
 //   * New options for a roller or a dropdown keep the option that is selected, by its
@@ -238,6 +239,9 @@ function rowsOf(options) {
 // them, and so does a maker as a parent.
 export const MADE_OF_PARTS = ["roller", "tabview", "textarea"];
 
+// kMaxChartPoints in the C.
+const MAX_CHART_POINTS = 1024;
+
 // The widgets whose value is a number within a `range`.
 const RANGED = ["slider", "bar", "arc"];
 
@@ -323,7 +327,12 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
       else if (tag === "tabview") {
         for (const [k, v] of given) if (k === "value") selectTab(w, v);
       } else if (tag === "textarea") {
-        if (given.some(([k]) => k === "value" || k === "maxLength")) w.props.value = fieldText(w, w.props.value ?? "");
+        const max = w.props.maxLength | 0, text = w.props.value ?? "";
+        const names = given.map(([k]) => k);
+        if (names.includes("value") || (names.includes("maxLength") && max > 0 && [...text].length > max))
+          w.props.value = fieldText(w, text);
+      } else if (tag === "chart") {
+        if (w.props.points !== undefined) w.props.points = Math.max(1, Math.min(w.props.points | 0, MAX_CHART_POINTS));
       } else if ("value" in w.props) w.props.value = valueOf(tag, w.props.value, w.props.range);
     };
 
@@ -449,8 +458,9 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
     return w;
   }
 
-  // LVGL takes a text one character at a time when there is a limit, and then refuses
-  // line breaks where there is one line. Without a limit it takes it whole.
+  // What a field holds once it is given a text, or cut to a lower limit. LVGL takes a
+  // text one character at a time when there is a limit, and then refuses line breaks where
+  // there is one line. Without a limit it takes it whole.
   function fieldText(w, v) {
     const max = w.props.maxLength | 0;
     let chars = [...String(v)];
