@@ -786,7 +786,9 @@ it("each press has one release, ahead of the click, whatever became of the widge
   fire(b, "press", 4, 4);
   eq(take(), ["a press 1 1", "a release 2 2", "a click 2 2", "a press 3 3", "a release 4 4", "b press 4 4"], "or left out");
 
-  b.set({ hidden: true });
+  b.set({ clickable: false }).set({ clickable: true, hidden: true }).index(0);
+  lv.label(b, { text: "new" });
+  eq(take(), [], "none inside a call that a script makes");
   fire(b, "release", 5, 5);
   eq(take(), ["b release 5 5"], "of a hidden widget");
   b.set({ hidden: false });

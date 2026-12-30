@@ -2556,6 +2556,59 @@ void every_press_has_one_release() {
   }
 }
 
+// No handler of it runs inside a call that a script makes, which may be half done with the
+// widget: the runtime calls .set() with a render half applied.
+void no_release_comes_inside_a_call() {
+  const struct { const char *js, *after; } kCalls[] = {
+      {"w.set({ hidden: true })", "release"},
+      {"w.set({ clickable: false })", "release"},
+      {"box.set({ hidden: true })", "release"},
+      {"lv.label(box, { text: 'new' })", "release"},
+      {"w.index(0)", "release"},
+      {"w.delete()", ""},
+      {"box.clean()", ""},
+  };
+  const struct { const char *name, *js; } kFrom[] = {
+      {"a press handler", "w.on('press', act)"},
+      {"a pressing handler", "w.on('pressing', act)"},
+      {"a longpress handler", "w.on('longpress', act)"},
+      {"a timer", "w.on('press', () => { const t = lv.timer(100, () => { t.stop(); act(); }); })"},
+  };
+  for (const char *make : {"button(box, { w: 90, h: 60 })", "slider(box, { w: 90, h: 30 })",
+                           "roller(box, { w: 90, options: ['a', 'b', 'c', 'd'], value: 1 })"}) {
+    for (auto &call : kCalls) {
+      for (auto &from : kFrom) {
+        const std::string name = std::string("release: ") + std::string(make).substr(0, 6) + ", " + call.js + " from " + from.name;
+        check((name + ", script evaluates").c_str(), run_script((std::string(R"JS(
+          globalThis.heard = [];
+          globalThis.take = () => heard.splice(0).join(" ");
+          globalThis.box = lv.obj(lv.screen(), { w: 310, h: 160, pad: 0, border: 0 });
+          globalThis.w = lv.)JS") + make + R"JS(;
+          let inside = false, done = false;
+          const act = () => {
+            if (done) return;
+            done = inside = true;
+            )JS" + call.js + R"JS(;
+            inside = false;
+            heard.push("called");
+          };
+          w.on("press", () => heard.push("press"));
+          w.on("release", () => heard.push(inside ? "release-inside" : "release"));
+          )JS" + from.js + ";").c_str()));
+        Finger finger;
+        draw_a_frame();
+        press_at(40, 15);
+        host_tick(600);
+        check_js((name + ", not while the finger is down").c_str(), "take()", "press called");
+        lift();
+        check_js((name + ", but when it lifts").c_str(), "take()", call.after);
+        jsvm_stop();
+        host_settle();
+      }
+    }
+  }
+}
+
 // LVGL takes the finger off a deleted widget once its children are gone, and a textarea
 // that was being scrolled goes to its label then. No handler has to be involved.
 void a_scrolled_textarea_may_be_deleted() {
@@ -3406,6 +3459,7 @@ int main() {
   only_the_press_ends();
   a_prop_of_the_runtime_ends_a_press();
   every_press_has_one_release();
+  no_release_comes_inside_a_call();
   a_scrolled_textarea_may_be_deleted();
   a_release_goes_to_what_was_pressed();
   an_ended_press_has_a_release_like_any_other();

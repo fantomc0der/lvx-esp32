@@ -628,7 +628,7 @@ it("onRelease ends what onPress began, though a render has hidden the widget", a
   const [w] = screen.kids;
   fire(w, "press", 1, 2);
   await settle();
-  eq(w.props.hidden, true, "while it is held");
+  eq([w.props.hidden, seen], [true, [false, true]], "the render that hides it raises none");
   fire(w, "release", 3, 4);
   await settle();
   eq([seen, w.props.hidden], [[false, true, [true, "release", 3, 4], false], false]);

@@ -317,7 +317,7 @@ A widget may have several handlers for one event, which run in the order they we
 
 **After a `"press"` comes one `"release"`, when the finger lifts.** It comes whether or not the finger is still on the widget, has moved, was held for long or is scrolling something. If there is a `"click"` it follows right after, so `"release"` is where to end what `"press"` began, and `"click"` stays the one that means a tap.
 
-It also comes when the script itself [ended the press](#touch-and-scrolling), by hiding the widget for instance. It still waits for the finger to lift, so nothing a script does raises it, and by then the widget may be hidden or take no touches.
+It also comes when the script itself [ended the press](#touch-and-scrolling), by hiding the widget for instance. It still waits for the finger to lift, so nothing a script does raises it, its handler never runs inside a `.set()` or any other call, and by then the widget may be hidden or take no touches.
 
 The handler always gets `x, y`, the last place the finger was. If it ends the press or deletes the widget, the `"click"` that would have followed does not come.
 
