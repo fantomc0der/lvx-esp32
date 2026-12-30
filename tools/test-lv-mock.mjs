@@ -7,7 +7,7 @@
 // `change`, how storage fails) are pinned down here.
 
 import { readFileSync } from "node:fs";
-import { makeLv, makeFs, makeSys, makeWifi, MADE_OF_PARTS, START_BACKLIGHT } from "./lv-mock.mjs";
+import { makeLv, makeFs, makeSys, makeWifi, MADE_OF_PARTS, ALIGNS, START_BACKLIGHT } from "./lv-mock.mjs";
 import { deriveModel } from "./widget-methods.mjs";
 
 let passed = 0;
@@ -346,9 +346,11 @@ it("x, y and align each keep the other two", () => {
   for (const [props, want] of [
     [{ x: 9 }, [9, 20, undefined]], [{ y: 0 }, [9, 0, undefined]], [{ align: "center" }, [9, 0, "center"]],
     [{ x: 7, y: null }, [7, 0, "center"]], [{ x: undefined, y: 3 }, [7, 3, "center"]], [{ align: "top-mid", x: 1 }, [1, 3, "top-mid"]],
+    [{ align: "nowhere", y: 3 }, [1, 3, "top-mid"]], [{ align: "", x: 2 }, [2, 3, "top-mid"]], [{ align: false }, [2, 3, "top-mid"]],
   ])
     eq(place(a.set(props)), want, JSON.stringify(props));
   eq(place(lv.obj(lv.screen(), { y: 4 })), [undefined, 4, undefined], "a new one");
+  eq(place(lv.obj(lv.screen(), { y: 4, align: "nowhere" })), [undefined, 4, undefined], "one made with a name there is not");
 });
 
 it("a component that measures after mounting corrects itself", async () => {
@@ -747,6 +749,14 @@ it("the limits are the ones in the C", () => {
     if (!limit) throw new Error(`could not find ${inC} in bindings_lv.cpp`);
     eq(mock.match(new RegExp(`const ${here} = (\\d+);`))?.[1], limit, here);
   }
+});
+
+it("the names an align can have are the ones in the C", () => {
+  const c = readFileSync("firmware/lvgl-js-bindings/src/bindings_lv.cpp", "utf8");
+  const table = c.match(/ kAligns\[\] = \{\n([\s\S]*?)\n\};/)[1];
+  const names = [...table.matchAll(/\{"([^"]*)", LV_ALIGN_\w+\}/g)].map(([, name]) => name);
+  eq(names.length, table.split("\n").length, "a name on each line of the table");
+  eq([...ALIGNS].sort(), names.sort());
 });
 
 it("nothing done from code raises change, on any widget", () => {
