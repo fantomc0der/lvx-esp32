@@ -515,7 +515,7 @@ it("a prop that goes is back to what that kind of widget is made with, however i
 });
 
 // Whether false is no value to each method of PropReader in bindings_lv.cpp.
-const REFUSES_FALSE = { word: true, pair: true, flex_align: true, number: false, flag: false, text: false,
+const REFUSES_FALSE = { word: true, pair: true, flex_align: true, number: false, held_number: false, flag: false, text: false,
                         value: false, size: false, color: false, options: false };
 
 it("NEVER_FALSE has the props that the C layer reads as a word or a pair, and no others", () => {
