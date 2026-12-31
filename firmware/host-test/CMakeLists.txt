@@ -221,6 +221,7 @@ foreach(suite test_ownership test_props test_reentrancy test_reuse test_reload t
   # up asserting something other than what it reads as asserting.
   target_compile_options(${suite} PRIVATE -Wall -Wextra -Wno-unused-parameter)
   target_compile_definitions(${suite} PRIVATE
+    BINDINGS_PATH="${BINDINGS_DIR}"
     UI_RUNTIME_PATH="${FIRMWARE_DIR}/../app/lib/ui.js"
     BINDING_API_PATH="${FIRMWARE_DIR}/../docs/binding-api.md"
     DEPTH_PROBE_PATH="${FIRMWARE_DIR}/../app/depth-probe.js")

@@ -53,6 +53,15 @@ JSValue js_click(JSContext *ctx, JSValueConst, int, JSValueConst *argv) {
   return JS_UNDEFINED;
 }
 
+// Large enough that the engine has to go to the allocator for it.
+const std::string kLongReason = "\u00e9" + std::string(200, 'x');
+
+JSValue js_throw_late(JSContext *ctx, JSValueConst, int, JSValueConst *) {
+  JS_ThrowTypeError(ctx, "%s", kLongReason.c_str());
+  host_clock_advance(6000);
+  return JS_EXCEPTION;
+}
+
 void click_the_first() {
   if (lv_obj_get_child_count(lv_screen_active()))
     lv_obj_send_event(lv_obj_get_child(lv_screen_active(), 0), LV_EVENT_CLICKED, nullptr);
@@ -250,6 +259,21 @@ void what_is_not_ended() {
     check((std::string(c.name) + ": is not ended").c_str(), !jsvm_script_ended() && !times(mark, "ERROR"));
     jsvm_stop();
   }
+  // One that throws just before its time is up has its error put into words after it, which
+  // takes memory from the allocator that looks at the time.
+  settled_heap();
+  size_t mark = host_serial_mark();
+  run_script(kAt);
+  JSValue global = JS_GetGlobalObject(jsvm_ctx);
+  JS_SetPropertyStr(jsvm_ctx, global, "throwLate", JS_NewCFunction(jsvm_ctx, js_throw_late, "throwLate", 0));
+  JS_FreeValue(jsvm_ctx, global);
+  jsvm_repl_line("lv.timer(20, () => throwLate(), { once: true }); 0");
+  host_tick(40);
+  check("an error that is reported late: has its text and its place",
+        host_serial_contains_since(mark, ("[js] ERROR: TypeError: " + kLongReason + "\n").c_str()) &&
+            host_serial_contains_since(mark, "at throwLate (native)\n"));
+  check("an error that is reported late: does not end the script", !jsvm_script_ended() && !times(mark, kEnded));
+  jsvm_stop();
   ends("but a job that leaves another waiting is late",
        "sys.onExit(() => at('left'));\n"
        "const spend = n => { while (n--) sys.uptime(); };\n"

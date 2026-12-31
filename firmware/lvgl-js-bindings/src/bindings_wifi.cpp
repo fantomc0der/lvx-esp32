@@ -202,6 +202,7 @@ static JSValue js_wifi_save(JSContext *ctx, JSValueConst, int argc, JSValueConst
   if (!ssid.read(ctx, argv[0])) return JS_EXCEPTION;
   const bool has_pass = argc >= 2 && !JS_IsUndefined(argv[1]);
   if (has_pass && !pass.read(ctx, argv[1])) return JS_EXCEPTION;
+  if (!jsvm_in_time(ctx)) return JS_EXCEPTION;
 
   Preferences p;
   const bool ok = p.begin(kPrefsNamespace, false);
@@ -216,6 +217,7 @@ static JSValue js_wifi_save(JSContext *ctx, JSValueConst, int argc, JSValueConst
 }
 
 static JSValue js_wifi_forget(JSContext *ctx, JSValueConst, int, JSValueConst *) {
+  if (!jsvm_in_time(ctx)) return JS_EXCEPTION;
   Preferences p;
   if (p.begin(kPrefsNamespace, false)) {
     p.clear();
@@ -228,11 +230,13 @@ static JSValue js_wifi_forget(JSContext *ctx, JSValueConst, int, JSValueConst *)
 }
 
 static JSValue js_wifi_connect(JSContext *ctx, JSValueConst, int, JSValueConst *) {
+  if (!jsvm_in_time(ctx)) return JS_EXCEPTION;
   return JS_NewBool(ctx, jsvm_wifi_autoconnect());
 }
 
 // Deliberately never reports the password.
 static JSValue js_wifi_status(JSContext *ctx, JSValueConst, int, JSValueConst *) {
+  if (!jsvm_in_time(ctx)) return JS_EXCEPTION;
   g_network_touched = true;
   const bool up = WiFi.status() == WL_CONNECTED;
   JSValue o = JS_NewObject(ctx);
@@ -300,6 +304,7 @@ static void scan_poll_timer(lv_timer_t *) {
 static JSValue js_wifi_scan(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
   if (argc < 1 || !JS_IsFunction(ctx, argv[0]))
     return JS_ThrowTypeError(ctx, "scan(fn) needs a function");
+  if (!jsvm_in_time(ctx)) return JS_EXCEPTION;
   if (g_scan.active) return JS_NewBool(ctx, false);
 
   g_scan.active = true;
@@ -455,7 +460,7 @@ static JSValue js_fetch(JSContext *ctx, JSValueConst, int argc, JSValueConst *ar
   g_network_touched = true;
   // Ahead of the checks, because it can run script that calls fetch() itself.
   JsvmText url;
-  if (!url.read(ctx, argv[0])) return JS_EXCEPTION;
+  if (!url.read(ctx, argv[0]) || !jsvm_in_time(ctx)) return JS_EXCEPTION;
   if (g_fetch_busy) return JS_ThrowInternalError(ctx, "a fetch is already in flight");
   // Reachable only right after an app switch, where the previous app's request
   // was abandoned but its worker has not finished. Refusing is the honest

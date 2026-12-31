@@ -212,9 +212,12 @@ static bool native_late() {
   return g_call_depth > 0 && xTaskGetTickCount() - g_began >= g_native_ticks;
 }
 
+// An error is being put into words, which takes both memory and stack.
+static bool g_reporting = false;
+
 // A hook cannot throw. With no stack left the script's next call does.
 static void end_if_late() {
-  if (!g_overdue && native_late()) end_time();
+  if (!g_overdue && !g_reporting && native_late()) end_time();
 }
 
 bool jsvm_in_time(JSContext *ctx) {
@@ -256,10 +259,13 @@ void jsvm_report_exception() {
   // Putting an error into words can call functions of the script's, which takes stack. The
   // time that is left for it, if any, is that of the call that threw.
   JS_SetMaxStackSize(g_rt, g_script_stack);
-  g_alloc_failed = false;
+  const bool was_reporting = g_reporting;
+  g_reporting = true;
   JSValue exc = JS_GetException(jsvm_ctx);
   const char *msg = JS_ToCString(jsvm_ctx, exc);
   Serial.printf("[js] ERROR: %s\n", msg ? msg : "(unprintable)");
+  // Any other error is not what says that the memory ran out.
+  if (JS_IsNull(exc) || (msg && strstr(msg, "out of memory"))) g_alloc_failed = false;
   JS_FreeCString(jsvm_ctx, msg);
 
   // A thrown null or undefined carries no stack, so the line above is the whole
@@ -282,6 +288,7 @@ void jsvm_report_exception() {
     JS_FreeValue(jsvm_ctx, stack);
   }
   JS_FreeValue(jsvm_ctx, exc);
+  g_reporting = was_reporting;
   if (g_overdue) JS_SetMaxStackSize(g_rt, 1);
 }
 
@@ -811,6 +818,7 @@ static JSValue js_timer_stop(JSContext *ctx, JSValueConst this_val, int, JSValue
 static JSValue js_timer_restart(JSContext *ctx, JSValueConst this_val, int, JSValueConst *) {
   TimerBinding *b = static_cast<TimerBinding *>(JS_GetOpaque(this_val, g_timer_class));
   if (!b) return JS_UNDEFINED;
+  if (!jsvm_in_time(ctx)) return JS_EXCEPTION;
   b->again = true;
   if (b->t) {
     lv_timer_reset(b->t);
@@ -822,7 +830,7 @@ static JSValue js_timer_restart(JSContext *ctx, JSValueConst this_val, int, JSVa
 }
 
 JSValue jsvm_create_timer(JSContext *ctx, int32_t ms, bool once, JSValueConst fn) {
-  if (!jsvm_lvgl_room(ctx, JsvmLvglUse::kMake)) return JS_EXCEPTION;
+  if (!jsvm_in_time(ctx) || !jsvm_lvgl_room(ctx, JsvmLvglUse::kMake)) return JS_EXCEPTION;
   JSValue self = JS_NewObjectClass(ctx, g_timer_class);
   if (JS_IsException(self)) return self;
   // From the engine's heap, which is what decides when it collects handles that only
@@ -885,6 +893,7 @@ static void drop_exit_handlers() {
 }
 
 static JSValue js_exit_remove(JSContext *ctx, JSValueConst, int, JSValueConst *, int, JSValueConst *data) {
+  if (!jsvm_in_time(ctx)) return JS_EXCEPTION;
   int64_t id = 0;
   JS_ToInt64(ctx, &id, data[0]);
   for (ExitHandler **at = &g_exits; *at; at = &(*at)->next) {

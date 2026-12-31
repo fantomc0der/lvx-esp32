@@ -66,6 +66,7 @@ static JSValue js_sys_gc(JSContext *ctx, JSValueConst, int, JSValueConst *) {
 // reading is unavailable and surfaces to scripts as null rather than a
 // confident wrong number.
 static JSValue js_sys_battery(JSContext *ctx, JSValueConst, int, JSValueConst *) {
+  if (!jsvm_in_time(ctx)) return JS_EXCEPTION;
   const float volts = jsvm_host_battery();
   if (isnan(volts)) return JS_NULL;
   return JS_NewFloat64(ctx, volts);
@@ -106,6 +107,7 @@ static JSValue js_sys_backlight(JSContext *ctx, JSValueConst, int argc, JSValueC
   if (isnan(pct)) return JS_ThrowTypeError(ctx, "backlight(pct) needs a number, not NaN");
   // Clamped as a double on purpose: casting an out-of-range one to an integer
   // type is undefined behaviour, so 1e300 has to lose its range before the cast.
+  if (!jsvm_in_time(ctx)) return JS_EXCEPTION;
   if (pct < 0) pct = 0;
   if (pct > 100) pct = 100;
   jsvm_set_backlight(static_cast<uint8_t>(pct));
@@ -140,6 +142,7 @@ static JSValue js_sys_info(JSContext *ctx, JSValueConst, int, JSValueConst *) {
 // closure that is executing. The host performs it from loop().
 static JSValue js_sys_launch(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
   if (argc < 1) return JS_ThrowTypeError(ctx, "launch(name) needs a script path");
+  if (!jsvm_in_time(ctx)) return JS_EXCEPTION;
   const char *s = JS_ToCString(ctx, argv[0]);
   if (!s) return JS_EXCEPTION;
   const bool ok = jsvm_request_launch(s);
