@@ -37,8 +37,10 @@
 //   * A tabview's value is its active tab, held to the tabs there are. One past the last
 //     is remembered until a person or a script picks another tab, or a tab is deleted.
 //   * A textarea's text is cut to maxLength characters, whichever of the two came first.
-//   * A chart's `points` is held to what the board allows, in w.props, and an arc's
-//     `angles` are brought within a turn or two of the circle there.
+//   * A chart's `points` and an arc's `arcWidth` are held to what the board allows, in
+//     w.props, and an arc's `angles` are brought within a turn or two of the circle there.
+//   * `indicatorColor`, `knobColor` and `arcWidth` are "theme" in w.props once given that,
+//     and what is no color leaves the last one.
 //   * .on() takes the names that the board takes, on any widget, and throws for another.
 //     fire() throws as well for an event that this kind of widget never raises (RAISES).
 //   * .index(n) counts a negative n from the end, and does nothing for one that is out
@@ -303,7 +305,7 @@ export const READS = {
   "": { w: "size", h: "size", align: "word", x: "number", y: "number", text: "text", font: "number",
         range: "pair", value: "value", pad: "number", radius: "number", flex: "word",
         border: "number" },
-  arc: { rotation: "number", angles: "pair" },
+  arc: { rotation: "number", angles: "pair", arcWidth: "theme_number" },
   chart: { points: "held_number", divs: "pair" },
   tabview: { bar: "number" },
   roller: { options: "options", visibleRows: "number" },
@@ -335,6 +337,13 @@ export const MADE_OF_PARTS = ["roller", "tabview", "textarea"];
 
 // kMaxChartPoints in the C.
 const MAX_CHART_POINTS = 1024;
+
+// kMaxArcWidth in the C.
+const MAX_ARC_WIDTH = 100;
+
+// The colors that go back to the theme's. Of the others, `bg` and so on, w.props has what the
+// app gave, color or not.
+const THEME_COLORS = ["indicatorColor", "knobColor"];
 
 // The widgets whose value is a number within a `range`.
 const RANGED = ["slider", "bar", "arc"];
@@ -454,6 +463,7 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
       const row = w.props.value;
       for (const [k, v] of given) {
         if (k === "align" && !ALIGNS.includes(v)) continue;
+        if (THEME_COLORS.includes(k) && !["string", "number"].includes(typeof v)) continue;
         w.props[k] = v;
         if (k === "text" && (tag === "button" || tag === "row")) ensureLabel(w, v);
         if (k === "flexAlign") w.flow ??= "row";
@@ -470,6 +480,8 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
       } else if (tag === "chart") {
         if (w.props.points !== undefined) w.props.points = Math.max(1, Math.min(nearest32(w.props.points), MAX_CHART_POINTS));
       } else if ("value" in w.props) w.props.value = valueOf(tag, w.props.value, w.props.range);
+      if (tag === "arc" && "arcWidth" in w.props && w.props.arcWidth !== "theme")
+        w.props.arcWidth = Math.max(0, Math.min(nearest32(w.props.arcWidth), MAX_ARC_WIDTH));
       if (tag === "arc" && w.props.angles) w.props.angles = [0, 1].map(i => withinTurns(nearest32(w.props.angles[i])));
     };
 

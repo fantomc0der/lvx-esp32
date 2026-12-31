@@ -499,7 +499,8 @@ function mountTag(tag, props) {
 const GONE = { "left out": () => ({}), "null": k => ({ [k]: null }), "undefined": k => ({ [k]: undefined }) };
 
 const valuesOf = k => k === "flex" ? ["row", "column", "none"] : k === "flexAlign" ? ["center", ["end", "center"], "start"] :
-  k === "align" ? ["center", "bottom-mid", "top-left"] :
+  k === "align" ? ["center", "bottom-mid", "top-left"] : k === "arcWidth" ? [5, 0, 20] :
+  RESET[k] === "theme" ? ["#ff8800", 0x00ff00] :
   ({ boolean: [true, false], number: [2, 9], object: [[2, 9], [0, 40]] })[typeof RESET[k]];
 
 it("a prop that goes is back to what that kind of widget is made with, however it goes", () => {
@@ -523,16 +524,22 @@ it("a prop that goes is back to what that kind of widget is made with, however i
   }
 });
 
-// Whether a prop that each method of PropReader in bindings_lv.cpp reads takes a word or a
-// pair, which false is not. It is not about what the method makes of a false: pair() reads
-// one as [0, 0], while color() and options(), which take neither, ignore it.
+// Whether a prop that each method of PropReader in bindings_lv.cpp reads takes a word, a
+// pair, or a color that can go back to the theme's, which false is not. It is not about what
+// the method makes of a false: pair() reads one as [0, 0], while color() and options(), which
+// have nothing to go back to, ignore it.
 const REFUSES_FALSE = { word: true, pair: true, flex_align: true, number: false, held_number: false, flag: false, text: false,
-                        value: false, size: false, color: false, options: false };
+                        value: false, size: false, color: false, options: false, theme_color: true, theme_number: false };
 
-it("NEVER_FALSE has the props that the C layer reads as a word or a pair, and no others", () => {
+it("NEVER_FALSE has the props that the C layer reads as a word, a pair or a color of the theme's, and no others", () => {
   const { readAs } = derivePropModel(BINDINGS, MODEL);
   eq([...new Set(readAs.values())].filter(as => !(as in REFUSES_FALSE)), [], "ways to read a prop that are not in REFUSES_FALSE");
   eq(Object.keys(NEVER_FALSE).sort(), [...readAs.keys()].filter(k => REFUSES_FALSE[readAs.get(k)]).sort(), "the props");
+});
+
+it("a prop goes back to the theme's if the C layer has a word for that, and no other does", () => {
+  const { readAs } = derivePropModel(BINDINGS, MODEL);
+  eq(Object.keys(RESET).filter(k => RESET[k] === "theme").sort(), [...readAs.keys()].filter(k => readAs.get(k).startsWith("theme_")).sort());
 });
 
 it("a prop with nothing to go back to keeps its last value, however it goes", () => {
@@ -559,6 +566,7 @@ it("false is no value for a prop that takes a word or a pair, and 0 for a number
     ["obj", "flex", "row", "none"], ["list", "flex", "row", "column"], ["obj", "flexAlign", "center", "start"],
     ["slider", "range", [0, 10], [0, 100]], ["arc", "angles", [0, 270], [135, 45]], ["chart", "divs", [1, 1], [3, 5]],
     ["obj", "align", "center", "top-left"], ["keyboard", "align", "center", "bottom-mid"],
+    ["bar", "indicatorColor", "#ff8800", "theme"], ["switch", "knobColor", 0, "theme"],
   ]) {
     const name = `${k} on ${tag}`;
     const { w, patches, update, flow } = mountTag(tag, { [k]: false });
@@ -574,7 +582,7 @@ it("false is no value for a prop that takes a word or a pair, and 0 for a number
     eq(w.props[k], made, `${name}: gone`);
     eq(flow(w), MADE_FLEX[tag] ?? "none", `${name}: and the layout`);
   }
-  for (const k of ["pad", "border", "x", "maxLength", "brightness"]) {
+  for (const k of ["pad", "border", "x", "maxLength", "brightness", "arcWidth"]) {
     const { w, update } = mountTag("obj", { [k]: 5 });
     update({ [k]: false });
     eq(w.props[k], false, `${k} is sent, for the board to take as 0`);

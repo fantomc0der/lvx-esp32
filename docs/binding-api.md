@@ -51,7 +51,9 @@ Accepted at creation and via `.set(props)`. Unknown keys are ignored (scripts sh
 | `align` | `center`, `top-left`, `top-mid`, `top-right`, `left-mid`, `right-mid`, `bottom-left`, `bottom-mid`, `bottom-right`; `x`/`y` are offsets from it. A name that is none of these is ignored |
 | `x`, `y` | pixels from where `align` puts the widget, which until it is given one is the top left of the parent's content area, or `bottom-mid` for a keyboard. Each starts at 0. `x`, `y` and `align` are separate: `.set({ x: 9 })` moves the widget sideways and keeps its `y`, and a new `align` keeps both offsets, so give it with `x: 0, y: 0` to drop them |
 | `text` | labels, buttons, list rows and checkboxes |
-| `bg`, `color` | background / text color: `"#RRGGBB"` string or `0xRRGGBB` number |
+| `bg`, `color` | background / text color: `"#RRGGBB"` string or `0xRRGGBB` number. An LED's `color` is the lamp's. On a slider, a bar and a switch `bg` is the track behind the filled part, and on an arc the square box |
+| `indicatorColor` | slider, bar, arc and switch: the color of [the filled part](#the-filled-part-and-the-knob), which on a switch shows while it is on. A color, or `"theme"` for the one it starts with |
+| `knobColor` | slider, arc and switch: the color of [the knob](#the-filled-part-and-the-knob), or `"theme"` |
 | `font` | `14`, `16`, `20`, `28`, or `40` (the compiled-in montserrat sizes). All five draw the same characters: printable ASCII, `°`, `•` and [the icons in `lv.symbol`](#symbols), and nothing else |
 | `range` | `[min, max]` for slider/bar/arc, Y axis for chart. Both ends may be the same number, or the larger one may come first, which turns the widget round: a slider, a bar and an arc then start at the larger one and are filled from the smaller. For a slider, a bar and an arc [how wide it can be](#how-wide-a-range-can-be) is limited |
 | `value` | number for slider/bar/arc, boolean for switch/checkbox/led, selected index for roller/dropdown, [active tab's index](#which-tab-is-shown) for tabview, text for textarea |
@@ -68,13 +70,14 @@ Accepted at creation and via `.set(props)`. Unknown keys are ignored (scripts sh
 | `password`, `oneLine` | textarea only: booleans, `false` until set. A field with `oneLine` is as tall as its line whatever its `h`, which it has again when that is turned off |
 | `rotation`, `angles` | arc only: where the ring starts and ends, as `[start, end]` in degrees clockwise from the right, `[135, 45]` until set, and a number of degrees to turn both by. [How they combine](#angles-and-values) |
 | `knob` | arc only: boolean, `true` until set. `false` makes the arc [a pure indicator](#an-arcs-knob), with no knob and not touchable, and `true` makes it a dial again |
+| `arcWidth` | arc only: how wide its line is in pixels, the ring and the filled part alike, from 0 to 100 (one outside that is the nearest), or `"theme"` for the 12 it starts with. [What is left in the middle](#the-size-of-the-ring-and-the-knob), and how large the knob is, follow from it |
 | `points`, `divs` | chart only: point count, from 1 to 1024 (one outside that is the nearest), `[hDiv, vDiv]` grid lines. A point takes 4 bytes of [the memory that all widgets share](#how-many-widgets-fit). More `points` than before leave the values where they are, at the right end, with room to the left of them, and fewer keep the newest |
 | `seriesColor` | chart only, **at creation only**: the line color. Ignored by `.set()`, since the series is created with the widget. |
 | `bar` | tabview only: tab-bar height in pixels |
 
 ### How wide a range can be
 
-LVGL works out where a slider, a bar and an arc stand in 32-bit numbers, by multiplying the range by a length in pixels or by an angle. A `range` too wide for that would draw them in the wrong place and make the value jump under a finger, so the layer holds the second end to no more than 4000000 from the first. The first end is the one that stays, so `[0, 16777215]` becomes `[0, 4000000]` and `[10000000, 0]` becomes `[10000000, 6000000]`, and a `value` outside that is the nearest end, as it is for any range. An end that does not fit in 32 bits is first taken for the nearest number that does, from -2147483648 to 2147483647, so `[0, 3e9]` is `[0, 4000000]` too. A `value` that does not fit is taken for the nearest that does as well, on every kind that has a number for one, so `3e9` and `Infinity` are the top of a slider and the last option of a roller. So are a `.push()`, an LED's `brightness`, a chart's `points`, and what is in `angles` and `divs`. Any other number, such as `w` or `x`, keeps its low 32 bits and comes out as some other number. For numbers wider apart than that, such as a count of bytes, divide them and the value by the same number first.
+LVGL works out where a slider, a bar and an arc stand in 32-bit numbers, by multiplying the range by a length in pixels or by an angle. A `range` too wide for that would draw them in the wrong place and make the value jump under a finger, so the layer holds the second end to no more than 4000000 from the first. The first end is the one that stays, so `[0, 16777215]` becomes `[0, 4000000]` and `[10000000, 0]` becomes `[10000000, 6000000]`, and a `value` outside that is the nearest end, as it is for any range. An end that does not fit in 32 bits is first taken for the nearest number that does, from -2147483648 to 2147483647, so `[0, 3e9]` is `[0, 4000000]` too. A `value` that does not fit is taken for the nearest that does as well, on every kind that has a number for one, so `3e9` and `Infinity` are the top of a slider and the last option of a roller. So are a `.push()`, an LED's `brightness`, a chart's `points`, an arc's `arcWidth`, and what is in `angles` and `divs`. Any other number, such as `w` or `x`, keeps its low 32 bits and comes out as some other number. For numbers wider apart than that, such as a count of bytes, divide them and the value by the same number first.
 
 That leaves room for a slider or a bar up to 536 pixels long. A longer one, or one a finger is more than 536 pixels from the start of, can still go wrong with a range near the limit. A chart's `range` can be as wide as 32 bits hold, at any height.
 
@@ -389,6 +392,30 @@ A finger on a dropdown's open list counts as one on the dropdown, and one on a t
 
 On firmware older than these rules, `scroll: true` does nothing once scrolling is off, `flex: "none"` is ignored, turning `oneLine` off loses the field's `h`, and only an arc's drag ends when it stops being clickable, while every other widget goes on hearing the finger until it lifts.
 
+### The filled part and the knob
+
+A slider, a bar, an arc and a switch are drawn in up to three parts, and have a prop for the color of each:
+
+| Widget | Track | Filled part | Knob |
+|---|---|---|---|
+| slider | `bg` | `indicatorColor` | `knobColor` |
+| bar | `bg` | `indicatorColor` | has none |
+| arc | no prop | `indicatorColor` | `knobColor` |
+| switch | `bg`, seen while it is off | `indicatorColor`, seen while it is on | `knobColor` |
+
+```js
+const ring = lv.arc(lv.screen(), { w: 150, h: 150, align: "center", knob: false, angles: [0, 360], rotation: 270,
+                                   range: [0, 1500], value: 1500, arcWidth: 8, indicatorColor: "#E53935" });
+lv.label(ring, { text: "25:00", font: 40, align: "center" });
+ring.set({ indicatorColor: "#43A047" });   // the break is green
+```
+
+None of these has text of its own, so `color` does nothing to them but pass to labels inside. A color is written as it is for `bg`, and a value that is no color, `false` for one, is ignored. Each color can be set at any time, whether or not the part shows at the moment: a switch that is off keeps its `indicatorColor` for when it is on, and an arc without a knob its `knobColor` for when it has one again.
+
+**`"theme"` takes back what a script has set**, and the part looks as it does on a widget that was never given the prop. It works for `indicatorColor`, `knobColor` and `arcWidth`, and for no other prop: `bg: "theme"` is black.
+
+On firmware older than these props they are ignored like any other unknown key, and the parts keep the theme's look.
+
 ### An LED's value and brightness
 
 `value` is whether the lamp is lit and `brightness` is how bright it is while it is, and neither changes the other. So the two give the same lamp in one `.set()` or in two, in either order:
@@ -446,6 +473,8 @@ A finger does not have to find the knob, or even the ring. It can come down anyw
 | 60 | 6 |
 | 50 and less | 1 |
 
+Those are for a line of 12 pixels. A wider one makes that circle smaller: on an arc of 130 it is 49 with an `arcWidth` of 0, 46 with 4, 25 with 20, 5 with 30, and 1 from 32 on.
+
 A touch in the middle is still the arc's: it raises `"press"` and `"click"` and changes nothing, also on a label there, which takes no touches of its own. If it slides out of the middle without lifting, it starts to turn the dial. The 13 pixels around the box are taken from a widget that was made before the arc, and not from one that was made after it.
 
 Once the finger is turning the dial, only its direction from the center counts. It may go through the middle, or off the widget, and farther out it has more room for each value.
@@ -474,17 +503,30 @@ A finger cannot set more than one value for each degree either. With `[0, 1000]`
 
 #### The size of the ring and the knob
 
-The ring is 12 pixels wide and the knob 23 across, whatever the size of the arc. The ring touches the edges of the box, and the knob, which is centered on the ring, reaches 5 pixels past them. The parent cuts that off where it ends itself, as the screen does. `pad: 5` keeps the knob inside the box, by making the ring that much smaller on each side. What is left in the middle for a label, clear of the knob, is a circle of `w` less 34 and less twice the `pad`: 96 pixels for an arc of 130 without one.
+The ring is 12 pixels wide and the knob 23 across, whatever the size of the arc, until `arcWidth` says otherwise. The ring touches the edges of the box, and the knob, which is centered on the ring, reaches 5 pixels past them. The parent cuts that off where it ends itself, as the screen does. `pad: 5` keeps the knob inside the box, by making the ring that much smaller on each side.
+
+**What is left in the middle for a label** is a circle of `w`, less twice the `arcWidth` and less twice the `pad`. With a knob it is 10 less, to be clear of that. For an arc of 130 without a `pad`:
+
+| `arcWidth` | The knob | Inside the ring | Clear of the knob |
+|---|---|---|---|
+| 4 | 15 | 122 | 112 |
+| not given, which is 12 | 23 | 106 | 96 |
+| 20 | 31 | 90 | 80 |
+| 30 | 41 | 70 | 60 |
+
+A line of text is not a circle, so its corners are what has to fit: one of `a` by `b` pixels needs a circle of `Math.hypot(a, b)`. `.bounds()` of the label gives `a` and `b`. `.bounds()` of the arc is its box less the `pad`, and not the inside of the ring.
+
+The knob is 11 pixels larger than the line is wide, or 10 for an odd width, and reaches as far past the box for any `arcWidth`. A line of 0 is not drawn, with only a small knob left if there is one. One that is at least half as wide as the ring fills it to a disc, and the knob goes on growing with the number. The 12 comes from the theme, which works it out from `LV_DPI_DEF`, so it is another number on [another board](#default-sizes), and a layout that depends on the width should give one.
 
 The ring is a circle as wide as the shorter of `w` and `h`, at the top left of the box. If those differ, a child with `align: "center"` is not in the middle of it.
 
-No prop sets the width of the ring, the size of the knob, or the color of the ring, its filled part or the knob. `bg`, `border`, `borderColor` and `radius` are for the square box, and `color` and `font` for labels inside the arc that have none of their own.
+No prop sets the size of the knob apart from the ring's, or the color of the ring behind [the filled part](#the-filled-part-and-the-knob). `bg`, `border`, `borderColor` and `radius` are for the square box, and `color` and `font` for labels inside the arc that have none of their own.
 
 A small dial has little room for each value. This panel has about 10 pixels to the millimeter, and on the default angles the 101 values of `[0, 100]` are 2.8 pixels of the ring apart at 130, 2.1 at 100, 1.6 at 80 and 1.1 at 60.
 
 ### An arc's knob
 
-An `lv.arc` is a dial: it has a knob, and a drag along it sets its value and raises `"change"`. With `knob: false` it is an indicator, which shows its value and takes no touch. `knob` can be set either way at any time, in the maker or later, as often as you like, so one arc can be a dial while an app is idle and a progress ring while it runs. An arc whose knob was taken off and put back looks and behaves like one that always had it. The value, range, angles, rotation and colors are not affected either way.
+An `lv.arc` is a dial: it has a knob, and a drag along it sets its value and raises `"change"`. With `knob: false` it is an indicator, which shows its value and takes no touch. `knob` can be set either way at any time, in the maker or later, as often as you like, so one arc can be a dial while an app is idle and a progress ring while it runs. An arc whose knob was taken off and put back looks and behaves like one that always had it. The value, range, angles, rotation, width and colors are not affected either way.
 
 An arc can be touched when it has a knob and `clickable` is not `false`:
 

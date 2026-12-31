@@ -268,6 +268,20 @@ static void a_timer_is_not_restarted_without_room() {
   stop();
 }
 
+// LVGL draws the round ends of an arc from a square of memory as wide as its line, or as half
+// the arc. For these that would be 160 KB each, and they are drawn with little left.
+static void a_wide_arc_is_drawn_in_what_is_left() {
+  start("wide arcs", std::string(kPrelude) + R"js(
+    const at = lv.obj(scr, { w: 1, h: 1 }), all = [];
+    for (const x of [-700, 0]) lv.arc(scr, { x, y: -100, w: 800, h: 800, arcWidth: 1e9, value: 30 });
+    until(() => all.push(lv.label(at, { text: "l" })));
+    until(i => all[i % all.length].set({ text: text(500 + i) }));
+  )js");
+  draw();
+  check("arcs with a line as wide as can be are drawn with the memory nearly full", true);
+  stop();
+}
+
 static size_t deepest(lv_obj_t *obj) {
   size_t most = 0;
   for (uint32_t i = 0; i < lv_obj_get_child_count(obj); i++) {
@@ -373,6 +387,7 @@ int main() {
   a_mode_too_dear_throws();
   changes_stop_later();
   a_timer_is_not_restarted_without_room();
+  a_wide_arc_is_drawn_in_what_is_left();
   too_deep_throws();
   a_failure_restarts_the_board();
   const int status = report("test_lvgl_memory");
