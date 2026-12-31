@@ -22,7 +22,7 @@ A component model does exist a layer up, in [`app/lib/ui.js`](../../app/lib/ui.j
 | Methods | `.set()`, `.on()` (click, change, press, pressing, longpress, release, ready, cancel), `.value()`, `.bounds()`, `.clean()`, `.delete()`, `.index()`, plus `.add()`, `.addTab()`, `.push()`, `.target()` on the widgets that take them |
 | Icons | `lv.symbol.<name>`, the 61 symbols LVGL's fonts carry, as strings for any `text` |
 | Timers | `lv.timer(ms, fn, options?)`, repeating or `{ once: true }`, returning a handle with `.stop()` and `.restart()` |
-| Device | `sys` (heap, garbage collection, battery, uptime, the time and its zone, fps, backlight, chip info, launch/pin, a call as the app is left), `wifi` (status, save, scan), `console.log` |
+| Device | `sys` (heap, garbage collection, battery, uptime, the time and its zone, how far any zone is from UTC, fps, backlight, chip info, launch/pin, a call as the app is left), `wifi` (status, save, scan), `console.log` |
 | Storage & network | `fs` (read, write, append, list, mkdir…) and `fetch(url)` returning a `Promise` |
 | Language | full ES2023 including closures, `JSON`, `Promise`, `async`/`await` |
 
@@ -32,7 +32,7 @@ Anything not in that list has to be added to the binding layer in C before a scr
 
 ## What's in src/
 
-`jsvm_core.cpp` is the VM: QuickJS lifecycle, the PSRAM allocator, JSValue ownership, and teardown order. `bindings_lv.cpp`, `bindings_sys.cpp`, `bindings_fs.cpp`, and `bindings_wifi.cpp` are one global each; `wifi_retry.h` is the retry schedule the last of them follows, `time_zone.h` is the check on what `sys.timezone()` is given, and `write_file.cpp` is how `fs` and an upload write a file. `jsvm_app.cpp` is the optional supervisor described under [Using it](#using-it). `js_bindings.h` is the whole public surface; `jsvm_internal.h` is what the core shares with the modules.
+`jsvm_core.cpp` is the VM: QuickJS lifecycle, the PSRAM allocator, JSValue ownership, and teardown order. `bindings_lv.cpp`, `bindings_sys.cpp`, `bindings_fs.cpp`, and `bindings_wifi.cpp` are one global each; `wifi_retry.h` is the retry schedule the last of them follows, `time_zone.h` reads the time zones that `sys.timezone()` and `sys.utcOffset()` are given, and `write_file.cpp` is how `fs` and an upload write a file. `jsvm_app.cpp` is the optional supervisor described under [Using it](#using-it). `js_bindings.h` is the whole public surface; `jsvm_internal.h` is what the core shares with the modules.
 
 The invariant that keeps them separable: a binding module never stores a `JSValue`. Callbacks are handed to the core, which owns their lifetime. If you add a module, follow that.
 

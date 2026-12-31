@@ -1055,6 +1055,18 @@ check("sys.timezone() is what Date goes by, summer time included", () => {
   seen.push(sys.timezone() === before);
   return String(seen) === "true,13:0,14:0,true,7:0,8:0,true,17:45,17:45,true,23:0,22:0,true,12:0,12:0,true" || String(seen);
 });
+check("a change of time before midnight comes at the right second, and sys.utcOffset() says the same", () => {
+  const before = sys.timezone(), seen = [], nuuk = "<-02>2<-01>,M3.5.0/-1,M10.5.0/0";
+  const at = [Date.UTC(2026, 0, 15), Date.UTC(2026, 2, 29, 1), Date.UTC(2026, 9, 25, 1)].flatMap(t => [t - 1000, t]);
+  const other = at.map(ms => sys.utcOffset(nuuk, ms));
+  seen.push(sys.timezone() === before, sys.timezone(nuuk), ...at.map(ms => -new Date(ms).getTimezoneOffset()));
+  sys.timezone(before);
+  return String([...seen, ...other]) === "true,true" + ",-120,-120,-120,-60,-60,-120".repeat(2) || String([...seen, ...other]);
+});
+check("sys.utcOffset() refuses what is no zone or no time", () => {
+  const refused = (...args) => { try { sys.utcOffset(...args); } catch (e) { return e instanceof TypeError; } };
+  return sys.utcOffset(null, 0) === 0 && refused("Europe/Berlin", 0) && refused("CET-1", NaN) && refused("CET-1");
+});
 check("sys.timezone() refuses what the C library would take for UTC", () => {
   const before = sys.timezone();
   const bad = ["Europe/Berlin", "CET-1CEST", "", "CET-1\0", 1, undefined, {}];

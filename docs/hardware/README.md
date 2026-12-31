@@ -31,7 +31,7 @@ Cross-checked across three sources (Waveshare wiki, their ESP-IDF BSP headers, a
 1. **PSRAM must be set to OPI, not QSPI.** The S3**R8** suffix means octal PSRAM. The wrong Arduino setting produces a boot loop that looks like broken firmware.
 2. **The board-menu entry `Waveshare ESP32-S3-LCD-1.47` is the WRONG board.** That's the *non-touch* variant with a different pinout — its GPIO38 drives a WS2812 LED; on this board GPIO38 is the LCD clock. Use **ESP32S3 Dev Module** and let the sketch define its own pins.
 3. **This board has NO addressable RGB LED.** Don't port WS2812 blink examples to it expecting one.
-4. **GPIO12 (battery) is an ADC2 channel.** ADC2 is arbitrated by the WiFi driver — reads return 0 while the radio is active. The sketch surfaces this as "bat n/a" instead of a fake 0.00 V. The ÷2 divider is inferred from community code, not a schematic; treat readings as indicative.
+4. **GPIO12 (battery) is an ADC2 channel.** ADC2 is arbitrated by the WiFi driver — reads return 0 while the radio is active, which it is in every app: the sketch turns it on, and a board with a saved network joins it at every boot. The sketch surfaces this as "bat n/a" instead of a fake 0.00 V. The ÷2 divider is inferred from community code, not a schematic; treat readings as indicative.
 5. **Charge-only USB-C cables enumerate nothing.** This cost a whole session: the board was "plugged in" but Windows saw no `VID_303A` device at all. With a data cable it shows up instantly as a `USB Serial Device (COMx)` plus a `USB JTAG/serial debug unit`. If in doubt: `Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -match 'VID_303A' }`
 
 ## What's the microSD slot for?

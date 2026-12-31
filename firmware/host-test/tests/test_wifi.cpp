@@ -248,6 +248,45 @@ void the_time_comes_with_the_network() {
   finish();
 }
 
+// What configTime() of the Arduino core does.
+void sketch_asks(const char *server) {
+  if (esp_sntp_enabled()) esp_sntp_stop();
+  esp_sntp_setoperatingmode(ESP_SNTP_OPMODE_POLL);
+  esp_sntp_setservername(0, server);
+  esp_sntp_init();
+}
+
+void a_sketch_that_asks_itself_is_left_alone() {
+  const auto asks = [](const char *server) { return host_sntp.asking && host_sntp.server == server; };
+  jsvm_set_time_server(nullptr);
+  host_sntp = HostSntp();
+  sketch_asks("sketch.lan");
+  jsvm_set_time_server("10.0.0.1");
+  check("time: script evaluates beside a sketch that asks", run_script("wifi.save('net', 'secret');"));
+  host_tick(3000);
+  check("time: a sketch that asks itself goes on", asks("sketch.lan"));
+  check_eq("time: and is the only one that does", host_sntp.started, 1);
+  jsvm_repl_line("wifi.forget()");
+  host_tick(1000);
+  check("time: also without the network", asks("sketch.lan"));
+  jsvm_set_time_server("10.0.0.2");
+  check("time: and with another server set", asks("sketch.lan"));
+
+  jsvm_repl_line("wifi.save('net', 'secret')");
+  esp_sntp_stop();
+  host_tick(1000);
+  check("time: once it stops, the layer asks", asks("10.0.0.2"));
+  sketch_asks("late.lan");
+  jsvm_repl_line("wifi.forget()");
+  host_tick(1000);
+  check("time: a sketch that takes over is not stopped with the network", asks("late.lan"));
+  jsvm_repl_line("wifi.save('net', 'secret')");
+  host_tick(1000);
+  check("time: nor set up again with it", asks("late.lan"));
+  esp_sntp_stop();
+  finish();
+}
+
 // Last, because the supervisor stays.
 void the_board_sketch_chooses_the_server() {
   JsvmAppConfig cfg;
@@ -272,6 +311,7 @@ int main() {
   an_exit_handler_that_uses_the_radio();
   an_answer_that_hangs();
   every_function_is_known();
+  a_sketch_that_asks_itself_is_left_alone();
   the_board_sketch_chooses_the_server();
 
   host_lvgl_end();
