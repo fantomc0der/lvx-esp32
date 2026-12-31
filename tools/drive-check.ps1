@@ -1,0 +1,272 @@
+# drive-check.ps1 - the touch behaviour of the firmware, checked on a board with no finger.
+#
+#   .\tools\drive-check.ps1            # -Port COMx if there is more than one
+#
+# It pushes app\drive-check.js, and then the firmware's `touch` command moves a finger over
+# it while `tree` says what is on the screen before and after. LVGL raises every event as it
+# does for a person. Then it goes through the launcher to the Vitals app, which has to be
+# in /apps, and back by the firmware's corner button. It ends with
+#
+#   DRIVECHECK 42 passed, 0 failed
+#
+# The exit code is 0 if none failed and 1 otherwise, or push.ps1's when the push failed.
+#
+# It takes /drive-check.js off the card again, moves no pin, and leaves the board in the
+# launcher. Of what the board says it prints only what a failed check compared, so nothing
+# that another app logs is in the output.
+
+param([string]$Port)
+
+$ErrorActionPreference = 'Stop'
+$Repo = Split-Path $PSScriptRoot
+. (Join-Path $PSScriptRoot 'board.ps1')
+
+if (-not $Port) { $Port = Find-BoardPort }
+$Script = '/drive-check.js'
+
+& (Join-Path $Repo 'push.ps1') -Path (Join-Path $Repo 'app/drive-check.js') -Dest $Script -Port $Port
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+$pass = 0
+$fail = 0
+
+function Assert-Board([string]$Name, [bool]$Ok, [string]$Got) {
+    if ($Ok) { $script:pass++; Write-Host "PASS $Name" }
+    else { $script:fail++; Write-Host "FAIL $Name - got: $Got" -ForegroundColor Red }
+}
+
+function Assert-Equal([string]$Name, $Got, $Want) { Assert-Board $Name ("$Got" -ceq "$Want") "'$Got', not '$Want'" }
+
+# A gesture that is not carried out is an error of its own, whatever it was to show.
+function Touch([string]$Gesture) {
+    $answer = (Invoke-Board "touch $Gesture").Answer
+    if ($answer -cne "[touch] done $Gesture") { $script:fail++; Write-Host "FAIL $answer" -ForegroundColor Red }
+}
+
+function Ask([string]$Js) { return (Invoke-Board $Js).Answer -creplace '^\[repl\] ', '' }
+
+# The first widget that $Is is true for, or $null. A widget in a part of the screen that is
+# scrolled away is in the tree too.
+function Find-Widget([scriptblock]$Is) { return Get-BoardTree | Where-Object $Is | Select-Object -First 1 }
+
+# The same, for something that takes a few frames, like a list that rolls to a stop.
+function Wait-Widget([scriptblock]$Is) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do { $found = Find-Widget $Is } while (-not $found -and $clock.Elapsed.TotalSeconds -lt 4)
+    return $found
+}
+
+function Wait-App([string]$Path) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do { $app = Get-BoardApp } while ($app -cne $Path -and $clock.Elapsed.TotalSeconds -lt 8)
+    return $app
+}
+
+function Center($Widget) { return "$([int][Math]::Floor($Widget.x + $Widget.w / 2)) $([int][Math]::Floor($Widget.y + $Widget.h / 2))" }
+
+# A row of a list by the text that it has, and the labels in it.
+function Get-Row([string]$Text) {
+    $all = @(Get-BoardTree)
+    for ($i = 0; $i -lt $all.Count; $i++) {
+        if ($all[$i].kind -ne 'row' -or $all[$i].text -cne $Text) { continue }
+        $columns = @()
+        for ($n = $i + 1; $n -lt $all.Count -and $all[$n].depth -gt $all[$i].depth; $n++) { $columns += $all[$n] }
+        return @{ row = $all[$i]; columns = $columns }
+    }
+    throw "there is no row '$Text'"
+}
+
+function Start-Script {
+    # Opening the port can have restarted the board into another app.
+    $null = Invoke-Board "sys.launch('$Script')"
+    $app = Wait-App $Script
+    if ($app -cne $Script) { throw "$Script does not start" }
+}
+
+try {
+    Open-Board $Port
+    Start-Script
+
+    # ---- a button
+    $button = Find-Widget { $_.kind -eq 'button' -and $_.text -eq 'Tap me' }
+    Assert-Board 'the tree has the button' ($button.w -eq 90 -and $button.h -eq 36 -and $button.clickable -and -not $button.part) "$button"
+    Touch "tap $(Center $button)"
+    Assert-Equal 'a tap is a click' (Ask 'take()') 'button:press button:release button:click'
+    Touch "hold $(Center $button) 700"
+    Assert-Equal 'a hold is a long press' (Ask 'take()') 'button:press button:longpress button:release button:click'
+    Touch "down $(Center $button)"
+    Assert-Equal 'a finger that is down is a press' (Ask 'take()') 'button:press'
+    Assert-Board 'and the button shows it' ([bool](Find-Widget { $_.text -eq 'Tap me' -and $_.pressed })) 'not pressed'
+    Touch "move $(Center $button)"
+    Touch 'up'
+    Assert-Board 'until it lifts' (-not (Find-Widget { $_.text -eq 'Tap me' -and $_.pressed })) 'pressed'
+    $null = Ask 'take()'
+    Touch "drag $(Center $button) $($button.x + 45) 120 200"
+    # LVGL leaves a finger on the widget that it pressed, wherever it goes.
+    Assert-Equal 'one that slides off stays on the button' (Ask 'take()') 'button:press button:release button:click'
+
+    # ---- widgets with a value
+    $switch = Find-Widget { $_.kind -eq 'switch' }
+    Assert-Equal 'a switch is off' $switch.value 'False'
+    Touch "tap $(Center $switch)"
+    Assert-Equal 'a tap turns it on' (Find-Widget { $_.kind -eq 'switch' }).value 'True'
+    Assert-Equal 'and raises a change' (Ask 'take()') 'switch:change=true'
+
+    $box = Find-Widget { $_.kind -eq 'checkbox' }
+    Touch "tap $(Center $box)"
+    Assert-Equal 'a checkbox is checked by a tap' (Find-Widget { $_.kind -eq 'checkbox' }).value 'True'
+    Assert-Equal 'which is a change too' (Ask 'take()') 'checkbox:change=true'
+
+    $slider = Find-Widget { $_.kind -eq 'slider' }
+    Assert-Equal 'a slider starts at 10' $slider.value 10
+    $y = $slider.y + 6
+    Touch "drag $($slider.x + 15) $y $($slider.x + 112) $y 400"
+    $value = (Find-Widget { $_.kind -eq 'slider' }).value
+    Assert-Board 'and goes where it is dragged' ($value -ge 72 -and $value -le 78) $value
+    $heard = Ask 'take()'
+    Assert-Board 'with a change for each step, the last one its value' ($heard -cmatch "^slider:press (slider:change=\d+ ){3,}.*slider:release" -and $heard -cmatch "slider:change=$value( slider:release)?$") $heard
+
+    # ---- a dropdown
+    $dropdown = Find-Widget { $_.kind -eq 'dropdown' }
+    Assert-Equal 'a dropdown is closed, on its first row' "$($dropdown.text) $($dropdown.open)" 'red False'
+    Touch "tap $(Center $dropdown)"
+    Assert-Equal 'a tap opens it' (Find-Widget { $_.kind -eq 'dropdown' }).open 'True'
+    $rows = Find-Widget { $_.kind -eq 'dropdown-list' -and -not $_.hidden }
+    Touch "tap $([int]($rows.x + 20)) $([int][Math]::Floor($rows.y + $rows.h * 5 / 6))"
+    $dropdown = Find-Widget { $_.kind -eq 'dropdown' }
+    Assert-Equal 'a tap on its last row picks that, and closes it' "$($dropdown.text) $($dropdown.value) $($dropdown.open)" 'blue 2 False'
+    $heard = Ask 'take()'
+    Assert-Board 'which is a change' ($heard -cmatch 'dropdown:ready' -and $heard -cmatch 'dropdown:change=2') $heard
+    Touch "tap $(Center $dropdown)"
+    Touch 'tap 10 165'
+    $dropdown = Find-Widget { $_.kind -eq 'dropdown' }
+    Assert-Equal 'a tap beside an open list closes it' "$($dropdown.value) $($dropdown.open)" '2 False'
+    Assert-Equal 'and is a cancel' (Ask 'take()') 'dropdown:ready dropdown:cancel'
+
+    # ---- a widget that deletes itself under the finger
+    $gone = Find-Widget { $_.text -eq 'Delete me' }
+    Touch "hold $(Center $gone) 600"
+    Assert-Equal 'a button that deletes itself is pressed once' (Ask 'take()') 'gone:press'
+    Assert-Board 'and gone' (-not (Find-Widget { $_.text -eq 'Delete me' })) 'still there'
+
+    # ---- tabs and a list
+    Touch 'drag 280 150 60 150 200'
+    Assert-Equal 'a swipe goes to the next tab' (Wait-Widget { $_.kind -eq 'tabview' -and $_.value -eq 1 }).value 1
+    Start-Sleep -Milliseconds 500
+    Assert-Equal 'and is one change' (Ask 'take()') 'tabs:change=1'
+
+    $list = Find-Widget { $_.kind -eq 'list' }
+    Assert-Board 'a list has more below' ($list.beyond[1] -eq 0 -and $list.beyond[3] -gt 200) "$($list.beyond)"
+    Touch 'drag 100 160 100 50 300'
+    Start-Sleep -Milliseconds 1200
+    $list = Find-Widget { $_.kind -eq 'list' }
+    Assert-Board 'and scrolls under a finger' ($list.beyond[1] -ge 80) "$($list.beyond)"
+    $heard = Ask 'take()'
+    Assert-Board 'which is no click' ($heard -cnotmatch 'click') $heard
+    $row = Find-Widget { $_.kind -eq 'row' -and $_.y -gt 70 -and $_.y + $_.h -lt 170 }
+    Touch "tap $(Center $row)"
+    $number = $row.text -replace '\D', ''
+    Assert-Equal 'a row is where the tree says it is now' (Ask 'take()') "row${number}:release row${number}:click"
+
+    $tab = Find-Widget { $_.kind -eq 'button' -and $_.part -and $_.text -eq 'Turn' }
+    Touch "tap $(Center $tab)"
+    Assert-Equal 'a tap on a tab goes there' (Find-Widget { $_.kind -eq 'tabview' }).value 2
+    Start-Sleep -Milliseconds 700
+    $null = Ask 'take()'
+
+    $roller = Find-Widget { $_.kind -eq 'roller' }
+    $x = [int]($roller.x + 40)
+    Touch "drag $x $($roller.y + $roller.h - 10) $x $($roller.y + 10) 500"
+    Start-Sleep -Milliseconds 1000
+    $roller = Find-Widget { $_.kind -eq 'roller' }
+    Assert-Board 'a roller rolls' ($roller.value -gt 0 -and $roller.text -ne 'one') "$($roller.text) $($roller.value)"
+    $heard = Ask 'take()'
+    Assert-Board 'which is a change' ($heard -cmatch "roller:change=$($roller.value)$") $heard
+
+    $arc = Find-Widget { $_.kind -eq 'arc' }
+    Touch "hold $($arc.x + 55) $($arc.y + 6) 1000"
+    $value = (Find-Widget { $_.kind -eq 'arc' }).value
+    Assert-Board 'an arc turns to a finger at its top, the middle of its range' ($value -ge 47 -and $value -le 53) $value
+    $heard = Ask 'take()'
+    Assert-Board 'and says so' ($heard -cmatch "arc:change=$value$") $heard
+
+    # ---- a list whose rows have columns
+    $tab = Find-Widget { $_.kind -eq 'button' -and $_.part -and $_.text -eq 'Columns' }
+    Touch "tap $(Center $tab)"
+    Assert-Equal 'a tap goes to the tab with columns' (Find-Widget { $_.kind -eq 'tabview' }).value 3
+    Start-Sleep -Milliseconds 700
+    $null = Ask 'take()'
+    $one = Get-Row '#1'
+    $two = Get-Row '#2'
+    Assert-Equal 'the tree has the columns of a row after it' "$($one.columns.text) / $($two.columns.text)" '#1 Focus 11:11 / #2 Long break 0:00'
+    Assert-Equal 'those of two rows are in line' "$($two.columns.x) $($two.columns.w)" "$($one.columns.x) $($one.columns.w)"
+    $left = $one.columns[0].x - $one.row.x
+    $right = $one.row.x + $one.row.w - $one.columns[2].x - $one.columns[2].w
+    Assert-Board 'and the last one ends at the edge' ($left -gt 0 -and $right -ge $left -and $right - $left -lt 3) "$left $right"
+    for ($i = 0; $i -lt 3; $i++) {
+        Touch "tap $(Center $two.columns[$i])"
+        Assert-Equal "a tap on column $($i + 1) is one on the row" (Ask 'take()') 'log2:press log2:release log2:click'
+    }
+    $from = @(Get-BoardTree | Where-Object { $_.kind -eq 'label' -and $_.text -eq 'Focus' -and $_.y -gt 120 -and $_.y -lt 160 })[0]
+    Touch "drag $($from.x + 10) $($from.y + 8) $($from.x + 10) 45 300"
+    Start-Sleep -Milliseconds 1200
+    $list = Get-BoardTree | Where-Object { $_.kind -eq 'list' } | Select-Object -Last 1
+    Assert-Board 'a drag that starts on a column scrolls the list' ($list.beyond[1] -ge 60) "$($list.beyond)"
+    $heard = Ask 'take()'
+    Assert-Board 'and is no click' ($heard -cnotmatch 'click') $heard
+
+    # ---- what the board refuses
+    $size = (Ask "S.w + ' ' + S.h") -split ' '
+    Assert-Equal 'a tap off the screen is refused' (Invoke-Board "touch tap $($size[0]) 5").Answer "[touch] refused tap $($size[0]) 5: that is not on the screen"
+
+    # ---- the firmware's corner button, which leads to the pinned app or to the launcher
+    $target = Ask "sys.pinned() || '/app.js'"
+    $corner = Get-BoardTree | Where-Object { $_.kind -eq 'button' -and $_.x -gt $size[0] - 40 -and $_.y -gt $size[1] - 40 } | Select-Object -Last 1
+    Touch "tap $(Center $corner)"
+    Assert-Equal 'the corner button leaves the app' (Wait-App $target) $target
+
+    # ---- a shipped app, from the launcher and back
+    $null = Invoke-Board 'home'
+    Assert-Equal 'the launcher is there' (Wait-App '/app.js') '/app.js'
+    $row = Find-Widget { $_.kind -eq 'row' -and $_.text -eq 'Vitals' }
+    # The rows can be further down than the screen.
+    for ($i = 0; $row -and $row.y + $row.h / 2 -gt $size[1] - 12 -and $i -lt 10; $i++) {
+        Touch 'drag 100 150 100 70 200'
+        Start-Sleep -Milliseconds 800
+        $row = Find-Widget { $_.kind -eq 'row' -and $_.text -eq 'Vitals' }
+    }
+    Assert-Board 'Vitals is in its list' ([bool]$row) 'no such row'
+    Touch "tap $(Center $row)"
+    Assert-Equal 'a tap starts it' (Wait-App '/apps/vitals.js') '/apps/vitals.js'
+    Touch 'drag 280 100 60 100 200'
+    $null = Wait-Widget { $_.kind -eq 'tabview' -and $_.value -eq 1 }
+    Start-Sleep -Milliseconds 700
+    # Down rather than across, which would swipe the tabs.
+    Touch 'drag 150 80 152 130 200'
+    Assert-Board 'its dot follows the finger' ([bool](Find-Widget { $_.kind -eq 'label' -and $_.text -eq 'x 152  y 130' })) 'another label'
+    $dot = Find-Widget { $_.w -eq 10 -and $_.h -eq 10 -and $_.kind -eq 'obj' }
+    Assert-Board 'to where it lifts' ([Math]::Abs($dot.x + 5 - 152) -le 2 -and [Math]::Abs($dot.y + 5 - 130) -le 2) "$($dot.x) $($dot.y)"
+    $tab = Find-Widget { $_.kind -eq 'button' -and $_.part -and $_.text -eq 'System' }
+    Touch "tap $(Center $tab)"
+    Start-Sleep -Milliseconds 700
+    $slider = Find-Widget { $_.kind -eq 'slider' }
+    $y = [int]($slider.y + $slider.h / 2)
+    # The knob is at its value, which is the light that the script started with.
+    Touch "drag $([int]($slider.x + $slider.w * 0.8)) $y $([int]($slider.x + $slider.w / 2)) $y 300"
+    $value = (Find-Widget { $_.kind -eq 'slider' }).value
+    Assert-Board 'its slider sets the backlight' ([int](Ask 'sys.backlight()') -eq $value -and $value -gt 40 -and $value -lt 65) $value
+} catch {
+    $fail++
+    Write-Host "FAIL $_" -ForegroundColor Red
+} finally {
+    try {
+        if ($BoardPort) {
+            $null = Invoke-Board 'home'
+            $null = Invoke-Board "rm $Script"
+        }
+    } catch { Write-Host "$Script is still on the card: $_" -ForegroundColor Red }
+    Close-Board
+}
+
+Write-Host "`nDRIVECHECK $pass passed, $fail failed"
+exit [int]($fail -gt 0)

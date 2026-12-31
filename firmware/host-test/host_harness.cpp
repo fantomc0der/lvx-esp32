@@ -47,7 +47,9 @@ int g_backlight_calls = 0;
 // asserts on pixels, and touching a framebuffer would only add a way to be
 // wrong. The byte-swap the board does is display-side and deliberately absent
 // (see the flush-path invariant in CLAUDE.md) — this target cannot test it.
+int g_frames = 0;
 void flush_cb(lv_display_t *disp, const lv_area_t *, uint8_t *) {
+  if (lv_display_flush_is_last(disp)) g_frames++;
   lv_display_flush_ready(disp);
 }
 
@@ -113,6 +115,7 @@ void host_tick(uint32_t ms) {
   }
 }
 
+int host_frames() { return g_frames; }
 void host_set_fps(uint32_t fps) { g_fps = fps; }
 void host_set_battery(float volts) { g_battery = volts; }
 uint8_t host_backlight() { return g_backlight; }

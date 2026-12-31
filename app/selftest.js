@@ -10,9 +10,9 @@
 // a timer callback stopping its own timer, and a widget handle used after its
 // container was cleaned. Both crashed or silently corrupted memory once.
 //
-// Touch-driven behaviour cannot be covered here (no way to synthesize a tap),
-// so event coverage stops at registration, argument validation, and what does not
-// raise an event. No call a script makes raises one.
+// Touch-driven behaviour is not covered here, because no script can make a tap;
+// tools/drive-check.ps1 does that from the PC. So event coverage stops at registration,
+// argument validation, and what does not raise an event. No call a script makes raises one.
 
 // A function, so that the last checks can leave the rest out: see finish(). It is async for
 // pause(), without which all of this would be one call, and that has 5 seconds.
@@ -54,7 +54,7 @@ function threw(fn) {
   try { fn(); return false; } catch (e) { return true; }
 }
 
-const pause = () => new Promise(go => lv.timer(10, go, { once: true }));
+const pause = (ms = 10) => new Promise(go => lv.timer(ms, go, { once: true }));
 
 // Long enough for LVGL to draw what was made right before, which it does every 33 ms. A timer
 // that is due by the time the script lets go of the board would run before the first frame.
@@ -371,11 +371,13 @@ check("the columns of two list rows are in line, the last one at the right edge"
   return got[0] === got[1] && got[2] === 0 && got[3] === 0 && short >= 0 && short < 3 || got.join("; ");
 });
 check("an opacity that is no number, and an align that is no name, are ignored", () => inBox({}, box => {
-  const free = () => sys.info().lvglFree, bare = free();
-  box.set({ opacity: "half", textAlign: "middle" });
+  // On a label, which has no style of its own until one is set, so that the first takes memory
+  // wherever LVGL puts it. A box has one, and two values more can fit in the block it is in.
+  const w = lv.label(box, { text: "a" }), free = () => sys.info().lvglFree, bare = free();
+  w.set({ opacity: "half", textAlign: "middle" });
   const same = free();
-  box.set({ opacity: "0.5", textAlign: "center" });
-  return same === bare && free() < bare;
+  w.set({ opacity: "0.5", textAlign: "center" });
+  return same === bare && free() < bare || [bare, same, free()].join(" ");
 }));
 check("a script goes on setting a disabled widget", () => inBox({ hidden: true }, box => {
   const got = [];
@@ -1405,6 +1407,24 @@ check("too many timers are a RangeError", () => {
   return n > 1000 || n;
 });
 
+// Each link makes the next one first, which is due before it has returned. LVGL's own timers,
+// the display's among them, are as old as this one or older.
+{
+  let beside = 0, links = 0;
+  const older = lv.timer(10, () => { beside++; });
+  await new Promise(done => {
+    const link = () => {
+      if (++links < 20) lv.timer(10, link, { once: true });
+      const until = sys.uptime() + 20;
+      while (sys.uptime() < until);
+      if (links === 20) done();
+    };
+    link();
+  });
+  older.stop();
+  check("a chain of one-shots slower than their period leaves other timers their turn", () => beside >= 18 || beside);
+}
+
 // ---------------------------------------------------------------- async
 let asyncPending = 6;
 const asyncDone = () => { if (--asyncPending === 0) crowding.restart(); };
@@ -1631,7 +1651,8 @@ function nextApp(path, log, hung, wanted, pass, fail, skips) {
     }
     sys.onExit(() => fs.write(log, "left"));
     fs.write(hung, JSON.stringify({ pass, fail, skips, at: sys.uptime() }));
-    lv.timer(10, () => { while (true) {} });
+    // Each read takes long enough that the engine would be minutes in asking for the time.
+    lv.timer(10, () => { while (true) fs.read("/app.js"); });
   });
 }
 
@@ -1691,4 +1712,4 @@ function switchApps() {
 
 console.log("selftest: synchronous checks done, waiting on timers/promises");
 
-})().catch(e => console.log(`FAIL outside of a check: ${e}\n${e.stack}`));
+})().catch(e => console.log(`FAIL outside of a check: ${e}\n${e.stack}\nSELFTEST 0 passed, 1 failed`));

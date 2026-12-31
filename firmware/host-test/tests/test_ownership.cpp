@@ -211,7 +211,7 @@ void timers_started_again() {
   timers_come_out_as("the period of one that restarts itself runs from there", R"JS(
     const t = lv.timer(50, () => { at.push(now()); pass(20); if (at.length < 2) t.restart(); }, { once: true });
   )JS", 300, "50,120");
-  // LVGL goes round all the timers again after a callback that made one.
+  // Its timer is another one to LVGL each time. test_timers has more of these.
   timers_come_out_as("one slower than its period leaves the others their turn", R"JS(
     lv.timer(20, () => at.push("other"));
     const t = lv.timer(20, () => {

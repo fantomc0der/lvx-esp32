@@ -141,12 +141,28 @@ What this cannot help with is a power cut in the middle of one of these steps. F
 It takes about 16 seconds on the board, after about 35 to send it. It exercises the binding surface and prints a `PASS`/`FAIL` line per check, or `SKIP` and why for one that the board's state rules out, ending with a count:
 
 ```
-SELFTEST 223 passed, 0 failed, 1 skipped
+SELFTEST 224 passed, 0 failed, 1 skipped
 ```
 
-Anything other than `0 failed` means the bindings regressed. Two checks need Wi-Fi to be connected, one of them with a time server in reach, and one needs it not to be, so at least one is always skipped; run it connected after a change to `fetch()`. It covers widget construction, props, values, chaining, misuse rejection, `sys.*`, `fs.*`, timers, promise resolution, and the `.delete()`/`.index()` pair the component runtime is built on, plus regression checks for two use-after-free bugs that were found on hardware (a timer callback stopping its own timer, and a widget handle used after its container was cleaned). The last checks are what one app leaves the next, and what its [exit handlers](binding-api.md#when-the-app-is-left) did, so the script finishes by launching a second one it writes to `/selftest-next.js`, which makes those checks and has already deleted its own file. That one then hangs on purpose, for [the firmware to end it](binding-api.md#a-call-has-5-seconds) and go back to `/app.js`, which is the selftest again. This time it finds what the second one noted, checks how long that took and prints the `SELFTEST` line. So a red bar at the top of the screen near the end belongs to the test. Deployed under another path the script skips that part. Touch-driven behaviour is not covered, since a tap cannot be synthesized, and of what a network answers only the time is. Run it after any change to the binding library, then re-deploy `app.js`.
+Anything other than `0 failed` means the bindings regressed. Two checks need Wi-Fi to be connected, one of them with a time server in reach, and one needs it not to be, so at least one is always skipped; run it connected after a change to `fetch()`. It covers widget construction, props, values, chaining, misuse rejection, `sys.*`, `fs.*`, timers, promise resolution, and the `.delete()`/`.index()` pair the component runtime is built on, plus regression checks for two use-after-free bugs that were found on hardware (a timer callback stopping its own timer, and a widget handle used after its container was cleaned). The last checks are what one app leaves the next, and what its [exit handlers](binding-api.md#when-the-app-is-left) did, so the script finishes by launching a second one it writes to `/selftest-next.js`, which makes those checks and has already deleted its own file. That one then hangs on purpose, for [the firmware to end it](binding-api.md#a-call-has-5-seconds) and go back to `/app.js`, which is the selftest again. This time it finds what the second one noted, checks how long that took and prints the `SELFTEST` line. So a red bar at the top of the screen near the end belongs to the test. Deployed under another path the script skips that part. Touch-driven behaviour is not covered, since no script can make a tap. [The driven check](#checking-what-a-finger-does) does that from the PC. Of what a network answers only the time is covered. Run it after any change to the binding library, then re-deploy `app.js`.
 
 It is also the only functional test of the binding layer, and it cannot run in CI: it executes on the board and reports over serial. CI syntax-checks every script and verifies they only call bindings the C layer registers, on a widget of a kind that has them, with props that widget uses and text its fonts can draw ([`tools/check-js-api.mjs`](../tools/check-js-api.mjs)), which catches a typo, a removed binding, a method or prop on the wrong widget, or a character that would show as a box, but not a behavioural regression. Now that the supervisor lives in the library rather than in each sketch, a bug there reaches every board, which makes running this by hand after binding-layer changes the actual gate.
+
+## Checking what a finger does
+
+[`tools/drive-check.ps1`](../tools/drive-check.ps1) touches the screen of a board by itself, and looks at what comes of it:
+
+```powershell
+.\tools\drive-check.ps1
+```
+
+It pushes [`app/drive-check.js`](../app/drive-check.js), a screen of widgets that note what they hear, and then moves a finger over them with the [`touch` and `tree` commands](#a-finger-from-the-pc). LVGL raises the events as it does for a person's finger, so this covers what neither selftest can: a click, a long press, a slider dragged to a value, a switch, a checkbox, a dropdown opened, chosen from and dismissed, a button that deletes itself under the finger, a tabview swiped and tapped, a list scrolled, one whose rows have columns tapped and scrolled by a column, a roller, a dial, and the firmware's corner button. After that it scrolls the launcher, taps Vitals, and drags the dot and the backlight slider there. It takes about 25 seconds and ends with a count:
+
+```
+DRIVECHECK 42 passed, 0 failed
+```
+
+Run it after a change to the event code, to anything under [the press rules](runtime-architecture.md#a-press-that-a-script-ends), or to the commands themselves. It needs `/apps/vitals.js` on the card. It takes its own script off the card again, moves no pin, and leaves the board in the launcher. It says nothing about the touch panel: the points come from the PC, so the chip, its wiring and the mapping of its axes are as untested as before, and so is what a picture looks like.
 
 ## Checking the component runtime
 
@@ -205,6 +221,8 @@ While the firmware runs, the serial port accepts one line at a time:
 | `unpin` | back to booting the launcher |
 | `ls [dir]` | list a directory, default `/` |
 | `rm <path>` | delete a file |
+| `tree [n]` | print [every widget on the screen](#what-is-on-the-screen), from the n-th on |
+| `touch <gesture>` | [touch the screen](#a-finger-from-the-pc) as a finger does: `tap`, `hold`, `drag`, or `down`, `move` and `up` |
 | `app-begin [path]` … `app-end` | receive a script and write it, then run it. With no path it replaces whatever is running, which is the usual edit loop; give a path to add a new app, e.g. `app-begin /apps/clock.js`. The whole transfer is capped at 256 KB, and is held in PSRAM until `app-end`. Going over that, running out of memory, a line over the 4 KB cap, or input arriving faster than it is read aborts the upload rather than writing a truncated script, and the board then ignores input until the sender pauses for 50 ms after `app-end`, or for 2 seconds without one, so the rest of the file does not run in the REPL. Anything sent straight after that `app-end` with no pause is ignored too. An upload that hears nothing for 30 seconds ends by itself and writes nothing, so what is sent after that is a command again. `app-begin` inside an upload starts over, with the path it gives |
 | anything else | evaluated as JavaScript in the running app; result or exception prints back |
 
@@ -224,6 +242,96 @@ Copying the file onto the SD card sidesteps this entirely, and so does [`push.ps
 Worth knowing that this section existing was not enough: the trap was documented here and still cost an afternoon, because the natural way to script the upload (.NET `SerialPort`) defaults to ASCII and reports nothing. That is the argument for using the script rather than rolling the loop again.
 
 The REPL shares the app's global scope, so `sys.heap()`, poking widgets held in top-level `const`s, or arming a quick `lv.timer` all work live. A line that does not return is stopped after [5 seconds](binding-api.md#a-call-has-5-seconds), and the app goes on.
+
+### What is on the screen
+
+`tree` prints the widgets of the active screen, and then those of LVGL's top layer, where the firmware draws its corner button and its messages. Each one is a JSON object on a line of its own, parents before their children, between a first and a last line:
+
+```
+[tree] begin 0 of 8 in /apps/counter.js
+{"depth":0,"kind":"screen","x":0,"y":0,"w":320,"h":172,"clickable":true,"scrollable":true}
+{"depth":1,"kind":"button","x":96,"y":44,"w":128,"h":44,"clickable":true,"text":"Count: 3"}
+{"depth":2,"kind":"label","part":true,"x":130,"y":58,"w":60,"h":16,"scrollable":true,"text":"Count: 3"}
+{"depth":1,"kind":"slider","x":60,"y":120,"w":200,"h":12,"clickable":true,"value":40}
+{"depth":0,"kind":"top","x":0,"y":0,"w":320,"h":172,"scrollable":true}
+{"depth":1,"kind":"button","part":true,"x":283,"y":135,"w":34,"h":34,"clickable":true,"text":"\uf053"}
+{"depth":2,"kind":"label","part":true,"x":296,"y":144,"w":9,"h":16,"scrollable":true,"text":"\uf053"}
+{"depth":1,"kind":"label","part":true,"x":0,"y":0,"w":320,"h":28,"hidden":true,"scrollable":true,"text":"Text"}
+[tree] end 8 of 8
+```
+
+A line has `depth`, `kind`, `x`, `y`, `w` and `h`, and of the others only those that say something:
+
+| Key | What it is |
+|---|---|
+| `depth` | 0 for the screen and for the top layer, 1 for what is on them, and so on |
+| `kind` | the name of the maker in [`lv`](binding-api.md#lv--widgets), such as `button`. Also `screen`, `top`, `row` for a row of a list and `tab` for a page of a tabview. For something LVGL builds inside a widget it is LVGL's own name, such as `dropdown-list` or `roller_label` |
+| `part` | `true` for a widget that no script has made or been given: the label in a button, the bar of a tabview, and everything the firmware draws |
+| `x`, `y`, `w`, `h` | the whole widget, in pixels of the screen, border included. (`.bounds()` is the area inside the border and the padding.) What is scrolled away is outside the screen |
+| `hidden`, `clickable`, `disabled`, `pressed`, `scrollable` | `true`, or not there. They are the widget's own: one inside a hidden widget is not `hidden` itself. LVGL has labels as `scrollable`, though a finger goes through one that is not `clickable` |
+| `beyond` | how many pixels of content are out of sight on the left, at the top, on the right and at the bottom, if there are any. The second is how far a list is scrolled down |
+| `text` | of a label, a checkbox or a textarea, the selected option of a dropdown or a roller, and the caption of a button, a row or a tab's button, which is the first label in it. So for [a row with columns](binding-api.md#a-row-with-columns) it is the first column, and the labels that follow the row have each their own. A row with no label has no `text`. A label shows its text as it is on the screen, dots included |
+| `cut` | `true` if the text has more than 200 characters, of which the first 200 are here |
+| `password` | how many characters a textarea with `password` holds. The text is never printed |
+| `value` | a number for a slider, a bar, an arc, a roller, a dropdown and a tabview, `true` or `false` for a switch, a checkbox and an LED |
+| `open` | whether a dropdown's list is open |
+
+All of it is ASCII, with everything else as `\u` escapes, so the encoding of the port does not matter. At most 500 widgets come at a time. If the last line says `end 500 of 1005`, then `tree 500` goes on from there. The tree can have changed in between. There has to be a line for each widget between the first number and the last: the board's USB driver drops one now and then, if what reads the port is slow, so a program should count them and ask again. `drive.ps1` does, and starts over when the number of widgets has changed between two parts. A change that leaves the number as it was cannot be seen.
+
+`tree` runs no script and changes nothing, so it works at any time, on the built-in screen as well. All it does early is a layout that is due, which would otherwise come with the next frame. Scripts have no such call: a script has the handles of its own widgets, and `.value()` and `.bounds()` on them.
+
+### A finger from the PC
+
+| Command | What the finger does |
+|---|---|
+| `touch tap X Y` | comes down and lifts |
+| `touch hold X Y MS` | stays for that long before it lifts. A long press takes 400 ms |
+| `touch drag X1 Y1 X2 Y2 MS` | moves from the one place to the other in that time, and lifts there |
+| `touch down X Y` | comes down, and stays down |
+| `touch move X Y` | is somewhere else at once |
+| `touch up` | lifts where it is |
+
+Places are pixels of the screen, as in the tree, and MS goes from 0 to 10000. The board answers every command with one line, which quotes the first 39 characters of it:
+
+| Answer | Meaning |
+|---|---|
+| `[touch] done tap 160 80` | LVGL has seen all of it, and what the handlers did is done: a render of the component runtime, or the start of another app. Animations, such as a list that rolls to a stop, go on |
+| `[touch] refused tap 400 80: that is not on the screen` | nothing was touched. The others are: a command that is none, a time out of range, another gesture that is not done yet, a finger that has to go up first or is not down, and a finger on the panel |
+| `[touch] stopped hold 160 80 3000: a finger is on the panel` | it was under way, and ended before its time: for that reason, because the script was replaced, or because a finger that was put down heard of nothing for 10 seconds |
+
+**To a script this is a person.** The firmware gives LVGL a second input device, and LVGL does the rest, so every rule about events holds, `"change"` and the [5 seconds](binding-api.md#a-call-has-5-seconds) a handler has included. That gives whoever has the port no power that they did not have, since they can replace the script as well. A pinned board takes these commands for the same reason, as it takes an upload.
+
+**A real finger goes first.** Nothing starts while one is on the panel, and one that comes down stops the gesture under way. The widget under that hears [its `"release"`](binding-api.md#one-release-for-each-press) and no `"click"`.
+
+**During an upload these are lines of the file**, like every command but `app-begin` and `app-end`, and get no answer. A gesture that was sent before the upload began goes on.
+
+[`drive.ps1`](../drive.ps1) sends commands and prints what the board says. It waits for each answer before it sends the next, and stops at a gesture that is not carried out:
+
+```powershell
+.\drive.ps1 tree
+.\drive.ps1 'touch drag 250 90 60 90 200' tree
+```
+
+| Exit code | Meaning |
+|---|---|
+| 0 | all of it was carried out |
+| 1 | an argument is wrong or the port failed |
+| 3 | the board refused or stopped a gesture, or a line of JavaScript threw. What came after it was not sent |
+| 6 | the board did not answer in time, which is 10 seconds, or what `-TimeoutSec` says, on top of the length of the gesture, or its answer was lost on the way. Only `tree` is ever sent again. A gesture or a line of JavaScript goes out once, so after this code it may have been carried out: look at the tree before you repeat it |
+| 8 | the board restarted |
+
+It takes any other line the REPL takes, too. To decide on what is there, dot-source [`tools/board.ps1`](../tools/board.ps1), which gives the tree as objects, and keep the port open for all of it:
+
+```powershell
+. .\tools\board.ps1
+Open-Board
+try {
+    $save = Get-BoardTree | Where-Object { $_.kind -eq 'button' -and $_.text -eq 'Save' }
+    (Invoke-Board "touch tap $($save.x + 5) $($save.y + 5)").Answer
+} finally { Close-Board }
+```
+
+[`tools/test-drive.ps1`](../tools/test-drive.ps1) tests both against a fake board. CI runs it in PowerShell 7 on Linux, so run it in Windows PowerShell after a change: `powershell.exe -ExecutionPolicy Bypass -File tools\test-drive.ps1`.
 
 ### Opening the port can restart the board
 

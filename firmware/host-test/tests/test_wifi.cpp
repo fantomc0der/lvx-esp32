@@ -6,6 +6,11 @@
 
 #include "host_test.h"
 
+#include <fstream>
+#include <sstream>
+
+#include "jsvm_internal.h"
+
 #include "stubs/Preferences.h"
 #include "stubs/WiFi.h"
 #include "stubs/esp_sntp.h"
@@ -151,6 +156,156 @@ void an_answer_that_hangs() {
   host_run_tasks();
   host_tick(600);
   check("answers to a script that was ended: it hears of none", !host_serial_contains_since(mark, "heard="));
+  finish();
+}
+
+const char kEnded[] = "[js] ERROR: the script did not return for 5000 ms and was ended\n";
+
+// The engine looks at the clock after 10,000 calls and turns, which is far too late here.
+void a_loop_of_calls_is_ended_in_time() {
+  for (const char *call : {"wifi.save('net', 'secret')", "wifi.forget()", "wifi.connect()", "wifi.status()",
+                           "wifi.scan(() => {})"}) {
+    const std::string name = std::string("loop: ") + call;
+    const size_t base = host_heap_live_bytes();
+    const size_t mark = host_serial_mark();
+    check((name + ": evaluates").c_str(),
+          run_script((std::string("lv.timer(20, () => { while (true) { sys.uptime(); ") + call + "; } });").c_str()));
+    const int64_t before = jsvm_uptime_ms();
+    host_clock_run(100);
+    host_tick(40);
+    host_clock_run(0);
+    const int64_t took = jsvm_uptime_ms() - before;
+    check((name + ": is ended").c_str(), jsvm_script_ended() && host_serial_contains_since(mark, kEnded));
+    if (took >= 5000 && took < 7500) ok((name + ": after its time and no later").c_str());
+    else bad((name + ": after its time and no later").c_str(), std::to_string(took) + " ms");
+    finish();
+    check_eq((name + ": nothing is leaked").c_str(), host_heap_live_bytes(), base);
+  }
+}
+
+// Everything the layer gives a script, as [name, function, this]. What is not one of the
+// engine's own globals is the firmware's.
+const char kEverything[] = R"JS(
+const all = [], of = (name, o, self) => {
+  for (const k of Object.getOwnPropertyNames(o)) if (typeof o[k] === "function") all.push([name + "." + k, o[k], self]);
+};
+const globals = Object.getOwnPropertyNames(globalThis);
+for (const k of globals.slice(Math.min(...["console", "lv", "sys", "fs"].map(n => globals.indexOf(n))))) {
+  if (typeof globalThis[k] === "function") all.push([k, globalThis[k]]);
+  else of(k, globalThis[k]);
+}
+const widget = lv.screen(), timer = lv.timer(1e6, () => {});
+of("widget", Object.getPrototypeOf(widget), widget);
+of("timer", Object.getPrototypeOf(timer), timer);
+all.push(["sys.onExit()", sys.onExit(() => {})]);
+// One of these gets each function past what it refuses.
+const given = [[], [widget], ["/x", "/x"], [() => {}], [10, () => {}], ["click", () => {}], [1]];
+)JS";
+
+constexpr size_t kGiven = 7;
+
+// Calls one of them when the time is up: whether it says so rather than do anything. The
+// allocator hooks cannot say so, only the function itself.
+bool asks(size_t fn, size_t given) {
+  run_script((std::string(kEverything) + "globalThis.probe = [all[" + std::to_string(fn) + "][1], all[" +
+              std::to_string(fn) + "][2], ...given[" + std::to_string(given) + "]];").c_str());
+  std::string why;
+  {
+    JSValue error;
+    {
+      JsvmScriptCall call;
+      JSValue global = JS_GetGlobalObject(jsvm_ctx), probe = JS_GetPropertyStr(jsvm_ctx, global, "probe"), v[4];
+      for (uint32_t i = 0; i < 4; i++) v[i] = JS_GetPropertyUint32(jsvm_ctx, probe, i);
+      const int argc = JS_IsUndefined(v[2]) ? 0 : JS_IsUndefined(v[3]) ? 1 : 2;
+      host_clock_advance(6000);
+      JS_FreeValue(jsvm_ctx, JS_Call(jsvm_ctx, v[0], v[1], argc, v + 2));
+      error = JS_GetException(jsvm_ctx);
+      for (JSValue one : v) JS_FreeValue(jsvm_ctx, one);
+      JS_FreeValue(jsvm_ctx, probe);
+      JS_FreeValue(jsvm_ctx, global);
+    }
+    JsvmScriptCall call;
+    if (const char *text = JS_ToCString(jsvm_ctx, error)) {
+      why = text;
+      JS_FreeCString(jsvm_ctx, text);
+    }
+    JS_FreeValue(jsvm_ctx, error);
+  }
+  finish();
+  return why == "InternalError: interrupted";
+}
+
+// How often the sources of the layer have `what` in them.
+int in_the_sources(const std::string &what) {
+  int n = 0;
+  for (const char *file : {"jsvm_core.cpp", "bindings_lv.cpp", "bindings_sys.cpp", "bindings_fs.cpp", "bindings_wifi.cpp"}) {
+    std::ifstream in(std::string(BINDINGS_PATH) + "/" + file);
+    std::stringstream text;
+    text << in.rdbuf();
+    const std::string source = text.str();
+    for (size_t at = source.find(what); at != std::string::npos; at = source.find(what, at + 1)) n++;
+  }
+  return n;
+}
+
+// A function that can take long asks for the time before it begins. Which can is not for a
+// test to know, so each that does not ask has its reason here.
+void every_function_asks_or_is_fast() {
+  static fs::FS sd;
+  jsvm_set_filesystem(&sd, nullptr);
+  struct { const char *name, *why; bool seen; } fast[] = {
+      {"sys.uptime", "reads a counter", false},
+      {"sys.time", "reads the clock", false},
+      {"sys.utcOffset", "works it out from its arguments", false},
+      {"sys.fps", "reads a number that the board keeps", false},
+      {"sys.onExit", "puts one entry at the head of a list", false},
+      {"sys.pinned", "reads flash once, and RAM from then on", false},
+      {"fs.available", "reads two pointers", false},
+      {"lv.screen", "makes a handle", false},
+      {"lv.size", "makes an object of two numbers", false},
+      {"timer.stop", "takes one timer off its lists", false},
+  };
+
+  const size_t mark = host_serial_mark();
+  run_script((std::string(kEverything) + "console.log('names=' + all.map(a => a[0]).join(' ') + ' .');\n").c_str());
+  finish();
+  const std::string got = host_serial_since(mark);
+  std::istringstream names(got.substr(got.find("names=") + strlen("names=")));
+  int made_by_name = 0;
+  std::string name;
+  for (size_t i = 0; names >> name && name != "."; i++) {
+    if (name.rfind("lv.", 0) != 0 || in_the_sources("JS_SetPropertyStr(ctx, lv, \"" + name.substr(3) + "\"")) made_by_name++;
+    bool asked = false;
+    for (size_t given = 0; given < kGiven && !asked; given++) asked = asks(i, given);
+    const char *why = nullptr;
+    for (auto &f : fast)
+      if (name == f.name) why = f.why, f.seen = true;
+    if (asked && why) bad((name + ": asks for the time").c_str(), std::string("so it needs no reason not to: ") + why);
+    else check((name + (why ? std::string(": does not ask for the time, since it ") + why : ": asks for the time")).c_str(), asked || why);
+  }
+  for (const auto &f : fast) check((std::string(f.name) + ": is there").c_str(), f.seen);
+  // Or a function on the handle of a new kind, or one that another gives back, is not in kEverything.
+  check_eq("every function in the sources was tried", made_by_name,
+           in_the_sources("JS_NewCFunction(") + in_the_sources("JS_NewCFunctionData("));
+  jsvm_set_filesystem(nullptr, nullptr);
+}
+
+// The next scan is under way, and its answer due, before the callback has returned.
+void a_scan_after_every_scan() {
+  check("scans: evaluates", run_script(R"JS(
+    globalThis.scans = 0;
+    const again = () => { if (++scans < 200) wifi.scan(again); for (let i = 0; i < 4; i++) sys.uptime(); };
+    wifi.scan(again);
+  )JS"));
+  host_clock_run(100);
+  for (int i = 0; i < 10; i++) {
+    host_clock_advance(300);
+    host_settle();
+  }
+  host_clock_run(0);
+  const size_t mark = host_serial_mark();
+  jsvm_repl_line("console.log('scans=' + scans)");
+  check_printed("scans: LVGL hears of one a pass", mark, "scans", "10");
   finish();
 }
 
@@ -310,6 +465,9 @@ int main() {
   saving_is_all_or_nothing();
   an_exit_handler_that_uses_the_radio();
   an_answer_that_hangs();
+  a_scan_after_every_scan();
+  a_loop_of_calls_is_ended_in_time();
+  every_function_asks_or_is_fast();
   every_function_is_known();
   a_sketch_that_asks_itself_is_left_alone();
   the_board_sketch_chooses_the_server();

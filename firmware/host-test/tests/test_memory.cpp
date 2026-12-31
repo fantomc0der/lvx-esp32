@@ -196,6 +196,32 @@ void large_garbage_is_collected_in_time() {
   )JS").c_str(), "got=false,true");
 }
 
+// A promise takes the error for a rejection, and nobody hears of one that nothing catches.
+void running_out_is_said() {
+  const char kSaid[] = "[js] the script ran out of memory, and a promise or a catch has the error\n";
+  struct { const char *name, *body; bool said; } const kCases[] = {
+      {"out: a promise chain that keeps every step",
+       "const kept = 'x'.repeat(7e6); const next = () => Promise.resolve().then(next); next();", true},
+      {"out: an async function", "(async () => { 'x'.repeat(1e7); })();", true},
+      {"out: a script that catches it", "try { 'x'.repeat(1e7); } catch (e) {}", true},
+      {"out: not beside the error itself", "lv.timer(10, () => 'x'.repeat(1e7), { once: true });", false},
+      {"out: but beside another error", "lv.timer(10, () => { try { 'x'.repeat(1e7); } catch (e) {} null.other; }, { once: true });", true},
+      {"out: nor for a script that has enough", "'x'.repeat(1e6);", false},
+  };
+  for (const auto &c : kCases) {
+    const size_t mark = host_serial_mark();
+    run_script(c.body);
+    host_tick(20);
+    jsvm_repl_line("'still here'");
+    const std::string got = host_serial_since(mark);
+    const size_t at = got.find(kSaid);
+    check(c.name, (at != std::string::npos) == c.said && got.find(kSaid, at + 1) == std::string::npos &&
+                  got.find("[repl] still here\n") != std::string::npos && !jsvm_script_ended());
+    jsvm_stop();
+    host_settle();
+  }
+}
+
 // The example under "Looking for a leak", on the engine and the timers it is written for.
 void the_recipe_in_the_docs() {
   std::ifstream file(BINDING_API_PATH);
@@ -241,6 +267,7 @@ int main() {
   each_heap_figure_is_its_own();
   what_the_script_holds();
   large_garbage_is_collected_in_time();
+  running_out_is_said();
   the_recipe_in_the_docs();
 
   const int rc = report("test_memory");
