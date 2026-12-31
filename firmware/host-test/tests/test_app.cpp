@@ -127,6 +127,8 @@ void a_board_that_boots_into_it() {
   size_t mark = boot(kLauncher, kHangs, true);
   check_text("pin: the launcher comes up", current(), "/app.js");
   check_text("pin: and says why", noticed(), "/apps/it.js was ended: it did not return for 5 s");
+  check("pin: over serial too",
+        host_serial_contains_since(mark, "[app] a call did not return while /apps/it.js ran, opening the launcher\n"));
   check("pin: the pin stays", jsvm_pinned_app() && strcmp(jsvm_pinned_app(), "/apps/it.js") == 0);
   check_text("pin: the corner leads back to it", corner(), LV_SYMBOL_LEFT);
   hang(50);
