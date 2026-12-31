@@ -7,7 +7,7 @@
 // `change`, how storage fails) are pinned down here.
 
 import { readFileSync } from "node:fs";
-import { makeLv, makeFs, makeSys, makeWifi, MADE_OF_PARTS, ALIGNS, RAISES, START_BACKLIGHT } from "./lv-mock.mjs";
+import { makeLv, makeFs, makeSys, makeWifi, MADE_OF_PARTS, ALIGNS, RAISES, READS, START_BACKLIGHT } from "./lv-mock.mjs";
 import { deriveModel } from "./widget-methods.mjs";
 
 let passed = 0;
@@ -272,6 +272,87 @@ it("a getter that deletes the widget makes set() throw", () => {
   const l = lv.label(screen, { text: "before" });
   throws(() => l.set({ text: "after", get pad() { l.delete(); return 3; } }), TypeError, "widget has been deleted");
   eq(l.props.text, "before");
+});
+
+// Each prop whose conversion can run script, with every kind of widget that has it, a value
+// that runs `by` as it is converted, and what a Symbol there does: throw or nothing.
+const conversions = () => {
+  const { lv } = makeLv(), out = [];
+  const inside = { pair: v => [0, v], options: v => ["a", v] };
+  for (const [kind, props] of Object.entries(READS)) for (const [key, how] of Object.entries(props)) {
+    for (const tag of Object.keys(lv).filter(t => t === kind || (!kind && !["screen", "size", "timer", "symbol"].includes(t)))) {
+      if (key === "value" && !["slider", "bar", "arc", "roller", "dropdown", "tabview", "textarea"].includes(tag)) continue;
+      out.push([tag, key, inside[how] ?? (v => v)]);
+    }
+  }
+  return out;
+};
+
+it("a value whose conversion throws, or is a Symbol, leaves the widget as it was, or unmade", () => {
+  const no = { toString() { throw new Error("no"); }, valueOf() { throw new Error("no"); } };
+  const all = conversions();
+  eq(all.length > 200, true, `only ${all.length} of them`);
+  for (const [tag, key, holding] of all) {
+    const { lv, screen, stats } = makeLv();
+    const w = lv[tag](screen, { hidden: false }), before = JSON.stringify(w.props), sets = stats.sets;
+    for (const [bad, type, why] of [[no, Error, "no"], [Symbol("s"), TypeError, "Symbol"]]) {
+      const props = { hidden: true, [key]: holding(bad), scroll: false };
+      throws(() => w.set(props), type, why);
+      throws(() => lv[tag](screen, props), type, why);
+      eq([JSON.stringify(w.props), stats.sets - sets, screen.kids.length], [before, 0, 1], `${tag} ${key} ${why}`);
+    }
+  }
+});
+
+it("a value whose conversion deletes the widget makes set() throw, and nothing is written", () => {
+  for (const [tag, key, holding] of conversions()) {
+    const { lv, screen } = makeLv();
+    const w = lv[tag](screen, { hidden: false }), before = JSON.stringify(w.props);
+    const gone = { toString() { w.delete(); return "1"; }, valueOf() { w.delete(); return 1; } };
+    throws(() => w.set({ hidden: true, [key]: holding(gone) }), TypeError, "widget has been deleted");
+    eq(JSON.stringify(w.props), before, `${tag} ${key}`);
+  }
+});
+
+it("a value() or a push() whose conversion throws or deletes the widget writes nothing", () => {
+  const act = (w, v) => w.tag === "chart" ? w.push(v) : w.value(v);
+  for (const tag of ["slider", "textarea", "roller", "tabview", "chart"]) {
+    const { lv, screen } = makeLv();
+    const w = lv[tag](screen), before = JSON.stringify([w.props, w.pushed, w.active]);
+    throws(() => act(w, Symbol("s")), TypeError, "Symbol");
+    const gone = { toString() { w.delete(); return "1"; }, valueOf() { w.delete(); return 1; } };
+    throws(() => act(w, gone), TypeError, "widget has been deleted");
+    eq(JSON.stringify([w.props, w.pushed, w.active]), before, tag);
+  }
+});
+
+it("an object is what it is converted to, and a Symbol that the board does not convert does nothing", () => {
+  const { lv, screen, flow } = makeLv();
+  const is = v => ({ toString: () => String(v), valueOf: () => v });
+  const w = lv.obj(screen, { align: is("center"), flex: is("column"), w: is(7), text: is("t") });
+  eq([w.props.align, flow(w), w.props.w, w.props.text], ["center", "column", 7, "t"]);
+  eq(lv.roller(screen, { options: { length: 2, 0: is("a"), 1: 5 }, value: is(1) }).props.value, 1, "options that are no array");
+  eq(lv.arc(screen, { range: [is(5), 9] }).value(), 5, "an end of a range");
+  const s = Symbol("s");
+  eq(flow(lv.obj(screen, { flexAlign: s, range: s, hidden: s, bg: s })), "row");
+  eq(lv.dropdown(screen, { options: s }).rows.length, 3, "options");
+  eq(lv.switch(screen, { value: s }).value(), true, "a boolean");
+});
+
+it("the props that are converted are the ones in the C, each read the same way", () => {
+  const c = readFileSync("firmware/lvgl-js-bindings/src/bindings_lv.cpp", "utf8");
+  const body = c.match(/static bool read_props\([^]*?\n\}\n/)[0];
+  const found = {};
+  let tags = [""];
+  for (const line of body.split("\n")) {
+    if (line.startsWith("  if (cls ==")) tags = [...line.matchAll(/&lv_(\w+)_class/g)].map(([, tag]) => tag);
+    else if (line.startsWith("  in.") || line === "  }") tags = [""];
+    const read = line.match(/\bin\.(\w+)\("(\w+)"/);
+    // Those never run script: an object is true, no colour, or a list of words that are strings.
+    if (read && !["flag", "color", "flex_align"].includes(read[1])) for (const tag of tags) (found[tag] ??= {})[read[2]] = read[1];
+  }
+  const sorted = o => Object.keys(o).sort().map(k => [k, typeof o[k] === "object" ? sorted(o[k]) : o[k]]);
+  eq(sorted(READS), sorted(found));
 });
 
 // ---------------------------------------------------------------- the panel

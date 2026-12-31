@@ -23,9 +23,10 @@
 //   * `x`, `y` and `align` each keep the other two, in w.props, and a new widget that is not
 //     given an `x` or a `y` has none there, which is 0 on the board. An `align` that is
 //     none of the names the board has is ignored.
-//   * A props object is read in full before anything is done with it, so a getter
-//     that throws leaves a widget as it was, or unmade, and one that deletes the
-//     widget makes .set() throw.
+//   * A props object is read in full before anything is done with it, and every value in
+//     it converted (READS), so a getter or a toString() that throws leaves a widget as it
+//     was, or unmade, and one that deletes the widget makes .set() throw. A Symbol throws
+//     where the board needs a number or a string.
 //   * A button's or a list row's `text` goes into the first label inside it,
 //     whoever made that, or a new one if there is none, so widget counts match.
 //   * A label or checkbox given no text shows LVGL's placeholder.
@@ -267,13 +268,42 @@ const PLACEHOLDER = { label: "Text", checkbox: "Check box" };
 // How many options LVGL puts in a new picker, "Option 1" and so on.
 const PLACEHOLDER_ROWS = { roller: 5, dropdown: 3 };
 
-// The rows an `options` prop comes to, or null for something that is not a list.
+// The rows an `options` prop comes to once it is converted, or null for something that is
+// not a list.
 function rowsOf(options) {
-  if (typeof options !== "string") {
-    if (options.length === undefined) return null;
-    options = Array.from(options, String).join("\n");
-  }
-  return options.split("\n");
+  if (options.length === undefined) return null;
+  return (typeof options === "string" ? options : options.join("\n")).split("\n");
+}
+
+// The props whose conversion can run script or throw, each with the PropReader method that
+// reads it in read_props() in the C: "" has those of every kind, and the rest are by tag.
+export const READS = {
+  "": { w: "size", h: "size", align: "word", x: "number", y: "number", text: "text", font: "number",
+        range: "pair", value: "value", pad: "number", radius: "number", flex: "word",
+        border: "number" },
+  arc: { rotation: "number", angles: "pair" },
+  chart: { points: "held_number", divs: "pair" },
+  tabview: { bar: "number" },
+  roller: { options: "options", visibleRows: "number" },
+  dropdown: { options: "options" },
+  led: { brightness: "held_number" },
+  spinner: { duration: "number", sweep: "number" },
+  textarea: { placeholder: "text", maxLength: "number" },
+};
+
+// A value as the board converts it, before it looks at the widget. What cannot run script is
+// returned as it was given, so that w.props has what the app wrote.
+function convert(tag, how, v) {
+  if (how === "value")
+    how = tag === "textarea" ? "text" : [...RANGED, "roller", "dropdown", "tabview"].includes(tag) ? "number" : null;
+  let to = v;
+  if (how === "text" || how === "word") to = `${v}`;
+  else if (how === "pair") to = [+v[0], +v[1]];
+  else if (how === "options") {
+    const { length } = v;
+    if (length !== undefined) to = Array.from({ length }, (_, i) => `${v[i]}`);
+  } else if (how) to = +v;
+  return Object(v) === v ? to : v;
 }
 
 // The widgets LVGL builds out of children, kMadeOfParts[] in the C: clean() refuses
@@ -362,17 +392,17 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
   const die = () => { throw new TypeError("widget has been deleted"); };
 
   // The C layer's `has()` check: undefined and null mean "not given".
-  function readProps(p) {
+  function readProps(tag, p) {
     const given = [];
     for (const k in p) {
       const v = p[k];
-      if (v !== undefined && v !== null) given.push([k, v]);
+      if (v !== undefined && v !== null) given.push([k, convert(tag, READS[""][k] ?? READS[tag]?.[k], v)]);
     }
     return given;
   }
 
   function makeWidget(tag, parent, props) {
-    const given = props && readProps(props);
+    const given = props && readProps(tag, props);
     if (parent?.dead) die();
     if (tag !== "tab" && MADE_OF_PARTS.includes(parent?.tag))   // a tab is LVGL's own
       throw new TypeError(`an lv.${parent.tag} cannot have other widgets inside it`);
@@ -400,7 +430,7 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
       stats.sets++;
       const row = w.props.value;
       for (const [k, v] of given) {
-        if (k === "align" && !ALIGNS.includes(String(v))) continue;
+        if (k === "align" && !ALIGNS.includes(v)) continue;
         w.props[k] = v;
         if (k === "text" && (tag === "button" || tag === "row")) ensureLabel(w, v);
         if (k === "flexAlign") w.flow ??= "row";
@@ -422,7 +452,7 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
 
     w.set = p => {
       live();
-      const given = readProps(p);
+      const given = readProps(tag, p);
       live();
       patches.push({ tag: w.tag, keys: Object.keys(p).sort() });
       apply(given);
@@ -440,12 +470,14 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
 
     w.value = (...args) => {
       live();
-      if (tag === "tabview") return args.length ? selectTab(w, args[0]) : w.active;
       if (!args.length) {
+        if (tag === "tabview") return w.active;
         const at = w.props.value ?? { led: true, textarea: "" }[tag];
         return w.rows ? at : valueOf(tag, at, w.props.range);
       }
-      const [v] = args;   // undefined is a value too, once it is passed
+      const v = convert(tag, "value", args[0]);   // undefined is a value too, once it is passed
+      live();
+      if (tag === "tabview") return selectTab(w, v);
       w.props.value = w.rows ? heldTo(w.rows, v) : tag === "textarea" ? fieldText(w, v) : valueOf(tag, v, w.props.range);
       return w;
     };
@@ -467,8 +499,10 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
     w.push = n => {
       live();
       if (tag !== "chart") throw new TypeError("push() only works on lv.chart widgets");
+      n = +(n ?? 0);
+      live();
       // The largest number in 32 bits is LVGL's mark for a point with no value.
-      w.pushed.push(n > 2 ** 31 - 1 ? 2 ** 31 - 2 : nearest32(n ?? 0));
+      w.pushed.push(n > 2 ** 31 - 1 ? 2 ** 31 - 2 : nearest32(n));
       return w;
     };
     w.target = (...args) => {

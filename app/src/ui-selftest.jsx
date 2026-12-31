@@ -667,6 +667,48 @@ async function run() {
   quitting.tree.update(pair(false));
   midway.push(first.current.index(), second.current.index(), count(hall));
   render(null, hall);
+  // One function ref, which goes from a label to the slider of an .update() that comes from
+  // inside a render: by the cleanup of a child that goes, and by the body of one that comes.
+  const moved = [];
+  const Calls = ({ on, by }) => { if (on === "body") by(); useEffect(() => on === "cleanup" ? by : undefined, []); return null; };
+  for (const on of ["cleanup", "body"]) {
+    let calls = 0, now = null;
+    const heard = [], ref = w => { now = w; heard.push(w ? "set" : "cleared"); };
+    const by = () => { if (!calls++) quitting.tree.update(<slider ref={ref} value={7} />); };
+    const leaves = <label ref={ref}><obj><Calls on={on} by={by} /></obj></label>;
+    quitting.tree = render(on === "cleanup" ? leaves : null, hall);
+    quitting.tree.update(on === "cleanup" ? null : leaves);
+    moved.push(heard.join() === "set,cleared,set" && now !== null && now.value() === 7 && count(hall) === 1 || `${on}: ${heard}`);
+    render(null, hall);
+  }
+  // A prop that calls .update() as the C layer converts it, for a widget that is there and
+  // for one that is being made.
+  const converted = [];
+  for (const made of [false, true]) for (const how of ["value", "range"]) {
+    let calls = 0;
+    const w = { current: null };
+    const at = (value, more) => <slider ref={w} value={value} {...more} />;
+    const v = { valueOf() { if (!calls++) quitting.tree.update(at(3)); return 60; } };
+    quitting.tree = render(made ? null : at(1), hall);
+    quitting.tree.update(how === "value" ? at(v) : at(60, { range: [v, 90] }));
+    converted.push(calls > 0 && w.current !== null && w.current.value() === 3 && count(hall) === 1 || `${how}, ${made ? "made" : "patched"}`);
+    render(null, hall);
+  }
+  const objects = {};
+  const word = { toString: () => "two" }, n = { valueOf: () => 1 };
+  const keepIn = name => w => { if (w) objects[name] = w; };
+  render([<slider ref={keepIn("pair")} range={[{ valueOf: () => 5 }, 9]} value={n} />,
+          <slider ref={keepIn("typed")} range={new Int32Array([6, 9])} value={n} />,
+          <dropdown ref={keepIn("list")} options={["one", word]} value={n} />,
+          <textarea ref={keepIn("field")} value={word} />], hall);
+  const objectsAre = [objects.pair.value(), objects.typed.value(), objects.list.value(), objects.field.value()].join();
+  render(null, hall);
+  let send, reduced = 0, counted;
+  const Counts = () => { const [n, d] = useReducer((n, by) => { reduced++; return n + by; }, 1); send = d; counted = n; return null; };
+  render(<Counts />, hall);
+  send(2);
+  send(3);
+  const beforeFrame = `${reduced} ${counted}`;
   const overReports = reports.slice(reported);
   const ticksGone = headless.ticks;
   await frame();
@@ -689,7 +731,14 @@ async function run() {
     overs.length === 0 || `not from ${overs.join(", ")}`);
   check("an .unmount() from a body too, and the next .update() mounts all in order", () =>
     midway.join() === "0,0,1,2" || midway.join());
-  check("neither of which reports an error", () => overReports.length === 0 || overReports.join());
+  check("a function ref that goes to a widget of an .update() from inside a render hears of the last one first", () =>
+    moved.every(m => m === true) || moved.join());
+  check("a prop whose conversion calls .update() is not written over what that rendered", () =>
+    converted.every(c => c === true) || converted.join());
+  check("an object for a prop is what it is converted to", () => objectsAre === "5,6,1,two" || objectsAre);
+  check("useReducer reduces at once and renders within a frame", () =>
+    beforeFrame === "2 1" && counted === 6 || `${beforeFrame} ${counted}`);
+  check("none of which reports an error", () => overReports.length === 0 || overReports.join());
   console.error = report;
   hall.delete();
 
