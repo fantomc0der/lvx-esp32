@@ -178,6 +178,11 @@ void every_slow_native_call() {
     ends(call, std::string("sys.onExit(() => at('left'));\nconst w = lv.obj(lv.screen());\nlv.timer(20, () => { at('in'); while (true) { sys.uptime(); ") +
                    call + "; } });", "in");
   }
+  ends("what a binding throws then cannot be caught", R"JS(
+    let caught = false;
+    sys.onExit(() => at(caught ? "caught" : "left"));
+    lv.timer(20, () => { at("in"); try { while (true) { sys.uptime(); fs.size("/x"); } } catch (e) { caught = true; } });
+  )JS", "in");
 }
 
 void where_it_was_is_reported() {

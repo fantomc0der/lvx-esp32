@@ -198,7 +198,7 @@ static int is_overdue(JSRuntime *, void *) {
     return 1;
   }
   if (g_watch) g_watch();
-  if (!g_overdue && jsvm_uptime_ms() < g_deadline) return 0;
+  if (jsvm_uptime_ms() < g_deadline) return 0;
   end_time();
   return 1;
 }
