@@ -363,7 +363,7 @@ These are what one takes, and how many there were when the error came, each meas
 | a tab, with its page | 620 | not measured |
 | chart, with 60 points | 630 | 248 |
 | textarea | 620 | 262 |
-| dropdown, with four options | 650 | 238 |
+| dropdown, with four options | 700 | 231 |
 | keyboard | 1,200 | 127 |
 
 The other kinds take from 130 bytes (led, list, a button without a text) to 470 (spinner). A widget's first `w`, `color`, `font` and the like add to that, 67 bytes for a label with five of them (a size in percent counts for two), and so do its first handler and each character of its text. A chart takes 4 bytes for each of its `points`.
@@ -450,7 +450,7 @@ Options and a mode that are the same as before change nothing when no `value` co
 
 On firmware older than these rules, `options` without a `value` select the first one and turn `infinite` off unless it is in the same call, `infinite` alone does nothing, and an infinite roller takes a `value` past the end for a row further round. Passing `value` and `infinite` with every change of `options` works on both.
 
-A dropdown's options may be set while the user has its list open, by a timer or a `fetch()` for instance. The list stays open, shows the new options, and is resized and placed to fit them. It also stays where the user scrolled it, unless a `value` in the same call selects another row, in which case it scrolls to that. A finger that is on the list at that moment picks whatever row is under it when it lifts. Hiding a dropdown, or what contains it, does not close its list, which LVGL keeps on the screen itself, though it does [take a finger off it](#touch-and-scrolling); deleting either one takes the list along.
+A dropdown's options may be set while the user has its list open, by a timer or a `fetch()` for instance. The list stays open, shows the new options, and is resized and placed to fit them. It also stays where the user scrolled it, unless a `value` in the same call selects another row, in which case it scrolls to that. A finger that is on the list at that moment picks whatever row is under it when it lifts, and nothing if the new list does not reach that far. Hiding a dropdown, or what contains it, does not close its list, which LVGL keeps on the screen itself, though it does [take a finger off it](#touch-and-scrolling); deleting either one takes the list along.
 
 ### A dropdown's list
 
@@ -495,9 +495,9 @@ Only a finger opens the list, and there is no prop or method for that, or for th
 
 260 is the most a list is given, however high the display. The list opens with the selected row at its top, or as near to that as the end of the list allows.
 
-**It is as wide as the dropdown or as its longest option, whichever is more**, and starts at the dropdown's left edge. An option too long for the room from there to the right of the screen goes off it, and dragging the list then scrolls the whole screen sideways. So keep the options of a dropdown at the right short, or put it further left. A `w` makes a list wider, never narrower than its options.
+**It is as wide as the dropdown or as its longest option, whichever is more**, and starts at the dropdown's left edge, or as far left of that as it has to for all of it to be on the screen. A `w` makes a list wider, never narrower than its options, but none is wider than the screen, less the screen's `pad`. An option longer than that is cut off at the right, and a finger scrolls the list sideways to read the rest. The list opens with the start of its options in view.
 
-It is placed when it opens, and again when it is given [other options](#what-a-picker-has-selected) while open. Moving the dropdown in between, or scrolling a container it is in, leaves the list where it was. Scrolling the screen itself moves the two together, since the list is the screen's child.
+It is placed when it opens, and again when it is given [other options](#what-a-picker-has-selected) while open. It ends no lower than the screen does: one that comes down to its last row of pixels can cover the dropdown's by one. Moving the dropdown in between, or scrolling a container it is in, leaves the list where it was. Scrolling the screen itself moves the two together, since the list is the screen's child. A list may reach into the `pad` at the bottom of the screen, and a drag on it can then scroll the screen by as much; that is undone when the list closes.
 
 #### What it looks like
 
@@ -505,7 +505,7 @@ The list is a widget of its own, in the theme's dark gray with light text. No pr
 
 #### Whose child it is
 
-The list is a child of the screen, wherever the dropdown is. So the dropdown's container does not cut it off, and has no more children for it: `.index()` in there counts the dropdown alone. The screen does have one more, hidden while the list is closed. It comes right after a dropdown that is on the screen itself, so a widget made next has an `.index()` one higher than you might expect, and it moves to the end of the screen's children when it opens, which takes that one off again.
+The list is a child of the screen, wherever the dropdown is. So the dropdown's container does not cut it off, and has no more children for it: `.index()` in there counts the dropdown alone. The screen does have one more, hidden while the list is closed. It is made along with the dropdown, wherever that is, so the widget that is made on the screen next has an `.index()` one higher than you might expect, and it moves to the end of the screen's children when it opens, which takes that one off again.
 
 Being last, an open list is over everything the screen had by then, and takes the touches there. A widget made on the screen while it is open goes on top of it. [The firmware's corner button](#apps-and-getting-back) is always on top, and a tap on it leaves the app, so the part of a list that is under it cannot be used. Under the component runtime the list stays on top, whatever [a render adds](ui-runtime.md#how-the-reconciler-works-and-where-it-stops).
 
@@ -517,7 +517,8 @@ Being last, an open list is over everything the screen had by then, and takes th
 |---|---|---|
 | taps the closed dropdown, which opens the list as it lifts | `"press"`, `"ready"`, `"release"`, `"click"` | the selected row |
 | is on the list, or scrolls it | nothing | |
-| lifts from a row, which closes the list | `"cancel"`, `"change"` | the new row in both, also when it was the selected one already |
+| lifts from a row, or beside it at the same height, which closes the list | `"cancel"`, `"change"` | the new row in both, also when it was the selected one already |
+| slides off the list and lifts above or below it, which leaves the list open | nothing | the selected row |
 | taps the dropdown again, which closes the list as it lifts | `"press"`, `"cancel"`, `"release"`, `"click"` | the selected row |
 | comes down on anything else but a keyboard, which closes the list at once | `"cancel"` | the selected row |
 
@@ -525,7 +526,9 @@ There is a `"pressing"` after each `"press"` too, as on [any widget](#events). A
 
 **A touch beside the list is not used up by closing it.** The widget there gets it as well, so a tap meant only to dismiss the list presses the button it lands on. A tap on a second dropdown closes the first and opens the second: `"cancel"` on the one as the finger comes down, then `"ready"`, `"release"` and `"click"` on the other as it lifts. No two are open at a time.
 
-**A row is picked where the finger lifts, not where it came down.** On a list with room for all its options, a finger that slides to another row picks that one, though the one it came down on stays marked, and one that slides off the side of the list still picks the row at that height. Where the list or the screen scrolls, a finger that has scrolled picks nothing, and the list stays open.
+**A row is picked where the finger lifts, not where it came down.** On a list with room for all its options, a finger that slides to another row picks that one, though the one it came down on stays marked, and one that slides off the side of the list still picks the row at that height. One that lifts above or below the list picks nothing, so sliding back onto the dropdown is a way to leave everything as it is, and the list stays open for another try. Where the list or the screen scrolls, a finger that has scrolled picks nothing either.
+
+On firmware older than these rules, a finger that lifts well above the list or anywhere below it picks the last row, a long option goes off the right of the screen, and dragging it into view scrolls the whole screen, which stays there after the list has closed.
 
 ### Which tab is shown
 
@@ -625,7 +628,7 @@ function Dial() {
 render(<Dial />);
 ```
 
-Give a dial `w` and `h` that are the same, and a `range` at least 20 wide. Without a `value` it starts at 0, or at the end of its `range` that is nearer to 0 if that is not in it, as a slider does. (On older firmware an arc without a `value` can read back -32768, and is then drawn half full.) The rest of this section says why the box is square and the range that wide, and what else a finger does. The numbers in it are for this board, as measured in [the host build](host-test.md).
+Give a dial `w` and `h` that are the same. Without a `value` it starts at 0, or at the end of its `range` that is nearer to 0 if that is not in it, as a slider does. (On older firmware an arc without a `value` can read back -32768, and is then drawn half full.) The rest of this section says why the box is square, and what else a finger does. The numbers in it are for this board, as measured in [the host build](host-test.md).
 
 #### Where a finger turns it
 
@@ -662,11 +665,21 @@ Angles are whole degrees, clockwise, from 0 at the right: 90 is the bottom, 180 
 
 Values go clockwise as well, from the first of `range` at the start of the ring to the second at its end. With the larger one first, `[100, 0]`, they go down clockwise, and the filled part is the one from the knob to the end.
 
-**A finger in the gap changes nothing**, except within about 16 pixels of an end, which counts as that end. A dial that is dragged past its end waits there, and once the finger has come through the gap to the ring on the other side it goes to that end: from the largest value to the smallest or back, at once or through the values between them. A full circle has no gap to wait in, so there it happens as soon as the finger passes the point where the ring begins. Leave a gap in a dial for which that would be wrong.
+**A finger in the gap changes nothing**, except within about 16 pixels of an end, which counts as that end.
 
-**A range of few values gets stuck.** The dial leaves an end of its range only if it can turn half of the way to the next value between two looks at the finger. LVGL looks every 16 ms at the soonest, in which the dial turns 11 degrees. So `[0, 5]`, whose values are 54 degrees apart on the default angles, stays at 0 or at 5 while a finger drags it, unless the board is busy enough to look much less often. `[0, 20]` is fine, on a full circle too. For fewer values, or for steps, use a wider range and round what is made of the value: with `range: [0, 60]`, `Math.round(w.value() / 5) * 5` is a number of minutes in steps of five. Do not write the rounded value back, which [holds the dial in place](ui-runtime.md#controlled-inputs).
+**A dial that is dragged past its end waits there**, however far round the finger goes, and follows it again once it has come back over that end. So one drag never goes from the largest value to the smallest or back, on a full circle either, where the two are at the same place. Lifting the finger and putting it down again does, since a new touch turns the dial to where it is. Three things decide what counts as past the end:
 
-A finger cannot set more than one value for each degree either. With `[0, 1000]` on the default angles it reaches both ends and about a quarter of what is between them.
+- A finger that comes down on the knob, or within about 16 pixels of it, has hold of it. With the knob at an end that makes no difference between one side of it and the other, so a full circle that begins at the top and is at its largest value stays there under a finger that is just past the top. Farther from the knob the finger is where it is.
+- A finger that comes down in the gap, and not on the knob, turns the dial from whichever side it comes out on.
+- A finger that goes across the middle, nearer to that than to the ring, or that gets more than a quarter of the way round between two looks at it, has not gone past an end, and the dial turns to where it is.
+
+For something that has no ends, a compass or a clock hand, a dial that stops is wrong. `"pressing"` [tells where the finger is](#events), so a script can count the turns itself: leave the arc without a knob, and set its `value` from the angle of the finger on an `lv.obj` under it.
+
+**A range may have as few values as you like**, `[0, 5]` for a rating or `[0, 1]` for a switch. The knob goes from value to value and is never between two, and a finger has to get half of the way to the next one. It takes [the time to turn that far](#where-a-finger-turns-it) for each of them, some 40 ms with `[0, 5]`, so a quick tap on the far side gets the dial only part of the way. For steps, let each value be one: with `range: [0, 12]`, `w.value() * 5` is a number of minutes in steps of five.
+
+On firmware older than these rules, a finger past the end of a dial turns it all the way to the other one, through the values between them. And a dial of few values does not leave either end: `[0, 12]` on the default angles stays at 0 or 12 while a finger drags it, and so does `[0, 16]` on a full circle. A `range` at least 20 wide works there.
+
+A finger cannot set more than one value for each degree. With `[0, 1000]` on the default angles it reaches both ends and about a quarter of what is between them.
 
 #### The size of the ring and the knob
 

@@ -49,8 +49,18 @@ const third = tabs.addTab("Turn").set({ pad: 0, scroll: false });
 listen(lv.roller(third, { x: 10, y: 4, w: 90, h: 100, options: ["one", "two", "three", "four", "five"] }), "roller", "change");
 listen(lv.arc(third, { x: 130, y: 4, w: 110, h: 110, range: [0, 100], value: 0 }), "arc", "change");
 
-const fourth = tabs.addTab("Columns").set({ pad: 0, scroll: false });
-const log = lv.list(fourth, { x: 0, y: 0, w: S.w - 60, h: "100%" });
+// Where a finger goes past the end of something. The list of the first dropdown has room for
+// both its rows, and the second has a row that is wider than the screen.
+const fourth = tabs.addTab("Ends").set({ pad: 0, scroll: false });
+const full = lv.arc(fourth, { x: 6, y: 16, w: 100, h: 100, angles: [0, 360], rotation: 270, range: [0, 100], value: 80 });
+listen(full, "full", "change");
+listen(lv.arc(fourth, { x: 114, y: 16, w: 100, h: 100, range: [0, 5], value: 0 }), "few", "change");
+listen(lv.dropdown(fourth, { x: 224, y: 4, w: 90, options: ["on", "off"] }), "onoff", "ready", "change", "cancel");
+listen(lv.dropdown(fourth, { x: 224, y: 50, w: 90, options: ["short", "long ".repeat(16)] }), "long", "ready", "change", "cancel");
+
+// A list whose rows have columns, each a label of its own.
+const fifth = tabs.addTab("Columns").set({ pad: 0, scroll: false });
+const log = lv.list(fifth, { x: 0, y: 0, w: S.w - 60, h: "100%" });
 for (let i = 1; i <= 12; i++) {
   const row = listen(log.add().set({ gap: 0 }), "log" + i, "press", "release", "click");
   lv.label(row, { w: "25%", fixedDigits: true, text: "#" + i });

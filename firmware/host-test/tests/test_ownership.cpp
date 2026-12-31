@@ -1435,8 +1435,10 @@ void while_open_case(const WhileOpen &a, ListIs is) {
       finger.tap(lv_dropdown_get_list(dd)->coords.x1 + 10, row_y(dd, row), 50);
       check_eq((name + ", a row can be picked").c_str(), lv_dropdown_get_selected(dd), row);
     }
-    // Taking its touch away takes the finger off the list, so lifting it picks nothing.
-    const bool let_go = is == ListIs::Pressed && (strstr(a.js, "hidden: true") || strstr(a.js, "clickable: false"));
+    // Taking its touch away takes the finger off the list, so lifting it picks nothing. Nor
+    // does it when the list has become too short to reach it.
+    const bool let_go = is == ListIs::Pressed && (strstr(a.js, "hidden: true") || strstr(a.js, "clickable: false") ||
+                                                  Finger::at.y > lv_dropdown_get_list(dd)->coords.y2);
     check((name + ", which closes the list").c_str(), lv_dropdown_is_open(dd) == let_go);
     draw_a_frame();
   }

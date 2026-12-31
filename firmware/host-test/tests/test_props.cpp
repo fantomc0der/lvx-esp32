@@ -2980,7 +2980,16 @@ void a_dropdowns_list_opens_where_there_is_room() {
       {"options: O(2), w: 60", "0,36 60x78", 2},
       {"options: O(2), w: '100%'", "0,36 320x78", 2},
       {"options: ['a longer one'], w: 60", "0,36 122x46", 1},
-      {"options: ['short', 'a little longer here'], align: 'top-right'", "190,36 165x78", 2},
+      // No farther right than the screen, or than its padding, and no wider.
+      {"options: ['short', 'a little longer here'], align: 'top-right'", "155,36 165x78", 2},
+      {"options: ['x'.repeat(60)], align: 'top-right'", "0,36 320x46", 1},
+      {"options: ['a little longer here'], w: 60, x: s.set({ pad: 10 }) && 240", "145,46 165x46", 1},
+      {"options: ['x'.repeat(60)], x: s.set({ pad: 10 }) && 20", "10,46 300x46", 1},
+      // Where the last row of pixels would be off the screen it is over the dropdown's.
+      {"options: O(2), y: 57", "0,93 130x78", 2},
+      {"options: O(2), y: 58", "0,94 130x78", 2},
+      {"options: O(2), y: 59", "0,94 130x78", 2},
+      {"options: O(2), y: 60", "0,96 130x76", 2},
       // Its rows are the same with a dropdown in another font.
       {"options: O(3), font: 28", "0,50 130x110", 3},
   };
@@ -3068,6 +3077,10 @@ void a_dropdowns_list_is_on_the_screen() {
   check_says("counted before the widgets made after it", "[d, a, b].map(w => w.index())", "0,2,3");
   tap(dropdown());
   check_says("and after them once it has been open", "[d, a, b].map(w => w.index())", "0,1,2");
+  end_dropdown();
+
+  start_dropdown("const p = lv.obj(s, {}); lv.dropdown(p, {}); globalThis.a = lv.label(s, {});");
+  check_says("counted for one in a box too", "a.index()", "2");
   end_dropdown();
 
   start_dropdown("globalThis.p = lv.obj(s, { h: 60 }); lv.dropdown(p, { options: O(3) });");
@@ -3165,7 +3178,7 @@ void a_dropdowns_list_has_a_look_of_its_own() {
 
 void what_a_dropdown_raises_and_reads() {
   start_dropdown(R"JS(
-    hear(lv.dropdown(s, { options: O(3), value: 1 }));
+    globalThis.d = hear(lv.dropdown(s, { options: O(3), value: 1 }));
     hear(lv.dropdown(s, { x: 180, options: O(3) }), "2nd ");
     hear(lv.button(s, { x: 200, y: 130, w: 60, h: 40 }), "button ");
   )JS");
@@ -3181,6 +3194,8 @@ void what_a_dropdown_raises_and_reads() {
   check_heard("opens as it lifts", "press1,ready1,release1,click1");
   put_down(60, middle_of_row(dropdown(), 2));
   check_heard("a finger on a row is not heard", "");
+  check_eq("list: nor is that row the value yet", lv_dropdown_get_selected(dropdown()), 1);
+  check_says("which a script reads as well", "d.value()", "1");
   lift();
   check_heard("until it lifts", "cancel2,change2");
   open();
@@ -3218,17 +3233,47 @@ void what_a_dropdown_raises_and_reads() {
 
 // It has no room to scroll in, so nothing takes the finger off the row.
 void a_finger_that_slides_on_a_short_list_picks_where_it_lifts() {
-  static const struct { const char *name; int32_t dx, dy, row; } kSlides[] = {
-      {"two rows down", 0, 8, 2}, {"off its side", 20, 0, 0}, {"past its end", 0, 13, 2}};
+  // From the first row of a list that is at 43 to 152 below a dropdown, or at 20 to 129 above
+  // one, to where the finger lifts. A row of -1 is none.
+  static const struct { const char *name, *place; int32_t x, y, row; } kSlides[] = {
+      {"two rows down", "y: 7", 60, 120, 2},
+      {"off its side", "y: 7", 260, 60, 0},
+      {"to its first row of pixels", "y: 7", 60, 43, 0},
+      {"to its last row of pixels", "y: 7", 60, 152, 2},
+      {"a pixel above it", "y: 7", 60, 42, -1},
+      {"a pixel below it", "y: 7", 60, 153, -1},
+      {"back onto the dropdown", "y: 7", 60, 25, -1},
+      {"to the top of the screen", "y: 7", 60, 0, -1},
+      {"to the bottom of the screen", "y: 7", 60, 171, -1},
+      {"off its side and above it", "y: 7", 260, 10, -1},
+      {"to its first row of pixels", "y: 130", 60, 20, 0},
+      {"to its last row of pixels", "y: 130", 60, 129, 2},
+      {"back onto the dropdown", "y: 130", 60, 140, -1},
+      {"to the top of the screen", "y: 130", 60, 0, -1}};
+  lv_display_set_flush_cb(lv_display_get_default(), flush_to_panel);
   for (const auto &c : kSlides) {
-    start_dropdown("hear(lv.dropdown(s, { options: O(3), value: 1 }))");
+    const std::string name = std::string("list: { ") + c.place + " }, a finger that slid " + c.name;
+    start_dropdown(std::string("globalThis.d = hear(lv.dropdown(s, { options: O(3), value: 1, ") + c.place + " }))");
     tap(dropdown());
+    jsvm_repl_line("heard = []");
+    host_tick(300);
+    const std::vector<uint16_t> untouched = g_panel;
     put_down(60, middle_of_row(dropdown(), 0));
-    slide(c.dx, c.dy);
-    check_eq((std::string("list: a finger that slid ") + c.name + " has marked").c_str(),
-             reinterpret_cast<lv_dropdown_t *>(dropdown())->pr_opt_id, 0);
+    const auto marked = [] { return reinterpret_cast<lv_dropdown_t *>(dropdown())->pr_opt_id; };
+    check_eq((name + ", has marked").c_str(), marked(), 0);
+    g_finger_at = {c.x, c.y};
+    host_tick(50);
     lift();
-    check_eq((std::string("list: and picks ") + c.name).c_str(), lv_dropdown_get_selected(dropdown()), c.row);
+    check_eq((name + ", picks").c_str(), lv_dropdown_get_selected(dropdown()), c.row < 0 ? 1 : c.row);
+    check_heard(name.substr(6) + ", is heard", c.row < 0 ? "" : c.row ? "cancel2,change2" : "cancel0,change0");
+    check_eq((name + ", leaves it open").c_str(), lv_dropdown_is_open(dropdown()), c.row < 0);
+    check((name + ", leaves no row marked").c_str(), marked() == 0xFFFF && !lv_obj_has_state(list_of(dropdown()), LV_STATE_PRESSED));
+    if (c.row < 0) {
+      host_tick(300);
+      check((name + ", nor shows one").c_str(), g_panel == untouched);
+      tap(60, middle_of_row(dropdown(), 2));
+      check_heard(name.substr(6) + ", and a tap picks", "cancel2,change2");
+    }
     end_dropdown();
   }
 
@@ -3243,12 +3288,71 @@ void a_finger_that_slides_on_a_short_list_picks_where_it_lifts() {
   check_heard("and picks nothing", "");
   check("list: and stays open", lv_dropdown_is_open(dropdown()));
   end_dropdown();
+}
 
-  start_dropdown("lv.dropdown(s, { align: 'top-right', options: ['a', 'one that is much too long to fit'] })");
+// An option wider than the screen is read by scrolling the list, which leaves the screen be.
+void a_long_option_scrolls_the_list_and_not_the_screen() {
+  start_dropdown("globalThis.d = hear(lv.dropdown(s, { align: 'top-right', options: ['a', 'x'.repeat(60)] }))");
   tap(dropdown());
-  put_down(300, 60);
-  slide(-8, 0);
-  check("list: a drag brings the rest of a long option into view", lv_obj_get_scroll_x(lv_screen_active()) > 32);
+  jsvm_repl_line("heard = []");
+  const auto scrolled = [] { return lv_obj_get_scroll_x(list_of(dropdown())); };
+  const auto drag_left = [] {
+    put_down(300, 60);
+    slide(-12, 0);
+    lift();
+    host_tick(800);
+  };
+  drag_left();
+  check("list: a drag brings the rest of a long option into view", scrolled() > 32);
+  drag_left();
+  drag_left();
+  check_eq("list: up to its end", lv_obj_get_scroll_right(list_of(dropdown())), 0);
+  check_eq("list: and the screen stays where it is", lv_obj_get_scroll_x(lv_screen_active()), 0);
+  check_heard("and is not heard", "");
+  jsvm_repl_line("d.set({ options: ['a', 'y'.repeat(60)] })");
+  host_tick(50);
+  check("list: it stays there with other options as long", scrolled() > 32);
+  jsvm_repl_line("d.set({ options: ['a', 'b'] })");
+  host_tick(50);
+  check_eq("list: but not with short ones", scrolled(), 0);
+  jsvm_repl_line("d.set({ options: ['a', 'x'.repeat(60)] })");
+  host_tick(50);
+  drag_left();
+  tap(100, middle_of_row(dropdown(), 1));
+  check_heard("a row picked while it is scrolled", "cancel1,change1");
+  tap(dropdown());
+  check_eq("list: opened again, it starts with the beginning of its options", scrolled(), 0);
+  check_list_at("and is as wide as it was", "0,36 320x78");
+  end_dropdown();
+}
+
+// Padding of the screen counts as past the end of what it shows, and a list reaches into it.
+void a_list_that_closes_leaves_the_screen_as_it_was() {
+  static const struct { const char *name, *js; } kWays[] = {
+      {"a row is picked", nullptr}, {"it is disabled", "d.set({ disabled: true })"}, {"it is deleted", "d.delete()"}};
+  for (const auto &c : kWays) {
+    start_dropdown("s.set({ pad: 10 }); globalThis.d = lv.dropdown(s, { y: 10, options: O(3) })");
+    tap(dropdown());
+    put_down(60, 130);
+    slide(0, -8);
+    lift();
+    host_tick(500);
+    const std::string name = std::string("list: in the padding, ") + c.name;
+    check((name + ", after it was dragged").c_str(), lv_obj_get_scroll_y(lv_screen_active()) > 0);
+    if (c.js) jsvm_repl_line(c.js);
+    else tap(60, middle_of_row(dropdown(), 1));
+    host_tick(50);
+    check_eq((name + ", and the screen is back").c_str(), lv_obj_get_scroll_y(lv_screen_active()), 0);
+    end_dropdown();
+  }
+
+  // One that a person has scrolled stays there.
+  start_dropdown("lv.dropdown(s, { y: 100, options: O(2) }); lv.obj(s, { y: 600 })");
+  lv_obj_scroll_to_y(lv_screen_active(), 60, LV_ANIM_OFF);
+  tap(dropdown());
+  tap(60, middle_of_row(dropdown(), 1));
+  host_tick(50);
+  check_eq("list: a screen with more below stays where it is scrolled", lv_obj_get_scroll_y(lv_screen_active()), 60);
   end_dropdown();
 }
 
@@ -3313,6 +3417,8 @@ void a_dropdowns_list_is_as_the_docs_say() {
   a_dropdowns_list_has_a_look_of_its_own();
   what_a_dropdown_raises_and_reads();
   a_finger_that_slides_on_a_short_list_picks_where_it_lifts();
+  a_long_option_scrolls_the_list_and_not_the_screen();
+  a_list_that_closes_leaves_the_screen_as_it_was();
   a_hidden_dropdown_leaves_its_list();
   a_render_leaves_an_open_list_on_top();
   lv_indev_delete(finger);
