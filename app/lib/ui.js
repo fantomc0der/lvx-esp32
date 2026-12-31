@@ -63,19 +63,21 @@ const CREATE_ONLY = { seriesColor: true, name: true };
 // What a prop reverts to when it goes between renders, be it left out, null or
 // undefined. Without this, hidden={busy ? true : null} would hide a widget and never
 // show it again, because .set() ignores all three. Only props with a knowable neutral
-// value are listed, which is why the docs say to pass a value for any other.
+// value are listed, which is why the docs say to pass a value for any other. "theme" is
+// the board's word for a style that a script has not set.
 // madeWith() has what depends on the tag.
 const RESET = { hidden: false, scroll: true, clickable: true, knob: true, flex: "none",
                 flexAlign: "start", password: false, oneLine: false, infinite: false,
                 maxLength: 0, brightness: 255, range: [0, 100], rotation: 0,
                 angles: [135, 45], points: 10, divs: [3, 5], duration: 1000, sweep: 200,
-                x: 0, y: 0, align: "top-left" };
+                x: 0, y: 0, align: "top-left",
+                indicatorColor: "theme", knobColor: "theme", arcWidth: "theme" };
 
 // The props that take a word or a pair, which false is not, so there it is no value either
-// and flex={wrap && "row"} is safe to write for a wrap that is a boolean. A number takes
-// false for 0.
+// and flex={wrap && "row"} is safe to write for a wrap that is a boolean. Nor is it a color,
+// for those that have one to go back to. A number takes false for 0.
 const NEVER_FALSE = { flex: true, flexAlign: true, align: true, range: true, angles: true,
-                      divs: true };
+                      divs: true, indicatorColor: true, knobColor: true };
 
 // The tags whose widget LVGL makes with one of those off, so that is what it goes back to.
 const MADE_WITHOUT = {
