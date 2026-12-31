@@ -983,6 +983,32 @@ void the_component_runtime_can_change_either_side() {
   host_settle();
 }
 
+// LVGL calls its software renderer by another name when Arm-2D copies for it. A board without
+// one has to be told, once, that nothing holds the radius there.
+void the_renderer_is_found_by_its_name() {
+  static const struct { const char *unit; bool found; } kUnits[] = {{"SW_ARM2D", true}, {"GPU", false}};
+  for (const auto &u : kUnits) {
+    const std::string name = std::string("corners: a draw unit called ") + u.unit;
+    host_lvgl_end();
+    host_lvgl_begin();
+    lv_draw_unit_t *unit = LV_GLOBAL_DEFAULT()->draw_info.unit_head;
+    check((name + " is the only one").c_str(), strcmp(unit->name, "SW") == 0 && !unit->next);
+    unit->name = u.unit;
+    const auto evaluate = unit->evaluate_cb;
+    const size_t mark = host_serial_mark();
+    for (int i = 0; i < 2; i++) {
+      run_script("");
+      jsvm_stop();
+      host_settle();
+    }
+    check_eq((name + " is asked before it draws").c_str(), unit->evaluate_cb != evaluate, u.found);
+    const std::string said = host_serial_since(mark), line = "no draw unit called SW";
+    const size_t at = said.find(line);
+    check_eq((name + " is reported").c_str(), at != std::string::npos, !u.found);
+    check((name + " is reported no more than once").c_str(), at == std::string::npos || said.find(line, at + 1) == std::string::npos);
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -1012,6 +1038,7 @@ int main() {
   a_share_adds_nothing_to_a_box_as_large_as_its_content();
   the_component_runtime_can_change_either_side();
   lv_indev_delete(g_finger);
+  the_renderer_is_found_by_its_name();
   const int rc = report("test_degenerate");
   host_lvgl_end();
   return rc;

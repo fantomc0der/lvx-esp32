@@ -56,6 +56,10 @@ function threw(fn) {
 
 const pause = () => new Promise(go => lv.timer(10, go, { once: true }));
 
+// Long enough for LVGL to draw what was made right before, which it does every 33 ms. A timer
+// that is due by the time the script lets go of the board would run before the first frame.
+const drawn = () => new Promise(go => lv.timer(200, go, { once: true }));
+
 const cameBack = hungBefore();
 if (cameBack) return finish(cameBack);
 
@@ -249,19 +253,22 @@ check('"theme" takes a style off again, and makes none where there was none', ()
 // Its line would be half as wide as this arc, and LVGL has no memory to draw the ends of that
 // with: without a limit the board restarts at the next frame, and there is no SELFTEST line.
 const wide = lv.arc(scr, { x: -1000, y: -900, w: 1200, h: 1200, arcWidth: 1e9, value: 50, knob: false });
-lv.timer(300, () => wide.delete(), { once: true });
+await drawn();
+wide.delete();
 
 // The same for an opacity, if LVGL drew each of these to a layer as large as the screen.
 const deep = lv.box(scr, { w: "100%", h: "100%", opacity: 0.9 });
 for (let i = 0, at = deep; i < 9; i++) at = lv.box(at, { w: "100%", h: "100%", bg: "#204060", opacity: 0.9 });
-lv.timer(300, () => deep.delete(), { once: true });
+await drawn();
+deep.delete();
 
 // Round corners, rings and shadows larger than LVGL can draw. Without a limit it writes past
 // its memory for these, or runs out of it, and there is no SELFTEST line either.
 const huge = lv.box(scr, { w: 1844, h: 1844, radius: 922, bg: "#204060" });
 for (const tag of ["obj", "button", "slider", "switch", "arc", "spinner", "led"])
   lv[tag](huge, { w: "100%", h: "100%", x: -200, y: -200, radius: 5000, border: tag === "obj" ? 9 : 0 });
-lv.timer(300, () => huge.delete(), { once: true });
+await drawn();
+huge.delete();
 
 // ---------------------------------------------------------------- a plain box, and a label's text
 

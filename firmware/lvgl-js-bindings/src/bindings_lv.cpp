@@ -858,10 +858,19 @@ static void set_size(lv_obj_t *obj, bool wide, int32_t size) {
 
 // Puts the two above in LVGL's way, once for each lv_init().
 static void guard_lvgl() {
+  bool held = false;
   for (lv_draw_unit_t *unit = LV_GLOBAL_DEFAULT()->draw_info.unit_head; unit; unit = unit->next) {
-    if (!unit->name || strcmp(unit->name, "SW") != 0 || unit->evaluate_cb == sw_evaluate_cb) continue;
+    // "SW", or "SW_ARM2D" for the same renderer with some of its copying done by Arm-2D.
+    if (!unit->name || strncmp(unit->name, "SW", 2) != 0) continue;
+    held = true;
+    if (unit->evaluate_cb == sw_evaluate_cb) continue;
     g_sw_evaluate = unit->evaluate_cb;
     unit->evaluate_cb = sw_evaluate_cb;
+  }
+  static bool said = false;
+  if (!held && !said) {
+    said = true;
+    Serial.printf("[js] LVGL has no draw unit called SW, so nothing holds round corners to a radius of %d\n", (int)kMaxMaskRadius);
   }
   lv_layout_callbacks_t &flex = LV_GLOBAL_DEFAULT()->layout_list[LV_LAYOUT_FLEX].callbacks;
   if (flex.get_min_size_cb == flex_min_size_cb) return;
