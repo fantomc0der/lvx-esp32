@@ -10,6 +10,8 @@ Six globals exist in every script: `lv`, `sys`, `fs`, `wifi`, `fetch`, and `cons
 
 The full modern language is available (closures, template literals, BigInt, JSON, `Promise`, `async`/`await` — the host pumps QuickJS's job queue every loop, so promise reactions actually run). There is no `setTimeout`; use [`lv.timer` with `{ once: true }`](#timers).
 
+`Date` is there too, but **the board does not know what time it is**: `new Date()` is some time in 1970, with or without Wi-Fi. [What time it is](#what-time-it-is) says what to use instead.
+
 ## lv — widgets
 
 | Call | Notes |
@@ -211,9 +213,9 @@ const list = lv.list(scr, { w: "94%", h: S.h - 44, align: "bottom-mid" });
 const chart = lv.chart(box, { w: "100%", h: "70%", points: Math.max(20, (S.w / 8) | 0) });
 ```
 
-The pattern worth copying from [`app/app.js`](../app/app.js) and [`apps/vitals.js`](../app/apps/vitals.js): mixing units on purpose. Percentages for what scales, pixel constants for what holds text, and a computed remainder for whatever fills the rest. A layout expressed purely in percentages looks resolution-independent and is not, because the text inside it does not scale with the boxes.
+The pattern worth copying from [`app/src/app.jsx`](../app/src/app.jsx) and [`app/src/vitals.jsx`](../app/src/vitals.jsx): mixing units on purpose. Percentages for what scales, pixel constants for what holds text, and a computed remainder for whatever fills the rest. A layout expressed purely in percentages looks resolution-independent and is not, because the text inside it does not scale with the boxes.
 
-`lv.size()` reports the *display*, not whatever you are putting children into. The two are the same for a screen with no padding, which is why subtracting from `S.h` works above, but for a padded or nested parent use `parent.bounds()` instead — it returns that parent's actual content area, after padding and borders, and it is the honest number when the container's own size came from a percentage. `apps/vitals.js` sizes its arc that way, because "40% of the tab" and "what fits inside the 40% column" differ by the padding and border between them.
+`lv.size()` reports the *display*, not whatever you are putting children into. The two are the same for a screen with no padding, which is why subtracting from `S.h` works above, but for a padded or nested parent use `parent.bounds()` instead — it returns that parent's actual content area, after padding and borders, and it is the honest number when the container's own size came from a percentage. `vitals.jsx` sizes its arc that way, because "40% of the tab" and "what fits inside the 40% column" differ by the padding and border between them.
 
 Two things that stay in pixels no matter what:
 
@@ -484,7 +486,7 @@ Clickable is [a prop](#touch-and-scrolling), and which kinds start with it diffe
 
 **A widget acts on a touch before its handlers hear of it.** So a `"change"`, `"ready"` or `"cancel"` comes before the `"press"`, `"pressing"`, `"release"` or `"click"` that the same moment raises on that widget. A tap on a slider is `"press"`, `"change"`, `"release"`, `"click"`, and one on a chart is `"change"`, `"press"`, `"release"`, `"click"`, each with its `"pressing"` right after the `"press"`.
 
-**A long press still ends in a `"click"`.** A long-press gesture that must not also count as a tap has to claim the click itself, which is what [`app/app.js`](../app/app.js) does with a flag it clears on `"press"`, or [end the press](#touch-and-scrolling).
+**A long press still ends in a `"click"`.** A long-press gesture that must not also count as a tap has to claim the click itself, or [end the press](#touch-and-scrolling). [Tapping or holding](#tapping-or-holding) shows how.
 
 **`"ready"` and `"cancel"` leave the keyboard and the text as they are.** Neither hides the one nor changes the other, so what the keys mean is up to the handler.
 
@@ -507,6 +509,34 @@ The handler gets `x, y`, the last place that finger was. (One exception: when th
 There is no `"release"` when the widget is deleted before the finger lifts, or another script is started, since its handlers go with it. And there is none without a `"press"` before it, so a finger that came down on `lv.screen()` and [slid onto a widget](#events) raises none there.
 
 On firmware older than this event, `.on("release", fn)` throws a `TypeError`.
+
+### Tapping or holding
+
+`"longpress"` comes 400 ms after the `"press"`, or a few milliseconds later, since the touch panel is only read every so often. That is LVGL's default, which the firmware leaves alone and no prop changes. It comes once and does not repeat, and the `"click"` still follows when the finger lifts. So a widget that does one thing when it is tapped and another when it is held keeps a flag, which the hold sets and the click looks at:
+
+```js
+const row = lv.button(lv.screen(), { align: "center", w: 200, h: 48, text: "Tap or hold" });
+let held = false;
+row.on("press", () => { held = false; });
+row.on("longpress", () => { held = true; console.log("held"); });
+row.on("click", () => { if (!held) console.log("tapped"); });
+```
+
+The flag is cleared by the next `"press"` and not by the `"click"`, because a `"click"` does not always come: a long press that goes on to scroll something has none.
+
+**For another length of time, use a timer.** 400 ms is short for something that cannot be undone. A [one-shot timer](#timers) that starts with the press and stops with the release is a hold of any length:
+
+```js
+const erase = lv.button(lv.screen(), { align: "center", w: 200, h: 48, text: "Hold to erase" });
+const hold = lv.timer(1500, () => erase.set({ text: "Erased" }), { once: true });
+hold.stop();        // nothing is held yet
+let x0 = 0, y0 = 0;
+erase.on("press", (w, x, y) => { x0 = x; y0 = y; hold.restart(); });
+erase.on("pressing", (w, x, y) => { if (Math.hypot(x - x0, y - y0) > 30) hold.stop(); });
+erase.on("release", () => hold.stop());
+```
+
+The `"pressing"` handler gives up when the finger moves away. Without it a finger that slides off the button or scrolls a list goes on holding, as the timer knows nothing of where the finger is. A widget that is deleted under the finger [raises no `"release"`](#one-release-for-each-press), so what deletes it stops the timer as well. [In JSX](ui-runtime.md#tapping-or-holding) both patterns are a small component.
 
 ### Who raises change
 
@@ -585,13 +615,81 @@ The timer goes with the app, so a change made less than 600 ms before the app is
 
 ## fs — files
 
-Paths are absolute. An unprefixed path uses the SD card, falling back to the flash partition when no card is fitted; a `flash:` prefix always means flash. Reads block the UI task and are capped at 256 KB, so this is for config, logs, and cached data rather than large media.
+Paths are absolute. An unprefixed path uses the SD card, falling back to the flash partition when no card is fitted; a `flash:` prefix always means flash. Everything here blocks the UI task and a file over 256 KB cannot be read, so this is for config, logs, and cached data rather than large media.
 
-`fs.read(path)` returns the contents or `null`; `fs.write(path, text)` and `fs.append(path, text)` return a boolean; `fs.exists`, `fs.remove`, `fs.mkdir`, and `fs.isDir` do what they say; `fs.list(dir)` returns an array of bare names (or `null` if it isn't a directory); `fs.available()` tells you whether any storage is mounted, so a script can degrade instead of throwing.
+`fs.available()` tells you whether any storage is mounted, so a script can degrade instead of throwing. Which filesystem a path is on is settled by what was mounted when the board started, not by whether the file is there.
+
+### What each call gives back
+
+Everything but `list` and `read` returns a boolean, and `false` comes without a reason.
+
+| Call | When it works | Nothing at that path | The directory it would be in is missing | When it does not |
+|---|---|---|---|---|
+| `fs.read(path)` | the text, `""` for an empty file | `null` | `null` | `null` for a directory. A `RangeError` for a file over 256 KB |
+| `fs.write(path, text)` | `true`. Replaces what was there | makes the file | `false` | `false` if the path is a directory |
+| `fs.append(path, text)` | `true` | makes the file | `false` | `false` if the path is a directory |
+| `fs.remove(path)` | `true`, for a file or an empty directory | `false` | `false` | `false` for a directory with something in it |
+| `fs.mkdir(path)` | `true`, also if the directory is there already | makes the directory | `false`: it makes one level and not the ones above | `false` if the path is a file |
+| `fs.exists(path)` | `true` for a file or a directory | `false` | `false` | |
+| `fs.isDir(path)` | `true` | `false` | `false` | `false` for a file |
+| `fs.list(dir)` | an array of bare names, directories included, in no particular order | `null` | `null` | `null` for a file |
+
+- **Two mistakes throw a `TypeError`, in every call but `available()`:** a path that is not absolute (`"notes.txt"`, `"flash:notes.txt"`), and one on storage that is not mounted. `write()` and `append()` with no second argument throw one too.
+- **`text` is written as `String()` makes it**, so an object has to go through `JSON.stringify()`, and an `undefined` that is passed is written as the word. The file is UTF-8, and so is what `read()` expects.
+- **Make the directory before the first write.** `fs.mkdir("/focus")` once, when the app starts, is enough, and does no harm when it is there. For `/focus/logs`, make `/focus` first.
+- **There is no call for the size or the date of a file, for reading part of one, or for renaming, copying or shortening one.** The only way to make a file smaller is to write it again.
+
+### What a write promises
+
+**`fs.write()` is not atomic.** It empties the file first and then fills it, so a reset or a power cut in between leaves it empty or cut short. `fs.append()` leaves what was there alone, and only what it adds can be cut short.
+
+**`true` means that the text was taken, and not that all of it reached the storage.** What comes last, up to 4 KB, is only written when the file is closed, and an error there is not reported. So on a full card a short write says `true` and the text is not there. Where that matters, read the file back: `fs.write(path, text) && fs.read(path) === text`.
+
+For a file that must survive a power cut, such as settings, keep two and write them one after the other. One of them is whole at any moment, and half an object does not parse:
+
+```js
+const FILES = ["/settings.bak", "/settings.json"];
+
+const save = state => FILES.every(path => fs.write(path, JSON.stringify(state)));
+
+function load() {
+  for (const path of FILES) {
+    try { const state = JSON.parse(fs.read(path)); if (state) return state; } catch (e) {}
+  }
+  return null;    // neither is there, or neither is whole
+}
+```
+
+### A log that stays small
+
+A file that only ever grows with `fs.append()` ends badly: from 256 KB on `fs.read()` throws, and long before that reading it at the start is what the app spends its time on. Two files keep it bounded. Lines go to one until it is full. Then it becomes the old one, in place of the one before, and a new one is begun:
+
+```js
+const LOG = "/log.txt", OLD = "/log.old.txt", MAX = 16 * 1024;
+let size = (fs.read(LOG) || "").length;
+
+function log(line) {
+  if (size > 0 && size + line.length >= MAX) {
+    if (!fs.write(OLD, fs.read(LOG) || "") || !fs.remove(LOG)) return false;
+    size = 0;
+  }
+  if (!fs.append(LOG, line + "\n")) return false;
+  size += line.length + 1;
+  return true;
+}
+
+const history = () => [OLD, LOG].flatMap(path => (fs.read(path) || "").split("\n").filter(line => line));
+```
+
+Once there has been as much, the last 16 KB or so are always there, and never more than about twice that. The length is counted here, because nothing else can tell it without reading the file, which happens once at the start and once each time the file is full. It is counted in characters, of which one can take up to 3 bytes in the file, so keep `MAX` at 80 KB or below.
+
+A power cut can leave half a line at the end, which the next one then continues, so whatever reads the lines has to put up with one that makes no sense. One while the files change places can cut the older lines short or leave the same lines in both files. And an app that finds a file it let grow over 256 KB in the past can only `fs.remove()` it.
 
 ## fetch — HTTP
 
 `fetch(url)` returns a `Promise` resolving to `{ status, ok, body }`, where `body` is the raw text. It rejects on transport failure, and throws immediately if there is no connection or another request is already in flight (one at a time). "One at a time" spans app switches: an abandoned request keeps the radio until it times out, so the first `fetch()` of a freshly launched app can throw "the previous fetch is still finishing" and is worth retrying a second later. HTTPS works, without certificate validation. Bodies are capped at 128 KB.
+
+That is all there is: `fetch()` takes only the URL, every request is a `GET`, and headers can be neither sent nor read.
 
 The request runs on a worker task, so a slow response never freezes rendering or touch, and your callback still arrives on the normal task like every other callback.
 
@@ -623,6 +721,35 @@ Credentials are write-only by design: a script can set them but no API hands the
 - `sys.pin(path)` → makes that script the one the board boots into, instead of the launcher. Stored in NVS, so it survives reboots and reflashes. Returns `true` on success; throws on a relative path. It does not switch apps: pair it with `sys.launch(path)` if you want both. Any existing pin is replaced without warning, and the path is not checked for existence or against the launcher, so pinning is as permissive as the caller.
 - `sys.unpin()` → clears the pin; the launcher is the boot script again.
 - `sys.pinned()` → the pinned path, or `null`. The path is whatever was pinned, which may name a script that has since been deleted.
+
+### What time it is
+
+**There is no wall clock.** The board has nothing that keeps the time while it is off, and the firmware does not ask the network for it. `Date.now()` and `new Date()` count from 1 January 1970, 00:00, starting when the board got its power. They start there again each time the power goes, so a date made from them is wrong and says nothing about the order of things.
+
+- **To measure how long something takes, or when it is due, use [`sys.uptime()`](#sys).** It starts from zero at every restart. `Date` goes on through one, a reset by the USB port or a crash for instance, so the two do not agree, and a time from one must not be compared with a time from the other.
+- **To put records in order, number them.** Neither clock can say which of two records from different days is the later one.
+- **To work with a date that comes from elsewhere, `Date` is fine**: parsing, arithmetic and `toISOString()` need no clock. There is no time zone, so local time is UTC (`getHours()` is `getUTCHours()`), and there is no `Intl`.
+
+With Wi-Fi an app can ask for the time itself. The answer to a [`fetch()`](#fetch--http) has no headers, so the `Date` header is out of reach, and the time has to be in the body. Nothing can set the clock either, so keep how far the time is ahead of `sys.uptime()`:
+
+```js
+const TIME_URL = "https://www.cloudflare.com/cdn-cgi/trace";   // one line of it is ts=<seconds since 1970>
+let ahead = null;
+
+async function askTime() {
+  try {
+    const found = /^ts=([\d.]+)$/m.exec((await fetch(TIME_URL)).body);
+    if (found) { ahead = found[1] * 1000 - sys.uptime(); return; }
+  } catch (e) {}                             // not connected yet, or no answer
+  lv.timer(10000, askTime, { once: true });
+}
+askTime();
+
+// The time, or null for as long as nobody knows it.
+const now = () => ahead === null ? null : new Date(sys.uptime() + ahead);
+```
+
+Any server whose answer has the time in it will do, one of your own included. The result is late by as long as the answer took, which is a second or so. It is in UTC, so add your own offset: `new Date(+now() + 2 * 3600e3)` and `getUTCHours()` for a place two hours ahead. Another app starts without it and has to ask again. Whatever shows a date needs something to show while `now()` is `null`, because a board without a network never gets further.
 
 ## Apps and getting back
 

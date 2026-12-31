@@ -105,7 +105,7 @@ Note that the stored copy always ends with exactly one more newline than the fil
 It takes about 6 seconds on the board, after about 35 to send it. It exercises the binding surface and prints a `PASS`/`FAIL` line per check, or `SKIP` and why for one that the board's state rules out, ending with a count:
 
 ```
-SELFTEST 184 passed, 0 failed, 1 skipped
+SELFTEST 187 passed, 0 failed, 1 skipped
 ```
 
 Anything other than `0 failed` means the bindings regressed. One check needs Wi-Fi to be connected and one needs it not to be, so one is always skipped; run it connected after a change to `fetch()`. It covers widget construction, props, values, chaining, misuse rejection, `sys.*`, `fs.*`, timers, promise resolution, and the `.delete()`/`.index()` pair the component runtime is built on, plus regression checks for two use-after-free bugs that were found on hardware (a timer callback stopping its own timer, and a widget handle used after its container was cleaned). The last checks are what one app leaves the next, and what its [exit handlers](binding-api.md#when-the-app-is-left) did, so the script finishes by launching a second one it writes to `/selftest-next.js`, which makes those checks, prints the `SELFTEST` line and has already deleted its own file; a `reload` after that runs `/app.js` again. Touch-driven behaviour is not covered, since a tap cannot be synthesized, and neither is any answer from a network. Run it after any change to the binding library, then re-deploy `app.js`.
@@ -188,6 +188,26 @@ Copying the file onto the SD card sidesteps this entirely, and so does [`push.ps
 Worth knowing that this section existing was not enough: the trap was documented here and still cost an afternoon, because the natural way to script the upload (.NET `SerialPort`) defaults to ASCII and reports nothing. That is the argument for using the script rather than rolling the loop again.
 
 The REPL shares the app's global scope, so `sys.heap()`, poking widgets held in top-level `const`s, or arming a quick `lv.timer` all work live.
+
+### Opening the port can restart the board
+
+**The board may restart the moment a program opens its serial port.** What was running is gone with everything it had in memory, and the board comes up in the pinned app or the launcher, not in the script that was pushed last. A command sent afterwards then talks to another app than the one that is meant, with nothing to say so.
+
+So ask for the uptime first: `sys.uptime()` answers with the milliseconds since the start. A number of a few thousand means that the board has just restarted, and `reload` or another push is needed before anything else is worth asking. A program that reads the port from the start also sees the boot log, which begins with `rst:0x15 (USB_UART_CHIP_RESET)`.
+
+The USB port carries two lines besides the data, DTR and RTS, and the chip takes **RTS on with DTR off** as a request to restart, which is how an upload restarts it. A program that only wants to read asks for no such thing, but it can pass through that state on the way. Windows remembers how the last program left the lines:
+
+| What opened the port before | Opening it with `push.ps1`, or with .NET's `SerialPort` in general |
+|---|---|
+| `flash.ps1`'s monitor or `arduino-cli monitor`, which turn both lines on | restarts the board |
+| `push.ps1`, or anything else that leaves RTS off | does not |
+| an upload | does not |
+
+- **Open a monitor with RTS off** and neither it nor what comes after it restarts the board: `arduino-cli monitor -p COM4 --config baudrate=115200,rts=off`. In another terminal program, turn off RTS or hardware flow control.
+- **Keep DTR on.** It does no harm by itself.
+- **A push needs no care.** `push.ps1` leaves RTS off and starts the script it sends in any case. What a restart takes with it is what the script before had in memory, and its [exit handlers](binding-api.md#when-the-app-is-left) do not run.
+
+This was measured on Windows. Another system may set the lines in another order, so look at the uptime there too. Rarely the same two lines leave the board in its bootloader, where it answers nothing at all: [Trap 4](engine-notes.md#trap-4-dtrrts-can-trap-the-board-in-the-rom-bootloader) says how to get it out.
 
 ## Expected boot log
 

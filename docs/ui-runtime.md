@@ -117,6 +117,37 @@ Adding a tag is a firmware change, not a runtime one: a tag is only a name for a
 
 Passing a fresh arrow function on every render is free and expected. The runtime registers one trampoline per widget per event and swaps the function it reads, so there is never a second `.on()` and never a stale closure.
 
+#### Tapping or holding
+
+`onLongPress` comes once, [400 ms into the press](binding-api.md#tapping-or-holding), and `onClick` still follows when the finger lifts. A component that does one thing when it is tapped and another when it is held keeps a flag in a ref, as the rows of [the launcher](../app/src/app.jsx) do:
+
+```jsx
+function Row({ name, onOpen, onHold }) {
+  const held = useRef(false);
+  return <button w={200} h={48} text={name}
+                 onPress={() => { held.current = false; }}
+                 onLongPress={() => { held.current = true; onHold(); }}
+                 onClick={() => { if (!held.current) onOpen(); }} />;
+}
+```
+
+400 ms is short for something that cannot be undone, and no prop changes it. A one-shot timer from the press to the release is a hold of any length. The cleanup is for a button that is taken away under the finger, which gets no `onRelease`:
+
+```jsx
+function HoldButton({ ms, onHold, ...rest }) {
+  const hold = useRef(null);
+  const from = useRef(null);
+  const stop = () => hold.current?.stop();
+  useEffect(() => stop, []);
+  return <button {...rest}
+                 onPress={e => { from.current = e; hold.current = lv.timer(ms, onHold, { once: true }); }}
+                 onPressing={e => { if (Math.hypot(e.x - from.current.x, e.y - from.current.y) > 30) stop(); }}
+                 onRelease={stop} />;
+}
+```
+
+`<HoldButton ms={1500} onHold={erase} w={200} h={48} text="Hold to erase" />` then calls `erase` after a second and a half, unless the finger lifts or moves away first.
+
 ### Controlled inputs
 
 **An input that has a `value` prop goes back to it after every change a person makes; one that does not keeps what the person did.** That is React's rule, and it covers the eight inputs: `<slider>`, `<switch>`, `<arc>`, `<checkbox>`, `<roller>`, `<dropdown>`, `<textarea>` and `<tabview>`, whose value is the index of the tab it shows.
