@@ -42,7 +42,7 @@ $Says = @{
     builtIn   = '[app] no launcher, using the built-in screen'
     error     = '[js] ERROR: %s'
     ended     = '[js] ERROR: the script did not return for '
-    stopped   = '[js] ERROR: the line did not return for '
+    instead   = '[app] %s while %s ran, '
     eval      = '[js] %s: eval %s in %lu ms'
     repl      = '[repl] %s'
     noVm      = '[repl] no VM running'
@@ -56,6 +56,10 @@ foreach ($name in @($Says.Keys)) {
     if ($found.Count -ne 1) { throw "$($found.Count) lines in the firmware start with: $($Says[$name])" }
     $Says[$name] = $found[0].Groups['line'].Value
 }
+
+# What the last of them says of a script that hangs.
+if ($Firmware -cnotmatch 'kHung\[\] = "(?<text>[^"]+)"') { throw 'The firmware has no kHung' }
+$Hung = $Matches['text']
 
 function Say([string]$Name) {
     $text = $Says[$Name]
@@ -278,14 +282,14 @@ try {
     Test-Push '-Until does not wait for a script that threw' @{ eval = $Threw } 3 'EVAL FAILED' $Whole @{ Until = 'TEST'; TimeoutSec = 2 }
 
     # ---- one that the board ends while -Until listens
-    $hangs = @{ after = { param($b) $b.Quiet = 50; "PASS one`n", (Say error 'InternalError: interrupted'), "    at $($b.Dest):1:1", (Say ended 5000), (Say running /app.js), (Say eval /app.js ok 70) } }
-    $theEnd = '[js] ERROR: the script did not return for 5000 ms and was ended'
+    $hangs = @{ after = { param($b) $b.Quiet = 50; "PASS one`n", (Say error 'InternalError: interrupted'), "    at $($b.Dest):1:1", (Say ended 5000), (Say instead $Hung $b.Dest 'opening the launcher'), (Say running /app.js), (Say eval /app.js ok 70) } }
+    $theEnd = '[app] a call did not return while /apps/x.js ran, opening the launcher'
     Test-Push '-Until does not wait for a script that was ended' $hangs 9 'PASS one', 'verified: ', "ENDED - the board evaluated /apps/x.js, and ended it before a line matched 'TEST': ", $theEnd $Whole @{ Until = 'TEST' } 'NO MATCH'
     Test-Push 'and with -NoVerify' $hangs 9 'ENDED - ' 'app-begin app-end' @{ Until = 'TEST'; NoVerify = $true } 'verified'
     Test-Push 'and a damaged file is reported as that then too' ($hangs + @{ write = $Damage }) 2 'MISMATCH', 'ENDED - ' $Whole @{ Until = 'TEST' }
     Test-Push '-Until with a line that came before the end' $hangs 0 'verified: ' $Whole @{ Until = 'PASS one' } 'ENDED - '
-    Test-Push '-Until that waits for the end itself' $hangs 0 $theEnd, 'verified: ' $Whole @{ Until = 'did not return for \d+ ms' } 'ENDED - '
-    Test-Push 'a line over serial that was stopped is not the end' @{ after = { (Say stopped 5000), "TEST 2 passed`n" } } 0 'verified: ' $Whole @{ Until = 'TEST' } 'ENDED - '
+    Test-Push '-Until that waits for the end itself' $hangs 0 $theEnd, 'verified: ' $Whole @{ Until = 'did not return while' } 'ENDED - '
+    Test-Push 'the end of another script that it started is not its own' @{ after = { (Say running /next.js), (Say ended 5000), (Say instead $Hung /next.js 'opening the launcher'), (Say running /apps/x.js), "TEST 2 passed`n" } } 0 'verified: ' $Whole @{ Until = 'TEST' } 'ENDED - '
 
     # ---- a script that does not run
     Test-Push 'a script that throws is still verified' @{ eval = $Threw } 3 'verified: ', 'EVAL FAILED - /apps/x.js is on the board, and it throws: [js] ERROR: SyntaxError: no' $Whole

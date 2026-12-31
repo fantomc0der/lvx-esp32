@@ -105,7 +105,7 @@ The exit code says what happened, and so does the last thing printed. It is `$LA
 | 6 | The board did not answer in time. If it had written the file, that may still be fine |
 | 7 | The script was evaluated and the `-Until` line did not come in time. The checksum was not asked for |
 | 8 | The board restarted |
-| 9 | The script was evaluated, and then [did not return](binding-api.md#a-call-has-5-seconds) and was ended before the `-Until` line came. The message repeats what the board said. Without `-Until` nothing is waited for, so that goes unnoticed |
+| 9 | The script was evaluated, and then [did not return](binding-api.md#a-call-has-5-seconds) and was ended before the `-Until` line came. The message repeats what the board said. This is only about the script that was pushed, not about another one that it started. Without `-Until` nothing is waited for, so that goes unnoticed |
 
 After 3, 4 and 9 the copy is still verified, because a file damaged on the way is one reason a script does not parse; if it is damaged the code is 2. An exit code of 0 with `-Until` says that the line came and not what is in it, so read the count of a selftest. PowerShell itself turns down an option with no value after it (`-Port` at the end of the line) or an abbreviation that fits two options (`-P`). `push.ps1` never starts then, so in a session `$LASTEXITCODE` keeps the value it had.
 

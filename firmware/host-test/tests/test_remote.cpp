@@ -513,6 +513,12 @@ void whose_line_it_is() {
 // A person's finger is on the panel while one script goes and the next comes. That one hears
 // nothing of it, whatever it was on, and hears the next touch.
 void a_person_holds_on() {
+  // LVGL has the newest device first, so one that nobody touches is in front of the person's.
+  struct Idle {
+    lv_indev_t *indev = lv_indev_create();
+    Idle() { lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER); }
+    ~Idle() { lv_indev_delete(indev); }
+  };
   const struct { const char *name, *on; } rows[] = {
     {"the screen", "listen(lv.screen(), 's')"},
     {"a button", "listen(lv.button(lv.screen(), { w: 320, h: 172 }), 'b')"},
@@ -524,6 +530,7 @@ void a_person_holds_on() {
     for (const bool moves : {false, true}) {
       const std::string name = std::string("held on ") + row.name + (moves ? ", and moved: " : ": ");
       Person person;
+      Idle idle;
       boot(std::string(kListen) + "lv.screen().on('pressing', () => heard.push('s:pressing'));" + row.on + ";");
       put("/apps/next.js", std::string(kListen) + "for (const [w, n] of [[lv.screen(), 's'], [lv.button(lv.screen(), { x: 100, y: 0, w: 100, h: 172 }), 'b']])"
                            " listen(w, n).on('pressing', () => { if (!heard.includes(n + ':pressing')) heard.push(n + ':pressing'); });");

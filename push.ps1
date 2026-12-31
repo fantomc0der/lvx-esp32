@@ -37,7 +37,8 @@
 #   2. it evaluated the file, or could not
 #   3. -Until: a line of the script's own, matched by a regular expression
 #      (case matters) from the moment the script starts, or the board's line that
-#      it ended the script, after which none can come
+#      it ended this script. Not of another one: a selftest starts an app that
+#      hangs, and is started again after it
 #   4. the checksum of its copy. This comes last because it is one more script
 #      for the board to run, which would hold up the timers of a selftest.
 #
@@ -253,12 +254,12 @@ $sp.WriteTimeout = 5000
 $sp.Open()
 
 # What the firmware prints about a push (firmware/lvgl-js-bindings/src/,
-# jsvm_app.cpp and the "eval" and "was ended" lines in jsvm_core.cpp). Those two may
-# follow the end of a stack trace on the same line, hence no ^ on them.
+# jsvm_app.cpp and the "eval" lines in jsvm_core.cpp). "eval FAILED" may follow the
+# end of a stack trace on the same line, hence no ^ on that one.
 $to = [regex]::Escape($Dest)
 $Again = '^\[app\] no app-end, accepting input again$'
 $Aborted = '^\[app\] upload aborted: '
-$Ended = '\[js\] ERROR: the script did not return for \d+ ms and was ended$'
+$Ended = "^\[app\] a call did not return while $to ran, "
 $Fallback = '^\[app\] (falling back to the launcher|no launcher, using the built-in screen)$'
 
 $heard = ''          # received and not yet printed
