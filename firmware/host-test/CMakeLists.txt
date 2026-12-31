@@ -6,8 +6,9 @@
 # suite under tests/, all built with -fsanitize=address,undefined.
 #
 # Scope: the suites run with JSVM_WITH_WIFI=0 except test_wifi, which links a second
-# build of the layer with the module in it, and test_lvgl_memory links a third that uses
-# LVGL's own heap. WiFi.h, HTTPClient.h and
+# build of the layer with the module in it, test_lvgl_memory links a third that uses
+# LVGL's own heap, and test_memory_arenas a fourth with an engine that ASan does not see
+# into. WiFi.h, HTTPClient.h and
 # NetworkClientSecure.h are stubbed only as far as fetch() and wifi.save() need to be
 # called, since nothing about a network can be tested here. sys and fs are compiled
 # in, because their stubs are small and real. So is wifi_retry.h, the module's retry
@@ -93,19 +94,26 @@ set_source_files_properties(${lvgl_SOURCE_DIR}/src/widgets/roller/lv_roller.c
 # ---- quickjs-ng -------------------------------------------------------------
 # The vendored copy, unmodified, so the host runs the same engine as the board.
 # The four .c files the vendored copy ships; cutils is header-only here.
-add_library(host_quickjs STATIC
-  ${QUICKJS_DIR}/quickjs.c
-  ${QUICKJS_DIR}/libregexp.c
-  ${QUICKJS_DIR}/libunicode.c
-  ${QUICKJS_DIR}/dtoa.c
-)
-target_include_directories(host_quickjs PUBLIC ${QUICKJS_DIR})
-target_compile_definitions(host_quickjs PRIVATE _GNU_SOURCE)
+#
+# Under ASan the engine takes every block from the allocator by itself. host_quickjs_arenas
+# is without ASan, so that it takes the small ones from pages of its own, as on the board:
+# the allocator hooks then see the large ones only.
+foreach(lib host_quickjs host_quickjs_arenas)
+  add_library(${lib} STATIC
+    ${QUICKJS_DIR}/quickjs.c
+    ${QUICKJS_DIR}/libregexp.c
+    ${QUICKJS_DIR}/libunicode.c
+    ${QUICKJS_DIR}/dtoa.c
+  )
+  target_include_directories(${lib} PUBLIC ${QUICKJS_DIR})
+  target_compile_definitions(${lib} PRIVATE _GNU_SOURCE)
+endforeach()
 # Third-party code we do not maintain: build it quietly so our own warnings are
 # the ones visible, but keep it under the sanitizers. -fno-strict-aliasing
 # compiles the engine as the board does (its build_opt.h applies the flag to
 # every source there; here only QuickJS needs it). See engine-notes.md, Trap 5.
 target_compile_options(host_quickjs PRIVATE -w -fno-strict-aliasing)
+target_compile_options(host_quickjs_arenas PRIVATE -w -fno-strict-aliasing -fno-sanitize=address)
 
 # ---- the binding layer + stubs ---------------------------------------------
 # jsvm_app.cpp, the supervisor, is in test_app, in test_remote for the serial commands that
@@ -127,8 +135,10 @@ set(HOST_BINDINGS_SOURCES
 add_library(host_bindings STATIC ${HOST_BINDINGS_SOURCES})
 add_library(host_bindings_wifi STATIC ${HOST_BINDINGS_SOURCES} ${BINDINGS_DIR}/bindings_wifi.cpp)
 add_library(host_bindings_heap STATIC ${HOST_BINDINGS_SOURCES})
+add_library(host_bindings_arenas STATIC ${HOST_BINDINGS_SOURCES})
 target_compile_definitions(host_bindings PUBLIC JSVM_WITH_WIFI=0)
 target_compile_definitions(host_bindings_heap PUBLIC JSVM_WITH_WIFI=0)
+target_compile_definitions(host_bindings_arenas PUBLIC JSVM_WITH_WIFI=0)
 target_compile_definitions(host_bindings_wifi PUBLIC JSVM_WITH_WIFI=1)
 # -Wall -Wextra, so "third-party built quietly, ours not" is actually true rather
 # than everything being built with Ubuntu's bare defaults.
@@ -141,7 +151,7 @@ target_compile_definitions(host_bindings_wifi PUBLIC JSVM_WITH_WIFI=1)
 #
 # Not -Werror either: the binding layer targets a 32-bit machine, so a host warning
 # about width is information rather than grounds to fail a build.
-foreach(lib host_bindings host_bindings_wifi host_bindings_heap)
+foreach(lib host_bindings host_bindings_wifi host_bindings_heap host_bindings_arenas)
   target_compile_options(${lib} PRIVATE -Wall -Wextra -Wno-unused-parameter)
   # Not part of -fsanitize=undefined, and scripts hand the layer doubles: a NaN or an
   # out-of-range number cast to an int without a check gives whatever the CPU does,
@@ -154,6 +164,8 @@ foreach(lib host_bindings host_bindings_wifi host_bindings_heap)
   )
   if(lib STREQUAL host_bindings_heap)
     target_link_libraries(${lib} PUBLIC host_quickjs lvgl_heap)
+  elseif(lib STREQUAL host_bindings_arenas)
+    target_link_libraries(${lib} PUBLIC host_quickjs_arenas lvgl)
   else()
     target_link_libraries(${lib} PUBLIC host_quickjs lvgl)
   endif()
@@ -170,7 +182,7 @@ enable_testing()
 # binaries mean one failing suite still lets the others report.
 foreach(suite test_ownership test_props test_reentrancy test_reuse test_reload test_exit test_runaway test_app test_remote
         test_modules test_wifi test_wifi_retry test_depth test_degenerate test_lvgl_memory
-        test_memory)
+        test_memory test_memory_arenas)
   add_executable(${suite} tests/${suite}.cpp)
   if(suite STREQUAL test_app OR suite STREQUAL test_remote OR suite STREQUAL test_wifi)
     target_sources(${suite} PRIVATE ${BINDINGS_DIR}/jsvm_app.cpp)
@@ -179,6 +191,8 @@ foreach(suite test_ownership test_props test_reentrancy test_reuse test_reload t
     target_link_libraries(${suite} PRIVATE host_bindings_wifi)
   elseif(suite STREQUAL test_lvgl_memory)
     target_link_libraries(${suite} PRIVATE host_bindings_heap)
+  elseif(suite STREQUAL test_memory_arenas)
+    target_link_libraries(${suite} PRIVATE host_bindings_arenas)
   else()
     target_link_libraries(${suite} PRIVATE host_bindings)
   endif()

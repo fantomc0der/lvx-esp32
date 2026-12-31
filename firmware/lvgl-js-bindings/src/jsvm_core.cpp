@@ -83,10 +83,62 @@ static size_t set_stack_limit() {
 // capacity, and with IDF heap poisoning heap_caps_get_allocated_size() counts
 // the tail canary in it — reporting real sizes corrupts the heap (proven on
 // hardware, see docs/engine-notes.md).
-static void *qjs_calloc(void *, size_t n, size_t sz) { return heap_caps_calloc(n, sz, MALLOC_CAP_SPIRAM); }
-static void *qjs_malloc(void *, size_t sz) { return heap_caps_malloc(sz, MALLOC_CAP_SPIRAM); }
+//
+// That 0 also hides every string and buffer over 512 bytes from the engine, which counts
+// what it has allocated to decide when to collect. So the hooks look at how much PSRAM is
+// left, and ask for a collection once half of what the last one left free is used up.
+//
+// They ask by taking the threshold down, and the engine then collects when it next makes
+// an object, as it always does. A hook must never collect itself, or try again after that:
+// it is called while the engine is in the middle of changing what a collection goes over.
+//
+// After each collection the engine sets the threshold to one and a half times what is
+// left. Two that leave the same set the same, so once a hook has seen a threshold it makes
+// it odd. The engine's own never is, because it counts in steps of 8 bytes.
+static size_t g_most_free = 0;  // since the last collection
+
+// Before an allocation, because one can take most of what a collection left.
+static void note_free() {
+  if (!g_rt) return;  // still being made
+  const size_t threshold = JS_GetGCThreshold(g_rt);
+  const size_t free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+  if (threshold % 2 == 0) {
+    JS_SetGCThreshold(g_rt, threshold + 1);
+    g_most_free = free;
+  } else if (free > g_most_free) {
+    g_most_free = free;
+  }
+}
+
+// After it. One that failed asks as well, for whoever tries again: the error that the
+// engine makes of it is an object.
+static void *ask_if_low(void *p) {
+  if (g_rt && (!p || heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < g_most_free / 2)) JS_SetGCThreshold(g_rt, 0);
+  return p;
+}
+
+void jsvm_collect() {
+  JS_RunGC(g_rt);
+  // The engine leaves the threshold alone here, so make it one that no hook has seen.
+  JS_SetGCThreshold(g_rt, JS_GetGCThreshold(g_rt) & ~static_cast<size_t>(1));
+}
+
+template <typename Allocate>
+static void *watched(Allocate allocate) {
+  note_free();
+  return ask_if_low(allocate());
+}
+
+static void *qjs_calloc(void *, size_t n, size_t sz) {
+  return watched([&] { return heap_caps_calloc(n, sz, MALLOC_CAP_SPIRAM); });
+}
+static void *qjs_malloc(void *, size_t sz) {
+  return watched([&] { return heap_caps_malloc(sz, MALLOC_CAP_SPIRAM); });
+}
 static void qjs_free(void *, void *p) { heap_caps_free(p); }
-static void *qjs_realloc(void *, void *p, size_t sz) { return heap_caps_realloc(p, sz, MALLOC_CAP_SPIRAM); }
+static void *qjs_realloc(void *, void *p, size_t sz) {
+  return watched([&] { return heap_caps_realloc(p, sz, MALLOC_CAP_SPIRAM); });
+}
 static size_t qjs_usable_size(const void *) { return 0; }
 static const JSMallocFunctions kMallocFns = {qjs_calloc, qjs_malloc, qjs_free, qjs_realloc, qjs_usable_size};
 

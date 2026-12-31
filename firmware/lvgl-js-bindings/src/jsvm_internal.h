@@ -103,6 +103,10 @@ enum class JsvmLvglUse { kMake, kChange };
 // fails.
 bool jsvm_lvgl_room(JSContext *ctx, JsvmLvglUse use, size_t bytes = 0);
 
+// Collects the script's garbage now. In place of JS_RunGC(), which the allocator hooks
+// would not know of.
+void jsvm_collect();
+
 // False with a RangeError pending if a widget made in `parent`, and `levels` - 1 more inside
 // it, would be deeper down than LVGL has the stack to draw.
 bool jsvm_nesting_ok(JSContext *ctx, lv_obj_t *parent, size_t levels = 1);
