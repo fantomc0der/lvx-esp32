@@ -7,9 +7,10 @@
 //
 // The capability flags are accepted and ignored. On the board they choose
 // between PSRAM and internal DMA-capable RAM, a distinction the host does not
-// have and must not pretend to: nothing here can tell you whether an allocation
-// would have fitted in the real pools. That is stated in docs/host-test.md so
-// nobody reads a passing host run as evidence about memory on hardware.
+// have and must not pretend to. All of it is one pool of 8 MB, and an allocation that
+// does not fit in what is left of that fails. Whether one would have fitted in the real
+// pools nothing here can tell you, which is stated in docs/host-test.md so that nobody
+// reads a passing host run as evidence about memory on hardware.
 //
 // The one thing this shim does add is accounting. host_heap_live_bytes() reports
 // the total currently outstanding, which is what lets the reload test assert
@@ -36,8 +37,7 @@ void *heap_caps_calloc(size_t n, size_t size, uint32_t caps);
 void *heap_caps_realloc(void *ptr, size_t size, uint32_t caps);
 void heap_caps_free(void *ptr);
 
-// Synthetic, and only plausible enough to keep the layer's diagnostics honest:
-// the free-size figures are a fixed notional pool minus what is outstanding.
+// The pool minus what is outstanding, as if that were always in one piece.
 // Never assert on these in a test — assert on host_heap_live_bytes() instead.
 //
 // These return uint32_t rather than size_t deliberately. On the ESP32 size_t is
