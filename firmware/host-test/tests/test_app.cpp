@@ -289,11 +289,27 @@ void when_lvgl_fails() {
   check_text("lvgl, an app: and says why", noticed(), "/apps/it.js took the display down, and the board restarted");
 }
 
+void an_upload_that_does_not_fit() {
+  size_t mark = boot(kLauncher, nullptr);
+  type(upload("/apps/it.js", "console.log('up=it');"));
+  turn();
+  check_eq("upload: what is stored is said to be", times(mark, "[app] wrote 22 bytes to /apps/it.js\n"), 1);
+  check_text("upload: and runs", current(), "/apps/it.js");
+
+  mark = boot(kLauncher, nullptr);
+  g_sd.host_set_capacity(strlen(kLauncher) + 10);
+  type(upload("/apps/it.js", "console.log('up=it');"));
+  turn();
+  check_eq("upload: one that does not fit is said to have failed", times(mark, "[app] write to /apps/it.js FAILED\n"), 1);
+  check_text("upload: and is not run", current(), "/app.js");
+}
+
 }  // namespace
 
 int main() {
   host_lvgl_begin();
 
+  an_upload_that_does_not_fit();
   an_app_that_hangs();
   a_board_that_boots_into_it();
   the_button();

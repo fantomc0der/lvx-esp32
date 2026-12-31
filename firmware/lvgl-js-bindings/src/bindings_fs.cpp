@@ -13,6 +13,7 @@
 // this is meant for and bad for megabytes; hence kMaxRead.
 
 #include "jsvm_internal.h"
+#include "write_file.h"
 
 #if JSVM_WITH_FS
 
@@ -96,8 +97,8 @@ static JSValue js_fs_read(JSContext *ctx, JSValueConst, int argc, JSValueConst *
   return s;
 }
 
-// Shared by write() and append(); mode is the only difference.
-static JSValue fs_write_common(JSContext *ctx, int argc, JSValueConst *argv, const char *mode) {
+// Shared by write() and append().
+static JSValue fs_write_common(JSContext *ctx, int argc, JSValueConst *argv, bool append) {
   if (argc < 2) return JS_ThrowTypeError(ctx, "needs (path, text)");
   fs::FS *fs_ptr; const char *path; const char *raw;
   if (!arg_path(ctx, argv[0], &fs_ptr, &path, &raw)) return JS_EXCEPTION;
@@ -106,23 +107,52 @@ static JSValue fs_write_common(JSContext *ctx, int argc, JSValueConst *argv, con
   const char *data = JS_ToCStringLen(ctx, &len, argv[1]);
   if (!data) { JS_FreeCString(ctx, raw); return JS_EXCEPTION; }
 
-  File f = fs_ptr->open(path, mode);
-  bool ok = false;
-  if (f) {
-    ok = f.write(reinterpret_cast<const uint8_t *>(data), len) == len;
-    f.close();
-  }
+  const bool ok = jsvm_write_file(*fs_ptr, path, data, len, append);
   JS_FreeCString(ctx, data);
   JS_FreeCString(ctx, raw);
   return JS_NewBool(ctx, ok);
 }
 
 static JSValue js_fs_write(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
-  return fs_write_common(ctx, argc, argv, FILE_WRITE);
+  return fs_write_common(ctx, argc, argv, false);
 }
 
 static JSValue js_fs_append(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
-  return fs_write_common(ctx, argc, argv, FILE_APPEND);
+  return fs_write_common(ctx, argc, argv, true);
+}
+
+static JSValue js_fs_size(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
+  if (argc < 1) return JS_ThrowTypeError(ctx, "size(path) needs a path");
+  fs::FS *fs_ptr; const char *path; const char *raw;
+  if (!arg_path(ctx, argv[0], &fs_ptr, &path, &raw)) return JS_EXCEPTION;
+  File f = fs_ptr->open(path, FILE_READ);
+  const JSValue size = f && !f.isDirectory() ? JS_NewInt64(ctx, f.size()) : JS_NULL;
+  if (f) f.close();
+  JS_FreeCString(ctx, raw);
+  return size;
+}
+
+// Files only. FatFs would move a directory into one below itself, and nothing in it
+// could be reached any more.
+static JSValue js_fs_rename(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
+  if (argc < 2) return JS_ThrowTypeError(ctx, "rename(from, to) needs two paths");
+  fs::FS *from_fs; const char *from; const char *from_raw;
+  if (!arg_path(ctx, argv[0], &from_fs, &from, &from_raw)) return JS_EXCEPTION;
+  fs::FS *to_fs; const char *to; const char *to_raw;
+  if (!arg_path(ctx, argv[1], &to_fs, &to, &to_raw)) {
+    JS_FreeCString(ctx, from_raw);
+    return JS_EXCEPTION;
+  }
+  bool ok = false;
+  if (from_fs == to_fs) {
+    File f = from_fs->open(from, FILE_READ);
+    const bool is_file = f && !f.isDirectory();
+    if (f) f.close();
+    ok = is_file && from_fs->rename(from, to);
+  }
+  JS_FreeCString(ctx, to_raw);
+  JS_FreeCString(ctx, from_raw);
+  return JS_NewBool(ctx, ok);
 }
 
 static JSValue js_fs_exists(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
@@ -204,6 +234,8 @@ void js_install_fs(JSContext *ctx) {
   JS_SetPropertyStr(ctx, o, "read", JS_NewCFunction(ctx, js_fs_read, "read", 1));
   JS_SetPropertyStr(ctx, o, "write", JS_NewCFunction(ctx, js_fs_write, "write", 2));
   JS_SetPropertyStr(ctx, o, "append", JS_NewCFunction(ctx, js_fs_append, "append", 2));
+  JS_SetPropertyStr(ctx, o, "size", JS_NewCFunction(ctx, js_fs_size, "size", 1));
+  JS_SetPropertyStr(ctx, o, "rename", JS_NewCFunction(ctx, js_fs_rename, "rename", 2));
   JS_SetPropertyStr(ctx, o, "exists", JS_NewCFunction(ctx, js_fs_exists, "exists", 1));
   JS_SetPropertyStr(ctx, o, "remove", JS_NewCFunction(ctx, js_fs_remove, "remove", 1));
   JS_SetPropertyStr(ctx, o, "mkdir", JS_NewCFunction(ctx, js_fs_mkdir, "mkdir", 1));

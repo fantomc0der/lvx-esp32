@@ -718,29 +718,34 @@ Paths are absolute. An unprefixed path uses the SD card, falling back to the fla
 
 ### What each call gives back
 
-Everything but `list` and `read` returns a boolean, and `false` comes without a reason.
+Everything but `list`, `read` and `size` returns a boolean, and `false` comes without a reason.
 
 | Call | When it works | Nothing at that path | The directory it would be in is missing | When it does not |
 |---|---|---|---|---|
 | `fs.read(path)` | the text, `""` for an empty file | `null` | `null` | `null` for a directory. A `RangeError` for a file over 256 KB |
-| `fs.write(path, text)` | `true`. Replaces what was there | makes the file | `false` | `false` if the path is a directory |
-| `fs.append(path, text)` | `true` | makes the file | `false` | `false` if the path is a directory |
+| `fs.size(path)` | the bytes in the file | `null` | `null` | `null` for a directory |
+| `fs.write(path, text)` | `true`. Replaces what was there | makes the file | `false` | `false` if the path is a directory, or if [not all of it was stored](#what-a-write-promises) |
+| `fs.append(path, text)` | `true` | makes the file | `false` | `false` if the path is a directory, or if [not all of it was stored](#what-a-write-promises) |
+| `fs.rename(from, to)` | `true`. The file has the new name, in another directory if that says so | `false` | `false`, for either path | `false` if there is something at `to` already, if `from` is a directory, or if one path is on the card and the other in flash |
 | `fs.remove(path)` | `true`, for a file or an empty directory | `false` | `false` | `false` for a directory with something in it |
 | `fs.mkdir(path)` | `true`, also if the directory is there already | makes the directory | `false`: it makes one level and not the ones above | `false` if the path is a file |
 | `fs.exists(path)` | `true` for a file or a directory | `false` | `false` | |
 | `fs.isDir(path)` | `true` | `false` | `false` | `false` for a file |
 | `fs.list(dir)` | an array of bare names, directories included, in no particular order | `null` | `null` | `null` for a file |
 
-- **Two mistakes throw a `TypeError`, in every call but `available()`:** a path that is not absolute (`"notes.txt"`, `"flash:notes.txt"`), and one on storage that is not mounted. `write()` and `append()` with no second argument throw one too.
+- **Two mistakes throw a `TypeError`, in every call but `available()`:** a path that is not absolute (`"notes.txt"`, `"flash:notes.txt"`), and one on storage that is not mounted. `write()`, `append()` and `rename()` with no second argument throw one too.
 - **`text` is written as `String()` makes it**, so an object has to go through `JSON.stringify()`, and an `undefined` that is passed is written as the word. The file is UTF-8, and so is what `read()` expects.
 - **Make the directory before the first write.** `fs.mkdir("/focus")` once, when the app starts, is enough, and does no harm when it is there. For `/focus/logs`, make `/focus` first.
-- **There is no call for the size or the date of a file, for reading part of one, or for renaming, copying or shortening one.** The only way to make a file smaller is to write it again.
+- **`fs.rename()` replaces nothing**, so `fs.remove(to)` comes first if the old file may go. A file that is renamed to the name it has stays as it is, which is `true`. From the card to flash and back a file only goes with `fs.read()` and `fs.write()`.
+- **There is no call for the date of a file, for reading part of one, or for copying or shortening one.** The only way to make a file smaller is to write it again.
 
 ### What a write promises
 
 **`fs.write()` is not atomic.** It empties the file first and then fills it, so a reset or a power cut in between leaves it empty or cut short. `fs.append()` leaves what was there alone, and only what it adds can be cut short.
 
-**`true` means that the text was taken, and not that all of it reached the storage.** What comes last, up to 4 KB, is only written when the file is closed, and an error there is not reported. So on a full card a short write says `true` and the text is not there. Where that matters, read the file back: `fs.write(path, text) && fs.read(path) === text`.
+**`true` means that the filesystem took all of the text and closed the file without an error.** `false` can come from a full card or one that is no longer there, and then a part of the text may be in the file: after `fs.write()` what was there before is gone, and after `fs.append()` it is still there, with whatever did fit behind it. So writing once more is right after `fs.write()`, and can leave half a line in front of the new one after `fs.append()`.
+
+**Flash is much slower than a card.** On this board a small `fs.write()` took about 20 ms on the card and 300 ms in flash, a small `fs.append()` 6 ms and 80 ms, and an `fs.rename()` 6 ms and 45 ms. `fs.size()` took 1 to 2 ms on either. Nothing is drawn meanwhile, so an app that may run without a card should not write while something moves.
 
 For a file that must survive a power cut, such as settings, keep two and write them one after the other. One of them is whole at any moment, and half an object does not parse:
 
@@ -763,24 +768,21 @@ A file that only ever grows with `fs.append()` ends badly: from 256 KB on `fs.re
 
 ```js
 const LOG = "/log.txt", OLD = "/log.old.txt", MAX = 16 * 1024;
-let size = (fs.read(LOG) || "").length;
 
 function log(line) {
-  if (size > 0 && size + line.length >= MAX) {
-    if (!fs.write(OLD, fs.read(LOG) || "") || !fs.remove(LOG)) return false;
-    size = 0;
+  if (fs.size(LOG) >= MAX) {
+    fs.remove(OLD);
+    if (!fs.rename(LOG, OLD)) return false;
   }
-  if (!fs.append(LOG, line + "\n")) return false;
-  size += line.length + 1;
-  return true;
+  return fs.append(LOG, line + "\n");
 }
 
 const history = () => [OLD, LOG].flatMap(path => (fs.read(path) || "").split("\n").filter(line => line));
 ```
 
-Once there has been as much, the last 16 KB or so are always there, and never more than about twice that. The length is counted here, because nothing else can tell it without reading the file, which happens once at the start and once each time the file is full. It is counted in characters, of which one can take up to 3 bytes in the file, so keep `MAX` at 80 KB or below.
+Once there has been as much, the last 16 KB are always there, and never more than twice that and a line for each file. Nothing is read or copied to get there. `MAX` can be larger as long as it stays a line below the 256 KB that `fs.read()` takes.
 
-A power cut can leave half a line at the end, which the next one then continues, so whatever reads the lines has to put up with one that makes no sense. One while the files change places can cut the older lines short or leave the same lines in both files. And an app that finds a file it let grow over 256 KB in the past can only `fs.remove()` it.
+A power cut can leave half a line at the end, which the next one then continues, so whatever reads the lines has to put up with one that makes no sense. One while the files change places can cost the older lines. And `history()` throws for a file that an app let grow over 256 KB in the past, so such an app looks at `fs.size()` first and removes it.
 
 ## fetch — HTTP
 

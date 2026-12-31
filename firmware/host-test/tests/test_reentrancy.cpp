@@ -207,6 +207,9 @@ const FUNCTIONS = [
   ["fs.write, the path", v => fs.write(v, "text"), "/a"],
   ["fs.write, the text", v => fs.write("/a", v), "text"],
   ["fs.append, the text", v => fs.append("/a", v), "text"],
+  ["fs.size", v => fs.size(v), "/a"],
+  ["fs.rename, the first path", v => fs.rename(v, "/b"), "/a"],
+  ["fs.rename, the second path", v => fs.rename("/a", v), "/b"],
 ];
 for (const [name, call, good] of FUNCTIONS) {
   for (const action of ACTIONS) {
