@@ -149,7 +149,7 @@ const hintOf = props => noText(props.placeholder) ? null : String(props.placehol
 // The `options` to send. One that is no text becomes an empty row, because a picker's
 // value is a row number and dropping one would renumber the rest.
 function rowsOf(options) {
-  if (!Array.isArray(options)) return options;
+  if (typeof options === "string" || options.length === undefined) return options;
   const rows = [];
   for (let i = 0; i < options.length; i++) rows.push(noText(options[i]) ? "" : options[i]);
   return rows;
@@ -188,6 +188,24 @@ function useRef(initial) {
   return slot(() => ({ current: initial }));
 }
 
+// Holds what the last render gave. That is taken even from a render that goes on to throw:
+// state has moved on by then, and a callback still holding the old value could go on writing
+// it back, which renders nothing and so never gets the component out of the throw. A body
+// that has called .update() is not the newest any more.
+function useNewest(fn) {
+  const held = useRef(fn);
+  if (!working.over) held.current = fn;
+  return held;
+}
+
+// The state and a dispatch(action) that is the same function in every render. The reducer
+// runs in dispatch() itself, and is the one that the last render gave.
+function useReducer(reducer, initial, init) {
+  const held = useNewest(reducer);
+  const [state, set] = useState(() => init ? init(initial) : initial);
+  return [state, useCallback(action => set(was => held.current(was, action)), [])];
+}
+
 function useMemo(fn, deps) {
   const s = slot(() => ({ deps: null, v: undefined, first: true }));
   if (s.first || !sameDeps(s.deps, deps)) {
@@ -218,13 +236,8 @@ function useEffect(fn, deps) {
 // An lv.timer owned by the component: stopped on unmount, restarted when the
 // interval changes, and always calling the newest callback rather than the one
 // that happened to be current when it started. Passing null for ms stops it.
-// The newest is taken even from a render that goes on to throw: state has moved
-// on by then, and a callback still holding the old value could go on writing it
-// back, which renders nothing and so never gets the component out of the throw. A body
-// that has called .update() is not the newest any more.
 function useInterval(fn, ms) {
-  const held = useRef(fn);
-  if (!working.over) held.current = fn;
+  const held = useNewest(fn);
   useEffect(() => {
     if (ms === null || ms === undefined || ms === false) return undefined;
     const t = lv.timer(ms, () => held.current());
@@ -344,6 +357,7 @@ function flush() {
     const root = rootOf(inst);
     root.busy = true;
     root.over = false;
+    root.from = 0;
     working = root;
     try {
       renderComponent(inst);
@@ -471,13 +485,18 @@ function safely(fn, what) {
 //          pass both through unchanged, which is why a component can render one
 //          element or five without the parent knowing the difference.
 
-// What runs on the way (a component's body, a function ref, a cleanup) can call .update()
-// or .unmount() on the tree that is being rendered. That one has the last word: it was
-// asked for later, and it goes through the whole tree. So it leaves `over` set on the root,
-// which each new piece of work clears as it starts, and the work it was called from checks
-// that after each such call and writes nothing more of its own. It only finds its way out,
-// where diffKids() takes down what it was in the middle of mounting, which no other work
-// can find, and has putInOrder() see to what that was in the way of.
+// What runs on the way (a component's body, a function ref, a cleanup, the toString() of a
+// prop) can call .update() or .unmount() on the tree that is being rendered. That one has
+// the last word: it was asked for later, and it goes through the whole tree. So it leaves
+// `over` set on the root, which each new piece of work clears as it starts, and the work it
+// was called from checks that after each such call and writes nothing more of its own. It
+// only finds its way out, where diffKids() takes down what it was in the middle of mounting,
+// which no other work can find but for its refs (see letGo()), and has putInOrder() see to
+// what that was in the way of.
+
+// The instances that are being mounted, each inside the one before. No parent lists them
+// yet. An entry is added and taken off without a call, which could run out of stack.
+const making = [];
 
 // The stack can run out at any call, and one that runs out in the middle of taking a
 // tree down would leave part of it on the screen. So a mount, a diff and the handle's
@@ -498,12 +517,15 @@ function mount(vnode, box, owner) {
     const inst = { kind: "comp", vnode, fn: vnode.type, key: vnode.key, hooks: [],
                    pending: [], asked: 0, kids: [], box, owner, dirty: false, mounted: false,
                    gone: false, round: -1 };
+    making[making.length] = inst;
     try {
       renderComponent(inst);
     } catch (e) {
+      making.length--;
       unmount(inst);
       throw e;
     }
+    making.length--;
     return inst;
   }
   return mountHost(vnode, box, owner);
@@ -526,38 +548,21 @@ function createProps(tag, props, text) {
 }
 
 function mountHost(vnode, box, owner) {
-  const tag = vnode.type;
   const props = vnode.props;
-  const inst = { kind: "host", vnode, key: vnode.key, tag, box, owner,
+  const inst = { kind: "host", vnode, key: vnode.key, tag: vnode.type, box, owner,
                  kids: [], handlers: {}, bound: {}, ref: null, autoLabel: false,
-                 gone: false, touched: false };
+                 gone: true, touched: false };   // until it has a widget
 
-  const text = textOf(vnode);
-  const create = createProps(tag, props, text);
-  if (create.options) create.options = rowsOf(create.options);
-
-  const parentMade = !!PARENT_MADE[tag];
-  if (parentMade) {
-    if (!owner || owner.tag !== PARENT_MADE[tag])
-      throw new Error("<" + tag + "> must be a direct child of <" + PARENT_MADE[tag] + ">");
-    // The parent applies one prop as it creates the widget; the rest goes on
-    // below.
-    if (tag === "row") {
-      inst.w = owner.w.add(create.text || "");
-      delete create.text;
-    } else {
-      inst.w = owner.w.addTab(noText(props.name) ? "" : String(props.name));
-      delete create.name;
-    }
-  } else {
-    if (HOST_TAGS.indexOf(tag) < 0) throw new Error("unknown element <" + tag + ">");
-    inst.w = lv[tag](box, create);
-  }
-
+  making[making.length] = inst;
   try {
-    if (parentMade && Object.keys(create).length) inst.w.set(create);
-    bindEvents(inst, props);
-    moveRef(inst, props.ref);
+    const text = textOf(vnode);
+    const create = createProps(inst.tag, props, text);
+    if (create.options) create.options = rowsOf(create.options);
+    make(inst, create);
+    if (!working.over) {
+      bindEvents(inst, props);
+      moveRef(inst, props.ref);
+    }
 
     // A widget with text has no child widgets: see textOf().
     if (text === null) {
@@ -565,10 +570,70 @@ function mountHost(vnode, box, owner) {
       for (const k of vnode.kids) if (!working.over) inst.kids.push(mount(k, inst.w, inst));
     }
   } catch (e) {
+    making.length--;
     unmount(inst);
     throw e;
   }
+  making.length--;
   return inst;
+}
+
+// Gives a host instance its widget, or none if the render has been gone over.
+function make(inst, create) {
+  const { tag, owner } = inst, holder = PARENT_MADE[tag];
+  if (holder && owner.tag !== holder)
+    throw new Error("<" + tag + "> must be a direct child of <" + holder + ">");
+  if (!holder && HOST_TAGS.indexOf(tag) < 0) throw new Error("unknown element <" + tag + ">");
+  guard(create);
+  untilOver(() => {
+    if (!holder) {
+      inst.w = lv[tag](inst.box, create);
+      inst.gone = false;
+      return;
+    }
+    // The parent applies one prop as it creates the widget; the rest goes on below.
+    if (tag === "row") {
+      inst.w = owner.w.add(create.text || "");
+      delete create.text;
+    } else {
+      inst.w = owner.w.addTab(noText(create.name) ? "" : String(create.name));
+      delete create.name;
+    }
+    inst.gone = false;
+    if (Object.keys(create).length) inst.w.set(create);
+  });
+}
+
+// The C layer converts every prop before it writes any or makes the widget, and what is an
+// object by its toString() or valueOf(). One of those that calls .update() would have the
+// props of this render written over those of that one, all in the same call. So each object
+// is sent as one that converts the same way and then throws OVER if that is what it did,
+// upon which the C layer writes nothing. That goes for the entries of an array too, though
+// not for those of another object that is given for one.
+const OVER = {};
+
+function guard(props) {
+  for (const k in props) props[k] = guarded(props[k]);
+  return props;
+}
+
+function guarded(v) {
+  if (typeof v !== "object" || v === null) return v;
+  if (Array.isArray(v)) return Array.from(v, guarded);
+  return Object.create(v, { [Symbol.toPrimitive]: { value: hint => {
+    const to = hint === "string" ? String(v) : +v;
+    if (working.over) throw OVER;
+    return to;
+  } } });
+}
+
+function untilOver(write) {
+  if (working.over) return;   // what comes before a write can convert as well
+  try {
+    write();
+  } catch (e) {
+    if (e !== OVER) throw e;
+  }
 }
 
 // A component's own render: call it, then reconcile what it returned against
@@ -616,15 +681,20 @@ function renderComponent(inst) {
 // run out of stack either, so it keeps a list instead of recursing: a tree that grew
 // one level at a time can be deeper than anything that walks it in one go.
 //
-// `todo` holds an instance, whether its children have been seen to, and whether to leave
+// `going` holds an instance, whether its children have been seen to, and whether to leave
 // its widget alone. `bare` says that for all of them: the caller is about to clear them
 // away in one go, or they are gone already. What is inside a widget goes with that one,
 // and is left alone too, a tree of its own included: if the app has emptied the widget
 // itself, a handle from in there can have come to stand for one that was made since.
+//
+// All that is being taken down is in the one list, for letGo() to find, and each unmount()
+// sees to its own part, at the end.
+const going = [];
 function unmount(top, bare) {
-  const todo = [top, false, bare];
-  while (todo.length) {
-    const leave = todo.pop(), left = todo.pop(), inst = todo.pop();
+  const from = going.length;
+  going.push(top, false, bare);
+  while (going.length > from) {
+    const leave = going.pop(), left = going.pop(), inst = going.pop();
     if (left) {
       if (inst.kind === "frag") {
         roots.delete(inst.at);
@@ -640,33 +710,55 @@ function unmount(top, bare) {
     if (inst.gone) continue;
     inst.gone = true;
     if (inst.kind === "host") {
-      todo.push(inst, true, leave);
+      going.push(inst, true, leave);
       const inner = roots.get(inst.w);
-      if (inner && !inner.busy) todo.push(inner, false, true);   // or else unmountLost() has it
-    } else if (inst.kind === "comp") {
+      if (inner && !inner.busy) going.push(inner, false, true);   // or else unmountLost() has it
+    } else if (inst.kind === "frag") {
+      inst.busy = true;
+      going.push(inst, true, leave);
+    }
+    for (let i = inst.kids.length - 1; i >= 0; i--) going.push(inst.kids[i], false, leave || inst.kind === "host");
+    if (inst.kind === "comp") {   // with its children in the list
       for (const s of inst.hooks) {
         if (s && s.cleanup) { safely(s.cleanup, "effect cleanup"); s.cleanup = null; }
       }
-    } else {
-      inst.busy = true;
-      todo.push(inst, true, leave);
     }
-    for (let i = inst.kids.length - 1; i >= 0; i--) todo.push(inst.kids[i], false, leave || inst.kind === "host");
   }
   if (!bare) unmountLost();
 }
 
 // inst.ref is the ref that was last given this widget, and so the one to clear. It lets go
 // before it is called, because a function ref can take the widget down, which would clear it
-// again, or render its element with another ref, which then stays.
+// again, or render its element with another ref, which then stays. Either can also have
+// updated the tree, and then this one's ref may be with another widget.
 function moveRef(inst, ref) {
   const old = inst.ref;
   if (old === ref) return;
   inst.ref = null;
   clearRef(old, inst.w);
-  if (inst.gone || inst.ref !== null || inst.vnode.props.ref !== ref) return;
+  if (!ref) return;   // unmount() has no stack to spare for the rest
+  letGo(ref, rootOf(inst));
+  if (inst.gone || working.over || inst.ref !== null || inst.vnode.props.ref !== ref) return;
   inst.ref = ref;
   setRef(ref, inst.w);
+}
+
+// A function ref that `root` is about to give to a widget can still be with one that is on
+// its way out, if this render was called from inside another or from inside a takedown: one
+// that `going` has, or one that the render before was in the middle of mounting. It would be
+// called with null for that one afterwards, so that is done now.
+function letGo(ref, root) {
+  const todo = making.slice(0, root.from).filter(inst => rootOf(inst) === root);
+  for (let i = 0; i < going.length; i += 3) todo.push(going[i]);
+  while (todo.length) {
+    const at = todo.pop(), inner = roots.get(at.w);
+    if (at.ref === ref) {
+      at.ref = null;
+      clearRef(ref, at.w);
+    }
+    if (inner) todo.push(inner);
+    todo.push(...at.kids);
+  }
 }
 
 function setRef(ref, value) {
@@ -739,9 +831,10 @@ function putBack() {
 
 function showProp(inst) {
   if (!controlled(inst)) return;
-  const v = inst.vnode.props.value;
+  const { vnode, w } = inst;
   try {
-    if (!shows(inst.w, v)) inst.w.value(v);
+    const at = w.value(), v = like(at, vnode.props.value);
+    if (inst.vnode === vnode && !inst.gone && !same(at, v)) w.value(v);   // or v has rendered it anew
   } catch (e) {   // the app deleted the widget itself
     console.error("[ui] <" + inst.tag + "> could not be put back:", e);
   }
@@ -751,8 +844,10 @@ function showProp(inst) {
 // that value={5} on a textarea is the text "5".
 function shows(w, v) {
   const at = w.value();
-  return at === (typeof at === "number" ? v | 0 : typeof at === "boolean" ? !!v : String(v));
+  return same(at, like(at, v));
 }
+function like(at, v) { return typeof at === "number" ? +v : typeof at === "boolean" ? !!v : `${v}`; }
+function same(at, v) { return at === (typeof at === "number" ? v | 0 : v); }
 
 function updateEvents(inst, props) {
   for (const prop in EVENTS) {
@@ -808,6 +903,7 @@ function diffProps(inst, oldVnode, newVnode) {
     patchProps[k] = madeWith(k, inst.tag, newProps);
     any = true;
   }
+  if (working.over) return;   // the widget may be gone
   // It does not turn flex on for a widget that was told "none", as the loop above may have,
   // and does for any other, which one that goes back to "start" is not to leave on.
   if (patchProps.flexAlign != null && !has(newProps, "flex")) patchProps.flex = madeWith("flex", inst.tag, newProps);
@@ -828,7 +924,7 @@ function diffProps(inst, oldVnode, newVnode) {
   if (newText !== oldText) { patchProps.text = newText || ""; any = true; }
   if (hintOf(newProps) !== hintOf(oldProps)) { patchProps.placeholder = hintOf(newProps) || ""; any = true; }
 
-  if (any) inst.w.set(patchProps);
+  if (any) untilOver(() => inst.w.set(guard(patchProps)));
 }
 
 // Shallow, with one level for arrays: range={[0, 100]} and divs={[3, 5]} are a
@@ -880,6 +976,7 @@ function patch(inst, vnode) {
   // Recorded once the widget has the props, so that a .set() that throws is sent
   // again by the next render instead of being taken for done.
   diffProps(inst, inst.vnode, vnode);
+  if (working.over) return;   // by the conversion of a prop
   inst.vnode = vnode;
   updateEvents(inst, vnode.props);
   moveRef(inst, vnode.props.ref);
@@ -908,6 +1005,7 @@ function diffKids(ownerInst, newKids) {
   const box = ownerInst.kind === "host" ? ownerInst.w : ownerInst.box;
   const owner = ownerInst.kind === "host" ? ownerInst : ownerInst.owner;
   const next = matchKids(old, newKids);
+  if (working.over) return;   // by the name of a <tab>
 
   // Whatever is created, removed or moved lands somewhere other than where the
   // tree says it belongs, so the widgets need putting back into declaration
@@ -1142,12 +1240,14 @@ function render(tree, parent) {
   const box = parent || lv.screen();
   const root = { kind: "frag", key: null, vnode: null, kids: [], box, owner: null,
                  gone: false, round, depth: acting ? acting.depth : 0, own: 0, fed: 0, mounted: !!acting,
-                 at: undefined, busy: false, over: false, leaving: false, lost: false };
+                 at: undefined, busy: false, over: false, from: 0, leaving: false, lost: false };
   root.owner = root;   // the root owns its own box, so reorder() has a start point
   const outer = enter(root);
   try {
     takeOver(root);
     const kids = flatten(tree);
+    // Nothing here or in the loop looks at `over`, as every other place does after a call into
+    // the app: only the handle's .update() and .unmount() set it, and there is no handle yet.
     checkKeys(kids, root);
     for (const k of kids) root.kids.push(mount(k, box, root));
     reorder(root);
@@ -1168,6 +1268,7 @@ function render(tree, parent) {
       const outer = enter(root), was = root.busy;
       root.busy = true;
       root.over = false;
+      root.from = making.length;
       roots.set(root.at, root);
       try { diffKids(root, flatten(next)); } finally { root.over = true; doneWith(root, was); leave(outer); }
     },
@@ -1200,6 +1301,7 @@ if (typeof sys === "object" && sys.onExit) sys.onExit(() => {
 
 // The public surface, and the last statement in the file for a reason:
 // tools/build-app.mjs wraps everything above in a function and returns this, so
-// an app gets these nine names and none of the internals. Running the file as
+// an app gets these ten names and none of the internals. Running the file as
 // it stands (the host tests do) just leaves UI defined.
-const UI = { h, Fragment, render, useState, useEffect, useRef, useMemo, useCallback, useInterval };
+const UI = { h, Fragment, render, useState, useReducer, useEffect, useRef, useMemo, useCallback,
+             useInterval };

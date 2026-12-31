@@ -1,6 +1,6 @@
 # The component runtime
 
-An optional way to write apps: describe the screen as a function of state, and let a reconciler work out which widgets to touch. It is JSX and a small set of React's hooks, implemented in [`app/lib/ui.js`](../app/lib/ui.js) — about 700 lines of plain JavaScript, not counting comments, over the same `lv` bindings a hand-written script uses.
+An optional way to write apps: describe the screen as a function of state, and let a reconciler work out which widgets to touch. It is JSX and a small set of React's hooks, implemented in [`app/lib/ui.js`](../app/lib/ui.js) — about 800 lines of plain JavaScript, not counting comments, over the same `lv` bindings a hand-written script uses.
 
 Nothing in the firmware knows it exists. It is not a second API; it is a library that calls the first one. An app can use it, ignore it, or mix the two.
 
@@ -49,7 +49,7 @@ node tools/build-app.mjs counter     # app/src/counter.jsx -> app/apps/counter.j
 
 ## What it costs
 
-About 22 KB of source bundled into every app that uses it, and a build step. Renders happen one frame later than an imperative `.set()` would, which is invisible at UI rates and is the price of the batching above. And there is now a generated file in the tree: `app/apps/*.js` built from `app/src/*.jsx`, committed because it is what the card holds.
+About 24 KB of source bundled into every app that uses it, and a build step. Renders happen one frame later than an imperative `.set()` would, which is invisible at UI rates and is the price of the batching above. And there is now a generated file in the tree: `app/apps/*.js` built from `app/src/*.jsx`, committed because it is what the card holds.
 
 It is not free of the panel, either. Fonts do not scale, the corner button still occupies the bottom-right 40 pixels, and `lv.size()` is still how you find out how tall the display is. Everything in [binding-api.md's layout guidance](binding-api.md#writing-for-more-than-one-screen) applies unchanged; components change how a layout is expressed, not what a layout has to reckon with.
 
@@ -230,7 +230,7 @@ Only one of the two is ever there, so both have the same place, and the one that
 
 ## Hooks
 
-`useState`, `useEffect`, `useRef`, `useMemo`, `useCallback` behave as they do in React, with React's rules: call them unconditionally, in the same order, at the top of a component.
+`useState`, `useReducer`, `useEffect`, `useRef`, `useMemo`, `useCallback` behave as they do in React, with React's rules: call them unconditionally, in the same order, at the top of a component.
 
 An effect that takes its own component down, through the `.update()` or `.unmount()` of the handle `render()` returned or through [another `render()` into the same parent](#one-tree-after-another), is the last of that component's effects to run, and the cleanup it returns is called as soon as it returns. A cleanup can take its component down in the same ways. When it was called because its effect is about to run again, it runs that once, and the effect it made way for does not run.
 
@@ -248,7 +248,77 @@ function Vitals() {
 }
 ```
 
-There is no `useContext`, no `useReducer`, no class components, no error boundaries, no portals, no Suspense, and no `React.memo`. A component that throws is reported over serial and the rest of the tree keeps running; [what a throw leaves behind](#when-a-render-throws) is spelled out below.
+There is no `useContext` (a [store](#state-that-several-screens-share) reaches any component without being passed down), no class components, no error boundaries, no portals, no Suspense, and no `React.memo`. A component that throws is reported over serial and the rest of the tree keeps running; [what a throw leaves behind](#when-a-render-throws) is spelled out below.
+
+### State that several screens share
+
+State that one component and its children use belongs in that component: `useState`, or `useReducer` when several handlers change the same few fields. `useReducer(reducer, initial, init)` is React's, and gives `[state, dispatch]`. `dispatch` is the same function in every render, so it can be passed down or kept by a timer. The reducer runs inside `dispatch()`, so one that throws does so there and leaves the state as it was. It is the reducer of the last render, so one that reads a prop sees the value of that render.
+
+What several screens show, or what something that is no component has to reach, goes in a store: a value outside the tree, with a function to change it and a list of who wants to hear of it. That takes a few lines, which are here to copy and not in the runtime, because every app would carry them.
+
+```jsx
+function createStore(reduce, state) {
+  const listeners = new Set();
+  return {
+    get: () => state,
+    dispatch(action) {
+      const next = reduce(state, action);
+      if (Object.is(next, state)) return;
+      state = next;
+      for (const hear of [...listeners]) hear(state);
+    },
+    subscribe(hear) {
+      listeners.add(hear);
+      return () => { listeners.delete(hear); };
+    },
+  };
+}
+
+function useStore(store) {
+  const [state, setState] = useState(store.get());
+  useEffect(() => {
+    setState(store.get());            // it may have changed since the render
+    return store.subscribe(setState);
+  }, [store]);
+  return state;
+}
+
+const FULL = 1500;                    // seconds
+
+function reduce(state, action) {
+  if (action.type === "start") return { ...state, running: true };
+  if (action.type === "stop") return { running: false, left: FULL };
+  if (action.type === "tick") return state.left > 1 ? { ...state, left: state.left - 1 } : { running: false, left: FULL };
+  return state;
+}
+
+const timer = createStore(reduce, { running: false, left: FULL });
+
+function Setup() {
+  return <button align="center" onClick={() => timer.dispatch({ type: "start" })}>Start</button>;
+}
+
+function Running() {
+  const { left } = useStore(timer);
+  return (
+    <obj w="100%" h="100%" flex="column">
+      <label>{left + " s left"}</label>
+      <button onClick={() => timer.dispatch({ type: "stop" })}>Stop</button>
+    </obj>
+  );
+}
+
+function App() {
+  const { running } = useStore(timer);
+  useInterval(() => timer.dispatch({ type: "tick" }), running ? 1000 : null);
+  return running ? <Running /> : <Setup />;
+}
+```
+
+- **The state is replaced and never changed in place.** `useStore()` renders a component when the store holds another object than before, so a reducer returns a new one for a change and the same one for an action that changes nothing.
+- **Every component that calls `useStore()` renders on every change of the store**, `App` above once a second. Keep what changes at different times in stores of their own, or call it further down.
+- **What is no component uses the store itself**: a test calls `timer.get()` and `timer.dispatch()`, and with `globalThis.timer = timer` in the app so can the serial REPL, which [cannot see into a built app](#the-build-step) otherwise.
+- **It lasts as long as the script.** [Leaving the app](#leaving-the-app) ends it, so what is to be there the next time goes to `fs`.
 
 ### Leaving the app
 
@@ -295,7 +365,7 @@ node tools/build-app.mjs tasks       # just one
 node tools/build-app.mjs --check     # fail if a committed output is stale (CI runs this)
 ```
 
-The output is one self-contained file: the app wrapped in a function, then the runtime, then the call. That ordering exists for line numbers. The runtime is about a hundred lines even with its comments stripped and its short lines joined, and it cannot be one line, because the host refuses a serial line past 4 KB (`kJsvmMaxSerialLine` in `js_bindings.h`). Putting it first would push every line of the app down by that much, and a stack trace off the board would point nowhere useful. This way the offset is a constant three lines, and [`tools/jsx.mjs`](../tools/jsx.mjs) keeps every line in its place, so `/apps/tasks.js:118` is line 115 of `tasks.jsx`. What it guarantees is that its output has as many newlines as the source, and that each name, value and child is on the line where it starts in the source. A quoted attribute or a run of text that spans lines becomes one string, on the line of its first character that is kept. Columns are not kept, and neither is the line of the `)` that the transform adds to end a call. A frame past the app's last line is in the runtime.
+The output is one self-contained file: the app wrapped in a function, then the runtime, then the call. That ordering exists for line numbers. The runtime is about 160 lines even with its comments stripped and its short lines joined, and it cannot be one line, because the host refuses a serial line past 4 KB (`kJsvmMaxSerialLine` in `js_bindings.h`). Putting it first would push every line of the app down by that much, and a stack trace off the board would point nowhere useful. This way the offset is a constant three lines, and [`tools/jsx.mjs`](../tools/jsx.mjs) keeps every line in its place, so `/apps/tasks.js:118` is line 115 of `tasks.jsx`. What it guarantees is that its output has as many newlines as the source, and that each name, value and child is on the line where it starts in the source. A quoted attribute or a run of text that spans lines becomes one string, on the line of its first character that is kept. Columns are not kept, and neither is the line of the `)` that the transform adds to end a call. A frame past the app's last line is in the runtime.
 
 Joining the runtime's lines puts a space where a line break was, so the build refuses an `app/lib/ui.js` that does not parse as it is written, with the engine's own error, and one in which a line break means something. That is one inside a template literal or a string, one after `return`, `break`, `continue`, `yield`, `async` or `using` (unless a `;` or a `}` comes next), one before a `++` or a `--` (unless a `;` or a brace comes before it), one that ends an old HTML-style comment (`<!--`, or `-->` at the start of a line), and one that ends a statement with no semicolon where the next line cannot carry it on. In a template literal, write `\n` instead. It also refuses the line breaks other than `\n` that JavaScript knows (a lone carriage return, U+2028 and U+2029), and a `/` after a `}` or after a variable or keyword called `yield`, `await` or `of` (also with a `++` or a `--` in between), where [the scanner](#what-the-transform-does-not-handle) cannot tell a division from a regular expression. An app's own lines are not joined, so in a `.jsx` only those other line breaks are refused, wherever they are, because the board does not read them as Node does. The upload drops a carriage return, which puts the code after a `// comment` into it. QuickJS takes the U+2028 or U+2029 that ends such a comment for a part of it, so `return // why` returns what is on the next line, and does not count one in a comment, a string or a template as a line. Write `\u2028` or `\r` in a string that needs one. `tools/check-js-api.mjs` refuses them in every script, a hand-written `.js` too.
 
@@ -322,7 +392,7 @@ A parent holds one tree. A second `render()` into it first unmounts the tree of 
 - **When the app deletes the parent, or empties it with `.clean()`, call `.unmount()` first.** Nothing tells the runtime about either. A tree whose parent was deleted is unmounted at the next `render()` or the next time any tree takes something down (if that is the tree itself, once the render or the `.update()` that did is over, which can report widgets that are gone), but not if LVGL has given the parent's address to a new widget by then, and in that case its intervals go on until the next reload. One whose parent was only emptied is unmounted by the next `render()` there.
 - **A tree cannot be replaced while it is being rendered or taken down.** A `render()` into its parent throws when it is called from the body of one of its components, from a function ref, or from a cleanup that runs because its component is going. So does one onto the screen while any tree is in the middle of that. What comes of the throw is [the same as for any other](#when-a-render-throws): one from a ref or a cleanup is reported and stops nothing, and one from a component's body stops the render. Call `render()` from an effect or an event handler instead. A cleanup that runs because its effect is about to run again can also call it. A `render()` into any other widget further up is not caught. The tree it is called from then goes on until it is done or needs a widget that is gone, which throws, and after that it is unmounted, with its widgets gone already. Until then, what it makes can end up in the new tree, if LVGL has given the address of one of those widgets to a new one.
 - **A component that goes while it renders ends there.** Its own body, a function ref or a cleanup can take it down in the middle of a render, by the handle's `.unmount()` or by an `.update()` that leaves it out. What it returned is then not mounted, and no effect that this render asked for in it runs. If a function ref does it when it is called with `null` to make way for another ref, that one never gets the widget.
-- **An `.update()` or `.unmount()` from inside a render has the last word**, whether a body, a function ref or a cleanup calls it, at any depth of the tree. The render it was called from writes nothing more of its own to that tree: once the inner call has returned, the screen shows what the inner one rendered, or nothing after an `.unmount()`, and what the outer one had begun to mount is taken down. Code of yours that was running goes on to its end, but what the body returns is dropped, and so are the effects it asks for and the `useInterval` callback it passes after the call. Effects that a component asked for before the call can still run, ahead of those of the inner render. If the inner `.update()` throws part way, the outer render ends there all the same, and [the next one starts from what is there](#when-a-render-throws). One thing arrives late: a function ref that goes from a widget of an earlier render to one of the inner render can be called with `null` for the first after it was given the second.
+- **An `.update()` or `.unmount()` from inside a render has the last word**, whether a body, a function ref, a cleanup or the `toString()` or `valueOf()` of a prop calls it, at any depth of the tree. The render it was called from writes nothing more of its own to that tree: once the inner call has returned, the screen shows what the inner one rendered, or nothing after an `.unmount()`, and what the outer one had begun to mount is taken down. Code of yours that was running goes on to its end, but what the body returns is dropped, and so are the effects it asks for and the `useInterval` callback it passes after the call. Effects that a component asked for before the call can still run, ahead of those of the inner render. If the inner `.update()` throws part way, the outer render ends there all the same, and [the next one starts from what is there](#when-a-render-throws). A prop that makes such a call as the firmware converts it is not written, and neither are the others that go to its widget with it. A function ref that goes to a widget of the inner render from one that the outer render was taking down, or had begun to mount, is called with `null` for that one first and with the new one last, and so is one that a `render()` into another parent takes from a tree that is being taken down.
 
 The runtime keeps a tree until one of these ends it, whether or not the app kept the handle.
 
@@ -405,7 +475,7 @@ Part of the gain is the runtime using fewer calls per level, which on the old st
 
 ## Testing without a board
 
-The reconciler is pure bookkeeping over `lv` calls, so a fake `lv` proves the bookkeeping. [`tools/lv-mock.mjs`](../tools/lv-mock.mjs) is that fake, and it mirrors the C layer where the behaviour is load-bearing: a handle to a deleted widget throws the way `jsvm_arg_widget()` does, `lv.screen()` returns a new handle on every call, `.set()` ignores `undefined` and `null` and an `align` that is no name the board has, `.on()` throws for a name that is no event, a button or list row given `text` puts it in the first label inside it or grows one, a label or checkbox given none shows LVGL's placeholder, a roller, a textarea and a tabview refuse a widget made inside them, a picker given new options keeps the option it has selected, `.value()` returns a number held to the range, a boolean or a string whatever was written, `.index(n)` ignores a position that is out of range, a deleted tab page takes its tab along, a `flexAlign` turns flex on unless the widget was told `"none"`, a tabview's `value` past its last tab waits for the tab, a field's text is cut to `maxLength`, and nothing done from code raises `change`.
+The reconciler is pure bookkeeping over `lv` calls, so a fake `lv` proves the bookkeeping. [`tools/lv-mock.mjs`](../tools/lv-mock.mjs) is that fake, and it mirrors the C layer where the behaviour is load-bearing: a handle to a deleted widget throws the way `jsvm_arg_widget()` does, `lv.screen()` returns a new handle on every call, `.set()` ignores `undefined` and `null` and an `align` that is no name the board has, `.on()` throws for a name that is no event, a button or list row given `text` puts it in the first label inside it or grows one, a label or checkbox given none shows LVGL's placeholder, a roller, a textarea and a tabview refuse a widget made inside them, a picker given new options keeps the option it has selected, `.value()` returns a number held to the range, a boolean or a string whatever was written, `.index(n)` ignores a position that is out of range, a deleted tab page takes its tab along, a `flexAlign` turns flex on unless the widget was told `"none"`, every value is converted before any prop is written, so one that cannot be leaves the widget as it was, a tabview's `value` past its last tab waits for the tab, a field's text is cut to `maxLength`, and nothing done from code raises `change`.
 
 ```powershell
 node tools/test-jsx.mjs     # the transform
@@ -433,7 +503,7 @@ This does not replace [`app/selftest.js`](../app/selftest.js), which is still th
 
 ## When not to use it
 
-A screen built once and never updated gains nothing from a reconciler, and pays 22 KB and a build step for it. [`app/selftest.js`](../app/selftest.js) is that shape, and stays imperative for a second reason: it is the test of the binding surface, so putting a layer between it and the bindings would weaken exactly what it checks.
+A screen built once and never updated gains nothing from a reconciler, and pays 24 KB and a build step for it. [`app/selftest.js`](../app/selftest.js) is that shape, and stays imperative for a second reason: it is the test of the binding surface, so putting a layer between it and the bindings would weaken exactly what it checks.
 
 Parts of an app can opt out too, and two do. The touch dot in the dashboard follows a finger, which through the reconciler would mean a render per pointer move to move one widget; it uses a `ref` and two `.set()` calls instead. The chart is fed with `chart.push(n)`, because appending a sample is not a change to the tree. Both sit inside components that are otherwise declarative, which is the intended way to use the escape hatch rather than an admission against it.
 
