@@ -157,6 +157,11 @@ exit 1
     Write-Text "$at/$lock" 'left by a build that was killed'
     Is 'a lock that was left behind stops nobody' (Get-Told $at) "$head-dirty"
     Is 'and is gone afterwards' (Test-Path "$at/$lock") False
+    # Open is enough, whatever the other one allows, or two that start together both get in.
+    $open = [IO.File]::Open("$at/$lock", 'OpenOrCreate', 'Read', 'ReadWrite, Delete')
+    Is 'but one that is open does' (Get-Told $at) 'no stamp was there'
+    $open.Dispose()
+    Is 'until it is closed' (Get-Told $at) "$head-dirty"
     # The other way round, a run that starts in between would lose its stamp to this one.
     # Register-ObjectEvent hands two events over in the wrong order now and then.
     Add-Type @"
