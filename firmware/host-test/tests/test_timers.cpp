@@ -247,8 +247,10 @@ void what_is_over_goes() {
   check_eq("over: and they are gone after it, with the one that made them", lvgl_timers(), before - 1);
   stop();
   start("lv.timer(10, () => { lv.timer(1, () => {}).stop(); }, once);");
+  host_settle();
   host_clock_advance(20);
   lv_timer_handler();
+  check_eq("over: two are kept of one that made one and stopped it", lvgl_timers(), none + 2);
   stop();
   check_eq("over: or with the script", lvgl_timers(), none);
   start("lv.timer(1000, () => {}).stop();");

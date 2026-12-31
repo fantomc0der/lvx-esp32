@@ -218,7 +218,7 @@ static void end_if_late() {
 }
 
 bool jsvm_in_time(JSContext *ctx) {
-  if (!g_overdue && !native_late()) return true;
+  if (!native_late()) return true;
   end_time();
   JS_ThrowInternalError(ctx, "interrupted");
   JSValue error = JS_GetException(ctx);
