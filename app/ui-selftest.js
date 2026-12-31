@@ -286,8 +286,8 @@ function Book() {
 }
 
 // Props that come and go. What they come to is read off places, sizes and a text, so the
-// ones that change none of those (scroll, clickable, knob, password, infinite, brightness, and
-// how an arc, a chart and a spinner are drawn) are not here.
+// ones that change none of those (scroll, clickable, knob, password, infinite, brightness, disabled,
+// opacity and the colors, and how an arc, a chart and a spinner are drawn) are not here.
 const GONE = { "left out": () => ({}), "null": k => ({ [k]: null }), "undefined": k => ({ [k]: undefined }),
                "false": k => ({ [k]: false }) };
 const going = {};
@@ -309,7 +309,9 @@ h("textarea", Object.assign({}, {ref: hold("oneLine"), w: 100, h: 90}, prop("one
 h("textarea", Object.assign({}, {ref: hold("maxLength"), value: "three"}, prop("maxLength", 2))),
 h("label", Object.assign({}, {ref: hold("x"), text: "x"}, prop("x", 30))),
 h("label", Object.assign({}, {ref: hold("y"), text: "y"}, prop("y", 30))),
-h("label", Object.assign({}, {ref: hold("align"), text: "align"}, prop("align", "bottom-mid"))))
+h("label", Object.assign({}, {ref: hold("align"), text: "align"}, prop("align", "bottom-mid"))),
+h("box", Object.assign({}, {flex: "row"}, prop("gap", 20)), h("box", {w: 9, h: 9}), h("box", {ref: hold("gap"), w: 9, h: 9})),
+h("label", Object.assign({}, {ref: hold("longMode"), w: 60, text: "one two three four"}, prop("longMode", "clip"))))
 
   );
 }
@@ -318,7 +320,7 @@ const goingAre = () => ({
   flexAlign: going.flexAlign.bounds().x, slider: going.slider.value(), arc: going.arc.value(), bar: going.bar.value(),
   oneLine: going.oneLine.bounds().h, maxLength: going.maxLength.value(),
   x: going.x.bounds().x, y: going.y.bounds().y,
-  align: going.align.bounds().y,
+  align: going.align.bounds().y, gap: going.gap.bounds().x, longMode: going.longMode.bounds().h,
 });
 
 // On its own, because LVGL's heap has no room for a keyboard beside all of those.
@@ -952,15 +954,17 @@ run().catch(e => console.log("FAIL ui-selftest threw — " + e.message + "\n" + 
 }
 const {h, Fragment, render, useState, useReducer, useEffect, useRef, useMemo, useCallback, useInterval} = (function () {
 const HOST_TAGS = ["obj", "button", "label", "slider", "switch", "arc", "list", "chart", "tabview", "textarea", "keyboard", "bar", "checkbox",
-"roller", "dropdown", "spinner", "led"]; const PARENT_MADE = { row: "list", tab: "tabview" }; const FIXED_ORDER = { tabview: true };
+"roller", "dropdown", "spinner", "led", "box"]; const PARENT_MADE = { row: "list", tab: "tabview" }; const FIXED_ORDER = { tabview: true };
 const TEXT_PROP = { label: true, button: true, row: true, checkbox: true }; const PLACEHOLDER = { label: true, checkbox: true }; const EVENTS = {
 onClick: "click", onChange: "change", onPress: "press", onPressing: "pressing", onLongPress: "longpress", onRelease: "release", onReady: "ready", onCancel: "cancel", };
 const CREATE_ONLY = { seriesColor: true, name: true }; const RESET = { hidden: false, scroll: true, clickable: true, knob: true, flex: "none",
 flexAlign: "start", password: false, oneLine: false, infinite: false, maxLength: 0, brightness: 255, range: [0, 100], rotation: 0,
-angles: [135, 45], points: 10, divs: [3, 5], duration: 1000, sweep: 200, x: 0, y: 0, align: "top-left", indicatorColor: "theme", knobColor: "theme", arcWidth: "theme" };
-const NEVER_FALSE = { flex: true, flexAlign: true, align: true, range: true, angles: true, divs: true, indicatorColor: true, knobColor: true }; const MADE_WITHOUT = {
-scroll: { button: true, row: true, slider: true, bar: true, switch: true, arc: true, spinner: true, checkbox: true, roller: true }, clickable: { label: true, spinner: true }, };
-const MADE_FLEX = { list: "column", tabview: "column", row: "row" }; const MADE_ALIGN = { keyboard: "bottom-mid" };
+angles: [135, 45], points: 10, divs: [3, 5], duration: 1000, sweep: 200, x: 0, y: 0, align: "top-left",
+indicatorColor: "theme", knobColor: "theme", arcWidth: "theme", trackColor: "theme", bg: "theme", opacity: "theme", gap: "theme", textAlign: "theme",
+longMode: "wrap", disabled: false }; const NEVER_FALSE = { flex: true, flexAlign: true, align: true, range: true, angles: true,
+divs: true, indicatorColor: true, knobColor: true, arcWidth: true, trackColor: true, bg: true, opacity: true, gap: true, textAlign: true, longMode: true }; const MADE_WITHOUT = {
+scroll: { button: true, row: true, slider: true, bar: true, switch: true, arc: true, spinner: true, checkbox: true, roller: true, box: true },
+clickable: { label: true, spinner: true, box: true }, }; const MADE_FLEX = { list: "column", tabview: "column", row: "row" }; const MADE_ALIGN = { keyboard: "bottom-mid" };
 const INPUT = { slider: true, switch: true, arc: true, checkbox: true, roller: true, dropdown: true, textarea: true, tabview: true };
 const NOT_A_PROP = { key: true, ref: true, children: true, defaultValue: true }; const AS_TEXT = { text: true, placeholder: true }; function h(type, props, ...kids) { const p = {};
 for (const k in props) p[k] = props[k]; if (kids.length) p.children = kids.length === 1 ? kids[0] : kids; return { type,

@@ -283,8 +283,8 @@ function Book() {
 }
 
 // Props that come and go. What they come to is read off places, sizes and a text, so the
-// ones that change none of those (scroll, clickable, knob, password, infinite, brightness, and
-// how an arc, a chart and a spinner are drawn) are not here.
+// ones that change none of those (scroll, clickable, knob, password, infinite, brightness, disabled,
+// opacity and the colors, and how an arc, a chart and a spinner are drawn) are not here.
 const GONE = { "left out": () => ({}), "null": k => ({ [k]: null }), "undefined": k => ({ [k]: undefined }),
                "false": k => ({ [k]: false }) };
 const going = {};
@@ -307,6 +307,8 @@ function Going() {
       <label ref={hold("x")} text="x" {...prop("x", 30)} />
       <label ref={hold("y")} text="y" {...prop("y", 30)} />
       <label ref={hold("align")} text="align" {...prop("align", "bottom-mid")} />
+      <box flex="row" {...prop("gap", 20)}><box w={9} h={9} /><box ref={hold("gap")} w={9} h={9} /></box>
+      <label ref={hold("longMode")} w={60} text="one two three four" {...prop("longMode", "clip")} />
     </obj>
   );
 }
@@ -315,7 +317,7 @@ const goingAre = () => ({
   flexAlign: going.flexAlign.bounds().x, slider: going.slider.value(), arc: going.arc.value(), bar: going.bar.value(),
   oneLine: going.oneLine.bounds().h, maxLength: going.maxLength.value(),
   x: going.x.bounds().x, y: going.y.bounds().y,
-  align: going.align.bounds().y,
+  align: going.align.bounds().y, gap: going.gap.bounds().x, longMode: going.longMode.bounds().h,
 });
 
 // On its own, because LVGL's heap has no room for a keyboard beside all of those.

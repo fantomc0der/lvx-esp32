@@ -213,16 +213,20 @@ check("a symbol is not laid out as a missing glyph", () => {
 
 // Neither a color nor the width of a line can be read back. What can be seen is which kinds
 // look at the prop, and that a style takes some of LVGL's memory and gives it back.
-const PARTS = { indicatorColor: ["slider", "bar", "arc", "switch"], knobColor: ["slider", "arc", "switch"], arcWidth: ["arc"] };
+const PARTS = { indicatorColor: ["slider", "bar", "arc", "spinner", "switch"], knobColor: ["slider", "arc", "switch"],
+                trackColor: ["arc", "spinner"], arcWidth: ["arc", "spinner"] };
+const ONLY = { ...PARTS, longMode: ["label"],
+               disabled: ["button", "slider", "switch", "arc", "checkbox", "roller", "dropdown", "textarea"] };
 
-check("the colors of a part and the width of an arc are read by the kinds that have them", () => {
+check("a prop for some kinds is read by those and by no other", () => {
   const wrong = [];
-  for (const tag of ["obj", "label", "slider", "bar", "arc", "switch", "spinner", "led"]) {
+  for (const tag of ["obj", "box", "button", "label", "slider", "bar", "arc", "switch", "spinner", "led", "checkbox", "roller",
+                     "dropdown", "textarea"]) {
     const w = lv[tag](scr, { hidden: true });
-    for (const key in PARTS) {
+    for (const key in ONLY) {
       let read = false;
-      w.set({ get [key]() { read = true; return "theme"; } });
-      if (read !== PARTS[key].includes(tag)) wrong.push(`${key} on ${tag}`);
+      w.set({ get [key]() { read = true; return undefined; } });
+      if (read !== ONLY[key].includes(tag)) wrong.push(`${key} on ${tag}`);
     }
     w.delete();
   }
@@ -231,9 +235,10 @@ check("the colors of a part and the width of an arc are read by the kinds that h
 
 check('"theme" takes a style off again, and makes none where there was none', () => {
   const wrong = [], free = () => sys.info().lvglFree;
-  for (const key in PARTS) for (const tag of PARTS[key]) {
-    const w = lv[tag](scr, { hidden: true });
-    const seen = [free()].concat(["theme", 20, "theme", 20, "theme"].map(v => { w.set({ [key]: v }); return free(); }));
+  const any = ["obj"], themed = { ...PARTS, bg: any, opacity: any, gap: any, textAlign: any };
+  for (const key in themed) for (const tag of themed[key]) {
+    const w = lv[tag](scr, { hidden: true }), v = key === "textAlign" ? "right" : 20;
+    const seen = [free()].concat(["theme", v, "theme", v, "theme"].map(v => { w.set({ [key]: v }); return free(); }));
     const [bare, still, set, gone, again, last] = seen;
     if (still !== bare || set >= gone || again !== set || last !== gone) wrong.push(`${key} on ${tag}: ${seen}`);
     w.delete();
@@ -245,6 +250,55 @@ check('"theme" takes a style off again, and makes none where there was none', ()
 // with: without a limit the board restarts at the next frame, and there is no SELFTEST line.
 const wide = lv.arc(scr, { x: -1000, y: -900, w: 1200, h: 1200, arcWidth: 1e9, value: 50, knob: false });
 lv.timer(300, () => wide.delete(), { once: true });
+
+// The same for an opacity, if LVGL drew each of these to a layer as large as the screen.
+const deep = lv.box(scr, { w: "100%", h: "100%", opacity: 0.9 });
+for (let i = 0, at = deep; i < 9; i++) at = lv.box(at, { w: "100%", h: "100%", bg: "#204060", opacity: 0.9 });
+lv.timer(300, () => deep.delete(), { once: true });
+
+// ---------------------------------------------------------------- a plain box, and a label's text
+
+// What `make` gives, read off a box that is gone again afterwards.
+function inBox(props, make) {
+  const box = lv.box(scr, props);
+  try { return make(box); } finally { box.delete(); }
+}
+
+check("a box is as large as what is in it, and puts nothing around that", () => inBox({}, box => {
+  const empty = box.bounds(), child = lv.box(box, { w: 60, h: 20 }).bounds(), full = box.bounds();
+  const got = [empty.w, empty.h, full.w, full.h, child.x - full.x, child.y - full.y];
+  return got.join() === "0,0,60,20,0,0" || got.join();
+}));
+check("gap is the room between children in a flex box", () => {
+  const wrong = [];
+  for (const [props, dx, dy] of [[{ flex: "row" }, 20, 0], [{ flex: "row", gap: 7 }, 27, 0], [{ flex: "column", gap: 7 }, 0, 17],
+                                 [{ flex: "row", gap: 1e9 }, 1020, 0], [{ flex: "row", gap: -5 }, 20, 0]])
+    inBox(props, box => {
+      const [a, b] = [0, 1].map(() => lv.box(box, { w: 20, h: 10 })).map(w => w.bounds());
+      if (b.x - a.x !== dx || b.y - a.y !== dy) wrong.push(`${JSON.stringify(props)}: ${b.x - a.x},${b.y - a.y}`);
+    });
+  return wrong.length === 0 || wrong.join("; ");
+});
+check("longMode decides whether a text wraps", () => {
+  const tall = props => inBox({ hidden: false }, box => lv.label(box, { w: 60, text: "one two three four five", ...props }).bounds().h);
+  const wrap = tall({}), got = ["wrap", "nonsense", "dots", "clip", "scroll", "circular"].map(longMode => tall({ longMode }));
+  return got.join() === [wrap, wrap, wrap, 16, 16, 16].join() && wrap >= 48 || `${wrap}: ${got}`;
+});
+check("an opacity that is no number, and an align that is no name, are ignored", () => inBox({}, box => {
+  const free = () => sys.info().lvglFree, bare = free();
+  box.set({ opacity: "half", textAlign: "middle" });
+  const same = free();
+  box.set({ opacity: "0.5", textAlign: "center" });
+  return same === bare && free() < bare;
+}));
+check("a script goes on setting a disabled widget", () => inBox({ hidden: true }, box => {
+  const got = [];
+  for (const [tag, v] of [["slider", 40], ["arc", 40], ["switch", true], ["checkbox", true], ["roller", 1], ["dropdown", 1], ["textarea", "b"]]) {
+    const w = lv[tag](box, { options: ["a", "b"], disabled: true });
+    if (w.value(v).value() !== v || w.set({ disabled: false }).value() !== v) got.push(`${tag} is ${w.value()}`);
+  }
+  return got.length === 0 || got.join();
+}));
 
 // ---------------------------------------------------------------- forms and status
 const forms = lv.obj(scr, { w: 120, h: 60, hidden: true, scroll: false });
@@ -844,7 +898,7 @@ for (const [kind, values, others] of [
     };
     for (const v of values) did(`value(${JSON.stringify(v)})`, () => w.value(v));
     for (const v of values) did(`set({value: ${JSON.stringify(v)}})`, () => w.set({ value: v, pad: 1 }));
-    for (const p of others) did(`set(${JSON.stringify(p)})`, () => w.set(p));
+    for (const p of [...others, { disabled: true }, { disabled: false }, { opacity: 0.5, textAlign: "right", bg: "none" }]) did(`set(${JSON.stringify(p)})`, () => w.set(p));
     w.delete();
     if (moved < 3) return `its value moved ${moved} times`;
     return heard.length === 0 || heard.join();
