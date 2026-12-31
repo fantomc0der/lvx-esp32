@@ -49,6 +49,12 @@ void heap_caps_free(void *ptr);
 uint32_t heap_caps_get_free_size(uint32_t caps);
 uint32_t heap_caps_get_largest_free_block(uint32_t caps);
 uint32_t heap_caps_get_total_size(uint32_t caps);
+uint32_t heap_caps_get_minimum_free_size(uint32_t caps);
+
+// Has the three above that sys.heap() reads say these for one pool, so that a test can
+// tell which of them a number came from, until host_heap_unset().
+void host_heap_set(uint32_t caps, uint32_t free, uint32_t largest, uint32_t minimum);
+void host_heap_unset();
 
 // Part of the IDF surface, so it exists for completeness, but deliberately has
 // no caller: QuickJS's usable_size hook must report 0 rather than a real size,

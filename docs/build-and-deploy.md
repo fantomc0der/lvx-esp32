@@ -16,6 +16,24 @@ Omitting either `--library` fails fast, with `js_bindings.h: No such file or dir
 
 Both libraries compile against the **sketch-local** `lv_conf.h`, because the sketch folder is on the include path for library units. A new board sketch therefore needs its own `lv_conf.h`, or LVGL and the bindings will disagree about its configuration.
 
+### Which build a board runs
+
+The supervisor's first line at boot names the source the firmware was built from, and [`sys.info()`](binding-api.md#sys) has the same in `commit` and `built`, for a board that is already running. Put that line in a bug report:
+
+```
+[app] firmware 6c47126, built 2026-12-30T21:06:05Z, LVGL 9.5.0, QuickJS 0.17.0
+```
+
+| It says | The firmware was built |
+|---|---|
+| `6c47126` | from that commit, exactly |
+| `6c47126-dirty` | from that commit with changes to the board's folder or to one of the two libraries, a new file included. Edited apps and docs do not count, since they are not in the firmware |
+| `unknown` | with `flash.ps1` but not in a git checkout, as from a downloaded archive (then it still has the time), or by other means, as with the commands above or in CI (then it does not) |
+
+`flash.ps1` gives this to the build in a header, `build_stamp.h` in `firmware/lvgl-js-bindings/src/`, which it writes before it compiles and removes afterwards. So a later build by other means says `unknown` rather than the commit of an earlier one. Only [`build_info.cpp`](../firmware/lvgl-js-bindings/src/build_info.cpp) includes it, and that one small file is all that a new commit or a new time has `arduino-cli` compile again; a `-D` on the command line would have it compile LVGL and the engine too. Two builds of one commit in the same folder differ in the time, and in the checksums that cover it, and in nothing else. If `flash.ps1` is killed while it compiles, the header stays behind: git ignores it and the next run replaces it, but a build by hand before that would take it along.
+
+[`tools/test-flash.ps1`](../tools/test-flash.ps1) tests this without a board or a compiler, in small git repositories of its own. CI runs it in PowerShell 7, so after a change to `flash.ps1` run it in Windows PowerShell as well: `powershell.exe -ExecutionPolicy Bypass -File tools\test-flash.ps1`.
+
 ## Deploying app.js
 
 Flashing is a one-time step; after that the UI is data, not firmware. The board boots `/app.js` — the launcher — which lists `/apps/*.js` and runs whichever you tap. An app that is missing or throws falls back to the launcher, and a missing launcher falls back to a screen built into the firmware, so the panel is never dead. Paths prefer the SD card and fall back to the flash partition, so the same layout works with or without a card fitted.
@@ -105,7 +123,7 @@ Note that the stored copy always ends with exactly one more newline than the fil
 It takes about 11 seconds on the board, after about 35 to send it. It exercises the binding surface and prints a `PASS`/`FAIL` line per check, or `SKIP` and why for one that the board's state rules out, ending with a count:
 
 ```
-SELFTEST 194 passed, 0 failed, 1 skipped
+SELFTEST 198 passed, 0 failed, 1 skipped
 ```
 
 Anything other than `0 failed` means the bindings regressed. One check needs Wi-Fi to be connected and one needs it not to be, so one is always skipped; run it connected after a change to `fetch()`. It covers widget construction, props, values, chaining, misuse rejection, `sys.*`, `fs.*`, timers, promise resolution, and the `.delete()`/`.index()` pair the component runtime is built on, plus regression checks for two use-after-free bugs that were found on hardware (a timer callback stopping its own timer, and a widget handle used after its container was cleaned). The last checks are what one app leaves the next, and what its [exit handlers](binding-api.md#when-the-app-is-left) did, so the script finishes by launching a second one it writes to `/selftest-next.js`, which makes those checks, prints the `SELFTEST` line and has already deleted its own file; a `reload` after that runs `/app.js` again. Touch-driven behaviour is not covered, since a tap cannot be synthesized, and neither is any answer from a network. Run it after any change to the binding library, then re-deploy `app.js`.
@@ -215,6 +233,7 @@ This was measured on Windows. Another system may set the lines in another order,
 [boot] waveshare-s3-touch-147 starting
 [boot] display 320x172
 [touch] AXS5106L ok, id = 51 06 01
+[app] firmware 6c47126, built 2026-12-30T21:06:05Z, LVGL 9.5.0, QuickJS 0.17.0
 [app] storage: sd ok, flash ok
 [app] running /app.js
 [js] vm ready: 168332 bytes to start, 8069156 free for scripts, 38100 of stack

@@ -22,7 +22,7 @@ A component model does exist a layer up, in [`app/lib/ui.js`](../../app/lib/ui.j
 | Methods | `.set()`, `.on()` (click, change, press, pressing, longpress, release, ready, cancel), `.value()`, `.bounds()`, `.clean()`, `.delete()`, `.index()`, plus `.add()`, `.addTab()`, `.push()`, `.target()` on the widgets that take them |
 | Icons | `lv.symbol.<name>`, the 61 symbols LVGL's fonts carry, as strings for any `text` |
 | Timers | `lv.timer(ms, fn, options?)`, repeating or `{ once: true }`, returning a handle with `.stop()` and `.restart()` |
-| Device | `sys` (heap, battery, uptime, fps, backlight, chip info, launch/pin, a call as the app is left), `wifi` (status, save, scan), `console.log` |
+| Device | `sys` (heap, garbage collection, battery, uptime, fps, backlight, chip info, launch/pin, a call as the app is left), `wifi` (status, save, scan), `console.log` |
 | Storage & network | `fs` (read, write, append, list, mkdir…) and `fetch(url)` returning a `Promise` |
 | Language | full ES2023 including closures, `JSON`, `Promise`, `async`/`await` |
 
