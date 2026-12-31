@@ -21,7 +21,8 @@
 //     prop was never there" are indistinguishable — the reason the runtime
 //     carries a RESET table.
 //   * `x`, `y` and `align` each keep the other two, in w.props, and a new widget that is not
-//     given an `x` or a `y` has none there, which is 0 on the board.
+//     given an `x` or a `y` has none there, which is 0 on the board. An `align` that is
+//     none of the names the board has is ignored.
 //   * A props object is read in full before anything is done with it, so a getter
 //     that throws leaves a widget as it was, or unmade, and one that deletes the
 //     widget makes .set() throw.
@@ -331,6 +332,14 @@ export const MADE_WITHOUT = {
 // The kinds LVGL makes with a flex layout, found the same way.
 export const MADE_FLEX = { list: "column", tabview: "column", row: "row" };
 
+// The kinds LVGL makes with an align other than "top-left". The runtime's table is held to
+// this one, and to LVGL by test_props.
+export const MADE_ALIGN = { keyboard: "bottom-mid" };
+
+// The names in kAligns[] in the C.
+export const ALIGNS = ["center", "top-left", "top-mid", "top-right", "bottom-left", "bottom-mid",
+                       "bottom-right", "left-mid", "right-mid"];
+
 const FLOWS = ["none", "row", "column", "row-wrap", "column-wrap"];
 
 // Every event there is, kEvents[] in the C, with the kinds that raise it, or null for any that
@@ -407,6 +416,7 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
       stats.sets++;
       const row = w.props.value;
       for (const [k, v] of given) {
+        if (k === "align" && !ALIGNS.includes(String(v))) continue;
         w.props[k] = v;
         if (k === "text" && (tag === "button" || tag === "row")) ensureLabel(w, v);
         if (k === "flexAlign") w.flow ??= "row";

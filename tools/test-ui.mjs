@@ -16,7 +16,7 @@ import { readFileSync } from "node:fs";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { transformJsx } from "./jsx.mjs";
-import { makeLv, makeFs, makeSys, MADE_WITHOUT, MADE_FLEX } from "./lv-mock.mjs";
+import { makeLv, makeFs, makeSys, MADE_WITHOUT, MADE_FLEX, MADE_ALIGN } from "./lv-mock.mjs";
 import { deriveModel } from "./widget-methods.mjs";
 import { derivePropModel } from "./widget-props.mjs";
 
@@ -498,11 +498,12 @@ function mountTag(tag, props) {
 const GONE = { "left out": () => ({}), "null": k => ({ [k]: null }), "undefined": k => ({ [k]: undefined }) };
 
 const valuesOf = k => k === "flex" ? ["row", "column", "none"] : k === "flexAlign" ? ["center", ["end", "center"], "start"] :
+  k === "align" ? ["center", "bottom-mid", "top-left"] :
   ({ boolean: [true, false], number: [2, 9], object: [[2, 9], [0, 40]] })[typeof RESET[k]];
 
 it("a prop that goes is back to what that kind of widget is made with, however it goes", () => {
   for (const k in RESET) for (const tag of ALL_TAGS) {
-    const made = k === "flex" ? MADE_FLEX[tag] ?? "none" : MADE_WITHOUT[k]?.includes(tag) ? false : RESET[k];
+    const made = k === "flex" ? MADE_FLEX[tag] ?? "none" : k === "align" ? MADE_ALIGN[tag] ?? "top-left" : MADE_WITHOUT[k]?.includes(tag) ? false : RESET[k];
     for (const [first, none] of Object.entries(GONE)) {
       const { w, patches, update } = mountTag(tag, none(k));
       ok(w.props[k] == null, `${k} on ${tag}, mounted ${first}`);
@@ -521,7 +522,9 @@ it("a prop that goes is back to what that kind of widget is made with, however i
   }
 });
 
-// Whether false is no value to each method of PropReader in bindings_lv.cpp.
+// Whether a prop that each method of PropReader in bindings_lv.cpp reads takes a word or a
+// pair, which false is not. It is not about what the method makes of a false: pair() reads
+// one as [0, 0], while color() and options(), which take neither, ignore it.
 const REFUSES_FALSE = { word: true, pair: true, flex_align: true, number: false, held_number: false, flag: false, text: false,
                         value: false, size: false, color: false, options: false };
 
@@ -534,7 +537,7 @@ it("NEVER_FALSE has the props that the C layer reads as a word or a pair, and no
 it("a prop with nothing to go back to keeps its last value, however it goes", () => {
   for (const [tag, k, a, b] of [
     ["obj", "bg", "#111111", "#222222"], ["label", "color", 1, 2], ["label", "font", 14, 20], ["obj", "w", 10, "50%"],
-    ["obj", "align", "center", "top-mid"], ["obj", "pad", 4, 0], ["obj", "border", 2, 0],
+    ["obj", "pad", 4, 0], ["obj", "border", 2, 0],
     ["bar", "value", 3, 0], ["led", "value", false, true], ["roller", "visibleRows", 2, 3],
     ["dropdown", "options", ["a"], ["b", "c"]], ["tabview", "bar", 30, 40],
   ])
@@ -554,7 +557,7 @@ it("false is no value for a prop that takes a word or a pair, and 0 for a number
   for (const [tag, k, value, made] of [
     ["obj", "flex", "row", "none"], ["list", "flex", "row", "column"], ["obj", "flexAlign", "center", "start"],
     ["slider", "range", [0, 10], [0, 100]], ["arc", "angles", [0, 270], [135, 45]], ["chart", "divs", [1, 1], [3, 5]],
-    ["obj", "align", "center", "center"],   // which has nothing to go back to
+    ["obj", "align", "center", "top-left"], ["keyboard", "align", "center", "bottom-mid"],
   ]) {
     const name = `${k} on ${tag}`;
     const { w, patches, update, flow } = mountTag(tag, { [k]: false });
@@ -1240,33 +1243,139 @@ it("so are the children that a wrapper passes on", () => {
   eq(inside(), "a1 b2 c4 foot5");
 });
 
-it("two arrays side by side share one set of keys, and fragments around them keep them apart", () => {
-  const { h, A, Fragment, tree, shown } = numbered();
-  const list = name => [h(A, { key: "k", name })];
-  tree.update([list("x"), list("y")]);
-  eq(shown(), "x1 y2");
-  tree.update([list("x"), list("y")]);
-  eq(shown(), "x2 y3", "the first has the state of the second, which was mounted again");
-  tree.update([h(Fragment, null, list("x")), h(Fragment, null, list("y"))]);
-  eq(shown(), "x4 y5");
-  tree.update([h(Fragment, null, list("x")), h(Fragment, null, list("y"))]);
-  eq(shown(), "x4 y5", "with fragments");
-});
+const twice = (parent, child, key) => `[ui] ${parent} has more than one ${child} with the key "${key}"`;
 
-it("of siblings with one type and one key the first takes the last one's place, and nothing is reported", () => reporting(async errors => {
-  const { h, A, B, tree, shown } = numbered();
-  const at = () => tree.update(["x", "y", "z"].map(name => h(A, { key: "k", name })));
-  at();
-  eq(shown(), "x1 y2 z3", "all of them are mounted");
-  at();
-  eq(shown(), "x3 y4 z5", "and all but one are mounted again by each render");
-  eq(errors, [], "reports");
+it("two arrays side by side share one set of keys, and fragments around them keep them apart", () => reporting(async errors => {
+  const { h, A, Fragment, tree, shown } = numbered();
+  const list = names => [...names].map(name => h(A, { key: name, name }));
+  tree.update([list("k"), list("k")]);
+  eq([shown(), errors.splice(0)], ["k1 k2", [twice("the root", "<A>", "k")]]);
+  tree.update([list(""), list("k")]);
+  eq([shown(), errors], ["k1", []], "the second goes on in the place of the first");
+  const apart = (a, b) => tree.update([h(Fragment, null, list(a)), h(Fragment, null, list(b))]);
+  apart("k", "k");
+  eq(shown(), "k3 k4");
+  apart("", "k");
+  eq([shown(), errors], ["k4", []], "with fragments");
+}));
+
+it("siblings with one type and one key are matched in order, and reported", () => reporting(async errors => {
+  const { h, A, B, tree, stats, shown } = numbered();
+  const at = names => tree.update([...names].map(name => h(A, { key: "k", name })));
+  at("xyz");
+  eq([shown(), errors.splice(0)], ["x1 y2 z3", [twice("the root", "<A>", "k")]], "all of them are mounted, with one report");
+  const { created } = stats;
+  at("xyz");
+  eq([shown(), errors.splice(0)], ["x1 y2 z3", [twice("the root", "<A>", "k")]], "each stays, and the next render says so again");
+  eq(stats.created, created, "widgets made by it");
+  at("yz");
+  eq(shown(), "y1 z2", "when one goes it is the last one's state that does");
+  at("yzx");
+  eq([shown(), stats.created], ["y1 z2 x4", created + 1], "and one more goes last");
+  errors.length = 0;
   const two = () => tree.update([h(A, { key: "k", name: "a" }), h(B, { key: "k", name: "b" })]);
   two();
   const was = shown();
   two();
-  eq(shown(), was, "one key on two types is two keys");
+  eq([shown(), errors], [was, []], "one key on two types is two keys");
 }));
+
+it("a report of a key names the parent and the type, once for each key, from a mount and from an update", () => reporting(async errors => {
+  const { ui, h, A, B, Fragment, tree } = numbered();
+  const pair = (type, key = "k") => [1, 2, 3].map(() => h(type, { key, name: "n" }));
+  const Both = () => [pair(A, "a"), pair(B, "a"), pair(A, "b"), "text", "text", 1, 1, h(A, { name: "none" }), h(A, { name: "none" })];
+  const both = [twice("<Both>", "<A>", "a"), twice("<Both>", "<B>", "a"), twice("<Both>", "<A>", "b")];
+  for (const [what, make, want] of [
+    ["a component", () => h(Both), both],
+    ["a tag", () => h("list", null, pair("row", 7)), [twice("<list>", "<row>", 7)]],
+    ["a fragment", () => h(Fragment, null, pair("led")), [twice("<Fragment>", "<led>", "k")]],
+    ["a tabview", () => h("tabview", null, pair("tab")), [twice("<tabview>", "<tab>", "k")]],
+    ["no name", () => h("obj", null, pair((() => () => null)())), [twice("<obj>", "<anonymous>", "k")]],
+    ["text", () => h("button", { text: "wins" }, pair("led")), []],
+    ["parents apart", () => [h("obj", null, h("led", { key: "k" })), h("obj", null, h("led", { key: "k" }))], []],
+  ]) {
+    tree.update(null);
+    for (const how of ["mounted", "updated"]) {
+      tree.update(make());
+      eq(errors.splice(0), want, `${what}, ${how}`);
+    }
+  }
+  ui.render(pair("led"));
+  eq(errors, [twice("the root", "<led>", "k")], "the first render()");
+}));
+
+it("tabs that share a key keep their tabview, their pages and the tab that is shown", () => reporting(async () => {
+  const { ui, screen, stats, shownTab, goToTab } = fresh();
+  const { h, render } = ui;
+  const at = names => h("tabview", null, [...names].map(name => h("tab", { key: "k", name })));
+  const tree = render(at("abc")), tabs = screen.kids[0], pages = [...tabs.kids];
+  goToTab(tabs, 1);
+  const { created } = stats;
+  tree.update(at("abc"));
+  eq([stats.created, shownTab(tabs) === pages[1]], [created, true]);
+  tree.update(at("ab"));
+  eq([stats.created, screen.kids[0] === tabs, tabs.kids.length, shownTab(tabs) === pages[1]], [created, true, 2, true], "without the last");
+}));
+
+// The nth child of a type and a key goes on in what was the nth of them.
+it("whatever keys siblings have, each keeps the state that is its own by its place among those with its type and key", () => reporting(async errors => {
+  let twins = 0;
+  for (let seed = 0; seed < 300; seed++) {
+    const pick = randomly(seed), { h, A, B, tree, shown, screen } = numbered();
+    let old = new Map(), mounts = 0;
+    for (let step = 0; step < 6; step++) {
+      const now = new Map(), want = [], reports = [];
+      let unkeyed = 0;
+      const kids = Array.from({ length: pick(7) }, (_, i) => {
+        const b = pick(2), key = pick(4) ? "k" + pick(3) : null;
+        // One with no key is known by its place among those, and has to be of the same type.
+        const place = key === null ? `${unkeyed++}` : `${b} ${key}`;
+        const nth = now.get(place)?.length ?? 0, was = old.get(place)?.[nth];
+        const id = was && was.b === b ? was.id : ++mounts;
+        now.set(place, [...now.get(place) ?? [], { b, id }]);
+        if (nth === 1) reports.push(twice("the root", b ? "<B>" : "<A>", key));
+        want.push(`n${i}:${id}`);
+        return h(b ? B : A, { key, name: `n${i}:` });
+      });
+      tree.update(kids);
+      eq([shown(), errors.splice(0)], [want.join(" "), reports], `seed ${seed}, step ${step}`);
+      eq(screen.kids.length, want.length, "widgets");
+      twins += reports.length;
+      old = now;
+    }
+  }
+  ok(twins > 500, `only ${twins} keys that were there twice`);
+}));
+
+it("an .update() from a console.error that a key is reported to has the last word", () => {
+  const { error } = console;
+  try {
+    for (const [what, wrap] of Object.entries({
+      "the root": (h, kids) => kids,
+      "a tag": (h, kids) => h("obj", null, kids),
+      "a component": (h, kids) => h(({ kids }) => kids, { kids }),
+      "a tag in a tag": (h, kids) => [h("led"), h("obj", null, h("obj", null, kids), h("led"))],
+    })) for (const mounted of [false, true]) {
+      const { ui, dump, stats } = fresh();
+      const { h, render } = ui;
+      const tag = (type, keys) => [...keys].map(key => h(type, { key }));
+      const Wrap = { type: null };
+      const tree = render(null);
+      // One component type for both, so that the second update finds the first's.
+      const around = kids => { const el = wrap(h, kids); if (typeof el.type === "function") el.type = Wrap.type ??= el.type; return el; };
+      if (mounted) tree.update(around(tag("arc", "abc")));
+      let calls = 0;
+      console.error = () => { if (!calls++) tree.update(around(tag("bar", "xy"))); };
+      tree.update(around(tag("arc", "caa")));
+      const got = dump();
+      const other = fresh();
+      other.ui.render(wrap(other.ui.h, [..."xy"].map(key => other.ui.h("bar", { key }))));
+      eq([got, calls, alive(stats)], [other.dump(), 1, alive(other.stats)], `${what}${mounted ? ", that was there" : ""}`);
+    }
+  } finally {
+    console.error = error;
+  }
+});
 
 it("a child with another key is another child, and a key does not reach across parents", () => {
   const { h, A, tree, shown, screen } = numbered();
@@ -1346,18 +1455,17 @@ it("children between the tags win over children in a spread", () => {
   eq(dump(), 'button "spread"\nbutton "written"\n');
 });
 
-it("a key in a spread counts, so spreading one onto two siblings of a type gives them the same", () => {
+it("a key in a spread counts, so spreading one onto two siblings of a type gives them the same", () => reporting(async errors => {
   const { h, A, ui, tree, shown } = numbered();
   const one = (id, name) => fromJsx(ui, `<A {...{ key: id, name }} />`, { A, id, name });
   tree.update([one("a", "a"), one("b", "b")]);
   tree.update([one("b", "b"), one("a", "a")]);
   eq(shown(), "b2 a1", "the two changed places");
   const Twice = props => fromJsx(ui, `<><A {...props} name="x" /><A {...props} name="y" /></>`, { A, props });
+  eq(errors, []);
   tree.update(h(Twice, { key: "k" }));
-  eq(shown(), "x3 y4");
-  tree.update(h(Twice, { key: "k" }));
-  eq(shown(), "x4 y5", "one is mounted again");
-});
+  eq([shown(), errors], ["x3 y4", [twice("<Fragment>", "<A>", "k")]]);
+}));
 
 it("a function ref is called before the children of its widget are made, and an effect runs after", () => {
   const { ui } = fresh();
@@ -4117,10 +4225,14 @@ function randomly(seed) {
 // and `acts` how many calls can come to be inside each other.
 function randomKids(pick, depth, acts, refs = [0, 1, 2, 3]) {
   const kinds = depth ? ["label", "obj", "One", "Two", "Fragment", "button", "tabview"] : ["label", "obj"];
-  const keys = pick(3) ? ["k0", "k1", "k2", "k3"] : [];
+  const keys = pick(3) ? ["k0", "k1", "k2", "k3"] : [];   // half stay in, for a sibling to have too
   return Array.from({ length: pick(4) }, () => {
     const s = { kind: kinds[pick(kinds.length)], name: "t" + pick(5), hidden: !pick(3), kids: [] };
-    if (keys.length && pick(4)) s.key = keys.splice(pick(keys.length), 1)[0];
+    if (keys.length && pick(4)) {
+      const at = pick(keys.length);
+      s.key = keys[at];
+      if (pick(2)) keys.splice(at, 1);
+    }
     if (s.kind === "tabview") {
       s.kids = ["x", "y", "z"].filter(() => pick(3)).map(name => ({ kind: "tab", name, kids: randomKids(pick, depth - 1, acts, refs) }));
       s.value = pick(s.kids.length || 1);
@@ -4186,7 +4298,7 @@ function randomWorld(acts) {
 }
 
 it("whatever calls .update() or .unmount() in a random tree, the last call has the last word", () => reporting(async errors => {
-  let calls = 0;
+  let calls = 0, twins = 0;
   for (let seed = 0; seed < 600; seed++) {
     const pick = randomly(seed), world = randomWorld(true);
     world.show(randomKids(pick, 3, 0));
@@ -4198,13 +4310,14 @@ it("whatever calls .update() or .unmount() in a random tree, the last call has t
       const want = randomWorld(false);
       want.show(world.last());
       eq(world.state(), want.state(), `seed ${seed}, step ${step}`);
-      eq(errors, [], `errors with seed ${seed}, step ${step}`);
+      const others = errors.splice(0).filter(e => !/^\[ui\] \S.* has more than one <\w+> with the key "k\d"$/.test(e) || !++twins);
+      eq(others, [], `errors with seed ${seed}, step ${step}`);
     }
     calls += world.calls();
     world.quit();
     eq([alive(world.stats), world.again.size], [0, 0], `left with seed ${seed}`);
   }
-  ok(calls > 500, `only ${calls} calls`);
+  ok(calls > 500 && twins > 300, `only ${calls} calls, and ${twins} keys that were there twice`);
 }));
 
 for (const around of [true, false]) it(`a widget that goes takes ${around ? "one inside it, with a tree in there," : "a tree in it"} along in one go`, () => reporting(async errors => {

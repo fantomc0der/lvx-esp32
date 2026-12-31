@@ -561,25 +561,17 @@ void alignment_names_are_accepted() {
                 )JS",
                 "aligns=9/true");
 
-  // One name in that set is not actually covered, and it cannot be from here.
-  // LV_ALIGN_TOP_LEFT puts a child exactly where an unaligned child already sits
-  // (measured at 15,15 above, and 35,35 with pad: 20 — padding shifts both
-  // identically), so "top-left" missing from kAligns is indistinguishable by
-  // position from "top-left" working. The count above still reads nine. Two other
-  // approaches were tried and do not work either: comparing against a deliberately
-  // unrecognised name matches for the same reason, and adding padding shifts both
-  // by the same amount.
-  //
-  // So: the eight non-origin names are covered by position, and top-left is
-  // covered only in that it does not throw. Distinguishing it would need the
-  // binding to report the alignment back, which it does not. This is recorded in
-  // docs/host-test.md rather than papered over with a case that looks like it
-  // checks something it does not.
-  expect_output("props: top-left is accepted (position cannot distinguish it)",
+  // LV_ALIGN_TOP_LEFT puts a child exactly where an unaligned child already sits, so of the
+  // names above "top-left" is the one whose loss the places do not show. It does when the
+  // widget was somewhere else before.
+  expect_output("props: top-left takes a widget back to where one with no align is",
                 R"JS(
                   const box = lv.obj(lv.screen(), { w: 300, h: 150, pad: 0, border: 0 });
-                  const b = lv.obj(box, { w: 20, h: 20, align: "top-left" });
-                  console.log('topleft=' + (b.index() >= 0));
+                  const at = w => { const { x, y } = w.bounds(); return x + ',' + y; };
+                  const none = at(lv.obj(box, { w: 20, h: 20 })), b = lv.obj(box, { w: 20, h: 20, align: "center" });
+                  const center = at(b);
+                  b.set({ align: "top-left" });
+                  console.log('topleft=' + (at(b) === none && center !== none));
                 )JS",
                 "topleft=true");
 
@@ -1414,7 +1406,12 @@ std::string state_of(lv_obj_t *w) {
     return text;
   };
   std::string out = "flags " + std::to_string(w->flags) + ", flex " + flex_of(w) + " " + placed_by(w);
-  out += numbers("x and y", {lv_obj_get_style_x(w, LV_PART_MAIN), lv_obj_get_style_y(w, LV_PART_MAIN)});
+  // LVGL puts a widget with no align where it puts one at the top left, and a script has no
+  // name for having none. Where it stands is there too, to show that the two come to the same.
+  const lv_align_t align = lv_obj_get_style_align(w, LV_PART_MAIN);
+  lv_obj_update_layout(w);
+  out += numbers("x, y, align and place", {lv_obj_get_style_x(w, LV_PART_MAIN), lv_obj_get_style_y(w, LV_PART_MAIN),
+                                           align == LV_ALIGN_DEFAULT ? LV_ALIGN_TOP_LEFT : align, lv_obj_get_x(w), lv_obj_get_y(w)});
   if (lv_obj_has_class(w, &lv_bar_class))  // a slider too
     out += numbers("range", {lv_bar_get_min_value(w), lv_bar_get_max_value(w)});
   if (lv_obj_check_type(w, &lv_arc_class))
@@ -1456,6 +1453,7 @@ const Reset kResets[] = {
     {"points", "chart", {"4", "50"}},            {"divs", "chart", {"[0, 0]", "[4, 6]"}},
     {"duration", "spinner", {"300", "5000"}},    {"sweep", "spinner", {"60", "300"}},
     {"x", nullptr, {"9", "-30"}},                {"y", nullptr, {"9", "-30"}},
+    {"align", nullptr, {"'center'", "'bottom-right'", "'top-left'"}},
 };
 
 // What the runtime puts back when a prop goes from one render to the next, on every tag
@@ -1502,7 +1500,7 @@ void the_runtime_puts_back_what_a_widget_was_made_with() {
 }
 
 // diffProps() sends only what changed, so the rest of the place is the binding's to keep. An
-// x or a y that goes is 0 again, and an align stays.
+// x or a y that goes is 0 again, and an align that goes is the top left, whatever goes along.
 void a_render_that_changes_one_part_of_a_place_keeps_the_rest() {
   const std::string ui = read_file(UI_RUNTIME_PATH);
   mount_one(ui, kMade[0], "{ x: 5, y: 20 }");
@@ -1517,8 +1515,10 @@ void a_render_that_changes_one_part_of_a_place_keeps_the_rest() {
       {"{ x: 7, y: 5, align: 'top-mid' }", 7, 5, LV_ALIGN_TOP_MID},
       {"{ y: 5, align: 'top-mid' }", 0, 5, LV_ALIGN_TOP_MID},
       {"{ x: 4, align: 'center' }", 4, 0, LV_ALIGN_CENTER},
-      {"{ x: 4, y: 6 }", 4, 6, LV_ALIGN_CENTER},
-      {"{ align: 'top-left' }", 0, 0, LV_ALIGN_TOP_LEFT},
+      {"{ x: 4, y: 6 }", 4, 6, LV_ALIGN_TOP_LEFT},
+      {"{ x: 4, y: 6, align: 'bottom-right' }", 4, 6, LV_ALIGN_BOTTOM_RIGHT},
+      {"{ x: 4, y: 6, align: 'nowhere' }", 4, 6, LV_ALIGN_BOTTOM_RIGHT},
+      {"{}", 0, 0, LV_ALIGN_TOP_LEFT},
   };
   for (auto &s : kSteps) {
     update_one(s.props);
