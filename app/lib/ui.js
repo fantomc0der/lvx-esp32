@@ -611,11 +611,13 @@ function make(inst, create) {
 }
 
 // The C layer converts every prop before it writes any or makes the widget, and what is an
-// object by its toString() or valueOf(). One of those that calls .update() would have the
-// props of this render written over those of that one, all in the same call. So each object
-// is sent as one that converts the same way and then throws OVER if that is what it did,
-// upon which the C layer writes nothing. That goes for the entries of an array too, though
-// not for those of another object that is given for one.
+// object by its toString() or valueOf(), or by its entries. One of those that calls .update()
+// would have the props of this render written over those of that one, all in the same call. So
+// each object is sent as one that is read the same way and then throws OVER if that is what
+// it did, upon which the C layer writes nothing. That goes for the entries of an object too.
+//
+// Only the C layer may have what is sent, or the app could convert it later and be thrown the
+// OVER of another render. So a getter in the app's object is called on that object itself.
 const OVER = {};
 
 function guard(props) {
@@ -626,11 +628,12 @@ function guard(props) {
 function guarded(v) {
   if (typeof v !== "object" || v === null) return v;
   if (Array.isArray(v)) return Array.from(v, guarded);
-  return Object.create(v, { [Symbol.toPrimitive]: { value: hint => {
-    const to = hint === "string" ? String(v) : +v;
-    if (working && working.over) throw OVER;   // a getter can keep this one and convert it later
+  const sent = to => {
+    if (working && working.over) throw OVER;   // the fake lv keeps some that the board drops
     return to;
-  } } });
+  };
+  return new Proxy({}, { get: (_, k) => k === Symbol.toPrimitive ?
+    hint => sent(hint === "string" ? String(v) : +v) : sent(guarded(v[k])) });
 }
 
 function untilOver(write) {
@@ -931,7 +934,8 @@ function diffProps(inst, oldVnode, newVnode) {
   if (newText !== oldText) { patchProps.text = newText || ""; any = true; }
   if (hintOf(newProps) !== hintOf(oldProps)) { patchProps.placeholder = hintOf(newProps) || ""; any = true; }
 
-  if (any) untilOver(() => inst.w.set(guard(patchProps)));
+  guard(patchProps);   // before untilOver() looks, because an entry of an array can be a getter
+  if (any) untilOver(() => inst.w.set(patchProps));
 }
 
 // Shallow, with one level for arrays: range={[0, 100]} and divs={[3, 5]} are a
