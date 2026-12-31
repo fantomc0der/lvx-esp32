@@ -67,8 +67,9 @@
 //     timer that stops or restarts itself does so when its callback returns.
 //
 // There is no layout engine here, so .bounds() is only ever what a test says it
-// is, and an exception in a callback reaches the test instead of being reported
-// and swallowed the way the board does it.
+// is. What a size in percent comes to, in a parent as large as its content too, is
+// for the board to say. An exception in a callback reaches the test instead of being
+// reported and swallowed the way the board does it.
 
 import { SYMBOLS } from "./font-glyphs.mjs";
 
