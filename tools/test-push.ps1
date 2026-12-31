@@ -19,6 +19,12 @@ $null = [IO.File]::ReadAllText((Join-Path $Src 'js_bindings.h')) -match 'kJsvmMa
 $MaxLine = [int]$Matches[1]
 if ([IO.File]::ReadAllText((Join-Path $Src 'js_bindings.h')) -notmatch 'kJsvmSerialRxBytes = kJsvmMaxSerialLine \+ (\d+);') { throw 'kJsvmSerialRxBytes not found' }
 $RxBytes = $MaxLine + [int]$Matches[1]
+if ($Firmware -notmatch 'kUploadIdleMs = (\d+);') { throw 'kUploadIdleMs not found' }
+$IdleMs = [int]$Matches[1]
+if ($Firmware -notmatch 'kUploadGoneMs = (\d+);') { throw 'kUploadGoneMs not found' }
+$GoneMs = [int]$Matches[1]
+$Reasons = [regex]::Matches($Firmware, 'abortUpload\("([^"]+)"\)') | ForEach-Object { $_.Groups[1].Value }
+if (@($Reasons).Count -lt 4) { throw "$(@($Reasons).Count) reasons to abort an upload in the firmware" }
 
 # How each line starts. The rest of it comes from the source, so a line that
 # push.ps1 no longer recognises fails the cases that need it.
@@ -38,6 +44,7 @@ $Says = @{
     eval      = '[js] %s: eval %s in %lu ms'
     repl      = '[repl] %s'
     noVm      = '[repl] no VM running'
+    noFolder  = '[fs] mkdir %s FAILED'
 }
 foreach ($name in @($Says.Keys)) {
     # One literal that is a whole line: it ends in \n, or println() ends it.
@@ -63,6 +70,7 @@ class FakeBoard {
     [string]$Dest; [string]$File = ''; [string]$Card = ''; [string]$Line = ''
     [string]$Out = ''
     [string]$Asked = ''            # the last line for the REPL
+    [int]$Piece = 17                # the most that one read gets
     [int]$Quiet = 0                 # reads that find nothing, before the next one
     [Collections.ArrayList]$Took = @()
 
@@ -84,28 +92,39 @@ class FakeBoard {
         if ($this.Does.noPort) { throw 'there is no such port' }
         $this.Opened = $true
     }
+    [void] NeedsOpen() { if (-not $this.Opened -or $this.Closed) { throw 'the port is closed' } }
     [void] Close() { $this.Closed = $true }
-    [void] DiscardInBuffer() { $this.Out = ''; $this.Step('settle', {}) }
+    [void] DiscardInBuffer() { $this.NeedsOpen(); $this.Out = ''; $this.Step('settle', {}) }
 
     # A few characters at a time, so that lines arrive in pieces.
     [string] ReadExisting() {
+        $this.NeedsOpen()
         if (($this.Does.unplugged -or $this.Does.dead) -and $this.Uploading) { $this.Gone = $true; throw 'the port is gone' }
         $this.Listen()
         if ($this.Quiet -gt 0) { $this.Quiet--; return '' }
-        $n = [Math]::Min(17, $this.Out.Length)
+        $n = [Math]::Min($this.Piece, $this.Out.Length)
         $some = $this.Out.Substring(0, $n)
         $this.Out = $this.Out.Substring($n)
         return $some
     }
     [void] Listen() {
         if ($this.DiscardMs -and $this.Since.ElapsedMilliseconds -ge $this.DiscardMs) {
-            if ($this.DiscardMs -eq 2000) { $this.Step('again', { Say again }) }
+            $ms = $this.DiscardMs
             $this.DiscardMs = 0
+            if ($ms -eq 2000) { $this.Step('again', { Say again }) }
         }
+    }
+    # The end of an upload that heard nothing for kUploadIdleMs.
+    [string] GoIdle() {
+        $this.Uploading = $false
+        $this.Line = ''
+        [void]$this.Took.Add('idle')
+        return Say again
     }
     [void] Discard([int]$ms) { $this.DiscardMs = $ms; $this.Line = ''; $this.Since.Restart() }
     [void] Write([string]$s) { $b = [Text.Encoding]::UTF8.GetBytes($s); $this.Write($b, 0, $b.Length) }
     [void] Write([byte[]]$buf, [int]$at, [int]$n) {
+        $this.NeedsOpen()
         if ($this.Does.dead -and $this.Gone) { throw 'the port is still gone' }
         if ($this.Does.stuck -and $this.Took.Count) {
             if ($this.WriteTimeout -le 0) { $this.Hung = "a write of $n bytes" }
@@ -143,6 +162,12 @@ class FakeBoard {
             if ($this.Line) { [void]$this.Took.Add('discarded') }
             $this.Step('gaveUp', { Say aborted why })
             $this.Discard(2000)
+        } elseif ($s.StartsWith('app-begin ')) {
+            [void]$this.Took.Add('app-begin')
+            $this.Dest = $s.Substring(10)
+            $this.File = ''
+            $this.Uploading = $true
+            $this.Step('begin', { param($b) Say receiving $b.Dest })
         } elseif ($this.Uploading -and $s -eq 'app-end') {
             $this.Uploading = $false
             [void]$this.Took.Add('app-end')
@@ -154,13 +179,10 @@ class FakeBoard {
         } elseif ($this.Uploading) {
             if ($this.File -eq '') { $this.Step('upload', {}) }
             $this.File += "$s`n"
-        } elseif ($s.StartsWith('app-begin ')) {
-            [void]$this.Took.Add('app-begin')
-            $this.Dest = $s.Substring(10)
-            $this.Uploading = $true
-            $this.Step('begin', { param($b) Say receiving $b.Dest })
+        } elseif ($s -eq '') {
         } elseif ($s -notmatch 'fs\.read') {
             $this.Asked = $s.Trim('"')
+            if ($this.Asked -ne 'SUM asked') { [void]$this.Took.Add('repl') }
             $this.Step('repl', { param($b) Say repl $b.Asked })
         } else {
             [void]$this.Took.Add('sum')
@@ -182,11 +204,15 @@ function New-Object {
     if ($args[0] -eq 'System.IO.Ports.SerialPort') { return $board }
     Microsoft.PowerShell.Utility\New-Object @args
 }
-function Start-Sleep { $board.Burst = 0 }
+function Start-Sleep {
+    if ($args[1] -isnot [int]) { throw "a gap of $($args[1])" }
+    $board.Burst = 0
+}
 
 $pass = 0
 $fail = 0
 $app = Join-Path ([IO.Path]::GetTempPath()) "test-push-$PID.js"
+$odd = Join-Path ([IO.Path]::GetTempPath()) "test-push-$PID-odd.js"
 [IO.File]::WriteAllText($app, "// 21$([char]0xB0)`r`nconsole.log(`"\\ 'quoted'`");`n", (Microsoft.PowerShell.Utility\New-Object Text.UTF8Encoding $false))
 
 # $Took is what the board was sent, in order.
@@ -262,6 +288,7 @@ try {
 
     # ---- a file that does not arrive
     Test-Push 'a failed write' @{ write = { param($b) Say unwritten $b.Dest }; start = $Silent; eval = $Silent } 5 'could not write' 'app-begin app-end'
+    Test-Push 'and one for want of a folder' @{ write = { param($b) (Say noFolder /apps), (Say unwritten $b.Dest) }; start = $Silent; eval = $Silent } 5 'could not write /apps/x.js: [fs] mkdir /apps FAILED' 'app-begin app-end'
     Test-Push 'an upload the board gave up on' @{ write = { Say aborted why }; start = $Silent; eval = $Silent } 5 'gave up on the upload' 'app-begin app-end'
     Test-Push 'what the script before did to the same path does not count' @{ upload = { param($b) (Say running $b.Dest), (Say eval $b.Dest ok 1), (Say fallback) }; write = { param($b) Say unwritten $b.Dest }; start = $Silent; eval = $Silent } 5 'could not write' 'app-begin app-end'
     Test-Push 'a damaged file' @{ write = $Damage } 2 'eval ok', 'MISMATCH', 'length   local 36  board 35' $Whole @{} 'verified'
@@ -279,6 +306,30 @@ try {
     Test-Push 'a push behind two stopped ones, which fill the buffer' @{ settle = { param($b) $b.Line = (& $Left /apps/x.js) + (& $Left /apps/x.js).Substring(0, 230) } } 0 'input ignored', 'verified: ' 'ignored app-begin app-end sum'
     Test-Push 'a buffer that was full just before app-begin came' @{ settle = { Say ignored } } 0 'input ignored', 'verified: ' $Whole
     Test-Push 'a board that is not done discarding in time' @{ settle = { param($b) $b.Discard(2000) } } 6 'did not answer app-begin' 'discarded' $Quick
+    Test-Push 'two rounds of discarding' @{ settle = { param($b) $b.Discard(2000) }; again = { param($b) if ($b.Took -notcontains 'again') { [void]$b.Took.Add('again'); $b.Discard(2000) }; Say again } } 0 'verified: ' 'discarded again discarded app-begin app-end sum' @{ TimeoutSec = 10 }
+    Test-Push 'a board that says it is ignoring input until the time is up' @{ settle = { param($b) $b.Line = & $Left /apps/x.js } } 6 'It was ignoring input' 'app-begin gave up discarded' $Quick 'RESET'
+    Test-Push 'and one that took input again and does not answer' @{ settle = { param($b) $b.Discard(2000) }; begin = $Silent } 6 'press RESET' 'discarded app-begin gave up' @{ TimeoutSec = 3 } 'It was ignoring'
+    Test-Push 'a restart right after input was ignored' @{ begin = { (Say ignored), (& $Boot) } } 8 'before it took the file' 'app-begin gave up'
+
+    # ---- an upload that ends early
+    foreach ($why in $Reasons) {
+        foreach ($gap in 25, 1000) {
+            Test-Push "an upload aborted, $gap ms apart: $why" @{ upload = { param($b) $b.Piece = 400; $b.Uploading = $false; "chat`n", (Say aborted $why) }.GetNewClosure() } 5 'chat', "[app] upload aborted: $why; ", "gave up on the upload ($why) and left /apps/x.js" 'app-begin' @{ LineDelayMs = $gap } 'paused'
+        }
+        Test-Push "and then silence: $why" @{ upload = { param($b) $b.Piece = 400; $b.Uploading = $false; (Say aborted $why), (Say again) } } 5 "gave up on the upload ($why)", 'accepting input again' 'app-begin' @{} 'paused'
+    }
+    Test-Push 'what the board said before the port failed is shown' @{ upload = { param($b) $b.Piece = 400; $b.Does.stuck = $true; 'last words' } } 1 'last words', 'the write timed out' 'app-begin'
+    Test-Push 'and so is a line with no end' @{ write = { 'half a line' }; start = $Silent; eval = $Silent } 6 'half a line', 'NO ANSWER' 'app-begin app-end' $Quick
+
+    # ---- behind a push that was killed, which left no overlong line
+    Test-Push 'an upload left open' @{ settle = { param($b) $b.Uploading = $true; $b.File = "old`n" } } 0 'verified: ' $Whole
+    Test-Push 'one left in the middle of a line' @{ settle = { param($b) $b.Uploading = $true; $b.Line = 'const half = "of a' } } 0 'verified: ' $Whole
+    Test-Push 'an app-begin that the board had yet to read' @{ settle = { param($b) $b.Line = "app-begin /apps/x.js`n" } } 0 'verified: ' 'app-begin app-begin app-end sum'
+    Test-Push 'an upload that ended by itself just before app-begin came' @{ settle = { param($b) $b.GoIdle() } } 0 'accepting input again', 'verified: ' 'idle app-begin app-end sum'
+    Test-Push 'a checksum line left half sent' @{ settle = { param($b) $b.Line = '(() => { try { const s = fs.' } } 0 'verified: ' 'repl app-begin app-end sum'
+    Test-Push 'a push that paused until the board gave up on it' @{ upload = { param($b) $b.Piece = 99; $b.GoIdle() }; repl = { Say error no } } 5 'the push paused for so long' 'app-begin idle'
+    Test-Push 'and one that paused right before app-end' @{ upload = { param($b) $b.Quiet = 50; $b.GoIdle() }; repl = { Say error no } } 5 'the push paused for so long' 'app-begin idle repl repl'
+
     Test-Push 'a restart right after app-begin' @{ begin = { param($b) (Say receiving $b.Dest), (& $Boot) } } 8 'before it took the file' 'app-begin gave up'
 
     # ---- a port that fails, or stops taking data
@@ -289,7 +340,7 @@ try {
 
     # ---- a checksum line with no checksum for an answer
     Test-Push 'no engine to read the file back' @{ eval = { (Say fallback), (Say builtIn) }; sum = { Say noVm }; repl = { Say noVm } } 2 'no VM running', 'NOT VERIFIED', 'could not load it' $Whole
-    Test-Push 'an error for an answer' @{ sum = { Say error 'InternalError: out of memory' } } 2 'out of memory', 'NOT VERIFIED' $Whole
+    Test-Push 'an error for an answer' @{ sum = { Say error 'InternalError: out of memory' } } 2 'out of memory', 'it says why above' $Whole
     Test-Push 'some other answer' @{ sum = { Say repl '(unprintable)' } } 2 'NOT VERIFIED' $Whole
     Test-Push 'an error of the script before the answer' @{ sum = { param($b) (Say error 'Error: from a timer'), (& $Sum $b) } } 0 'from a timer', 'verified: ' $Whole
 
@@ -299,9 +350,35 @@ try {
     Test-Push 'a file outside app with no -Dest' @{} 1 'Pass -Dest' '' @{ Dest = '' }
     Test-Push 'an -Until that is no regex' @{} 1 '-Until' '' @{ Until = '(' }
     foreach ($bad in 0, 86401, 'soon') { Test-Push "-TimeoutSec $bad" @{} 1 '-TimeoutSec' '' @{ TimeoutSec = $bad } }
-    foreach ($bad in -1, 60001, 'slow') { Test-Push "-LineDelayMs $bad" @{} 1 '-LineDelayMs' '' @{ LineDelayMs = $bad } }
+    Test-Push '-TimeoutSec that is not whole is rounded' @{ begin = $Silent } 6 'did not answer app-begin in 1 s' 'app-begin gave up' @{ TimeoutSec = '0.6' }
+    foreach ($bad in -1, 1001, 'slow') { Test-Push "-LineDelayMs $bad" @{} 1 '-LineDelayMs' '' @{ LineDelayMs = $bad } }
+    # The most of each is taken. With the longest gap the board still discards what
+    # comes after an upload it gave up on, and with a write that just fits its
+    # timeout on top it does not give up on one.
+    foreach ($good in 0, '25.4', 1000) { Test-Push "-LineDelayMs $good" @{} 0 'verified: ' $Whole @{ LineDelayMs = $good } }
+    Test-Push '-TimeoutSec 86400' @{} 0 'verified: ' $Whole @{ TimeoutSec = 86400 }
+    if ($GoneMs -ge 2 * 1000 -and $IdleMs -ge 2 * (1000 + 5000)) { $pass++; Write-Host 'PASS the longest gap is well below what the board waits' }
+    else { $fail++; Write-Host "FAIL the longest gap is well below what the board waits - that is $GoneMs and $IdleMs" }
     Test-Push 'an option there is not' @{} 1 '-Unitl' '' @{ Unitl = 'x' }
     Test-Push 'no such port' @{ noPort = $true } 1 'there is no such port' ''
+
+    # ---- a file that the board would read differently
+    $cases = @(
+        @('a lone CR', "// a`r`nlet b;`n  // c`rfoo();`n", ':3:7: line break U+000D', 'the upload drops a \r'),
+        @('a CR at the very end', "foo();`r", ':1:7: line break U+000D', 'End the line with \n'),
+        @('a CR before a CRLF', "foo();`r`r`n", ':1:7: line break U+000D', 'or write \u000D in a string'),
+        @('U+2028', "`n// c$([char]0x2028)foo();", ':2:5: line break U+2028', 'QuickJS takes one that ends a // comment'),
+        @('U+2029 at the very start', "$([char]0x2029)foo();`r", ':1:1: line break U+2029', 'or write \u2029 in a string'),
+        @('a NUL', "foo();`n'$([char]0)'", ':2:2: control character U+0000', 'takes it for the end of the script'),
+        @('app-end on a line of its own', "/*`r`napp-end`r`n*/", ":2: the board takes a line that is 'app-end' as a command", 'Indent the line'),
+        @('app-begin with a path', "/*`napp-begin /x.js`n*/", ":2: the board takes a line that is 'app-begin /x.js'", 'Indent the line'),
+        @('app-begin alone', 'app-begin', ":1: the board takes a line that is 'app-begin'", 'Indent the line'))
+    foreach ($c in $cases) {
+        [IO.File]::WriteAllText($odd, $c[1])
+        Test-Push "$($c[0]) is refused" @{} 1 @("$odd$($c[2])", $c[3]) '' @{ Path = $odd } 'port :'
+    }
+    [IO.File]::WriteAllText($odd, "/*`r`n app-end`r`napp-ending`r`napp-beginning`r`nApp-End*/ '\u2028\r\0$([char]1)$([char]0x202A)';`t`r`n")
+    Test-Push 'what only looks like those is not' @{} 0 'verified: ' $Whole @{ Path = $odd }
 
     # As a process of its own, where the code is the one the process ends with.
     $null = & (Get-Process -Id $PID).Path -NoProfile -File $Push no-such-file.js
@@ -317,12 +394,13 @@ try {
 
     # ---- a board that restarts
     Test-Push 'a restart before the upload' @{ begin = $Boot } 8 'before it took the file' 'app-begin gave up'
-    Test-Push 'a restart during the upload' @{ upload = $Boot; write = $Silent; start = $Silent; eval = $Silent } 8 'before it said that it wrote' 'app-begin app-end'
+    Test-Push 'a restart during the upload' @{ upload = $Boot; write = $Silent; start = $Silent; eval = $Silent } 8 'before it said that it wrote' 'app-begin'
     Test-Push 'a restart during the evaluation' @{ eval = $Boot } 8 'before it finished evaluating' 'app-begin app-end'
     Test-Push 'a restart while listening' @{ after = $Boot } 8 'before a line matched' 'app-begin app-end' @{ Until = 'TEST' }
     Test-Push 'a restart before the checksum' @{ sum = $Boot } 8 'before it read /apps/x.js back' $Whole
 } finally {
     Remove-Item $app
+    if (Test-Path $odd) { Remove-Item $odd }
 }
 
 Write-Host "`n$pass passed, $fail failed"
