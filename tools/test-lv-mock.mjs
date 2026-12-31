@@ -339,6 +339,19 @@ it("an object is what it is converted to, and a Symbol that the board does not c
   eq(lv.switch(screen, { value: s }).value(), true, "a boolean");
 });
 
+it("a range that is a number, a boolean or a Symbol is from 0 to 0, and so are the angles", () => {
+  const { lv, screen } = makeLv();
+  for (const range of [50, true, Symbol("s")]) {
+    for (const tag of ["slider", "bar", "arc"]) {
+      eq(lv[tag](screen, { range, value: 5 }).value(), 0, tag);
+      const w = lv[tag](screen, { value: 5 });
+      w.set({ range });
+      eq(w.value(), 0, tag + " with .set()");
+    }
+    eq(lv.arc(screen, { angles: range }).props.angles, [0, 0], "angles");
+  }
+});
+
 it("the props that are converted are the ones in the C, each read the same way", () => {
   const c = readFileSync("firmware/lvgl-js-bindings/src/bindings_lv.cpp", "utf8");
   const body = c.match(/static bool read_props\([^]*?\n\}\n/)[0];
