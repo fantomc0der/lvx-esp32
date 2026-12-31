@@ -3175,13 +3175,15 @@ void a_release_goes_to_what_was_pressed() {
   finger.tap(20, 80, 50);
   check_js("release: and the next press has its own", "take()", "screen press screen release@20,80 screen click");
 
-  // Nor does another script hear the end of a press that was not on it. LVGL still has the
-  // finger on the screen object, which is the same one, so that is clicked.
+  // Nor does another script hear the end of a press that was not on it. The screen object is
+  // the same one, and LVGL would have the finger on it still.
   press_at(20, 80);
   jsvm_stop();
   check("release: the next script evaluates", run_script((std::string(kHearPress) + "hear(lv.screen());").c_str()));
   lift();
-  check_js("release: none for the next script", "take()", "click");
+  check_js("release: none for the next script, and no click", "take()", "");
+  finger.tap(20, 80, 50);
+  check_js("release: which hears the next touch", "take()", "press release@20,80 click");
   jsvm_stop();
   host_settle();
 

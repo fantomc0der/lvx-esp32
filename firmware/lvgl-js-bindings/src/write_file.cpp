@@ -38,12 +38,24 @@ bool jsvm_write_file(fs::FS &fs, const char *path, const char *data, size_t len,
   return closed && done == len;
 }
 
-// What comes behind the name of a file until all of it is there. Which of the two it is
-// says whether there was a file of that name when the writing began. So one that was there
-// and is not any more was removed for a new one that is whole. None ends in .js, or the
-// launcher would list it.
+// What comes behind the name of a file until it has that name. All of a new one is written
+// as kNew. One that is to replace a file goes on to kOver once it is whole, and only then
+// is the old one removed. So whatever has kOver is whole, and if the file it is for is
+// gone, that was removed for it. None ends in .js, or the launcher would list it.
 static const char kOver[] = ".upload-over";
 static const char kNew[] = ".upload-new";
+
+bool jsvm_is_upload_name(const char *path) {
+  // To FAT upper case is the same as lower case, and a slash, a dot or a space at the end is
+  // no part of a name.
+  size_t len = strlen(path);
+  while (len && strchr("/\\. ", path[len - 1])) len--;
+  for (const char *suffix : {kOver, kNew}) {
+    const size_t n = strlen(suffix);
+    if (len >= n && strncasecmp(path + len - n, suffix, n) == 0) return true;
+  }
+  return false;
+}
 
 bool jsvm_replace_file(fs::FS &fs, const char *path, const char *data, size_t len) {
   const bool there = fs.exists(path);
@@ -54,17 +66,25 @@ bool jsvm_replace_file(fs::FS &fs, const char *path, const char *data, size_t le
     if (f) f.close();
     if (is_dir) return false;
   }
-  String temp(path);
-  if (!temp.concat(there ? kOver : kNew)) return false;
-  if (!jsvm_write_file(fs, temp.c_str(), data, len, false)) {
+  String temp(path), over(path);
+  if (!temp.concat(kNew) || !over.concat(kOver)) return false;
+  // One that an error left is in the way of the next. While the file itself is there nobody
+  // needs it, and otherwise it stays until that is.
+  const bool stale = fs.exists(over.c_str());
+  if (there && stale) fs.remove(over.c_str());
+  if (!jsvm_write_file(fs, temp.c_str(), data, len, false) || !fs.rename(temp.c_str(), there ? over.c_str() : path)) {
     fs.remove(temp.c_str());
     return false;
+  }
+  if (!there) {
+    if (stale) fs.remove(over.c_str());
+    return true;
   }
   // rename() replaces nothing on FAT, so the old file goes first, and if it does not go the
   // rename fails too. What an error leaves from here on stays for jsvm_finish_files(),
   // because the new file may be the only one.
-  if (there) fs.remove(path);
-  return fs.rename(temp.c_str(), path);
+  fs.remove(path);
+  return fs.rename(over.c_str(), path);
 }
 
 void jsvm_finish_files(fs::FS &fs, const char *dir) {

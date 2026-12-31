@@ -36,7 +36,9 @@
 #   1. it took app-begin, and it wrote the file
 #   2. it evaluated the file, or could not
 #   3. -Until: a line of the script's own, matched by a regular expression
-#      (case matters) from the moment the script starts
+#      (case matters) from the moment the script starts, or the board's line that
+#      it ended this script. Not of another one: a selftest starts an app that
+#      hangs, and is started again after it
 #   4. the checksum of its copy. This comes last because it is one more script
 #      for the board to run, which would hold up the timers of a selftest.
 #
@@ -53,7 +55,8 @@
 # copy differs or cannot be read back, 3 the script threw while it was
 # evaluated, 4 the file was written and not run, 5 the file was not written, 6
 # the board did not answer in time, 7 the -Until line did not come in time, 8
-# the board restarted. After 3 and 4 the copy is still checked, since a damaged
+# the board restarted, 9 the board ended the script before the -Until line, because
+# it did not return. After 3, 4 and 9 the copy is still checked, since a damaged
 # file is one reason for them, and 2 is the code if it is damaged.
 
 # No type here that a value could fail to convert to, and nothing mandatory:
@@ -256,6 +259,7 @@ $sp.Open()
 $to = [regex]::Escape($Dest)
 $Again = '^\[app\] no app-end, accepting input again$'
 $Aborted = '^\[app\] upload aborted: '
+$Ended = "^\[app\] a call did not return while $to ran, "
 $Fallback = '^\[app\] (falling back to the launcher|no launcher, using the built-in screen)$'
 
 $heard = ''          # received and not yet printed
@@ -381,7 +385,12 @@ try {
     }
 
     if ($Until -and $code -eq 0 -and -not $seen) {
-        $answer = Wait-Board @{ line = $Until }
+        $answer = Wait-Board @{ line = $Until; ended = $Ended }
+        # Which of the two it is called if a line is both is up to the hashtable.
+        if ($answer -eq 'ended' -and -not $seen) {
+            $code = 9
+            $problem = "ENDED - the board evaluated $Dest, and ended it before a line matched '$Until': $said"
+        }
         if ($answer -eq 'restarted') { Stop-Push 8 "RESTARTED - the board evaluated $Dest and restarted before a line matched '$Until'." }
         if ($answer -eq 'timeout') {
             Stop-Push 7 ("NO MATCH - the board evaluated $Dest, and no line matched '$Until' in $TimeoutSec s. " +

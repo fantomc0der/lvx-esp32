@@ -1536,6 +1536,14 @@ it("directories are made one level at a time and removed when they are empty, as
   eq([fs.remove("/d"), fs.remove("/d/e"), fs.list("/d"), fs.remove("/d"), fs.exists("/d")], [false, true, [], true, false]);
 });
 
+it("write(), append(), rename() and mkdir() refuse the names of an upload, as on the board", () => {
+  const fs = makeFs({ "/a": "1" });
+  for (const p of ["/x.upload-new", "/x.upload-over", "/x.UPLOAD-new", "/x.upload-over/", "/x.upload-new. ", "flash:/x.upload-new"])
+    for (const call of [() => fs.write(p, "2"), () => fs.append(p, "2"), () => fs.rename("/a", p), () => fs.mkdir(p)]) throws(call, TypeError, "the firmware's");
+  eq(fs.files, { "/a": "1" }, "nothing was written or moved");
+  eq(fs.write("/x.upload-new.js", ""), true, "one that only looks like it");
+});
+
 it("the check of the fs table that runs on the board passes here as well", () => {
   const [, body] = readFileSync("app/selftest.js", "utf8").match(/check\("fs calls give back what the docs say", \(\) => \{\r?\n([^]*?)\n\}\);/);
   eq(new Function("fs", body)(makeFs()), true);
