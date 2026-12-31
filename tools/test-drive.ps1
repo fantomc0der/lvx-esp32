@@ -143,13 +143,20 @@ Test-Drive 'a command with no answer' @('home', 'tree') @{ home = { } } 0 '[tree
 Test-Drive 'a tree that is refused' @('tree x') @{ 'tree x' = { Say badTree } } 3 '[tree] refused: '
 Test-Drive 'a tree in parts' @('tree') @{ tree = { Say begin 0 3 /a.js; $W; $W; Say end 2 3 }; 'tree 2' = { Say begin 2 3 /a.js; $W; Say end 3 3 } } 0 'end 2 of 3', 'end 3 of 3' @('tree', 'tree 2')
 Test-Drive 'one part of it' @('tree 1') @{ 'tree 1' = { Say begin 1 4 /a.js; $W; $W; Say end 3 4 } } 0 'end 3 of 4'
-$script:tries = 0
-Test-Drive 'a line of the tree that was lost' @('tree') @{ tree = { Say begin 0 2 /a.js; $W; if ($script:tries++) { $W }; Say end 2 2 } } 0 'end 2 of 2' @('tree', 'tree')
-$script:tries = 0
-Test-Drive 'its first line that was lost' @('tree') @{ tree = { if ($script:tries++) { Say begin 0 1 /a.js }; $W; Say end 1 1 } } 0 'begin 0 of 1' @('tree', 'tree')
-$script:tries = 0
-Test-Drive 'one lost in a later part' @('tree') @{ tree = { Say begin 0 2 /a.js; $W; Say end 1 2 }; 'tree 1' = { Say begin 1 2 /a.js; if ($script:tries++) { $W }; Say end 2 2 } } 0 'end 1 of 2', 'end 2 of 2' @('tree', 'tree 1', 'tree 1')
 Test-Drive 'one that is lost each time' @('tree') @{ tree = { Say begin 0 2 /a.js; $W; Say end 2 2 } } 1 'LOST' @('tree', 'tree', 'tree', 'tree', 'tree')
+# The one line that answers a gesture is lost, or cut. The gesture is not sent again, since a
+# second tap would be another tap, and neither is what comes after it.
+$NoAnswer = 'NO ANSWER', 'may have carried the command out'
+foreach ($c in @('done', "[touch] done tap 5"), @('stopped', '[touch] stopped tap 5 6'.Substring(0, 12)), @('refused', '[touch] refu')) {
+    $half = $c[1]
+    Test-Drive "a '$($c[0])' that is cut short" @('touch tap 5 6', 'tree') @{ 'touch tap 5 6' = { "$half`n" }.GetNewClosure() } 6 $NoAnswer @('touch tap 5 6') 1
+}
+Test-Drive 'JavaScript whose answer is lost' @('n++', 'tree') @{ 'n++' = { } } 6 "answer to 'n++' was lost", 'sent once' @('n++')
+Test-Drive 'JavaScript that throws, with that line lost' @('nope', 'tree') @{ nope = { "    at <repl>:1:1`n" } } 6 "answer to 'nope' was lost" @('nope')
+$global:Screens = 4
+Test-Drive 'a tree that changes all the time' @('tree') @{ tree = { $global:Screens++; Say begin 0 $global:Screens /a.js; $W; Say end 1 $global:Screens }; 'tree 1' = { $global:Screens++; Say begin 1 $global:Screens /a.js; $W; Say end 2 $global:Screens } } 1 'CHANGING' @((1..5 | ForEach-Object { 'tree', 'tree 1' }))
+Test-Drive 'a command whose end is not heard of' @('home', 'tree') @{ home = { }; 'touch end-of-2' = { } } 6 'NO ANSWER' @('home') 1
+Test-Drive 'each part has the time to itself' @('tree') @{ late = 700; tree = { Say begin 0 2 /a.js; $W; Say end 1 2 }; 'tree 1' = { Say begin 1 2 /a.js; $W; Say end 2 2 } } 0 'end 2 of 2' @('tree', 'tree 1') 1
 Test-Drive 'no answer' @('touch tap 5 6', 'tree') @{ 'touch tap 5 6' = { } } 6 'NO ANSWER', "'touch tap 5 6'" @('touch tap 5 6') 1
 Test-Drive 'a restart' @('touch tap 5 6') @{ 'touch tap 5 6' = { "ESP-ROM:esp32s3-20210327`n" } } 8 'RESTARTED'
 Test-Drive 'a board that restarted when the port opened' @('tree') @{ 'sys.uptime()' = { Say repl 1500 } } 0 'only just started'
@@ -170,6 +177,122 @@ $tree = @(Get-BoardTree)
 $wrong = @()
 if ($tree.Count -ne 2 -or $tree[1].kind -cne 'label' -or $tree[1].text -cne "21$([char]0xB0)" -or $null -ne $tree[1].hidden) { $wrong += "read $($tree -join ' ')" }
 Note 'the tree comes as objects' $wrong ''
+
+# A screen of $Names, of which the board gives three at a time. $Faults has what happens to
+# each reply on the way, in the order they are sent: a script block that changes $r, the list
+# of its lines. The marks around a request are the first and the last of them.
+function Test-Tree([string]$Name, [string[]]$Names, [scriptblock[]]$Faults, [string[]]$Took, [string[]]$Want = $Names, [string]$Command = 'tree') {
+    $script:screen = $Names
+    $script:faults = $Faults
+    $script:reply = 0
+    $script:pending = $null
+    $script:chat = ''
+    $answer = {
+        param($s)
+        if ($s -cmatch '^touch end-of-') {
+            $mark = (Say refused $s.Substring(6) usage).TrimEnd()
+            if ($null -eq $script:pending) { $script:pending = [Collections.Generic.List[string]]@($mark); return }
+            $r = $script:pending
+            $r.Add($mark)
+            $script:pending = $null
+            $fault = $script:faults[$script:reply++]
+            if ($fault) { . $fault }
+            $r | ForEach-Object { "$_`n" }
+        } else {
+            $n = $script:screen.Count
+            $from = [Math]::Min([int]$s.Substring(4), $n)
+            $to = [Math]::Min($from + 3, $n)
+            $script:pending.Add((Say begin $from $n /a.js).TrimEnd())
+            for ($i = $from; $i -lt $to; $i++) { $script:pending.Add("{`"depth`":1,`"kind`":`"label`",`"text`":`"$($script:screen[$i])`"}") }
+            $script:pending.Add((Say end $to $n).TrimEnd())
+        }
+    }
+    $answers = @{}
+    foreach ($s in @('tree') + (0..9 | ForEach-Object { "tree $_" })) { $answers[$s] = $answer }
+    $board = [FakeBoard]::new($answers, $Healthy)
+    Open-Board COM0
+    # From here on, or what Open-Board asked would be in the first reply.
+    $board.Healthy = { param($s) if ($s -cmatch '^touch end-of-' -and -not $script:over) { & $answer $s } else { & $Healthy $s } }.GetNewClosure()
+    $script:over = $false
+    $wrong = @()
+    try {
+        $result = Invoke-Board $Command 2
+        $got = @($result.Widgets | ForEach-Object { $_.text })
+        if (($got -join ' ') -cne ($Want -join ' ')) { $wrong += "gives '$got', not '$Want'" }
+        $printed = @($result.Said | Where-Object { $_ -cmatch 'depth' } | ForEach-Object { (ConvertFrom-Json $_).text })
+        if (($printed -join ' ') -cne ($Want -join ' ')) { $wrong += "says '$printed', not '$Want'" }
+        if ($result.Said -cmatch 'end-of-') { $wrong += 'shows a mark' }
+        if ($script:chat -and @($result.Said -ceq $script:chat).Count -ne 1) { $wrong += "does not say '$($script:chat)' once" }
+        if (-not $result.Ok) { $wrong += 'is not Ok' }
+        # What is left of the replies is not taken for the next one.
+        $script:over = $true
+        $next = Invoke-Board 'touch tap 5 6' 2
+        if (($next.Said -join '|') -cne '[touch] done tap 5 6') { $wrong += "leaves '$($next.Said -join '|')' to the next command" }
+    } catch { $wrong += "throws $_" }
+    $board.Took.Remove('touch tap 5 6')
+    if (($board.Took -join '|') -cne ($Took -join '|')) { $wrong += "sent '$($board.Took -join '|')', not '$($Took -join '|')'" }
+    Close-Board
+    Note $Name $wrong ''
+}
+
+$Two = 'a', 'b'
+$Five = 'a', 'b', 'c', 'd', 'e'
+$Again = 'tree', 'tree'
+$Later = 'tree', 'tree 3', 'tree 3'
+Test-Tree 'a tree in one part' $Two @() 'tree'
+Test-Tree 'and one in two' $Five @() @('tree', 'tree 3')
+Test-Tree 'and one with nothing in it' @() @() 'tree'
+Test-Tree 'the first line is lost' $Two @({ $r.RemoveAt(1) }) $Again
+Test-Tree 'that of a later part' $Five @($null, { $r.RemoveAt(1) }) $Later
+Test-Tree 'the last line is lost' $Two @({ $r.RemoveAt(4) }) $Again
+Test-Tree 'that of a first part, which is not all' $Five @({ $r.RemoveAt(5) }) @('tree', 'tree', 'tree 3')
+Test-Tree 'that of a later part, too' $Five @($null, { $r.RemoveAt(4) }) $Later
+Test-Tree 'a widget is lost' $Five @({ $r.RemoveAt(3) }) @('tree', 'tree', 'tree 3')
+Test-Tree 'the last one' $Two @({ $r.RemoveAt(3) }) $Again
+Test-Tree 'one of a later part' $Five @($null, { $r.RemoveAt(2) }) $Later
+Test-Tree 'two of one part' $Five @({ $r.RemoveRange(2, 2) }) @('tree', 'tree', 'tree 3')
+Test-Tree 'all of the widgets' $Two @({ $r.RemoveRange(2, 2) }) $Again
+Test-Tree 'the first line and a widget' $Two @({ $r.RemoveRange(1, 2) }) $Again
+Test-Tree 'all that it said' $Two @({ $r.RemoveRange(1, 4) }) $Again
+Test-Tree 'a line is lost again' $Two @({ $r.RemoveAt(2) }, { $r.RemoveAt(1) }, { $r.RemoveAt(4) }) @('tree', 'tree', 'tree', 'tree')
+Test-Tree 'more than five in all, over two parts' $Five @({ $r.RemoveAt(1) }, { $r.RemoveAt(1) }, { $r.RemoveAt(1) }, $null, { $r.RemoveAt(1) }, { $r.RemoveAt(1) }, { $r.RemoveAt(1) }) @('tree', 'tree', 'tree', 'tree', 'tree 3', 'tree 3', 'tree 3', 'tree 3')
+Test-Tree 'a widget is cut in half' $Two @({ $r[2] = $r[2].Substring(0, 20) }) $Again
+Test-Tree 'one runs into the next' $Two @({ $r[2] = $r[2].Substring(0, 20) + $r[3]; $r.RemoveAt(3) }) $Again
+Test-Tree 'the last line is cut in half' $Two @({ $r[4] = '[tree] end 2 o' }) $Again
+Test-Tree 'the first line is cut in half' $Two @({ $r[1] = '[tree] begin 0 o' }) $Again
+Test-Tree 'the first mark is lost' $Two @({ $r.RemoveAt(0) }) $Again
+Test-Tree 'the second mark is lost' $Two @({ $r.RemoveAt(5) }) 'tree'
+Test-Tree 'and both of a later part' $Five @($null, { $r.RemoveAt(5 - 1); $r.RemoveAt(0) }) $Later
+Test-Tree 'a widget goes before the second attempt' $Five @({ $r.RemoveAt(1); $script:screen = 'a', 'c' }) $Again @('a', 'c')
+Test-Tree 'one comes' $Two @({ $r.RemoveAt(4); $script:screen = 'z', 'a', 'b' }) $Again @('z', 'a', 'b')
+Test-Tree 'one goes between two parts' $Five @({ $script:screen = 'b', 'c', 'd', 'e' }) @('tree', 'tree 3', 'tree', 'tree 3') @('b', 'c', 'd', 'e')
+Test-Tree 'the app says something before that' $Five @({ $script:chat = 'saved'; $r.Insert(1, 'saved'); $script:screen = 'a', 'b' }) @('tree', 'tree 3', 'tree') @('a', 'b')
+Test-Tree 'most go' $Five @({ $script:screen = @('e') }) @('tree', 'tree 3', 'tree') 'e'
+Test-Tree 'the last line of an empty one is cut in half' @() @({ $r[2] = '[tree] end 0 o' }) $Again
+Test-Tree 'a digit of the total is lost' $Two @({ $r[1] = $r[1].Replace('of 2', 'of 22') }) $Again
+Test-Tree 'the end of an earlier reply comes first' $Two @({ $r.Insert(0, '[tree] end 2 of 2') }) 'tree'
+Test-Tree 'a widget and a refusal of an earlier one' $Two @({ $r.InsertRange(0, [string[]]@('{"depth":1,"text":"no"}', '[tree] refused: no')) }) 'tree'
+$Lost = { $r.RemoveAt(2) }
+Test-Tree 'a change between parts, and then four losses' $Five @({ $script:screen = 'a', 'b' }, $null, $Lost, $Lost, $Lost, $Lost) @('tree', 'tree 3', 'tree', 'tree', 'tree', 'tree', 'tree') $Two
+Test-Tree 'one part alone' $Five @({ $r.RemoveAt(2) }) @('tree 2', 'tree 2') @('c', 'd', 'e') 'tree 2'
+Test-Tree 'the app says something first' $Two @({ $script:chat = 'saved'; $r.Insert(1, 'saved') }) 'tree'
+Test-Tree 'and the first line is behind a stack trace' $Two @({ $r[1] = '    at x.js:1' + $r[1] }) 'tree'
+Test-Tree 'the app logs what looks like a widget' $Two @({ $r.Insert(1, '{"depth":9,"text":"no"}') }) 'tree'
+
+$board = [FakeBoard]::new(@{}, $Healthy)
+Open-Board COM0
+$said = (Invoke-Board '1+1').Said
+Close-Board
+Note 'what a line of JavaScript says has no mark in it' @(if (($said -join '|') -cne '[repl] <1+1>') { "says '$($said -join '|')'" }) ''
+
+# The commands that have no answer of their own to wait for are the firmware's.
+$app = [IO.File]::ReadAllText((Join-Path $Src 'jsvm_app.cpp'))
+$known = [regex]::Matches($app, 'line(?: == "|\.startsWith\(")([a-z]+) ?"') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
+$listed = @($BoardCommands) + 'tree' + 'touch' | Sort-Object
+Note 'the commands are the firmware''s' @(if (($known -join ' ') -cne ($listed -join ' ')) { "'$known', not '$listed'" }) ''
+
+$board = [FakeBoard]::new(@{}, $Healthy)
+Open-Board COM0
 $board.Answers['tree 999999'] = { Say begin 7 7 '/apps/my app.js'; Say end 7 7 }
 $app = Get-BoardApp
 $wrong = @()

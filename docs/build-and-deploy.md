@@ -276,7 +276,7 @@ A line has `depth`, `kind`, `x`, `y`, `w` and `h`, and of the others only those 
 | `value` | a number for a slider, a bar, an arc, a roller, a dropdown and a tabview, `true` or `false` for a switch, a checkbox and an LED |
 | `open` | whether a dropdown's list is open |
 
-All of it is ASCII, with everything else as `\u` escapes, so the encoding of the port does not matter. At most 500 widgets come at a time. If the last line says `end 500 of 1005`, then `tree 500` goes on from there. The tree can have changed in between. There has to be a line for each widget between the first number and the last: the board's USB driver drops one now and then, if what reads the port is slow, so a program should count them and ask again. `drive.ps1` does.
+All of it is ASCII, with everything else as `\u` escapes, so the encoding of the port does not matter. At most 500 widgets come at a time. If the last line says `end 500 of 1005`, then `tree 500` goes on from there. The tree can have changed in between. There has to be a line for each widget between the first number and the last: the board's USB driver drops one now and then, if what reads the port is slow, so a program should count them and ask again. `drive.ps1` does, and starts over when the number of widgets has changed between two parts. A change that leaves the number as it was cannot be seen.
 
 `tree` runs no script and changes nothing, so it works at any time, on the built-in screen as well. All it does early is a layout that is due, which would otherwise come with the next frame. Scripts have no such call: a script has the handles of its own widgets, and `.value()` and `.bounds()` on them.
 
@@ -317,7 +317,7 @@ Places are pixels of the screen, as in the tree, and MS goes from 0 to 10000. Th
 | 0 | all of it was carried out |
 | 1 | an argument is wrong or the port failed |
 | 3 | the board refused or stopped a gesture, or a line of JavaScript threw. What came after it was not sent |
-| 6 | the board did not answer in time, which is 10 seconds, or what `-TimeoutSec` says, on top of the length of the gesture |
+| 6 | the board did not answer in time, which is 10 seconds, or what `-TimeoutSec` says, on top of the length of the gesture, or its answer was lost on the way. Only `tree` is ever sent again. A gesture or a line of JavaScript goes out once, so after this code it may have been carried out: look at the tree before you repeat it |
 | 8 | the board restarted |
 
 It takes any other line the REPL takes, too. To decide on what is there, dot-source [`tools/board.ps1`](../tools/board.ps1), which gives the tree as objects, and keep the port open for all of it:

@@ -682,9 +682,10 @@ void a_turned_display() {
     boot("lv.screen().on('press', (w, x, y) => { globalThis.at = x + ',' + y; });");
     check_done(name, "tap 7 100");
     check_text(name + ": it is where it was sent", repl("at"), "7,100");
-    const bool upright = rotation != LV_DISPLAY_ROTATION_180;
-    check_text(name + ": the edges are the screen's", answer(upright ? "touch tap 171 319" : "touch tap 171 171").substr(0, 13), upright ? "[touch] done " : "[touch] done ");
-    check_text(name + ": and what is past them is refused", answer(upright ? "touch tap 172 5" : "touch tap 5 172").substr(0, 16), "[touch] refused ");
+    const bool upright = rotation != LV_DISPLAY_ROTATION_180;  // 172 wide and 320 high
+    check_done(name + ": the last pixel", upright ? "tap 171 319" : "tap 319 171");
+    for (const std::string past : {upright ? "tap 172 319" : "tap 320 171", upright ? "tap 171 320" : "tap 319 172"})
+      check_text(name + ": and one past it, " + past, answer("touch " + past), "[touch] refused " + past + ": that is not on the screen");
   }
   lv_display_set_rotation(display, LV_DISPLAY_ROTATION_0);
 }
