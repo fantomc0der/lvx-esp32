@@ -33,6 +33,7 @@ $Libs = @(
 # What decides the binary and is in the repository: this script for the options below.
 $Sources = @("firmware/boards/$Board", 'firmware/quickjs-ng', 'firmware/lvgl-js-bindings', 'flash.ps1')
 $Stamp = Join-Path $Firmware 'lvgl-js-bindings/src/build_stamp.h'
+$Lock = Join-Path $Firmware 'flash.lock'
 $Fqbn   = 'esp32:esp32:esp32s3:' + (@(
     'PSRAM=opi'                          # ESP32-S3R8 = OCTAL psram. Wrong value -> boot loop.
     'FlashSize=16M'
@@ -93,23 +94,31 @@ function Get-BuildCommit {
 # included is newer or gone. So build_info.cpp is made new here, since an object from a
 # build without the header does not have it on its list, and after this build it is
 # compiled again because the header is gone. No other file is: a define on the command
-# line would be a new build of everything.
-#
-# The header is held open meanwhile, which keeps another run in this folder from opening
-# it to write its own. One that a killed run left behind is held by nobody. Opening it for
-# nobody else ('None') is what makes that so on Linux too.
+# line would be a new build of everything. A header that a killed run left is replaced.
 function Write-BuildStamp([string]$Commit) {
     $time = [DateTime]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [Globalization.CultureInfo]::InvariantCulture)
     $lines = @('// Written by flash.ps1 for one build, and removed after it.')
     if ($Commit) { $lines += "#define JSVM_BUILD_COMMIT `"$Commit`"" }
     $lines += "#define JSVM_BUILD_TIME `"$time`"", ''
-    $bytes = [Text.Encoding]::ASCII.GetBytes($lines -join "`n")
-    try { $file = [IO.File]::Open($Stamp, 'Create', 'Write', 'None') } catch [IO.IOException] {
-        throw "build_stamp.h is in use, so another build is running in this folder. Wait for it, or build in another git worktree."
-    }
-    try { $file.Write($bytes, 0, $bytes.Length) } finally { $file.Dispose() }
-    $script:Held = [IO.File]::Open($Stamp, 'Open', 'Read', 'Read')
+    [IO.File]::WriteAllText($Stamp, ($lines -join "`n"), [Text.Encoding]::ASCII)
     [IO.File]::SetLastWriteTimeUtc((Join-Path $Firmware 'lvgl-js-bindings/src/build_info.cpp'), [DateTime]::UtcNow)
+}
+
+# Keeps every other run in this folder out until the file it returns is closed. What holds
+# them off is that the file is open, not that it exists, so one that was left behind is in
+# nobody's way.
+#
+# On Windows arduino-cli inherits the open file. If this script is killed, arduino-cli goes
+# on compiling, and the next run has to wait for that too. .NET on Linux locks a file that
+# is to be inherited only against those who open it for themselves alone, which would let a
+# second run in, so there the lock ends with this script.
+function Lock-Folder {
+    $share = if ($env:OS -eq 'Windows_NT') { [IO.FileShare]::Inheritable } else { [IO.FileShare]::None }
+    try {
+        return [IO.FileStream]::new($Lock, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::Write, $share, 1, [IO.FileOptions]::DeleteOnClose)
+    } catch [IO.IOException] {
+        throw 'Another build is running in this folder. Wait for it, or build in another git worktree. If its flash.ps1 was killed, its arduino-cli is still compiling.'
+    }
 }
 
 $cli = Get-Cli
@@ -130,11 +139,12 @@ $commit = Get-BuildCommit
 Write-Host "commit      : $(if ($commit) { $commit } else { 'unknown' })"
 $Held = $null
 try {
+    $Held = Lock-Folder
     Write-BuildStamp $commit
     & $cli compile @Libs -b $Fqbn $SketchPath
     $compiled = $LASTEXITCODE -eq 0
 } finally {
-    if ($Held) { $Held.Dispose(); Remove-Item $Stamp }
+    if ($Held) { try { [IO.File]::Delete($Stamp) } finally { $Held.Dispose() } }
 }
 if (-not $compiled) { throw 'Compile failed.' }
 Write-Host "compile OK`n"

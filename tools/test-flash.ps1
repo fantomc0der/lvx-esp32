@@ -14,6 +14,8 @@ $Bin = Join-Path $Temp 'bin'
 $Seen = Join-Path $Temp 'seen.txt'
 $Second = Join-Path $Temp 'second.txt'
 $Fqbn = Join-Path $Temp 'fqbn.txt'
+$Blocked = Join-Path $Temp 'blocked.txt'
+$Slow = Join-Path $Temp 'slow'
 $Board = 'waveshare-s3-touch-147'
 $PathBefore = $env:PATH
 $script:passed = 0
@@ -75,9 +77,17 @@ $stamp = Join-Path $sketch '../../lvgl-js-bindings/src/build_stamp.h'
 $second = Join-Path $PSScriptRoot '../second.txt'
 if ((Test-Path $second) -and -not [IO.File]::ReadAllText($second)) {
     [IO.File]::WriteAllText($second, 'it ran')
+    [IO.File]::AppendAllText($stamp, '// of the first')
     try { $null = & (Join-Path $sketch '../../../flash.ps1') -BuildOnly 6>&1 } catch { [IO.File]::WriteAllText($second, "$_") }
+    # What the second run's compiler saw, if it came to that.
+    Remove-Item (Join-Path $PSScriptRoot '../seen.txt') -ErrorAction SilentlyContinue
 }
 if ($args[0] -eq 'compile' -and (Test-Path $stamp)) { Copy-Item $stamp (Join-Path $PSScriptRoot '../seen.txt') }
+if (Test-Path (Join-Path $PSScriptRoot '../blocked.txt')) {
+    # A directory in its place is a header that cannot be removed.
+    Remove-Item $stamp
+    $null = New-Item -ItemType Directory $stamp
+}
 if ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'compiles.txt')) -eq 'yes') { exit 0 }
 exit 1
 '@
@@ -88,7 +98,10 @@ exit 1
     Is 'a clean checkout is its commit' (Get-Told $at) $head
     Is 'and the build is fine' $script:threw ''
     $path = 'firmware/lvgl-js-bindings/src/build_stamp.h'
+    Is 'and leaves no file behind' (Invoke-Git $at status --porcelain --ignored) ''
     Is 'and the stamp of one that is killed would be ignored by git' (Invoke-Git $at check-ignore $path) $path
+    $lock = 'firmware/flash.lock'
+    Is 'and so would its lock' (Invoke-Git $at check-ignore $lock) $lock
 
     # build_info.cpp takes a name that it does not know for a build that says nothing.
     $info = [IO.File]::ReadAllText((Join-Path $Repo 'firmware/lvgl-js-bindings/src/build_info.cpp'))
@@ -135,14 +148,83 @@ exit 1
     Is 'and says so' $script:threw 'Compile failed.'
     Write-Text "$at/firmware/lvgl-js-bindings/src/build_stamp.h" 'left by a build that was killed'
     Is 'one that was left behind is replaced' (Get-Told $at) "$head-dirty"
+    Write-Text "$at/$lock" 'left by a build that was killed'
+    Is 'a lock that was left behind stops nobody' (Get-Told $at) "$head-dirty"
+    Is 'and is gone afterwards' (Test-Path "$at/$lock") False
+    # The other way round, a run that starts in between would lose its stamp to this one.
+    # Register-ObjectEvent hands two events over in the wrong order now and then.
+    Add-Type @"
+public class Deletions {
+    readonly System.Collections.Generic.List<string> names = new System.Collections.Generic.List<string>();
+    public Deletions(System.IO.FileSystemWatcher watcher) {
+        watcher.Deleted += (sender, e) => { lock (names) names.Add(System.IO.Path.GetFileName(e.Name)); };
+    }
+    public string[] Names { get { lock (names) return names.ToArray(); } }
+}
+"@
+    $watcher = New-Object IO.FileSystemWatcher (Join-Path $at 'firmware') -Property @{ IncludeSubdirectories = $true }
+    $gone = New-Object Deletions $watcher
+    $watcher.EnableRaisingEvents = $true
+    $null = Get-Told $at
+    $until = [DateTime]::UtcNow.AddSeconds(10)
+    while ($gone.Names.Count -lt 2 -and [DateTime]::UtcNow -lt $until) { Start-Sleep -Milliseconds 50 }
+    $watcher.Dispose()
+    Is 'and goes after the stamp' ($gone.Names -join ' ') 'build_stamp.h flash.lock'
 
     # The compiler starts a second run in the same folder. An empty second.txt asks it to.
     Write-Text $Second ''
     Is 'a build keeps its stamp when another is started in its folder' (Get-Told $at) "$head-dirty"
+    Is 'and it is the one it wrote' ($script:stamp -match '// of the first$') True
     Is 'and is fine' $script:threw ''
-    Is 'and the other one says why it does not build' ([IO.File]::ReadAllText($Second) -match '^build_stamp\.h is in use') True
+    Is 'and the other one says why it does not build' ([IO.File]::ReadAllText($Second) -match '^Another build is running') True
     Remove-Item $Second
     Is 'and builds once the first is done' (Get-Told $at) "$head-dirty"
+
+    Write-Text $Blocked ''
+    Is 'a stamp that cannot be removed' (Get-Told $at) 'the stamp is still there'
+    Is 'is an error' ($script:threw -ne '') True
+    Remove-Item $Blocked
+    Remove-Item "$at/$path"
+    Is 'that does not keep the next build out' (Get-Told $at) "$head-dirty"
+
+    # A run of its own, whose arduino-cli is a program and compiles until compiling.txt is
+    # gone. Killing the run leaves the program going.
+    $compiling = Join-Path $Slow 'compiling.txt'
+    if ($env:OS -eq 'Windows_NT') {
+        $program = "@echo off`r`necho 1 > `"%~dp0compiling.txt`"`r`n:wait`r`nping -n 2 127.0.0.1 > nul`r`nif exist `"%~dp0compiling.txt`" goto wait`r`n"
+        Write-Text (Join-Path $Slow 'arduino-cli.cmd') $program
+    } else {
+        $program = "#!/bin/sh`necho 1 > `"`$(dirname `"`$0`")/compiling.txt`"`nwhile [ -e `"`$(dirname `"`$0`")/compiling.txt`" ]; do sleep 1; done`n"
+        Write-Text (Join-Path $Slow 'arduino-cli') $program
+        & chmod +x (Join-Path $Slow 'arduino-cli')
+    }
+    $env:PATH = $Slow + [IO.Path]::PathSeparator + $PathBefore
+    $run = @{ FilePath = (Get-Process -Id $PID).Path; PassThru = $true; RedirectStandardOutput = (Join-Path $Temp 'slow.txt') }
+    $run.ArgumentList = '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$at/flash.ps1`"", '-BuildOnly'
+    $killed = Start-Process @run
+    $env:PATH = $Bin + [IO.Path]::PathSeparator + $PathBefore
+    try {
+        $until = [DateTime]::UtcNow.AddSeconds(60)
+        while (-not (Test-Path $compiling) -and [DateTime]::UtcNow -lt $until) { Start-Sleep -Milliseconds 100 }
+        Is 'a build in a process of its own compiles' (Test-Path $compiling) True
+        Is 'and keeps others out' (Get-Told $at) 'the stamp is still there'
+        Is 'which say why' ($script:threw -match '^Another build is running') True
+        $killed.Kill()
+        # Without a limit it also waits for the output, which the compiler holds open on Linux.
+        $null = $killed.WaitForExit(10000)
+        if ($env:OS -eq 'Windows_NT') {
+            Is 'as does its compiler when it is killed' (Get-Told $at) 'the stamp is still there'
+            Is 'and they say why' ($script:threw -match '^Another build is running') True
+        }
+    } finally {
+        if (Test-Path $compiling) { Remove-Item $compiling }
+        if (-not $killed.HasExited) { $killed.Kill() }
+    }
+    # The compiler looks for its file once a second.
+    $until = [DateTime]::UtcNow.AddSeconds(30)
+    do { Start-Sleep -Milliseconds 200; $told = Get-Told $at } while ($script:threw -and [DateTime]::UtcNow -lt $until)
+    Is 'and once that has ended the next one builds' $told "$head-dirty"
+    Is 'and leaves no lock behind' (Test-Path "$at/$lock") False
 
     Is 'a copy without git builds, and says nothing' (Get-Told (New-Copy 'tarball')) 'none'
     Is 'and the build is fine there' $script:threw ''
