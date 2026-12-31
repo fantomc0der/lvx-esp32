@@ -151,7 +151,10 @@ export function makeFs(files = {}, dirs = {}) {
     // Bare names, and null for anything that is not a directory — the same
     // shape bindings_fs.cpp returns, because a script that checks for null is
     // relying on it.
-    list: p => (p in dirs ? dirs[p].slice() : null),
+    list: p => {
+      if (p in dirs) return dirs[p].slice();
+      return isDir(p) ? Object.keys({ ...files, ...dirs }).filter(q => parentOf(q) === parentOf(p)).map(nameOf) : null;
+    },
   };
 
   const fs = {
@@ -311,13 +314,14 @@ export const READS = {
 };
 
 // A value as the board converts it, before it looks at the widget. What cannot run script is
-// returned as it was given, so that w.props has what the app wrote.
+// returned as it was given, so that w.props has what the app wrote, but for a pair: the board
+// reads entries 0 and 1 of anything, and a number, a boolean or a Symbol has none, which is 0.
 function convert(tag, how, v) {
   if (how === "value")
     how = tag === "textarea" ? "text" : [...RANGED, "roller", "dropdown", "tabview"].includes(tag) ? "number" : null;
   let to = v;
   if (how === "text" || how === "word") to = `${v}`;
-  else if (how === "pair") to = [+v[0], +v[1]];
+  else if (how === "pair") return [+v[0], +v[1]];
   else if (how === "options") {
     const { length } = v;
     if (length !== undefined) to = Array.from({ length }, (_, i) => `${v[i]}`);
