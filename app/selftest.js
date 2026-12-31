@@ -10,9 +10,9 @@
 // a timer callback stopping its own timer, and a widget handle used after its
 // container was cleaned. Both crashed or silently corrupted memory once.
 //
-// Touch-driven behaviour cannot be covered here (no way to synthesize a tap),
-// so event coverage stops at registration, argument validation, and what does not
-// raise an event. No call a script makes raises one.
+// Touch-driven behaviour is not covered here, because no script can make a tap;
+// tools/drive-check.ps1 does that from the PC. So event coverage stops at registration,
+// argument validation, and what does not raise an event. No call a script makes raises one.
 
 // A function, so that the last checks can leave the rest out: see finish(). It is async for
 // pause(), without which all of this would be one call, and that has 5 seconds.

@@ -510,6 +510,8 @@ The same fake runs a whole app: evaluate its built file with `lv`, `sys`, `fs` a
 
 The fake never runs out of [room for widgets](binding-api.md#how-many-widgets-fit) or of levels to nest them in. Both limits come from the board's memory and from what LVGL takes of it, which the fake has no model of, so an app that shows as much as it is given wants a try on the board with a long list.
 
+To see what an app has built on a real panel, and what it does when it is touched, no person is needed either: [`tree` and `touch`](build-and-deploy.md#what-is-on-the-screen) over the serial port print every widget and move a finger. Leaving debug objects in an app's globals for the REPL to look at is only needed for state that is not on the screen, since a bundled app keeps its own variables to itself.
+
 This does not replace [`app/selftest.js`](../app/selftest.js), which is still the only thing that tests the binding layer, and still needs the panel.
 
 ## When not to use it

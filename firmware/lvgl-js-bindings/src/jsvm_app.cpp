@@ -32,6 +32,8 @@
 #include <utility>
 
 #include "js_bindings.h"
+#include "tree_dump.h"
+#include "virtual_touch.h"
 #include "write_file.h"
 
 // The script run when nothing else loads. Doubles as a minimal self-test:
@@ -272,6 +274,7 @@ static void updateNotice() {
 // script that dims the panel and then throws is why the built-in screen has to
 // come this way too.
 static bool startScript(const char *src, size_t len, const char *name) {
+  jsvm_touch_stop("the script it was for is gone");
   jsvm_set_backlight(g_cfg.backlight);
   return jsvm_start(src, len, name);
 }
@@ -400,6 +403,8 @@ static void release(String &s) { String gone(std::move(s)); }
 //   unpin                      go back to booting the launcher
 //   ls [dir]                   list a directory (default /)
 //   rm <path>                  delete a file
+//   tree [n]                   print what is on the screen (tree_dump.cpp)
+//   touch <gesture>            tap, hold or drag, as a finger (virtual_touch.cpp)
 //   app-begin [path]           start receiving a script; defaults to whatever
 //     ...lines...              is running now, so the usual edit loop is just
 //   app-end                    app-begin / paste / app-end, then it reloads
@@ -578,6 +583,10 @@ static void pollSerialRepl() {
       const char *p; fs::FS *f = resolveFs(target.c_str(), &p);
       Serial.printf("[fs] rm %s %s\n", target.c_str(),
                     (f && f->remove(p)) ? "ok" : "FAILED");
+    } else if (line == "tree" || line.startsWith("tree ")) {
+      jsvm_tree_command(line.c_str() + 4, g_current_app[0] ? g_current_app : "the built-in screen");
+    } else if (line == "touch" || line.startsWith("touch ")) {
+      jsvm_touch_command(line.c_str() + 5);
     } else if (line.length()) {
       jsvm_repl_line(line.c_str());
     }
@@ -633,6 +642,7 @@ void jsvm_app_begin(const JsvmAppConfig &cfg) {
 
   createCornerButton();
   createNotice();
+  jsvm_touch_begin();
 
 #if JSVM_WITH_WIFI
   jsvm_set_time_server(g_cfg.time_server);
@@ -684,4 +694,5 @@ void jsvm_app_service() {
     g_next_app[0] = '\0';
     runApp(path);
   }
+  jsvm_touch_service();
 }

@@ -41,7 +41,7 @@ A caveat on "responsive", since LVGL is often assumed to reflow automatically: i
 
 The one thing that genuinely does not scale is text: fonts are fixed-size bitmaps compiled into the firmware, so a label is the same pixel height on every panel. That makes any dimension chosen to fit text a pixel constant rather than a percentage, which is why the apps mix the two.
 
-**Touch.** The bindings create no input device. They only use the ones the sketch registers: for the coordinates when one drove an event, to end a press, and to see that the finger of one has lifted. A display-only board works; `.on("click", …)` simply never fires.
+**Touch.** The bindings use whatever pointer device the sketch registers: for the coordinates when one drove an event, to end a press, and to see that the finger of one has lifted. A display-only board works; `.on("click", …)` simply never fires for a person. The supervisor adds one device of its own, for the [`touch` serial commands](build-and-deploy.md#a-finger-from-the-pc). A port gets those and `tree` for nothing, without a touch panel too, and whichever way `lv_display_set_rotation()` has turned the screen.
 
 **Fonts.** The sizes scripts can select are whichever montserrat fonts `lv_conf.h` compiles in, plus the switch in `font_by_size()`. On this board that is five: 14, 16 and 20 unconditionally, and 28 and 40 guarded by `#if LV_FONT_MONTSERRAT_28` / `_40`, so a board sketch whose `lv_conf.h` omits them silently loses those two rather than failing to build. Different sizes are an `lv_conf.h` edit and a few lines.
 
