@@ -956,10 +956,10 @@ An upload over serial [does it another way](build-and-deploy.md#when-an-upload-i
 | `fs.rename()` | 5 | 49 | 1 |
 | `fs.remove()` of a small file | 9 | 132 | 3 |
 
-The time in flash is that of its sectors. Whatever changes in one, all 4096 bytes are erased and written again, which takes 30 to 45 ms. The filesystem changes the sector with the text, the one with the directory entry and, when a file gets longer by a sector, shorter by one, or is new, both copies of its table of sectors. Every 16th sector takes twice as long, because wear levelling moves one. So in an app that may run without a card:
+The time in flash is that of its sectors. Whatever changes in one, all 4096 bytes are erased and written again, which takes 30 to 45 ms. The filesystem changes the sector with the text, the one with the directory entry and, when a file gets longer by a sector, shorter by one, or is new, both copies of its table of sectors. After every 16 sectors one takes twice as long, because wear levelling moves another. So in an app that may run without a card:
 
 - **Keep state in one small file and write all of it with `fs.write()`.** Up to 4096 bytes that costs what an `fs.append()` does, and a file that is appended to grows, costs more each time it enters a new sector, and has to be emptied some day. `fs.append()` is for a log.
-- **Leave the file there.** Removing it and making it again takes 350 ms in place of 80. There is no need to compare the text with what is in the file first, since `fs.write()` does.
+- **Leave the file there.** Removing it and making it again takes 350 ms in place of 80. There is no need to compare a text of that size with what is in the file first, since `fs.write()` does.
 - **Do not write while something moves.** [Wait until a person has stopped changing the value](#doing-something-once-a-person-stops-changing-it), and write what is still waiting [when the app is left](#when-the-app-is-left). The handlers have 2 seconds for that, which is enough in flash for some twenty small writes, or for two files of 64 KB.
 
 For a file that must survive a power cut, such as settings, keep two and write them one after the other. One of them is whole at any moment, and half an object does not parse. What this does not cover is a cut in the moment in which flash writes the sector with the names of the files, which can cost all the files of that directory:

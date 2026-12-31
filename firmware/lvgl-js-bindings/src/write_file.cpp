@@ -21,7 +21,7 @@
 // Emptying the file first and filling it again is seven sectors for FatFs: the directory
 // entry, both copies of the FAT, the text, both copies again and the entry again. This is
 // two, the text and the entry, and none for the text that is there already. On the flash
-// partition each sector is an erase of about 40 ms.
+// partition each of them is erased and written again, which takes about 40 ms.
 //
 // The text and what covers the rest of the old one go into the sector in one piece. So when
 // the power goes before the entry has the new size, spaces are behind the new text and never
