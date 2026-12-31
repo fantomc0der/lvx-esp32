@@ -738,7 +738,7 @@ async function run() {
   check("an object for a prop is what it is converted to", () => objectsAre === "5,6,1,two" || objectsAre);
   check("useReducer reduces at once and renders within a frame", () =>
     beforeFrame === "2 1" && counted === 6 || `${beforeFrame} ${counted}`);
-  check("none of which reports an error", () => overReports.length === 0 || overReports.join());
+  check("no call from inside a render reports an error", () => overReports.length === 0 || overReports.join());
   console.error = report;
   hall.delete();
 
