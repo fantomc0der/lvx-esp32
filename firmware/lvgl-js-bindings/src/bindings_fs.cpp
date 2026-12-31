@@ -107,7 +107,8 @@ static JSValue js_fs_read(JSContext *ctx, JSValueConst, int argc, JSValueConst *
   const size_t got = f.read(reinterpret_cast<uint8_t *>(buf), n);
   f.close();
   JS_FreeCString(ctx, raw);
-  JSValue s = JS_NewStringLen(ctx, buf, got);
+  // A part of a text can be a text too, and an app would go on with it as if it were all.
+  JSValue s = got == n ? JS_NewStringLen(ctx, buf, n) : JS_NULL;
   heap_caps_free(buf);
   return s;
 }

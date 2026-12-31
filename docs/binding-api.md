@@ -913,7 +913,7 @@ Everything but `list`, `read` and `size` returns a boolean, and `false` comes wi
 
 | Call | When it works | Nothing at that path | The directory it would be in is missing | When it does not |
 |---|---|---|---|---|
-| `fs.read(path)` | the text, `""` for an empty file | `null` | `null` | `null` for a directory. A `RangeError` for a file over 256 KB |
+| `fs.read(path)` | the text, `""` for an empty file | `null` | `null` | `null` for a directory, or if [not all of the file could be read](#a-read-that-comes-up-short). A `RangeError` for a file over 256 KB |
 | `fs.size(path)` | the bytes in the file | `null` | `null` | `null` for a directory |
 | `fs.write(path, text)` | `true`. Replaces what was there | makes the file | `false` | `false` if the path is a directory, or if [not all of it was stored](#what-a-write-promises) |
 | `fs.append(path, text)` | `true` | makes the file | `false` | `false` if the path is a directory, or if [not all of it was stored](#what-a-write-promises) |
@@ -930,6 +930,10 @@ Everything but `list`, `read` and `size` returns a boolean, and `false` comes wi
 - **Make the directory before the first write.** `fs.mkdir("/focus")` once, when the app starts, is enough, and does no harm when it is there. For `/focus/logs`, make `/focus` first.
 - **`fs.rename()` replaces nothing**, so `fs.remove(to)` comes first if the old file may go. A file that is renamed to the name it has stays as it is, which is `true`. From the card to flash and back a file only goes with `fs.read()` and `fs.write()`.
 - **There is no call for the date of a file, for reading part of one, or for copying or shortening one.** The only way to make a file smaller is to write it again.
+
+### A read that comes up short
+
+A card with an error can give the first part of a file and then no more. `fs.read()` returns `null` then, as it does for a file that cannot be opened, and never that part: half of a list is a list too, and an app would go on with it, and save it, as if it were all. `fs.size(path)` tells the two reasons for `null` apart, since it is `null` for a file that is not there and a number for one that could not be read. An app that writes defaults when it finds no file should ask that first.
 
 ### What a write promises
 

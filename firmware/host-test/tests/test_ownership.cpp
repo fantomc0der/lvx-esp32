@@ -2883,6 +2883,65 @@ void a_scroll_ends_with_its_press() {
   }
 }
 
+// The screen object is the same one for the next script, and LVGL goes on scrolling what a
+// finger has thrown after that has lifted.
+void a_scroll_of_the_screen_ends_with_its_script() {
+  const char *const kLong = R"JS(
+    globalThis.heard = [];
+    lv.box(lv.screen(), { w: 20, h: 900 });
+    globalThis.b = lv.button(lv.screen(), { x: 100, w: 100, h: 160 });
+    for (const [w, n] of [[lv.screen(), "screen"], [b, "button"]])
+      for (const e of ["press", "release", "click"]) w.on(e, () => heard.push(n + " " + e));
+  )JS";
+  for (const char *how : {"thrown by the screen", "thrown by a button", "under a finger on the screen", "under a finger on a button"}) {
+    const std::string name = std::string("screen scroll: ") + how;
+    check((name + ", script evaluates").c_str(), run_script(kLong));
+    lv_obj_t *screen = lv_screen_active();
+    lv_obj_update_layout(screen);
+    Finger finger;
+    Finger::at = {strstr(how, "button") ? 150 : 50, 150};
+    Finger::down = true;
+    host_tick(40);
+    for (int i = 0; i < 4; i++) { Finger::at.y -= 25; host_tick(35); }
+    if (strstr(how, "thrown")) lift();
+    const int32_t from = lv_obj_get_scroll_y(screen);
+    host_tick(40);
+    if (strstr(how, "thrown")) check((name + ", it glides").c_str(), lv_obj_get_scroll_y(screen) > from);
+    else check((name + ", it scrolls").c_str(), from > 0);
+
+    jsvm_stop();
+    check((name + ", the next script evaluates").c_str(), run_script(kLong));
+    int32_t farthest = 0;
+    for (int i = 0; i < 100; i++) {
+      host_tick(10);
+      farthest = LV_MAX(farthest, LV_ABS(lv_obj_get_scroll_y(screen)));
+    }
+    check_eq((name + ", which does not move").c_str(), farthest, 0);
+    lift();
+    check_js((name + ", nor hear of it").c_str(), "heard.join()", "");
+    finger.tap(150, 80, 50);
+    check_js((name + ", but of the next touch").c_str(), "heard.join()", "button press,button release,button click");
+    jsvm_stop();
+
+    // The first thing that LVGL reads after the change of scripts can be a finger too.
+    if (!strstr(how, "thrown")) continue;
+    check((name + ", again").c_str(), run_script(kLong));
+    lv_obj_update_layout(screen);
+    Finger::at = {strstr(how, "button") ? 150 : 50, 150};
+    Finger::down = true;
+    host_tick(40);
+    for (int i = 0; i < 4; i++) { Finger::at.y -= 25; host_tick(35); }
+    lift();
+    jsvm_stop();
+    check((name + ", and the next script again").c_str(), run_script(kLong));
+    lv_obj_update_layout(screen);
+    finger.tap(150, 80, 50);
+    check_js((name + ", which hears a touch at once").c_str(), "heard.join()", "button press,button release,button click");
+    jsvm_stop();
+  }
+  host_settle();
+}
+
 // What ends with the press is the press: a field keeps the focus it was given until
 // something else is touched, and a child keeps a finger that its parent would refuse.
 void only_the_press_ends() {
@@ -4078,6 +4137,7 @@ int main() {
   a_box_that_scrolls_is_dragged_when_it_is_clickable();
   a_disabled_field_can_be_scrolled();
   a_scroll_ends_with_its_press();
+  a_scroll_of_the_screen_ends_with_its_script();
   only_the_press_ends();
   a_prop_of_the_runtime_ends_a_press();
   every_press_has_one_release();
