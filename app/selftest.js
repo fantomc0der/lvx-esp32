@@ -2,7 +2,7 @@
 //
 //   .\push.ps1 app\selftest.js -Dest /app.js -Until 'SELFTEST \d+ passed'
 //
-// or from the SD card, watching the monitor at 115200. Takes about 15 seconds and
+// or from the SD card, watching the monitor at 115200. Takes about 16 seconds and
 // ends with a SELFTEST line giving the count;
 // anything other than "0 failed" means the binding layer regressed.
 //
@@ -14,8 +14,9 @@
 // so event coverage stops at registration, argument validation, and what does not
 // raise an event. No call a script makes raises one.
 
-// A function, so that the last checks can leave the rest out: see finish().
-(function selftest() {
+// A function, so that the last checks can leave the rest out: see finish(). It is async for
+// pause(), without which all of this would be one call, and that has 5 seconds.
+(async function selftest() {
 
 // The files of the last checks, which take more than one app: see switchApps().
 const NEXT_APP = "/selftest-next.js", EXIT_LOG = "/selftest-exit.txt", HUNG = "/selftest-hung.txt";
@@ -52,6 +53,8 @@ class Skip {
 function threw(fn) {
   try { fn(); return false; } catch (e) { return true; }
 }
+
+const pause = () => new Promise(go => lv.timer(10, go, { once: true }));
 
 const cameBack = hungBefore();
 if (cameBack) return finish(cameBack);
@@ -672,6 +675,8 @@ check("set() recursing without end throws", () => {
   return ok;
 });
 
+await pause();
+
 // ---------------------------------------------------------------- text input
 check("textarea round-trips its text", () => {
   const ta = lv.textarea(scr, { w: 80, h: 30, oneLine: true, hidden: true });
@@ -1038,6 +1043,8 @@ check("sys.backlight still accepts 0 deliberately", () => {
 });
 check("console.log accepts many args", () => { console.log("  (console ok)", 1, true); return true; });
 
+await pause();
+
 // ---------------------------------------------------------------- LVGL's memory
 //
 // Firmware that does not stop a script in time halts or restarts in one of these.
@@ -1357,4 +1364,4 @@ function switchApps() {
 
 console.log("selftest: synchronous checks done, waiting on timers/promises");
 
-})();
+})().catch(e => console.log(`FAIL outside of a check: ${e}\n${e.stack}`));
