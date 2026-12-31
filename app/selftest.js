@@ -209,6 +209,43 @@ check("a symbol is not laid out as a missing glyph", () => {
   return width("\u00B7") === box && width(lv.symbol.ok) > box;  // check-js-api: undrawable character on purpose
 });
 
+// ---------------------------------------------------------------- parts of a widget
+
+// Neither a color nor the width of a line can be read back. What can be seen is which kinds
+// look at the prop, and that a style takes some of LVGL's memory and gives it back.
+const PARTS = { indicatorColor: ["slider", "bar", "arc", "switch"], knobColor: ["slider", "arc", "switch"], arcWidth: ["arc"] };
+
+check("the colors of a part and the width of an arc are read by the kinds that have them", () => {
+  const wrong = [];
+  for (const tag of ["obj", "label", "slider", "bar", "arc", "switch", "spinner", "led"]) {
+    const w = lv[tag](scr, { hidden: true });
+    for (const key in PARTS) {
+      let read = false;
+      w.set({ get [key]() { read = true; return "theme"; } });
+      if (read !== PARTS[key].includes(tag)) wrong.push(`${key} on ${tag}`);
+    }
+    w.delete();
+  }
+  return wrong.length === 0 || wrong.join();
+});
+
+check('"theme" takes a style off again, and makes none where there was none', () => {
+  const wrong = [], free = () => sys.info().lvglFree;
+  for (const key in PARTS) for (const tag of PARTS[key]) {
+    const w = lv[tag](scr, { hidden: true });
+    const seen = [free()].concat(["theme", 20, "theme", 20, "theme"].map(v => { w.set({ [key]: v }); return free(); }));
+    const [bare, still, set, gone, again, last] = seen;
+    if (still !== bare || set >= gone || again !== set || last !== gone) wrong.push(`${key} on ${tag}: ${seen}`);
+    w.delete();
+  }
+  return wrong.length === 0 || wrong.join("; ");
+});
+
+// Its line would be half as wide as this arc, and LVGL has no memory to draw the ends of that
+// with: without a limit the board restarts at the next frame, and there is no SELFTEST line.
+const wide = lv.arc(scr, { x: -1000, y: -900, w: 1200, h: 1200, arcWidth: 1e9, value: 50, knob: false });
+lv.timer(300, () => wide.delete(), { once: true });
+
 // ---------------------------------------------------------------- forms and status
 const forms = lv.obj(scr, { w: 120, h: 60, hidden: true, scroll: false });
 

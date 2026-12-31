@@ -6,7 +6,7 @@ Answering "would this run on anything other than this board?" The short answer i
 
 | Component | Lines | Board-specific? |
 |---|---|---|
-| `lvgl-js-bindings/src/` | 4874 | **0%** — knows LVGL, QuickJS and the Arduino ESP32 core. No pins, no panel, no resolution. The `sys` and `wifi` modules compile out via `-DJSVM_WITH_SYS=0` / `-DJSVM_WITH_WIFI=0`, and the supervisor (`jsvm_app.cpp`, 664 lines) is optional. |
+| `lvgl-js-bindings/src/` | 4957 | **0%** — knows LVGL, QuickJS and the Arduino ESP32 core. No pins, no panel, no resolution. The `sys` and `wifi` modules compile out via `-DJSVM_WITH_SYS=0` / `-DJSVM_WITH_WIFI=0`, and the supervisor (`jsvm_app.cpp`, 664 lines) is optional. |
 | `quickjs-ng/src/` | vendored | **0%** — plain C, unmodified upstream, copied in by `tools/vendor-quickjs.ps1`. |
 | `boards/<name>/<name>.ino` | 193 | **~95%** — display construction, pin use, SD_MMC wiring, the three host hooks, and a config struct. Almost nothing here is reusable, which is the point: everything that was got moved. |
 | `boards/<name>/` hardware headers | — | **Mostly 100%** — this is the board, by definition. Broken down file by file [below](#inside-the-hardware-headers). |
@@ -29,7 +29,7 @@ This excludes the **ESP32-C3 and C6** (no PSRAM at all) as written. It includes 
 
 **If you do try a PSRAM-less chip, the answer is `MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA`, not `MALLOC_CAP_INTERNAL`.** This was proven on a classic ESP32 (an ESP32-2432S028R), and the failure mode is worth writing down because it looks like the engine is incompatible with the chip: with plain `INTERNAL`, `JS_NewRuntime2()` panics with `LoadStoreError` on its first sub-word write. The cause is that `INTERNAL` alone can return IRAM, which permits only aligned 32-bit access, and QuickJS writes bytes and shorts. Adding `DMA` restricts the allocation to DRAM and it runs. Two numbers from that experiment: the engine costs about 78.8 kB of internal RAM at rest there, and `heap_caps_get_free_size(MALLOC_CAP_INTERNAL)` overstates what is actually usable by roughly 58 kB, because it counts IRAM the allocator cannot hand to a byte-writing caller. Budget against the `INTERNAL|DMA` figure instead.
 
-**Flash: 4 MB realistically, 8–16 MB comfortably.** The engine alone is ~429 KB, plus LVGL, plus the Arduino core and WiFi stack. This project's firmware is 1.97 MB, 65% of its 3 MB app partition. The default 4 MB partition scheme gives roughly 1.2 MB of app space, which is not enough, so a custom partition scheme is part of any port.
+**Flash: 4 MB realistically, 8–16 MB comfortably.** The engine alone is ~429 KB, plus LVGL, plus the Arduino core and WiFi stack. This project's firmware is 1.98 MB, 66% of its 3 MB app partition. The default 4 MB partition scheme gives roughly 1.2 MB of app space, which is not enough, so a custom partition scheme is part of any port.
 
 **LVGL 9.x and the Arduino ESP32 core.** The bindings call LVGL 9 APIs directly (`lv_obj_remove_flag`, `lv_chart_set_axis_range`, and other names that changed from v8), `WiFi.*` for `wifi.scan()`, `ESP.get*` and `getCpuFrequencyMhz()` for `sys.info()`, `esp_heap_caps.h` for the allocator, `esp_timer.h` for the clock behind `sys.uptime()`, and `esp_system.h` and `esp_attr.h` for the restart when LVGL fails. That set is the entire platform surface.
 
