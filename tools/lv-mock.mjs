@@ -38,9 +38,9 @@
 //   * A tabview's value is its active tab, held to the tabs there are. One past the last
 //     is remembered until a person or a script picks another tab, or a tab is deleted.
 //   * A textarea's text is cut to maxLength characters, whichever of the two came first.
-//   * A chart's `points`, an `arcWidth`, a `gap` and an `opacity` are held to what the board
-//     allows, in w.props, and an arc's `angles` are brought within a turn or two of the
-//     circle there.
+//   * A chart's `points`, a roller's `visibleRows`, an `arcWidth`, a `gap` and an `opacity`
+//     are held to what the board allows, in w.props, and an arc's `angles` are brought within
+//     a turn or two of the circle there.
 //   * The props that take "theme" have that in w.props once given it. What is no color, no
 //     `opacity`, or none of the names of a `textAlign` or a `longMode` leaves the last one.
 //   * .on() takes the names that the board takes, on any widget, and throws for another.
@@ -56,7 +56,7 @@
 //     to the range there is, a boolean or a string. Without a value it is 0, held the same
 //     way. A range is held to the width the board allows, from its first end, and may go
 //     down, on every kind that has one. A value, a pushed one, an end of a range, an
-//     angle, a `brightness` and `points` past 32 bits are the nearest in them.
+//     angle, a `brightness`, `points` and `visibleRows` past 32 bits are the nearest in them.
 //   * An LED's value and brightness are separate, and brightness does not change
 //     what .value() returns. What the two come to on the panel is lamp().
 //   * A finger reaches a widget that is clickable and is not hidden, nor inside one that
@@ -411,7 +411,7 @@ export const READS = {
          trackColor: "theme_color", indicatorColor: "theme_color", knobColor: "theme_color" },
   chart: { points: "held_number", divs: "pair" },
   tabview: { bar: "number" },
-  roller: { options: "options", visibleRows: "number", disabled: "flag", infinite: "flag" },
+  roller: { options: "options", visibleRows: "held_number", disabled: "flag", infinite: "flag" },
   dropdown: { options: "options", disabled: "flag" },
   led: { brightness: "held_number" },
   spinner: { duration: "number", sweep: "number", arcWidth: "theme_number", trackColor: "theme_color",
@@ -448,6 +448,9 @@ export const MADE_OF_PARTS = ["roller", "tabview", "textarea"];
 // kMaxChartPoints in the C.
 const MAX_CHART_POINTS = 1024;
 
+// kMaxVisibleRows in the C.
+const MAX_VISIBLE_ROWS = 1000;
+
 // kMaxArcWidth in the C.
 const MAX_ARC_WIDTH = 100;
 
@@ -473,7 +476,7 @@ const RANGED = ["slider", "bar", "arc"];
 const MAX_RANGE_SPAN = 4000000;
 
 // A number as to_nearest_int32() converts it, which is what the board does with a value, an
-// entry of a pair, a `brightness` and `points`. The rest keep their low 32 bits, as `| 0` does.
+// entry of a pair, a `brightness`, `points` and `visibleRows`. The rest keep their low 32 bits, as `| 0` does.
 const nearest32 = v => Math.trunc(Math.max(-(2 ** 31), Math.min(+v, 2 ** 31 - 1))) || 0;
 
 // An angle, as within_turns() in the C has it.
@@ -615,6 +618,8 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
       if (tag === "arc" || tag === "spinner") held("arcWidth", MAX_ARC_WIDTH);
       held("gap", MAX_GAP);
       held("opacity", 1, Number);
+      if (tag === "roller" && "visibleRows" in w.props)
+        w.props.visibleRows = Math.max(1, Math.min(nearest32(w.props.visibleRows), MAX_VISIBLE_ROWS));
       if (tag === "arc" && w.props.angles) w.props.angles = [0, 1].map(i => withinTurns(nearest32(w.props.angles[i])));
     };
 

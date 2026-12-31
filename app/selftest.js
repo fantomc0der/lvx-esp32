@@ -450,6 +450,16 @@ check("a range that goes down holds a value, on an arc too", () => {
   });
   return got.every(s => s === "7,3,10,0,4") || got.join(" ");
 });
+// LVGL turns it round one turn at a time, which for this one is millions of times. Where the
+// ring points cannot be read back, and neither can how it looks at a value of -32768. The host
+// build checks both.
+check("an arc's rotation takes no longer for being large", () => {
+  const w = lv.arc(forms), from = sys.uptime();
+  for (const rotation of [2147483647, -2147483648, 2147483647, -2147483648]) w.set({ rotation });
+  const ms = sys.uptime() - from;
+  w.delete();
+  return ms < 50 || `${ms} ms`;
+});
 
 const cb = lv.checkbox(forms, { text: "Enable", value: true });
 check("checkbox reads back true", () => cb.value() === true);
@@ -466,6 +476,13 @@ check("roller accepts a newline string too", () => {
   const ok = r.value() === 2;
   r.delete();
   return ok;
+});
+check("visibleRows outside 1 to 1000 is the nearest of the two", () => {
+  const r = lv.roller(scr, { options: ["a", "b"], visibleRows: 1, hidden: true });
+  const one = r.bounds().h, row = r.set({ visibleRows: 2 }).bounds().h - one;
+  const got = [1000, 1001, 16777219, 2147483647, 3e9, 0, -3e9].map(n => (r.set({ visibleRows: n }).bounds().h - one) / row + 1);
+  r.delete();
+  return got.join() === "1000,1000,1000,1000,1000,1,1" || got.join();
 });
 
 const dd = lv.dropdown(forms, { options: ["one", "two", "three"], value: 2 });

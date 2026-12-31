@@ -215,6 +215,9 @@ foreach(suite test_ownership test_props test_reentrancy test_reuse test_reload t
   else()
     target_link_libraries(${suite} PRIVATE host_bindings)
   endif()
+  if(suite STREQUAL test_props)  # which looks at the angle that LVGL is asked for
+    target_link_options(${suite} PRIVATE -Wl,--wrap=lv_arc_set_rotation)
+  endif()
   if(suite STREQUAL test_memory)
     # Linked in place of the library's own, which knows of no build.
     target_sources(${suite} PRIVATE ${BINDINGS_DIR}/build_info.cpp)
