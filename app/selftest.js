@@ -1146,6 +1146,20 @@ check("console.log accepts many args", () => { console.log("  (console ok)", 1, 
 
 await pause();
 
+// 9 MB of each, and there are 8. The engine counts neither texts nor buffers of this size
+// when it decides whether to collect.
+check("texts of 100 KB in cycles are collected before memory runs out", () => {
+  const text = "x".repeat(100 * 1024);
+  for (let i = 0; i < 90; i++) { const o = { text: ["", text].join("y") }; o.o = o; }
+  return true;
+});
+check("so are buffers", () => {
+  for (let i = 0; i < 90; i++) { const o = { buffer: new Uint8Array(100 * 1024) }; o.o = o; }
+  return true;
+});
+
+await pause();
+
 // ---------------------------------------------------------------- LVGL's memory
 //
 // Firmware that does not stop a script in time halts or restarts in one of these.

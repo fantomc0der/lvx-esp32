@@ -83,10 +83,41 @@ static size_t set_stack_limit() {
 // capacity, and with IDF heap poisoning heap_caps_get_allocated_size() counts
 // the tail canary in it — reporting real sizes corrupts the heap (proven on
 // hardware, see docs/engine-notes.md).
-static void *qjs_calloc(void *, size_t n, size_t sz) { return heap_caps_calloc(n, sz, MALLOC_CAP_SPIRAM); }
-static void *qjs_malloc(void *, size_t sz) { return heap_caps_malloc(sz, MALLOC_CAP_SPIRAM); }
+//
+// That 0 also hides every string and buffer over 512 bytes from the engine, which counts
+// what it has allocated to decide when to collect. So the hooks look at how much PSRAM is
+// left, and ask for a collection once half of what the last one left free is used up.
+//
+// They ask by taking the threshold down, and the engine then collects when it next makes
+// an object, as it always does. A hook must never collect itself, or try again after that:
+// it is called while the engine is in the middle of changing what a collection goes over.
+static size_t g_most_free = 0;       // since the last collection
+static size_t g_seen_threshold = 0;  // the engine sets another after each collection
+
+static void *watch_free(void *p) {
+  if (!g_rt) return p;  // still being made
+  if (!p) {
+    // For whoever tries again: the error that the engine makes of this is an object.
+    JS_SetGCThreshold(g_rt, 0);
+    return p;
+  }
+  const size_t threshold = JS_GetGCThreshold(g_rt);
+  const size_t free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+  if (threshold != g_seen_threshold || free > g_most_free) {
+    g_seen_threshold = threshold;
+    g_most_free = free;
+  } else if (free < g_most_free / 2) {
+    JS_SetGCThreshold(g_rt, 0);
+  }
+  return p;
+}
+
+static void *qjs_calloc(void *, size_t n, size_t sz) { return watch_free(heap_caps_calloc(n, sz, MALLOC_CAP_SPIRAM)); }
+static void *qjs_malloc(void *, size_t sz) { return watch_free(heap_caps_malloc(sz, MALLOC_CAP_SPIRAM)); }
 static void qjs_free(void *, void *p) { heap_caps_free(p); }
-static void *qjs_realloc(void *, void *p, size_t sz) { return heap_caps_realloc(p, sz, MALLOC_CAP_SPIRAM); }
+static void *qjs_realloc(void *, void *p, size_t sz) {
+  return watch_free(heap_caps_realloc(p, sz, MALLOC_CAP_SPIRAM));
+}
 static size_t qjs_usable_size(const void *) { return 0; }
 static const JSMallocFunctions kMallocFns = {qjs_calloc, qjs_malloc, qjs_free, qjs_realloc, qjs_usable_size};
 

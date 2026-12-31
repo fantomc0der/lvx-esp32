@@ -74,6 +74,83 @@ void what_the_script_holds() {
   )JS", "got=true,1,true");
 }
 
+// Garbage in large pieces, which the engine does not count. The pool of the host build is
+// 8 MB, as the board's PSRAM is.
+void large_garbage_is_collected_in_time() {
+  const std::string kPieces = R"JS(
+    const text = "x".repeat(100 * 1024);
+    // Copies: text + i would be a small object that refers to text.
+    const copies = n => Array.from({ length: n }, () => ["", text].join("y"));
+    // An object that only a collection frees, with so many times 100 KB.
+    const ring = n => { const o = { texts: copies(n) }; o.o = o; return o; };
+    const out = fn => { try { fn(); return "fits"; } catch (e) { return String(e); } };
+  )JS";
+  const auto says = [&](const char *name, const char *js, const char *want) {
+    expect_output(name, (kPieces + js).c_str(), want);
+  };
+  says("large: 300 cycles of 100 KB each, one after another", R"JS(
+    console.log("got=" + out(() => { for (let i = 0; i < 300; i++) ring(1); }));
+  )JS", "got=fits");
+  says("large: and in pieces of 3 MB", R"JS(
+    console.log("got=" + out(() => { for (let i = 0; i < 20; i++) ring(30); }));
+  )JS", "got=fits");
+  says("large: and beside 5 MB that the script keeps", R"JS(
+    const kept = ring(50);
+    console.log("got=" + out(() => { for (let i = 0; i < 100; i++) ring(1); }) + kept.texts.length);
+  )JS", "got=fits50");
+  says("large: and in a text that grows", R"JS(
+    console.log("got=" + out(() => {
+      for (let i = 0; i < 40; i++) { const o = { s: "" }; o.o = o; const parts = []; for (let k = 0; k < 10; k++) parts.push(text); o.s = parts.join(""); }
+    }));
+  )JS", "got=fits");
+  says("large: a script may try again what did not fit beside garbage", R"JS(
+    const big = () => { text.repeat(50); };
+    void ring(35);  // void, or it is what the script evaluates to, and held
+    console.log("got=" + [out(big), out(big)]);
+  )JS", "got=InternalError: out of memory,fits");
+
+  // A collection stops everything for a while, so there is none before half is used, and
+  // the half is of what the last one left.
+  const std::string kWatched = kPieces + R"JS(
+    let watched;
+    const watch = () => { watched = new WeakRef(ring(0)); };
+    // One object, so that asking for a collection only now would be too late.
+    const gone = () => { []; return watched.deref() === undefined; };
+    const kept = [];
+    watch();
+  )JS";
+  expect_output("large: nothing is collected before half of the memory is used", (kWatched + R"JS(
+    kept.push(ring(35)); const early = gone();
+    kept.push(ring(10));
+    console.log("got=" + [early, gone()]);
+  )JS").c_str(), "got=false,true");
+  // Each does it small first, so that the engine has the small things about it already and
+  // asks for nothing but the large one.
+  expect_output("large: a text that grew counts", (kWatched + R"JS(
+    const join = (n, s) => { kept.push(Array(n).fill(s).join("")); };
+    kept.push(ring(25)); join(17, "x".repeat(100)); gone(); join(17, text);
+    console.log("got=" + gone());
+  )JS").c_str(), "got=true");
+  expect_output("large: and so does a buffer", (kWatched + R"JS(
+    const buffer = n => { kept.push(new Uint8Array(n)); };
+    buffer(1000); gone(); buffer(43 * text.length);
+    console.log("got=" + gone());
+  )JS").c_str(), "got=true");
+  expect_output("large: and then not before half of the rest", (kWatched + R"JS(
+    kept.push(ring(45)); gone();
+    watch(); kept.push(ring(12)); const early = gone();
+    kept.push(ring(8));
+    console.log("got=" + [early, gone()]);
+  )JS").c_str(), "got=false,true");
+  expect_output("large: memory that comes free by itself counts again", (kWatched + R"JS(
+    let texts = copies(55); gone();
+    texts = null;
+    watch(); kept.push(ring(35)); const early = gone();
+    kept.push(ring(10));
+    console.log("got=" + [early, gone()]);
+  )JS").c_str(), "got=false,true");
+}
+
 // The example under "Looking for a leak", on the engine and the timers it is written for.
 void the_recipe_in_the_docs() {
   std::ifstream file(BINDING_API_PATH);
@@ -118,6 +195,7 @@ int main() {
   a_stamped_build_says_so();
   each_heap_figure_is_its_own();
   what_the_script_holds();
+  large_garbage_is_collected_in_time();
   the_recipe_in_the_docs();
 
   const int rc = report("test_memory");
