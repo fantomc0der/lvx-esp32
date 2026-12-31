@@ -256,9 +256,11 @@ const wide = lv.arc(scr, { x: -1000, y: -900, w: 1200, h: 1200, arcWidth: 1e9, v
 await drawn();
 wide.delete();
 
-// The same for an opacity, if LVGL drew each of these to a layer as large as the screen.
+// The same for an opacity, if LVGL drew each of these to a layer: about 20 KB for each strip of the
+// screen, held until those inside it are drawn, and 300 KB is all there is. A background would
+// halve that, because a layer that is covered needs no alpha.
 const deep = lv.box(scr, { w: "100%", h: "100%", opacity: 0.9 });
-for (let i = 0, at = deep; i < 9; i++) at = lv.box(at, { w: "100%", h: "100%", bg: "#204060", opacity: 0.9 });
+for (let i = 0, at = deep; i < 20; i++) at = lv.box(at, { w: "100%", h: "100%", border: 1, opacity: 0.9 });
 await drawn();
 deep.delete();
 
