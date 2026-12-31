@@ -329,11 +329,13 @@ check("longMode decides whether a text wraps", () => {
   return got.join() === [wrap, wrap, wrap, 16, 16, 16].join() && wrap >= 48 || `${wrap}: ${got}`;
 });
 check("an opacity that is no number, and an align that is no name, are ignored", () => inBox({}, box => {
-  const free = () => sys.info().lvglFree, bare = free();
-  box.set({ opacity: "half", textAlign: "middle" });
+  // On a label, which has no style of its own until one is set, so that the first takes memory
+  // wherever LVGL puts it. A box has one, and two values more can fit in the block it is in.
+  const w = lv.label(box, { text: "a" }), free = () => sys.info().lvglFree, bare = free();
+  w.set({ opacity: "half", textAlign: "middle" });
   const same = free();
-  box.set({ opacity: "0.5", textAlign: "center" });
-  return same === bare && free() < bare;
+  w.set({ opacity: "0.5", textAlign: "center" });
+  return same === bare && free() < bare || [bare, same, free()].join(" ");
 }));
 check("a script goes on setting a disabled widget", () => inBox({ hidden: true }, box => {
   const got = [];
