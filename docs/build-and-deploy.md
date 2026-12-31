@@ -160,7 +160,7 @@ It is also the only functional test of the binding layer, and it cannot run in C
 .\tools\drive-check.ps1
 ```
 
-It pushes [`app/drive-check.js`](../app/drive-check.js), a screen of widgets that note what they hear, and then moves a finger over them with the [`touch` and `tree` commands](#a-finger-from-the-pc). LVGL raises the events as it does for a person's finger, so this covers what neither selftest can: a click, a long press, a slider dragged to a value, a switch, a checkbox, a dropdown opened, chosen from and dismissed, a button that deletes itself under the finger, a tabview swiped and tapped, a list scrolled, a roller, a dial, and the firmware's corner button. After that it scrolls the launcher, taps Vitals, and drags the dot and the backlight slider there. It takes about 25 seconds and ends with a count:
+It pushes [`app/drive-check.js`](../app/drive-check.js), a screen of widgets that note what they hear, and then moves a finger over them with the [`touch` and `tree` commands](#a-finger-from-the-pc). LVGL raises the events as it does for a person's finger, so this covers what neither selftest can: a click, a long press, a slider dragged to a value, a switch, a checkbox, a dropdown opened, chosen from and dismissed, a button that deletes itself under the finger, a script that starts while a finger is down, a tabview swiped and tapped, a list scrolled, a roller, a dial, and the firmware's corner button. After that it scrolls the launcher, taps Vitals, and drags the dot and the backlight slider there. It takes about 25 seconds and ends with a count:
 
 ```
 DRIVECHECK 46 passed, 0 failed
