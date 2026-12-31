@@ -101,6 +101,7 @@ const Kind kKinds[] = {
     {"dropdown", "lv.dropdown(box, P)", "w: 120, h: 40, options: ['a', 'b', 'c', 'd'], value: 1"},
     {"spinner", "lv.spinner(box, P)", "w: 80, h: 80, duration: 1000, sweep: 60, clickable: true"},
     {"led", "lv.led(box, P)", "w: 80, h: 80, clickable: true"},
+    {"box", "lv.box(box, P)", "w: 200, h: 80, clickable: true"},
     {"list row", "lv.list(box, { w: 200, h: 100 }).add('row').set(P)", "w: 150, h: 40"},
     {"tab page", "lv.tabview(box, { w: 300, h: 110 }).addTab('tab').set(P)", "w: '100%', h: '100%'"},
 };
@@ -126,6 +127,16 @@ const State kStates[] = {
     {nullptr, "w: 0, flex: 'row', flexAlign: ['evenly', 'center']", "w: '100%', h: 40"},
     {nullptr, "hidden: true", "w: 0, h: 0"},
     {nullptr, "", "hidden: true, w: 0"},
+    // Room between children that there are none of, or that do not fit.
+    {nullptr, "", "flex: 'row', gap: 2147483647"}, {nullptr, "", "flex: 'column-wrap', gap: -2147483648, w: 0, h: 0"},
+    {nullptr, "", "flex: 'row-wrap', gap: 1e9, w: 60, h: 'content'"},
+    {nullptr, "", "opacity: 0"}, {nullptr, "", "opacity: 1e300, w: 0"}, {nullptr, "", "opacity: 0.01, bg: 'none'"},
+    {nullptr, "", "textAlign: 'right', w: 1, h: 1"}, {nullptr, "", "disabled: true, w: 0, h: 0"},
+    {"label", "", "longMode: 'dots', w: 1, h: 1"}, {"label", "", "longMode: 'dots', w: 0, h: 0"},
+    {"label", "", "longMode: 'dots', h: 16, w: 40, text: ''"}, {"label", "", "longMode: 'dots', h: 16, w: 5, text: 'abcd'"},
+    {"label", "", "longMode: 'scroll', w: 0, h: 0"}, {"label", "", "longMode: 'scroll', w: 1, pad: 9"},
+    {"label", "", "longMode: 'circular', w: 0, h: 0"}, {"label", "", "longMode: 'circular', w: 1, h: 1, text: ''"},
+    {"label", "", "longMode: 'clip', w: 0, h: 0"},
 
     {"tabview", "", "bar: 0"}, {"tabview", "", "bar: -5"}, {"tabview", "", "bar: 500"}, {"tabview", "", "bar: 0, w: 0, h: 0"},
     {"slider", "", "range: [5, 5]"}, {"slider", "", "range: [0, 0], w: 0"}, {"slider", "", "range: [10, 0]"},
@@ -170,7 +181,8 @@ const State kStates[] = {
     {"roller", "", "options: []"}, {"roller", "", "options: [], infinite: true, w: 0"}, {"roller", "", "h: 0, visibleRows: 1"},
     {"dropdown", "", "options: []"}, {"dropdown", "", "options: [], w: 0, h: 0"},
     {"spinner", "", "duration: 0"}, {"spinner", "", "sweep: 0"}, {"spinner", "", "duration: 0, sweep: 0, w: 0, h: 0"},
-    {"spinner", "", "sweep: 360"},
+    {"spinner", "", "sweep: 360"}, {"spinner", "", "arcWidth: 1e9, w: 0, h: 0"}, {"spinner", "", "arcWidth: 0"},
+    {"spinner", "", "arcWidth: 1e9, w: 22, h: 22, pad: 10"}, {"spinner", "", "arcWidth: 1e9, w: 1200, h: 1200, sweep: 360"},
     {"textarea", "", "oneLine: true, w: 0"}, {"textarea", "", "maxLength: 1, password: true, w: 0, h: 0"},
     {"led", "", "brightness: 0, w: 0"},
 };
