@@ -16,6 +16,7 @@
 
 #include <Arduino.h>
 #include <FS.h>
+#include <esp_timer.h>
 
 // Optional modules, on by default. Define to 0 in your sketch's build_opt.h to
 // leave one out of the build entirely (e.g. -DJSVM_WITH_WIFI=0 on a board with
@@ -42,6 +43,12 @@
 // jsvm_start() refuses a task with too little for that, the core's default included. It
 // has to be internal RAM, which is also what the radio and the draw buffers live in.
 constexpr size_t kJsvmTaskStackBytes = 48 * 1024;
+
+// Milliseconds since boot, in 64 bits. millis() is the same clock cut to 32 bits,
+// which returns to zero every 49.7 days. Subtracting two millis() readings is
+// right across that for a span shorter than one wrap; comparing two, or keeping
+// one as a deadline, is not. Anything stored to be compared later uses this.
+static inline int64_t jsvm_uptime_ms() { return esp_timer_get_time() / 1000; }
 
 // Creates a runtime and context (JS heap in PSRAM), installs the lv/sys/wifi/
 // console globals, and evaluates src. Any previously running script is torn

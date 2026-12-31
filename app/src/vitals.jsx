@@ -122,7 +122,7 @@ function WifiTab() {
       {/* Stops short of the firmware's 34px corner button, so no row is half under it. */}
       <list w={S.w - 48} h={TAB_H - 36} align="bottom-left">
         {nets.map(n => (
-          <row key={n.ssid + " " + n.rssi} text={`${n.ssid}  ${n.rssi}dBm`} />
+          <row text={`${n.ssid}  ${n.rssi}dBm`} />
         ))}
       </list>
     </tab>

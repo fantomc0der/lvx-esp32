@@ -69,7 +69,7 @@ const RESET = { hidden: false, scroll: true, clickable: true, knob: true, flex: 
                 flexAlign: "start", password: false, oneLine: false, infinite: false,
                 maxLength: 0, brightness: 255, range: [0, 100], rotation: 0,
                 angles: [135, 45], points: 10, divs: [3, 5], duration: 1000, sweep: 200,
-                x: 0, y: 0 };
+                x: 0, y: 0, align: "top-left" };
 
 // The props that take a word or a pair, which false is not, so there it is no value either
 // and flex={wrap && "row"} is safe to write for a wrap that is a boolean. A number takes
@@ -86,6 +86,9 @@ const MADE_WITHOUT = {
 
 // The tags whose widget LVGL makes with a flex layout.
 const MADE_FLEX = { list: "column", tabview: "column", row: "row" };
+
+// The tags whose widget LVGL makes with another align.
+const MADE_ALIGN = { keyboard: "bottom-mid" };
 
 // The tags a person changes the value of. With a `value` prop one is controlled: it
 // goes back to the prop after every change. `defaultValue` is what it starts at
@@ -284,8 +287,9 @@ function joinRound(inst) {
   inst.stopped = false;
 }
 
-function nameOf(fn) {
-  return fn ? "<" + (fn.name || "anonymous") + ">" : "the root";
+// What a report calls a component, a tag, or the root, which is neither.
+function nameOf(type) {
+  return type ? "<" + (typeof type === "string" ? type : type.name || "anonymous") + ">" : "the root";
 }
 
 function invalidate(inst) {
@@ -556,7 +560,10 @@ function mountHost(vnode, box, owner) {
     moveRef(inst, props.ref);
 
     // A widget with text has no child widgets: see textOf().
-    if (text === null) for (const k of vnode.kids) if (!working.over) inst.kids.push(mount(k, inst.w, inst));
+    if (text === null) {
+      checkKeys(vnode.kids, inst);
+      for (const k of vnode.kids) if (!working.over) inst.kids.push(mount(k, inst.w, inst));
+    }
   } catch (e) {
     unmount(inst);
     throw e;
@@ -590,6 +597,7 @@ function renderComponent(inst) {
     } else if (inst.mounted) {
       diffKids(inst, kids);
     } else {
+      checkKeys(kids, inst);
       for (const k of kids) if (!working.over) inst.kids.push(mount(k, inst.box, inst.owner));
       inst.mounted = true;
     }
@@ -772,6 +780,7 @@ function textOf(vnode) {
 // a `flexAlign` lays out in a row, because the C layer turns flex on for it.
 function madeWith(k, tag, props) {
   if (k === "flex") return MADE_FLEX[tag] || (has(props, "flexAlign") ? "row" : RESET.flex);
+  if (k === "align") return MADE_ALIGN[tag] || RESET.align;
   return MADE_WITHOUT[k] && MADE_WITHOUT[k][tag] ? false : RESET[k];
 }
 
@@ -834,10 +843,10 @@ function eq(a, b) {
   return false;
 }
 
-// Can this instance be updated in place, or does it have to be replaced?
+// Can this instance be updated in place, or does it have to be replaced? matchKids() has
+// seen to it that the two have the same key, or none.
 function compatible(inst, vnode) {
   if (isText(vnode)) return inst.kind === "host" && inst.autoLabel;
-  if (vnode.key !== inst.key) return false;
   if (typeof vnode.type === "function") return inst.kind === "comp" && inst.fn === vnode.type;
   if (inst.kind !== "host" || inst.tag !== vnode.type || inst.autoLabel) return false;
   if (FIXED_ORDER[vnode.type]) return onlyAppends(inst.kids, vnode.kids);
@@ -893,6 +902,8 @@ function patch(inst, vnode) {
 // It ends as soon as the render is over. The owner may be gone by then, or have other
 // children, and unmount() would not find what was mounted from there on.
 function diffKids(ownerInst, newKids) {
+  checkKeys(newKids, ownerInst);
+  if (working.over) return;
   const old = ownerInst.kids;
   const box = ownerInst.kind === "host" ? ownerInst.w : ownerInst.box;
   const owner = ownerInst.kind === "host" ? ownerInst : ownerInst.owner;
@@ -933,23 +944,18 @@ function diffKids(ownerInst, newKids) {
 }
 
 // The instance that each new child is to go on in, or a vacancy where it needs one of
-// its own.
+// its own. Children of one type that share a key are matched in order among themselves, so
+// that as long as there are as many of them each keeps its widget and its state.
 function matchKids(old, newKids) {
   const keyed = old.some(i => i.key !== null) ||
                 newKids.some(v => !isText(v) && v.key !== null);
 
   const next = [];
-  const reused = new Set();
 
   if (!keyed) {
     for (let i = 0; i < newKids.length; i++) {
       const o = old[i];
-      if (o && compatible(o, newKids[i])) {
-        reused.add(o);
-        next.push(o);
-      } else {
-        next.push(vacancy(null));
-      }
+      next.push(o && compatible(o, newKids[i]) ? o : vacancy(null));
     }
   } else {
     // Keyed by type first, then by key, rather than by one composite string.
@@ -962,15 +968,16 @@ function matchKids(old, newKids) {
       const type = tagOf(o);
       let byKey = pool.get(type);
       if (!byKey) pool.set(type, byKey = new Map());
-      byKey.set(o.key, o);
+      const same = byKey.get(o.key);
+      if (same) same.push(o); else byKey.set(o.key, [o]);
     }
     let unkeyedAt = 0;
     for (const v of newKids) {
       const key = isText(v) ? null : v.key;
       let o = null;
       if (key !== null) {
-        const byKey = pool.get(typeOf(v));
-        o = (byKey && byKey.get(key)) || null;
+        const byKey = pool.get(typeOf(v)), same = byKey && byKey.get(key);
+        o = (same && same.shift()) || null;
       } else {
         // Unkeyed children mixed in with keyed ones still match positionally,
         // against the unkeyed olds in order.
@@ -978,16 +985,28 @@ function matchKids(old, newKids) {
         o = old[unkeyedAt] || null;
         unkeyedAt++;
       }
-      if (o && !reused.has(o) && compatible(o, v)) {
-        reused.add(o);
-        next.push(o);
-      } else {
-        next.push(vacancy(key));
-      }
+      next.push(o && compatible(o, v) ? o : vacancy(key));
     }
   }
 
   return next;
+}
+
+// Reports each key that siblings of one type share, once for each parent and render. What
+// becomes of them is in matchKids(). A console.error of the app's own can call .update(),
+// so it is one of the calls after which `over` counts.
+function checkKeys(kids, inst) {
+  let seen = null;
+  for (const v of kids) {
+    if (v.key == null) continue;   // text has none either
+    if (!seen) seen = new Map();
+    let keys = seen.get(v.type);
+    if (!keys) seen.set(v.type, keys = new Map());
+    const before = keys.get(v.key) || 0;
+    keys.set(v.key, before + 1);
+    if (before === 1)
+      console.error("[ui] " + nameOf(tagOf(inst)) + " has more than one " + nameOf(v.type) + " with the key \"" + v.key + "\"");
+  }
 }
 
 // A slot with nothing mounted in it, either because its child is still to be
@@ -1128,7 +1147,9 @@ function render(tree, parent) {
   const outer = enter(root);
   try {
     takeOver(root);
-    for (const k of flatten(tree)) root.kids.push(mount(k, box, root));
+    const kids = flatten(tree);
+    checkKeys(kids, root);
+    for (const k of kids) root.kids.push(mount(k, box, root));
     reorder(root);
   } catch (e) {
     unmount(root, root.lost);
