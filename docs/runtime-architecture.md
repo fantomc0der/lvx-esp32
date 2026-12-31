@@ -315,6 +315,16 @@ A chart's range is multiplied by its height, which only LVGL knows and which can
 
 A range may go down, with the larger end first. LVGL takes that as it is for a slider, a bar and a chart, but an arc holds its value to the first end from below and the second from above, which leaves only one value. `arc_set_range()` gives it the ends in order and LVGL's reverse mode, where the arc starts at the larger one.
 
+### A finger past the end of an arc or a list
+
+LVGL 9.5.0 handles a finger that leaves the end of something in three places in a way that no script could make up for, since the wrong value is what the script hears.
+
+**An arc's other end.** `lv_arc_event()` means a drag to stop at an end: it keeps which end the finger was nearer to, and compares the finger's new place with that. But `lv_arc_angle_within_bg_bounds()` has written the new one over it by then. So a finger that passes the point where a full circle begins, or comes out on the other side of a gap, is taken for one at the other end, and the arc turns all the way back to it. The layer keeps count itself. `arc_find_finger()`, from `before_lvgl_cb()`, follows how far along the ring the finger has gone, on past either end. While it is past one, LVGL does not get to see the finger, and `arc_turn_to_end()` turns the arc to that end, at LVGL's own speed and with a `"change"` for each step. [The API reference](binding-api.md#angles-and-values) says what counts as past an end.
+
+**An arc's few values.** LVGL lets an arc turn by the time since its value last changed, and at either end it counts from zero again each time it looks, so that a finger that rests there does not save up a jump. If the turn for one look is less than half of the way to the next value, the arc never gets away. `arc_save_time()`, from `after_lvgl_cb()`, lets the time add up, but to no more than that half takes, so there is still no jump to save up.
+
+**A dropdown's list.** `get_id_on_point()` divides how far below the first row the finger is by the height of a row and keeps the result without a sign, so a finger well above the list picks the last row. `list_released_cb()`, on the list from the start, stops a release above or below it before LVGL sees it. The list itself is placed at the left edge of its dropdown however wide it is, and one pixel too low when it exactly fits. As a child of the screen it then makes the screen scroll, and LVGL does not scroll that back when it hides the list. So the list gets a greatest width as LVGL opens it, `list_hold_on_screen()` moves it before the script hears `"ready"`, and `postpone_event_cb()` puts the screen back at the `"cancel"`.
+
 A handler that calls `sys.launch()` needs nothing here, since that only records a name.
 
 ## Teardown, and why the order is what it is

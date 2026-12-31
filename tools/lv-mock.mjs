@@ -48,7 +48,9 @@
 //     of range.
 //   * New options for a roller or a dropdown keep the option that is selected, by its
 //     text, or else the row, and a value is held to the rows there are. `infinite`
-//     stays as it was last given, in w.props. An open list is not modelled.
+//     stays as it was last given, in w.props. A dropdown's list is not modelled, open or
+//     not. On the board it is a child of the screen, so there an .index() on the screen can
+//     be one higher for each dropdown that has not been opened yet.
 //   * .value() returns what the board does, whatever was written: a whole number, held
 //     to the range there is, a boolean or a string. Without a value it is 0, held the same
 //     way. A range is held to the width the board allows, from its first end, and may go

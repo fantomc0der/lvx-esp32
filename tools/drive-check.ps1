@@ -7,7 +7,7 @@
 # does for a person. Then it goes through the launcher to the Vitals app, which has to be
 # in /apps, and back by the firmware's corner button. It ends with
 #
-#   DRIVECHECK 42 passed, 0 failed
+#   DRIVECHECK 52 passed, 0 failed
 #
 # The exit code is 0 if none failed and 1 otherwise, or push.ps1's when the push failed.
 #
@@ -64,6 +64,12 @@ function Wait-App([string]$Path) {
 
 function Center($Widget) { return "$([int][Math]::Floor($Widget.x + $Widget.w / 2)) $([int][Math]::Floor($Widget.y + $Widget.h / 2))" }
 
+# A point on the ring of an arc of 100, clockwise from its right.
+function On-Ring($Arc, [int]$Angle) {
+    $turn = $Angle * [Math]::PI / 180
+    return "$([int]($Arc.x + 50 + 44 * [Math]::Cos($turn))) $([int]($Arc.y + 50 + 44 * [Math]::Sin($turn)))"
+}
+
 function Start-Script {
     # Opening the port can have restarted the board into another app.
     $null = Invoke-Board "sys.launch('$Script')"
@@ -74,6 +80,8 @@ function Start-Script {
 try {
     Open-Board $Port
     Start-Script
+
+    $size = (Ask "S.w + ' ' + S.h") -split ' '
 
     # ---- a button
     $button = Find-Widget { $_.kind -eq 'button' -and $_.text -eq 'Tap me' }
@@ -178,8 +186,47 @@ try {
     $heard = Ask 'take()'
     Assert-Board 'and says so' ($heard -cmatch "arc:change=$value$") $heard
 
+    # ---- past the end of a dial and of a list
+    $tab = Find-Widget { $_.kind -eq 'button' -and $_.part -and $_.text -eq 'Ends' }
+    Touch "tap $(Center $tab)"
+    Start-Sleep -Milliseconds 700
+    $null = Ask 'take()'
+
+    $full, $few = Get-BoardTree | Where-Object { $_.kind -eq 'arc' -and $_.w -eq 100 }
+    Touch "down $(On-Ring $full 198)"
+    for ($angle = 210; $angle -le 390; $angle += 12) { Touch "move $(On-Ring $full $angle)" }
+    Assert-Equal 'a full circle stays at its end when the finger goes past it' (Ask 'full.value()') 100
+    $heard = Ask 'take()'
+    Assert-Board 'and has only gone up' ($heard -cmatch 'full:change=100$' -and $heard -cnotmatch 'full:change=[1-7]?\d( |$)') $heard
+    for ($angle = 378; $angle -ge 180; $angle -= 12) { Touch "move $(On-Ring $full $angle)" }
+    Start-Sleep -Milliseconds 200
+    $value = [int](Ask 'full.value()')
+    Assert-Board 'until the finger comes back over it' ($value -ge 73 -and $value -le 77) $value
+    Touch 'up'
+    $null = Ask 'take()'
+    Touch "hold $(On-Ring $few 0) 800"
+    Assert-Equal 'a dial of six values leaves its end, one value at a time' (Ask 'take()') 'few:change=1 few:change=2 few:change=3 few:change=4'
+
+    $on, $long = Get-BoardTree | Where-Object { $_.kind -eq 'dropdown' -and $_.w -eq 90 }
+    Touch "tap $(Center $on)"
+    $rows = Find-Widget { $_.kind -eq 'dropdown-list' -and -not $_.hidden }
+    Touch "drag $($rows.x + 20) $($rows.y + 20) $(Center $on) 200"
+    Assert-Equal 'a finger that slides off a list picks nothing' (Ask 'take()') 'onoff:ready'
+    Assert-Board 'and the list stays open' ([bool](Find-Widget { $_.kind -eq 'dropdown-list' -and -not $_.hidden })) 'closed'
+    Touch "drag $($rows.x + 20) $($rows.y + 20) $($rows.x + 20) $($rows.y + 60) 200"
+    Assert-Equal 'one that slides to the other row picks that' (Ask 'take()') 'onoff:cancel onoff:change=1'
+
+    Touch "tap $(Center $long)"
+    $rows = Find-Widget { $_.kind -eq 'dropdown-list' -and -not $_.hidden }
+    Assert-Equal 'a list with a long row is as wide as the screen' "$($rows.x) $($rows.w)" "0 $($size[0])"
+    Touch "drag 280 $($rows.y + 20) 80 $($rows.y + 20) 200"
+    Start-Sleep -Milliseconds 800
+    $rows = Find-Widget { $_.kind -eq 'dropdown-list' -and -not $_.hidden }
+    Assert-Board 'and scrolls sideways by itself' ($rows.x -eq 0 -and $rows.beyond[0] -gt 100) "$($rows.x) $($rows.beyond)"
+    Touch "tap 100 $($rows.y + 60)"
+    Assert-Equal 'a row of it can be picked then' (Ask 'take()') 'long:ready long:cancel long:change=1'
+
     # ---- what the board refuses
-    $size = (Ask "S.w + ' ' + S.h") -split ' '
     Assert-Equal 'a tap off the screen is refused' (Invoke-Board "touch tap $($size[0]) 5").Answer "[touch] refused tap $($size[0]) 5: that is not on the screen"
 
     # ---- the firmware's corner button, which leads to the pinned app or to the launcher
