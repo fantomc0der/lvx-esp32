@@ -221,8 +221,9 @@ it("the widgets added to the binding layer are reachable as tags", () => {
     h("dropdown", { options: ["a", "b"] }),
     h("spinner", { duration: 800 }),
     h("led", { color: "#4CAF50", value: true }),
+    h("box", { gap: 4 }, h("label", null, "in it")),
   ]);
-  eq(dump(), 'bar\ncheckbox "Enable"\nroller\ndropdown\nspinner\nled\n');
+  eq(dump(), 'bar\ncheckbox "Enable"\nroller\ndropdown\nspinner\nled\nbox\n  label "in it"\n');
 });
 
 it("an options array is compared by contents, not identity", async () => {
@@ -499,7 +500,9 @@ function mountTag(tag, props) {
 const GONE = { "left out": () => ({}), "null": k => ({ [k]: null }), "undefined": k => ({ [k]: undefined }) };
 
 const valuesOf = k => k === "flex" ? ["row", "column", "none"] : k === "flexAlign" ? ["center", ["end", "center"], "start"] :
-  k === "align" ? ["center", "bottom-mid", "top-left"] : k === "arcWidth" ? [5, 0, 20] :
+  k === "align" ? ["center", "bottom-mid", "top-left"] : k === "arcWidth" || k === "gap" ? [5, 0, 20] :
+  k === "textAlign" ? ["center", "left"] : k === "longMode" ? ["dots", "clip"] : k === "opacity" ? [0.5, 0, 1] :
+  k === "disabled" ? [true, false] :
   RESET[k] === "theme" ? ["#ff8800", 0x00ff00] :
   ({ boolean: [true, false], number: [2, 9], object: [[2, 9], [0, 40]] })[typeof RESET[k]];
 
@@ -525,13 +528,14 @@ it("a prop that goes is back to what that kind of widget is made with, however i
 });
 
 // Whether a prop that each method of PropReader in bindings_lv.cpp reads takes a word, a
-// pair, or a color that can go back to the theme's, which false is not. It is not about what
+// pair, or a value that can go back to the theme's, which false is not to stand for. It is not about what
 // the method makes of a false: pair() reads one as [0, 0], while color() and options(), which
 // have nothing to go back to, ignore it.
 const REFUSES_FALSE = { word: true, pair: true, flex_align: true, number: false, held_number: false, flag: false, text: false,
-                        value: false, size: false, color: false, options: false, theme_color: true, theme_number: false };
+                        value: false, size: false, color: false, options: false, theme_color: true, theme_number: true, theme_fill: true,
+                        theme_word: true, theme_fraction: true };
 
-it("NEVER_FALSE has the props that the C layer reads as a word, a pair or a color of the theme's, and no others", () => {
+it("NEVER_FALSE has the props that the C layer reads as a word, a pair or something of the theme's, and no others", () => {
   const { readAs } = derivePropModel(BINDINGS, MODEL);
   eq([...new Set(readAs.values())].filter(as => !(as in REFUSES_FALSE)), [], "ways to read a prop that are not in REFUSES_FALSE");
   eq(Object.keys(NEVER_FALSE).sort(), [...readAs.keys()].filter(k => REFUSES_FALSE[readAs.get(k)]).sort(), "the props");
@@ -544,7 +548,7 @@ it("a prop goes back to the theme's if the C layer has a word for that, and no o
 
 it("a prop with nothing to go back to keeps its last value, however it goes", () => {
   for (const [tag, k, a, b] of [
-    ["obj", "bg", "#111111", "#222222"], ["label", "color", 1, 2], ["label", "font", 14, 20], ["obj", "w", 10, "50%"],
+    ["obj", "borderColor", "#111111", "#222222"], ["label", "color", 1, 2], ["label", "font", 14, 20], ["obj", "w", 10, "50%"],
     ["obj", "pad", 4, 0], ["obj", "border", 2, 0],
     ["bar", "value", 3, 0], ["led", "value", false, true], ["roller", "visibleRows", 2, 3],
     ["dropdown", "options", ["a"], ["b", "c"]], ["tabview", "bar", 30, 40],
@@ -561,12 +565,15 @@ it("a prop with nothing to go back to keeps its last value, however it goes", ()
     }
 });
 
-it("false is no value for a prop that takes a word or a pair, and 0 for a number", () => {
+it("false is no value for a prop that takes a word, a pair or \"theme\", and 0 for any other number", () => {
   for (const [tag, k, value, made] of [
     ["obj", "flex", "row", "none"], ["list", "flex", "row", "column"], ["obj", "flexAlign", "center", "start"],
     ["slider", "range", [0, 10], [0, 100]], ["arc", "angles", [0, 270], [135, 45]], ["chart", "divs", [1, 1], [3, 5]],
     ["obj", "align", "center", "top-left"], ["keyboard", "align", "center", "bottom-mid"],
     ["bar", "indicatorColor", "#ff8800", "theme"], ["switch", "knobColor", 0, "theme"],
+    ["arc", "arcWidth", 0, "theme"], ["spinner", "trackColor", 0, "theme"], ["obj", "bg", "none", "theme"],
+    ["box", "opacity", 0, "theme"], ["box", "gap", 0, "theme"], ["label", "textAlign", "left", "theme"],
+    ["label", "longMode", "dots", "wrap"],
   ]) {
     const name = `${k} on ${tag}`;
     const { w, patches, update, flow } = mountTag(tag, { [k]: false });
@@ -582,7 +589,7 @@ it("false is no value for a prop that takes a word or a pair, and 0 for a number
     eq(w.props[k], made, `${name}: gone`);
     eq(flow(w), MADE_FLEX[tag] ?? "none", `${name}: and the layout`);
   }
-  for (const k of ["pad", "border", "x", "maxLength", "brightness", "arcWidth"]) {
+  for (const k of ["pad", "border", "x", "maxLength", "brightness"]) {
     const { w, update } = mountTag("obj", { [k]: 5 });
     update({ [k]: false });
     eq(w.props[k], false, `${k} is sent, for the board to take as 0`);
@@ -1400,7 +1407,7 @@ it("a child with another key is another child, and a key does not reach across p
 });
 
 it("screens of one type go on in the same widgets, and a component or a key for each keeps them apart", () => {
-  const body = { bg: "#400000" };
+  const body = { color: "#400000" };
   for (const [how, shared] of [["bare", true], ["one component", true], ["components", false], ["keys", false]]) {
     const { ui, screen, change } = fresh();
     const { h, render } = ui;
@@ -1419,7 +1426,7 @@ it("screens of one type go on in the same widgets, and a component or a key for 
     change(was.kids[0], "typed");
     tree.update(at(1));
     const now = screen.kids[0];
-    eq([now === was, now.props.bg === body.bg, now.kids[0].value()], shared ? [true, true, "typed"] : [false, false, ""], how);
+    eq([now === was, now.props.color === body.color, now.kids[0].value()], shared ? [true, true, "typed"] : [false, false, ""], how);
   }
 });
 
@@ -4574,8 +4581,8 @@ it("an object that a prop was sent as can be converted once the render is done",
   const { h, render } = ui;
   let kept;
   const range = { 0: 5, get 1() { kept = this; return 9; }, valueOf: () => 7 };
-  render([h("obj", { bg: { toString: () => "#ff0000" } }), h("bar", { range, value: 8 })]);
-  eq([String(screen.kids[0].props.bg), +kept, screen.kids[1].value()], ["#ff0000", 7, 8]);
+  render([h("obj", { color: { toString: () => "#ff0000" } }), h("bar", { range, value: 8 })]);
+  eq([String(screen.kids[0].props.color), +kept, screen.kids[1].value()], ["#ff0000", 7, 8]);
 });
 
 // A button gets its text again when what was in the way of it is gone, and that text may be
