@@ -287,6 +287,8 @@ int64_t esp_timer_get_time() {
 
 uint32_t millis() { return static_cast<uint32_t>(g_micros / 1000); }
 
+TickType_t xTaskGetTickCount() { return millis(); }
+
 void delay(uint32_t ms) { host_clock_advance(ms); }
 
 void host_clock_advance(uint32_t ms) { g_micros += static_cast<int64_t>(ms) * 1000; }
