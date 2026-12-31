@@ -10,9 +10,10 @@
 // against it — and it is what lets host tests cover path resolution (the
 // "flash:" prefix, the card-then-flash fallback) without a card.
 //
-// What it deliberately does not model: partial writes, ENOSPC, corruption,
-// re-mount, or the SD card being pulled mid-read. Those are hardware failure
-// modes and stay the board's business.
+// write_file.cpp writes with open(), write() and close(), so the linker sends those
+// three here (see CMakeLists.txt) and they act on the same files. They can be told to
+// fail as a full card and a broken one do. Corruption, a re-mount and a card that is
+// pulled mid-read are not modelled, and stay the board's business.
 #pragma once
 
 #include <stddef.h>
@@ -72,15 +73,41 @@ class FS {
   bool exists(const char *path);
   bool remove(const char *path);
   bool mkdir(const char *path);
+  // As FAT does it: nothing is replaced, and a directory takes what is in it along,
+  // even into itself.
+  bool rename(const char *from, const char *to);
+  const char *mountpoint();
 
   // Resets to an empty filesystem, so one test's files cannot leak into the next.
   // There is deliberately no host-side write helper: tests lay files down through
   // fs.write(), which exercises the binding on the way in rather than bypassing
   // the code under test.
+  // Also takes back the three below.
   void host_clear();
+  // The most bytes that all files together can hold.
+  void host_set_capacity(size_t bytes) { capacity_ = bytes; }
+  // The next close() of a file that was written fails, as when the card is gone by then.
+  void host_fail_close() { fail_close_ = true; }
+  // mountpoint() is null, as before the core's begin() and after its end().
+  void host_unmount() { unmounted_ = true; }
+
+  // Behind open(), write() and close(). -1 for an error, as there.
+  int host_open(const std::string &path, int flags);
+  long host_write(int fd, const void *data, size_t len);
+  int host_close(int fd);
 
  private:
   friend class File;
+
+  struct Handle {
+    std::string path;
+    bool open;
+  };
+  std::vector<Handle> handles_;
+  std::string mountpoint_;
+  size_t capacity_ = SIZE_MAX;
+  bool fail_close_ = false;
+  bool unmounted_ = false;
 
   // Path -> contents. A directory is any prefix of a stored path, plus any
   // path explicitly mkdir'd, tracked as an entry with dir_=true.

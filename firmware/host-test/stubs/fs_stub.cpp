@@ -2,7 +2,11 @@
 
 #include "FS.h"
 
+#include <fcntl.h>
+#include <unistd.h>
+
 #include <algorithm>
+#include <cstdarg>
 #include <cstring>
 
 namespace fs {
@@ -133,9 +137,112 @@ bool FS::mkdir(const char *path) {
   return true;
 }
 
+bool FS::rename(const char *from, const char *to) {
+  const std::string a = normalize(from), b = normalize(to);
+  if (!exists(from) || (a != b && exists(to))) return false;
+  const auto moved = [&](const std::string &p) {
+    return p == a || p.compare(0, a.size() + 1, a + "/") == 0 ? b + p.substr(a.size()) : p;
+  };
+  std::map<std::string, std::vector<uint8_t>> files;
+  for (auto &kv : files_) files[moved(kv.first)] = std::move(kv.second);
+  files_ = std::move(files);
+  for (std::string &d : dirs_) d = moved(d);
+  return true;
+}
+
 void FS::host_clear() {
   files_.clear();
   dirs_.clear();
+  capacity_ = SIZE_MAX;
+  fail_close_ = false;
+  unmounted_ = false;
+}
+
+// ---------------------------------------------------------------- open(), write(), close()
+
+static std::vector<FS *> &mounted() {
+  static std::vector<FS *> list;
+  return list;
+}
+
+const char *FS::mountpoint() {
+  if (unmounted_) return nullptr;
+  if (mountpoint_.empty()) {
+    mountpoint_ = "/host-fs-" + std::to_string(mounted().size());
+    mounted().push_back(this);
+  }
+  return mountpoint_.c_str();
+}
+
+int FS::host_open(const std::string &path, int flags) {
+  const std::string p = normalize(path.c_str());
+  if (is_directory(p) || (!files_.count(p) && !(flags & O_CREAT))) return -1;
+  if (flags & O_TRUNC) files_[p].clear();
+  files_[p];
+  handles_.push_back({p, true});
+  return handles_.size() - 1;
+}
+
+// Takes at most 4 KB at a time and says so, which write() may do. Every file is written
+// from its end on, since both ways of opening one here start there.
+long FS::host_write(int fd, const void *data, size_t len) {
+  if (!handles_[fd].open) return -1;
+  size_t used = 0;
+  for (const auto &kv : files_) used += kv.second.size();
+  const size_t n = std::min({len, size_t{4096}, capacity_ - std::min(used, capacity_)});
+  if (n == 0 && len != 0) return -1;
+  const uint8_t *bytes = static_cast<const uint8_t *>(data);
+  std::vector<uint8_t> &file = files_[handles_[fd].path];
+  file.insert(file.end(), bytes, bytes + n);
+  return n;
+}
+
+int FS::host_close(int fd) {
+  if (!handles_[fd].open) return -1;
+  handles_[fd].open = false;
+  const bool failed = fail_close_;
+  fail_close_ = false;
+  return failed ? -1 : 0;
 }
 
 }  // namespace fs
+
+// A descriptor of a stub filesystem says which one and which of its handles. Everything
+// else goes on to the real calls.
+static const int kFirstFd = 1 << 24, kFdsEach = 1 << 20;
+
+static fs::FS *stub_of(int fd) {
+  return fd < kFirstFd ? nullptr : fs::mounted()[(fd - kFirstFd) / kFdsEach];
+}
+
+extern "C" {
+int __real_open(const char *path, int flags, ...);
+ssize_t __real_write(int fd, const void *data, size_t len);
+int __real_close(int fd);
+
+int __wrap_open(const char *path, int flags, ...) {
+  const std::vector<fs::FS *> &list = fs::mounted();
+  for (size_t i = 0; i < list.size(); i++) {
+    if (!list[i]->mountpoint()) continue;
+    const std::string mount = list[i]->mountpoint();
+    if (strncmp(path, (mount + "/").c_str(), mount.size() + 1) != 0) continue;
+    const int fd = list[i]->host_open(path + mount.size(), flags);
+    return fd < 0 ? -1 : kFirstFd + static_cast<int>(i) * kFdsEach + fd;
+  }
+  va_list args;
+  va_start(args, flags);
+  const int mode = flags & O_CREAT ? va_arg(args, int) : 0;
+  va_end(args);
+  return __real_open(path, flags, mode);
+}
+
+ssize_t __wrap_write(int fd, const void *data, size_t len) {
+  fs::FS *stub = stub_of(fd);
+  return stub ? stub->host_write((fd - kFirstFd) % kFdsEach, data, len) : __real_write(fd, data, len);
+}
+
+int __wrap_close(int fd) {
+  fs::FS *stub = stub_of(fd);
+  return stub ? stub->host_close((fd - kFirstFd) % kFdsEach) : __real_close(fd);
+}
+}

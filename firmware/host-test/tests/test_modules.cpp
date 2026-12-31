@@ -505,6 +505,100 @@ void fs_without_a_filesystem_throws() {
   jsvm_set_filesystem(&g_sd, &g_flash);
 }
 
+// What a write says when the filesystem runs full under it, or cannot finish the file.
+void fs_write_says_when_a_text_is_not_stored() {
+  g_sd.host_clear();
+  jsvm_set_filesystem(&g_sd, &g_flash);
+  expect_output("fs: a long text is stored whole, though the filesystem takes it in parts",
+                R"JS(
+                  const text = Array.from({ length: 3000 }, (_, i) => i).join();
+                  const said = [fs.write("/long", text), fs.append("/long", text)];
+                  console.log('long=' + said + ',' + (fs.read("/long") === text + text));
+                )JS",
+                "long=true,true,true");
+
+  g_sd.host_clear();
+  g_sd.host_set_capacity(10);
+  expect_output("fs: a write says false for what does not fit, and true for what just does",
+                R"JS(
+                  const log = [];
+                  for (const text of ["0123456789", "0123456789a", ""]) log.push(fs.write("/f", text), fs.read("/f"));
+                  console.log('full=' + log);
+                )JS",
+                "full=true,0123456789,false,0123456789,true,");
+  expect_output("fs: and so does an append, which leaves what was there",
+                R"JS(
+                  fs.write("/f", "01234567");
+                  const log = [];
+                  for (const text of ["89", "a", ""]) log.push(fs.append("/f", text), fs.read("/f"));
+                  console.log('full=' + log);
+                )JS",
+                "full=true,0123456789,false,0123456789,true,0123456789");
+  expect_output("fs: a full filesystem still replaces a file with one as long",
+                "console.log('again=' + fs.write('/f', '9876543210') + fs.read('/f'));", "again=true9876543210");
+
+  g_sd.host_clear();
+  for (const char *call : {"write", "append"}) {
+    g_sd.host_fail_close();
+    const std::string script = std::string("console.log('close=' + [fs.") + call + "('/f', 'x'), fs." + call + "('/f', 'x')]);";
+    expect_output((std::string("fs: ") + call + "() says false when the file cannot be closed").c_str(), script.c_str(),
+                  "close=false,true");
+  }
+  g_sd.host_unmount();
+  expect_output("fs: write() says false for a filesystem that is not mounted any more",
+                "console.log('unmounted=' + fs.write('/f', 'x'));", "unmounted=false");
+  g_sd.host_clear();
+}
+
+void fs_size_and_rename() {
+  g_sd.host_clear();
+  g_flash.host_clear();
+  jsvm_set_filesystem(&g_sd, &g_flash);
+  expect_output("fs: size() is in bytes, and null without a file",
+                R"JS(
+                  fs.write("/d/f", "\u00e9\u20ac");
+                  fs.write("/d/empty", "");
+                  console.log('size=' + ["/d/f", "/d/empty", "/d/none", "/d"].map(p => String(fs.size(p))));
+                )JS",
+                "size=5,0,null,null");
+  expect_output("fs: rename() moves a file, and replaces none",
+                R"JS(
+                  const log = [fs.rename("/d/f", "/g"), fs.size("/d/f"), fs.size("/g")];
+                  log.push(fs.rename("/g", "/d/empty"), fs.size("/g"), fs.size("/d/empty"));
+                  log.push(fs.rename("/none", "/h"), fs.exists("/h"));
+                  console.log('moved=' + log.map(String));
+                )JS",
+                "moved=true,null,5,false,5,0,false,false");
+  expect_output("fs: rename() leaves a directory where it is",
+                "console.log('dir=' + [fs.rename('/d', '/e'), fs.rename('/d', '/d/d'), fs.isDir('/e'), fs.size('/d/empty')]);",
+                "dir=false,false,false,0");
+  expect_output("fs: rename() goes to no other filesystem, and works within either",
+                R"JS(
+                  fs.write("flash:/a", "flash");
+                  const log = [fs.rename("/g", "flash:/g"), fs.rename("flash:/a", "/a"), fs.rename("flash:/a", "flash:/b")];
+                  console.log('across=' + log + [fs.exists("/g"), fs.exists("flash:/g"), fs.exists("/a"), fs.read("flash:/b")]);
+                )JS",
+                "across=false,false,truetrue,false,false,flash");
+  expect_output("fs: size() and rename() throw for a path that is not absolute, and with one missing",
+                R"JS(
+                  const threw = f => { try { f(); } catch (e) { return e instanceof TypeError && e.message.split(" ")[2]; } };
+                  console.log('threw=' + [() => fs.size("g"), () => fs.size(), () => fs.rename("g", "/h"),
+                    () => fs.rename("/g", "h"), () => fs.rename("/g")].map(threw) + fs.exists("/g"));
+                )JS",
+                "threw=be,a,be,be,needstrue");
+  expect_output("fs: rename() and size() keep nothing of the paths they were given",
+                R"JS(
+                  const calls = [() => fs.rename("/g" + "x".repeat(999), "h"), () => fs.rename("/no" + "x".repeat(999), "/h" + "x".repeat(999)),
+                    () => fs.size("/no" + "x".repeat(999))];
+                  const grew = calls.map(f => {
+                    const some = n => { while (n--) try { f(); } catch (e) {} return sys.gc().blocks; };
+                    return -some(50) + some(50);
+                  });
+                  console.log('grew=' + grew);
+                )JS",
+                "grew=0,0,0");
+}
+
 }  // namespace
 
 int main() {
@@ -522,6 +616,8 @@ int main() {
   fs_round_trips_a_file();
   fs_flash_prefix_targets_the_other_filesystem();
   fs_without_a_filesystem_throws();
+  fs_write_says_when_a_text_is_not_stored();
+  fs_size_and_rename();
 
   const int rc = report("test_modules");
   host_lvgl_end();
