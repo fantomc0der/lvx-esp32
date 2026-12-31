@@ -57,3 +57,13 @@ listen(full, "full", "change");
 listen(lv.arc(fourth, { x: 114, y: 16, w: 100, h: 100, range: [0, 5], value: 0 }), "few", "change");
 listen(lv.dropdown(fourth, { x: 224, y: 4, w: 90, options: ["on", "off"] }), "onoff", "ready", "change", "cancel");
 listen(lv.dropdown(fourth, { x: 224, y: 50, w: 90, options: ["short", "long ".repeat(16)] }), "long", "ready", "change", "cancel");
+
+// A list whose rows have columns, each a label of its own.
+const fifth = tabs.addTab("Columns").set({ pad: 0, scroll: false });
+const log = lv.list(fifth, { x: 0, y: 0, w: S.w - 60, h: "100%" });
+for (let i = 1; i <= 12; i++) {
+  const row = listen(log.add().set({ gap: 0 }), "log" + i, "press", "release", "click");
+  lv.label(row, { w: "25%", fixedDigits: true, text: "#" + i });
+  lv.label(row, { w: "45%", text: i % 2 ? "Focus" : "Long break" });
+  lv.label(row, { w: "30%", textAlign: "right", fixedDigits: true, text: i % 2 ? "11:11" : "0:00" });
+}

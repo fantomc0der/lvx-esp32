@@ -28,7 +28,8 @@
 //     was, or unmade, and one that deletes the widget makes .set() throw. A Symbol throws
 //     where the board needs a number or a string.
 //   * A button's or a list row's `text` goes into the first label inside it,
-//     whoever made that, or a new one if there is none, so widget counts match.
+//     whoever made that, or a new one if there is none, so widget counts match. A row
+//     that add() makes without a text has none.
 //   * A label or checkbox given no text shows LVGL's placeholder.
 //   * Nothing done from code raises `change`, on any widget. A value a person changed
 //     is change() on the object makeLv() returns, and a tab they went to is goToTab().
@@ -70,7 +71,8 @@
 //
 // There is no layout engine here, so .bounds() is only ever what a test says it
 // is. What a size in percent comes to, in a parent as large as its content too, is
-// for the board to say. An exception in a callback reaches the test instead of being
+// for the board to say. Nor is there a font: to lv.textWidth() every character is 0.6 of
+// the `font` wide, with `fixedDigits` or without. An exception in a callback reaches the test instead of being
 // reported and swallowed the way the board does it.
 
 import { SYMBOLS } from "./font-glyphs.mjs";
@@ -480,6 +482,9 @@ export const MADE_ALIGN = { keyboard: "bottom-mid" };
 export const ALIGNS = ["center", "top-left", "top-mid", "top-right", "bottom-left", "bottom-mid",
                        "bottom-right", "left-mid", "right-mid"];
 
+// The sizes in font_by_size() in the C.
+const FONTS = [14, 16, 20, 28, 40];
+
 const FLOWS = ["none", "row", "column", "row-wrap", "column-wrap"];
 
 // Every event there is, kEvents[] in the C, with the kinds that raise it, or null for any that
@@ -617,7 +622,8 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
       return w;
     };
 
-    w.add = text => {
+    w.add = (...args) => {
+      const text = args.length ? `${args[0]}` : null;
       live();
       if (tag !== "list") throw new TypeError("add() only works on lv.list widgets");
       return makeWidget("row", w, { text });
@@ -897,6 +903,13 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
       return handle;
     },
     size: () => ({ w: size.w, h: size.h }),
+    textWidth: (...args) => {
+      if (!args.length) throw new TypeError("textWidth(text, props) needs a text");
+      const text = `${args[0]}`, props = args[1] === undefined ? {} : args[1];
+      if (Object(props) !== props) throw new TypeError("textWidth(text, props) needs an object, as in { font: 28 }");
+      const font = +(props.font ?? 14);
+      return Math.max(...text.split(/[\r\n]/).map(line => [...line].length)) * Math.round(0.6 * (FONTS.includes(font) ? font : 14));
+    },
     timer: (ms, fn, options = {}) => {
       if (typeof fn !== "function") throw new TypeError("timer(ms, fn) needs a function");
       if (Object(options) !== options) throw new TypeError("timer(ms, fn, options) needs an object, as in { once: true }");
