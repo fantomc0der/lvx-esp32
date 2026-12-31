@@ -28,6 +28,9 @@
 #include <esp_heap_caps.h>
 #include <lvgl.h>
 
+#include <algorithm>
+#include <utility>
+
 #include "js_bindings.h"
 #include "write_file.h"
 
@@ -57,11 +60,12 @@ static char g_next_app[128] = "";
 // which points at the wrong problem entirely.
 static const size_t kMaxScript = 256 * 1024;
 
-// Reads a whole file into a PSRAM buffer (caller frees). nullptr on any miss —
+// Reads a whole file into a PSRAM buffer (caller frees), with a NUL behind it that *len
+// does not count. nullptr on any miss —
 // silently for a file that simply isn't there, since the caller tries more than
 // one filesystem, but with a line of its own for a file that is there and
 // cannot be loaded.
-static char *readAll(fs::FS &fs, const char *path) {
+static char *readAll(fs::FS &fs, const char *path, size_t *len) {
   File f = fs.open(path, FILE_READ);
   if (!f || f.isDirectory()) return nullptr;
   const size_t n = f.size();
@@ -81,18 +85,19 @@ static char *readAll(fs::FS &fs, const char *path) {
   const size_t got = f.read(reinterpret_cast<uint8_t *>(buf), n);
   f.close();
   buf[got] = '\0';
+  *len = got;
   return buf;
 }
 
 // "flash:/x" reads the flash filesystem explicitly. Any other path prefers the
 // card and falls back to flash, so the same script paths work whether or not a
 // card is fitted.
-static char *loadScript(const char *path) {
+static char *loadScript(const char *path, size_t *len) {
   if (strncmp(path, "flash:", 6) == 0) {
-    return g_cfg.flash ? readAll(*g_cfg.flash, path + 6) : nullptr;
+    return g_cfg.flash ? readAll(*g_cfg.flash, path + 6, len) : nullptr;
   }
-  char *src = g_cfg.sd ? readAll(*g_cfg.sd, path) : nullptr;
-  if (!src && g_cfg.flash) src = readAll(*g_cfg.flash, path);
+  char *src = g_cfg.sd ? readAll(*g_cfg.sd, path, len) : nullptr;
+  if (!src && g_cfg.flash) src = readAll(*g_cfg.flash, path, len);
   return src;
 }
 
@@ -266,9 +271,9 @@ static void updateNotice() {
 // before the script runs so that a level the script sets itself stands. A
 // script that dims the panel and then throws is why the built-in screen has to
 // come this way too.
-static bool startScript(const char *src, const char *name) {
+static bool startScript(const char *src, size_t len, const char *name) {
   jsvm_set_backlight(g_cfg.backlight);
-  return jsvm_start(src, name);
+  return jsvm_start(src, len, name);
 }
 
 static void runApp(const char *path);
@@ -295,7 +300,7 @@ static void runInsteadOf(const char *path, const char *failure) {
   }
   jsvm_stop();
   if (!failure) Serial.println("[app] no launcher, using the built-in screen");
-  startScript(kFallbackScript, "built-in fallback");
+  startScript(kFallbackScript, sizeof(kFallbackScript) - 1, "built-in fallback");
   g_current_app[0] = '\0';
   updateCornerButton();
 }
@@ -307,11 +312,12 @@ static void runInsteadOf(const char *path, const char *failure) {
 static void runApp(const char *path) {
   jsvm_stop();
 
-  char *src = loadScript(path);
+  size_t len = 0;
+  char *src = loadScript(path, &len);
   bool ok = false;
   if (src) {
     Serial.printf("[app] running %s\n", path);
-    ok = startScript(src, path);
+    ok = startScript(src, len, path);
     heap_caps_free(src);
   } else {
     Serial.printf("[app] %s not found\n", path);
@@ -346,12 +352,12 @@ static bool writeScript(const char *path, const String &text) {
 
   if (!*p) return false;  // "flash:" with nothing after it leaves p empty
 
-  // open(FILE_WRITE) will not create intervening directories, so uploading
-  // /apps/x.js to a freshly formatted card reported only "write FAILED" — which
-  // reads as a broken card rather than a missing folder. Walk the path and create
-  // each level: mkdir() itself is not recursive either, so creating only the
-  // immediate parent would leave a nested path failing the same silent way.
-  // Starting at p + 1 skips a leading slash, which is the root and always exists.
+  // Writing a file creates no directories, so uploading /apps/x.js to a freshly
+  // formatted card would report only "write FAILED", which reads as a broken card
+  // rather than a missing folder. Walk the path and create each level: mkdir()
+  // itself is not recursive either, so creating only the immediate parent would
+  // leave a nested path failing the same silent way. Starting at p + 1 skips
+  // a leading slash, which is the root and always exists.
   for (const char *slash = strchr(p + 1, '/'); slash; slash = strchr(slash + 1, '/')) {
     String dir(p);
     dir.remove(slash - p);
@@ -363,8 +369,27 @@ static bool writeScript(const char *path, const String &text) {
     }
   }
 
-  return jsvm_write_file(*dest, p, text.c_str(), text.length(), false);
+  return jsvm_replace_file(*dest, p, text.c_str(), text.length());
 }
+
+// An upload that was cut off as it was written may have left the launcher or an app under
+// another name. Before anything is started, or listed by the launcher: in its directory,
+// in the one it lists, and in that of the pinned app.
+static void finishUploads() {
+  for (const char *script : {g_cfg.launcher, "/apps/", pinnedApp()}) {
+    if (!script) continue;
+    const char *p;
+    resolveFs(script, &p);
+    String dir(p);
+    dir.remove(std::max(dir.lastIndexOf('/'), 1));  // the root keeps its slash
+    if (g_cfg.sd) jsvm_finish_files(*g_cfg.sd, dir.c_str());
+    if (g_cfg.flash) jsvm_finish_files(*g_cfg.flash, dir.c_str());
+  }
+}
+
+// Gives a String's memory back. Assigning "" keeps all of it, and so does assigning an
+// empty String.
+static void release(String &s) { String gone(std::move(s)); }
 
 // One line from serial = one JS eval in the running app's context, except for
 // host commands:
@@ -417,10 +442,10 @@ static void pollSerialRepl() {
   // because what arrives after this is commands again and not the file.
   constexpr uint32_t kUploadIdleMs = 30000;
   // Caps so a hostile/broken sender can't grow these Strings until the
-  // internal heap dies: REPL lines beyond 4 KB are refused, uploads beyond
-  // 256 KB abort the transfer. Both Strings live in internal RAM, so an upload
-  // fails on allocation well before the 256 KB cap on this board; the cap is
-  // the backstop, the allocation check below is the real limit.
+  // heap dies: REPL lines beyond 4 KB are refused, uploads beyond
+  // 256 KB abort the transfer. The core puts a String of more than 4 KB in
+  // PSRAM, so on this board an upload gets as far as the cap; the allocation
+  // check below is for one that has less to give.
   constexpr size_t kMaxUpload = 256 * 1024;
 
   const auto discardUntilQuiet = [](uint32_t quiet_ms) {
@@ -430,7 +455,7 @@ static void pollSerialRepl() {
   };
   const auto abortUpload = [&](const char *why) {
     uploading = false;
-    upload = "";
+    release(upload);
     discardUntilQuiet(kUploadGoneMs);
     Serial.printf("[app] upload aborted: %s; ignoring input until app-end and a pause, or 2 s of silence\n",
                   why);
@@ -442,7 +467,7 @@ static void pollSerialRepl() {
       Serial.println("[app] no app-end, accepting input again");
     }
     uploading = false;
-    upload = "";
+    release(upload);
     discard_quiet_ms = 0;
     line = "";
     line_lost = false;
@@ -506,14 +531,13 @@ static void pollSerialRepl() {
         uploading = false;
         if (writeScript(upload_path.c_str(), upload)) {
           Serial.printf("[app] wrote %u bytes to %s\n", upload.length(), upload_path.c_str());
-          upload = "";
           jsvm_app_request(upload_path.c_str());
         } else {
           Serial.printf("[app] write to %s FAILED\n", upload_path.c_str());
-          upload = "";
         }
+        release(upload);
       } else if (!upload.concat(line) || !upload.concat('\n')) {
-        // Out of internal RAM. String's += reports this by quietly not
+        // Out of memory. String's += reports this by quietly not
         // growing, which would surface as a script that is missing a line
         // somewhere in the middle and still gets written out.
         abortUpload("out of memory");
@@ -598,6 +622,7 @@ void jsvm_app_begin(const JsvmAppConfig &cfg) {
   jsvm_set_filesystem(g_cfg.sd, g_cfg.flash);
   Serial.printf("[app] storage: sd %s, flash %s\n", g_cfg.sd ? "ok" : "none",
                 g_cfg.flash ? "ok" : "none");
+  finishUploads();
 
   if (g_cfg.home_button_pin >= 0) {
     // Pulled up because the button shorts to ground; a board with its own

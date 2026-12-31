@@ -14,9 +14,15 @@
 
 #include <Preferences.h>
 #include <esp_heap_caps.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <sys/time.h>
 #include <time.h>
+#ifdef __NEWLIB__
+extern "C" {
+#include <sys/_tz_structs.h>
+}
+#endif
 
 #include "time_zone.h"
 
@@ -44,7 +50,7 @@ static JSValue js_sys_heap(JSContext *ctx, JSValueConst, int, JSValueConst *) {
 // in jsvm_core.cpp), so a script's largest strings and arrays would be missing.
 static JSValue js_sys_gc(JSContext *ctx, JSValueConst, int, JSValueConst *) {
   JSRuntime *rt = JS_GetRuntime(ctx);
-  JS_RunGC(rt);
+  jsvm_collect();
   JSMemoryUsage use;
   JS_ComputeMemoryUsage(rt, &use);
   JSValue o = JS_NewObject(ctx);
@@ -240,9 +246,25 @@ static char g_zone[64];
 
 // The engine works out local time with localtime_r(), so all that is needed for Date to
 // follow is to tell the C library.
+//
+// None is said as "UTC0". Without a TZ, newlib takes UTC but other C libraries the zone of
+// the machine, and unsetenv() leaks the string there was, as setenv() does in newlib when
+// the new one is longer.
 static void apply_zone() {
-  if (g_zone[0]) setenv("TZ", g_zone, 1); else unsetenv("TZ");
+  setenv("TZ", g_zone[0] ? g_zone : "UTC0", 1);
   tzset();
+#ifdef __NEWLIB__
+  // newlib reads the time of a change without its sign: -1 hour is 65535 to it. So it is
+  // given both times as they were read here. They stay until TZ is another string, and a
+  // year that no moment is in makes it work out the changes of the next one it is asked about.
+  jsvm_time_zone::Zone zone;
+  if (jsvm_time_zone::read(g_zone, zone)) {
+    __tzinfo_type *tz = __gettzinfo();
+    tz->__tzrule[0].s = zone.start.seconds;
+    tz->__tzrule[1].s = zone.end.seconds;
+    tz->__tzyear = INT_MIN;
+  }
+#endif
 }
 
 // Before each script, which may make a Date at once.
@@ -269,21 +291,51 @@ static bool set_zone(const char *zone) {
   return true;
 }
 
-// Nothing is converted: what is not a string is no time zone either.
-static JSValue js_sys_timezone(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
-  if (argc < 1) return g_zone[0] ? JS_NewString(ctx, g_zone) : JS_NULL;
-  if (JS_IsNull(argv[0])) return JS_NewBool(ctx, set_zone(""));
-  if (!JS_IsString(argv[0])) return JS_ThrowTypeError(ctx, "timezone(tz) needs a string, or null for UTC");
+// Reads a time zone that a script gave, or null for UTC, whose text is empty. Nothing is
+// converted: what is not a string is no time zone either. False with an exception thrown.
+static bool read_zone(JSContext *ctx, const char *call, JSValueConst v, char (&text)[sizeof(g_zone)],
+                      jsvm_time_zone::Zone &zone) {
+  text[0] = '\0';
+  if (JS_IsNull(v)) return true;
+  if (!JS_IsString(v)) {
+    JS_ThrowTypeError(ctx, "%s needs a string, or null for UTC", call);
+    return false;
+  }
   size_t len;
-  const char *s = JS_ToCStringLen(ctx, &len, argv[0]);
-  if (!s) return JS_EXCEPTION;
+  const char *s = JS_ToCStringLen(ctx, &len, v);
+  if (!s) return false;
   // The length also refuses one with a NUL in it, of which C sees only the start.
-  const bool valid = len < sizeof(g_zone) && strlen(s) == len && jsvm_time_zone::valid(s);
-  const bool stored = valid && set_zone(s);
+  const bool valid = len < sizeof(text) && strlen(s) == len && jsvm_time_zone::read(s, zone);
+  if (valid) strcpy(text, s);
   JS_FreeCString(ctx, s);
   if (!valid)
-    return JS_ThrowTypeError(ctx, "timezone(tz) needs a POSIX time zone, e.g. \"CET-1CEST,M3.5.0,M10.5.0/3\"");
-  return JS_NewBool(ctx, stored);
+    JS_ThrowTypeError(ctx, "%s needs a POSIX time zone, e.g. \"CET-1CEST,M3.5.0,M10.5.0/3\"", call);
+  return valid;
+}
+
+static JSValue js_sys_timezone(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
+  if (argc < 1) return g_zone[0] ? JS_NewString(ctx, g_zone) : JS_NULL;
+  char text[sizeof(g_zone)];
+  jsvm_time_zone::Zone zone;
+  if (!read_zone(ctx, "timezone(tz)", argv[0], text, zone)) return JS_EXCEPTION;
+  return JS_NewBool(ctx, set_zone(text));
+}
+
+// The furthest from 1970 that a Date can be, either way.
+static constexpr double kMaxDateMs = 8.64e15;
+
+// Any zone, at any moment, with the board's own left alone and nothing written.
+// Both arguments are there: the engine makes undefined of one that was left out.
+static JSValue js_sys_utc_offset(JSContext *ctx, JSValueConst, int, JSValueConst *argv) {
+  char text[sizeof(g_zone)];
+  jsvm_time_zone::Zone zone;
+  if (!read_zone(ctx, "utcOffset(tz, ms)", argv[0], text, zone)) return JS_EXCEPTION;
+  double ms = NAN;
+  if (JS_IsNumber(argv[1]) && JS_ToFloat64(ctx, &ms, argv[1])) return JS_EXCEPTION;
+  if (!(fabs(ms) <= kMaxDateMs))
+    return JS_ThrowTypeError(ctx, "utcOffset(tz, ms) needs a time in milliseconds since 1970");
+  const int seconds = jsvm_time_zone::offset_at(zone, static_cast<int64_t>(floor(ms / 1000)));
+  return JS_NewFloat64(ctx, seconds / 60.0);
 }
 
 void js_install_sys(JSContext *ctx) {
@@ -297,6 +349,7 @@ void js_install_sys(JSContext *ctx) {
   JS_SetPropertyStr(ctx, sys, "uptime", JS_NewCFunction(ctx, js_sys_uptime, "uptime", 0));
   JS_SetPropertyStr(ctx, sys, "time", JS_NewCFunction(ctx, js_sys_time, "time", 0));
   JS_SetPropertyStr(ctx, sys, "timezone", JS_NewCFunction(ctx, js_sys_timezone, "timezone", 1));
+  JS_SetPropertyStr(ctx, sys, "utcOffset", JS_NewCFunction(ctx, js_sys_utc_offset, "utcOffset", 2));
   JS_SetPropertyStr(ctx, sys, "fps", JS_NewCFunction(ctx, js_sys_fps, "fps", 0));
   JS_SetPropertyStr(ctx, sys, "backlight", JS_NewCFunction(ctx, js_sys_backlight, "backlight", 1));
   JS_SetPropertyStr(ctx, sys, "info", JS_NewCFunction(ctx, js_sys_info, "info", 0));

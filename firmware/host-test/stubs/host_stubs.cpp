@@ -86,7 +86,7 @@ bool host_serial_contains_since(size_t mark, const char *needle) {
 
 static std::string g_serial_in;
 
-void host_serial_type(const char *text) { g_serial_in += text; }
+void host_serial_type(const std::string &text) { g_serial_in += text; }
 
 int HostSerial::available() { return static_cast<int>(g_serial_in.size()); }
 
@@ -152,8 +152,8 @@ constexpr size_t kHeaderSize =
 size_t g_live_bytes = 0;
 size_t g_live_blocks = 0;
 
-// A notional pool, only so the layer's "%u bytes free" diagnostics print
-// something ordered and plausible. Not a claim about any real device.
+// How much there is, which is what the board's PSRAM has. An allocation past it fails, and
+// that is all it is like: no fragments, and the engine's pointers are twice as long here.
 constexpr size_t kNotionalPool = 8u * 1024u * 1024u;
 
 // The most that has been outstanding, for the lowest that was ever free.
@@ -183,6 +183,7 @@ void *alloc_tracked(size_t size) {
   // otherwise allocate something tiny and hand back a pointer the caller
   // believes is huge, which is a heap overflow rather than an allocation failure.
   if (size > SIZE_MAX - kHeaderSize) return nullptr;
+  if (g_live_bytes + size > kNotionalPool) return nullptr;
   void *raw = malloc(kHeaderSize + size);
   if (!raw) return nullptr;
   static_cast<BlockHeader *>(raw)->size = size;

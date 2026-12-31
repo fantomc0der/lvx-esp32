@@ -534,6 +534,9 @@ void fs_write_says_when_a_text_is_not_stored() {
                   console.log('full=' + log);
                 )JS",
                 "full=true,0123456789,false,0123456789,true,0123456789");
+  expect_output("fs: an append that fits in part leaves that part behind what was there",
+                "console.log('part=' + [fs.write('/f', '012345678'), fs.append('/f', 'ab'), fs.read('/f')]);",
+                "part=true,false,012345678a");
   expect_output("fs: a full filesystem still replaces a file with one as long",
                 "console.log('again=' + fs.write('/f', '9876543210') + fs.read('/f'));", "again=true9876543210");
 
@@ -569,6 +572,13 @@ void fs_size_and_rename() {
                   console.log('moved=' + log.map(String));
                 )JS",
                 "moved=true,null,5,false,5,0,false,false");
+  expect_output("fs: rename() makes no directory, and puts nothing under a file",
+                "console.log('under=' + [fs.rename('/g', '/no/g'), fs.exists('/no'), fs.rename('/g', '/d/empty/g'), fs.size('/g')]);",
+                "under=false,false,false,5");
+  expect_output("fs: remove() takes a directory only when it is empty",
+                "fs.mkdir('/e'); fs.write('/e/f', 'x');"
+                "console.log('removed=' + [fs.remove('/e'), fs.size('/e/f'), fs.remove('/e/f'), fs.remove('/e'), fs.isDir('/e')]);",
+                "removed=false,1,true,true,false");
   expect_output("fs: rename() leaves a directory where it is",
                 "console.log('dir=' + [fs.rename('/d', '/e'), fs.rename('/d', '/d/d'), fs.isDir('/e'), fs.size('/d/empty')]);",
                 "dir=false,false,false,0");
@@ -637,6 +647,9 @@ const struct { const char *zone; bool valid; } kZones[] = {
     {"EET-2EEST,M3.4.4/50,M10.4.4/50", true},
     {"ABCDEFGHIJ+24:59:59", true},
     {"AAA0BBB,M1.1.0/0,M12.5.6/167:59:59", true},
+    {"<-02>2<-01>,M3.5.0/-1,M10.5.0/0", true},
+    {"AAA0BBB,M3.5.0/-167:59:59,M10.5.0/+3", true},
+    {"CET-1CEST,M3.5.0/-0:30,M10.5.0", true},
     {"", false},
     {"UTC", false},
     {"Europe/Berlin", false},
@@ -669,9 +682,52 @@ const struct { const char *zone; bool valid; } kZones[] = {
     {"CET-1CEST,M3-5.0,M10.5.0", false},
     {"CET-1CEST,M3.5-0,M10.5.0", false},
     {"CET-1CEST,M3.5.0/168,M10.5.0", false},
-    {"CET-1CEST,M3.5.0/-1,M10.5.0", false},
+    {"CET-1CEST,M3.5.0/-168,M10.5.0", false},
+    {"CET-1CEST,M3.5.0/--1,M10.5.0", false},
+    {"CET-1CEST,M3.5.0/-,M10.5.0", false},
+    {"CET-1CEST,M3.5.0/1:-30,M10.5.0", false},
     {"CET-1CEST,M3.5.0/,M10.5.0", false},
     {"AAAAAAAAAA-10:00:00BBBBBBBBBB-11:00:00,M10.1.0/02:00:00,M4.1.0/3", false},
+};
+
+// How many minutes a zone is ahead of UTC, from the moment in each row on. Each change has the
+// second before it too. tools/test-lv-mock.mjs reads these as well.
+const struct { const char *zone, *from; double minutes; } kOffsets[] = {
+    {"UTC0", "2026-07-01T00:00:00Z", 0},
+    {"IST-5:30", "2026-07-01T00:00:00Z", 330},
+    {"<+0545>-5:45", "2026-07-01T00:00:00Z", 345},
+    {"NST3:30NDT,M3.2.0,M11.1.0", "2026-01-01T00:00:00Z", -210},
+    {"NST3:30NDT,M3.2.0,M11.1.0", "2026-07-01T00:00:00Z", -150},
+    {"CET-1CEST,M3.5.0,M10.5.0/3", "2026-03-29T00:59:59Z", 60},
+    {"CET-1CEST,M3.5.0,M10.5.0/3", "2026-03-29T01:00:00Z", 120},
+    {"CET-1CEST,M3.5.0,M10.5.0/3", "2026-10-25T00:59:59Z", 120},
+    {"CET-1CEST,M3.5.0,M10.5.0/3", "2026-10-25T01:00:00Z", 60},
+    {"CET-1CEST,M3.5.0,M10.5.0/3", "2024-03-31T00:59:59Z", 60},
+    {"CET-1CEST,M3.5.0,M10.5.0/3", "2024-03-31T01:00:00Z", 120},
+    {"CET-1CEST,M3.5.0,M10.5.0/3", "2100-03-28T00:59:59Z", 60},
+    {"CET-1CEST,M3.5.0,M10.5.0/3", "2100-03-28T01:00:00Z", 120},
+    {"EST5EDT,M3.2.0,M11.1.0", "2026-03-08T06:59:59Z", -300},
+    {"EST5EDT,M3.2.0,M11.1.0", "2026-03-08T07:00:00Z", -240},
+    {"EST5EDT,M3.2.0,M11.1.0", "2026-11-01T05:59:59Z", -240},
+    {"EST5EDT,M3.2.0,M11.1.0", "2026-11-01T06:00:00Z", -300},
+    {"AEST-10AEDT,M10.1.0,M4.1.0/3", "2026-04-04T15:59:59Z", 660},
+    {"AEST-10AEDT,M10.1.0,M4.1.0/3", "2026-04-04T16:00:00Z", 600},
+    {"AEST-10AEDT,M10.1.0,M4.1.0/3", "2026-10-03T15:59:59Z", 600},
+    {"AEST-10AEDT,M10.1.0,M4.1.0/3", "2026-10-03T16:00:00Z", 660},
+    {"AEST-10AEDT,M10.1.0,M4.1.0/3", "2026-12-31T23:59:59Z", 660},
+    {"AEST-10AEDT,M10.1.0,M4.1.0/3", "2027-01-01T00:00:00Z", 660},
+    {"<+1030>-10:30<+11>-11,M10.1.0,M4.1.0", "2026-07-01T00:00:00Z", 630},
+    {"<+1030>-10:30<+11>-11,M10.1.0,M4.1.0", "2026-01-01T00:00:00Z", 660},
+    {"<-02>2<-01>,M3.5.0/-1,M10.5.0/0", "2026-03-29T00:59:59Z", -120},
+    {"<-02>2<-01>,M3.5.0/-1,M10.5.0/0", "2026-03-29T01:00:00Z", -60},
+    {"<-02>2<-01>,M3.5.0/-1,M10.5.0/0", "2026-10-25T00:59:59Z", -60},
+    {"<-02>2<-01>,M3.5.0/-1,M10.5.0/0", "2026-10-25T01:00:00Z", -120},
+    {"CET-1CEST,M3.5.0/-0:30,M10.5.0", "2026-03-28T22:29:59Z", 60},
+    {"CET-1CEST,M3.5.0/-0:30,M10.5.0", "2026-03-28T22:30:00Z", 120},
+    {"EET-2EEST,M3.4.4/50,M10.4.4/50", "2026-03-27T23:59:59Z", 120},
+    {"EET-2EEST,M3.4.4/50,M10.4.4/50", "2026-03-28T00:00:00Z", 180},
+    {"EET-2EEST,M3.4.4/50,M10.4.4/50", "2026-10-23T22:59:59Z", 180},
+    {"EET-2EEST,M3.4.4/50,M10.4.4/50", "2026-10-23T23:00:00Z", 120},
 };
 
 std::string stored_zone() {
@@ -690,6 +746,9 @@ void sys_timezone_is_read_before_the_first_script() {
                 "console.log('zone=' + [sys.timezone(null), sys.timezone() === null, new Date(Date.UTC(2026, 6, 1, 12)).getHours()]);",
                 "zone=true,true,12");
   check("timezone: and so it is in storage", stored_zone() == "(none)");
+  // Said and not left out, because then it would be the zone of the machine this runs on.
+  const char *tz = getenv("TZ");
+  check("timezone: the C library is told that it is UTC", tz && strcmp(tz, "UTC0") == 0);
 }
 
 void sys_timezone_takes_what_the_c_library_can_read() {
@@ -736,6 +795,61 @@ void sys_timezone_is_what_date_goes_by() {
                 "console.log('zone=' + [sys.timezone(), new Date(0).getHours()]);", "zone=CET-1,1");
 }
 
+void sys_utc_offset_is_that_of_any_zone() {
+  const std::string before = stored_zone();
+  for (const auto &o : kOffsets) {
+    const std::string name = std::string("utcOffset: ") + o.zone + " at " + o.from;
+    const std::string at = std::string("const ms = Date.parse('") + o.from + "'); ";
+    char want[48];
+    snprintf(want, sizeof(want), "offset=%g,%s", o.minutes, before.c_str());
+    expect_output(name.c_str(), (at + "console.log('offset=' + [sys.utcOffset('" + o.zone + "', ms), sys.timezone()]);").c_str(), want);
+  }
+  // Every hour of two years, and the last and first second of every year for 400 years.
+  // The calendar repeats itself after those, which is what the years before 1970 are held to,
+  // because the C library here takes the changes of 1970 for them.
+  for (const auto &z : kZones) {
+    if (!z.valid || !strcmp(z.zone, "ABCDEFGHIJ+24:59:59")) continue;  // Date has whole minutes only
+    const std::string src = std::string("const zone = '") + z.zone + R"JS(', kept = sys.timezone();
+      sys.timezone(zone);
+      const wrong = [];
+      const look = ms => { if (sys.utcOffset(zone, ms) !== -new Date(ms).getTimezoneOffset()) wrong.push(new Date(ms).toISOString()); };
+      for (let ms = Date.UTC(2027, 0, 1); ms < Date.UTC(2029, 0, 1); ms += 3600000) look(ms);
+      for (let year = 1971; year < 2371; year++) for (const ms of [Date.UTC(year, 0, 1) - 1000, Date.UTC(year, 0, 1)]) {
+        look(ms);
+        const days = 146097 * 86400000;
+        if (sys.utcOffset(zone, ms) !== sys.utcOffset(zone, ms - days)) wrong.push("400 years before " + new Date(ms).toISOString());
+      }
+      sys.timezone(kept);
+      console.log('wrong=' + wrong.length + ' ' + wrong.slice(0, 3));
+    )JS";
+    expect_output((std::string("utcOffset: ") + z.zone + " is what Date goes by").c_str(), src.c_str(), "wrong=0 ");
+  }
+  expect_output("utcOffset: what is no zone or no time is refused, and nothing is converted",
+                R"JS(
+                  let ran = 0;
+                  const hostile = { toString() { ran++; return "CET-1"; }, valueOf() { ran++; return 0; } };
+                  const zones = [undefined, 0, hostile, "", "CET-1\0", "Europe/Berlin", "CET-1CEST"];
+                  const times = [undefined, null, "0", hostile, NaN, Infinity, -Infinity, 8.64e15 + 1, -8.64e15 - 1];
+                  const refused = (...args) => { try { sys.utcOffset(...args); } catch (e) { return e instanceof TypeError; } };
+                  console.log('refused=' + [zones.every(z => refused(z, 0)), times.every(t => refused("CET-1", t)),
+                    refused(), refused("CET-1"), ran]);
+                )JS",
+                "refused=true,true,true,true,0");
+  expect_output("utcOffset: null is UTC, seconds are a fraction, and the first and last moments of a Date have one",
+                R"JS(
+                  const zone = "CET-1CEST,M3.5.0,M10.5.0/3";
+                  console.log('edges=' + [sys.utcOffset(null, 0), sys.utcOffset("AAA0:00:30", 0),
+                    sys.utcOffset(zone, 8.64e15), sys.utcOffset(zone, -8.64e15)]);
+                )JS",
+                "edges=0,-0.5,120,120");
+  expect_output("utcOffset: a time between two seconds is in the one before it, before 1970 too",
+                R"JS(
+                  const zone = "CET-1CEST,M3.5.0,M10.5.0/3", change = Date.UTC(2026, 2, 29, 1), old = Date.UTC(1969, 2, 30, 1);
+                  console.log('edge=' + [change - 1, change - 0.5, change, old - 1, old, old - 86400000 * 365].map(ms => sys.utcOffset(zone, ms)));
+                )JS",
+                "edge=60,60,120,60,120,60");
+}
+
 void sys_timezone_says_when_it_is_not_stored() {
   Preferences::host_refuse(true);
   expect_output("timezone: one that is not stored is not in force either",
@@ -756,6 +870,7 @@ int main() {
   sys_time_is_null_until_the_clock_is_set();
   sys_timezone_takes_what_the_c_library_can_read();
   sys_timezone_is_what_date_goes_by();
+  sys_utc_offset_is_that_of_any_zone();
   sys_timezone_says_when_it_is_not_stored();
   sys_backlight_reads_the_default_before_any_is_set();
   sys_reports_what_the_hooks_say();

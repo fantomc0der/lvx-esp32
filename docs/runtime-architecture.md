@@ -33,11 +33,11 @@ Inside the binding library, one file owns correctness and the rest own vocabular
 | `bindings_lv.cpp` | the `lv` global: widget constructors, props, widget methods |
 | `bindings_sys.cpp` | the `sys` global |
 | `bindings_fs.cpp` | the `fs` global |
-| `write_file.h`, `write_file.cpp` | writing a file for `fs.write()`, `fs.append()` and an upload, which goes past the core's `File` because that says nothing about an error in what it writes last |
+| `write_file.h`, `write_file.cpp` | writing a file for `fs.write()`, `fs.append()` and an upload, which goes past the core's `File` because that says nothing about an error in what it writes last; for an upload also putting it in the place of the old file, and finishing that after a power cut |
 | `bindings_wifi.cpp` | the `wifi` global and `fetch` |
 | `build_info.cpp` | [which source the firmware was built from](build-and-deploy.md#which-build-a-board-runs), in a file by itself because it is compiled again for every build |
 | `wifi_retry.h` | when the Wi-Fi supervisor retries, and after how many attempts the network counts as gone; no radio in it, so the host build tests it |
-| `time_zone.h` | which strings `sys.timezone()` takes; nothing of the board in it either |
+| `time_zone.h` | which strings `sys.timezone()` takes, and how far a zone is from UTC at a moment, for `sys.utcOffset()`; nothing of the board in it either |
 
 The rule that keeps the split honest: **a module hands its callbacks to the core rather than owning them.** Anything that must outlive a call goes through `jsvm_bind_event()` or `jsvm_create_timer()`, which dup it and free it at one place, so the ownership rules for every event handler and every timer can be reasoned about by reading `jsvm_core.cpp` alone.
 
@@ -102,9 +102,11 @@ loop()  (forever)
 3. `/app.js` on the 9.9 MB FATFS partition.
 4. `kFallbackScript`, compiled into `jsvm_app.cpp`.
 
+Before the first of these, `finishUploads()` looks for [an upload that was cut off](build-and-deploy.md#when-an-upload-is-cut-off) and finishes or removes it, so the search finds a whole launcher.
+
 Both filesystems are mounted once by the sketch and handed to `jsvm_app_begin()`, which is what lets scripts have a real `fs` API. The tradeoff is hot-swapping: changing cards needs a reset.
 
-The script source is read into a PSRAM buffer, evaluated, and freed; QuickJS copies what it needs during compilation. A script that throws during its top-level evaluation is reported with its stack, torn down, and replaced by the launcher, or by the fallback screen if it is the launcher, so a syntax error in `app.js` cannot leave the board dark or wedged. One that [does not return](#script-that-does-not-return) is treated the same.
+The script source is read into a PSRAM buffer, evaluated with the length that was read, and freed; QuickJS copies what it needs during compilation. A script that throws during its top-level evaluation is reported with its stack, torn down, and replaced by the launcher, or by the fallback screen if it is the launcher, so a syntax error in `app.js` cannot leave the board dark or wedged. One that [does not return](#script-that-does-not-return) is treated the same.
 
 ## Anatomy of a call, JavaScript into C
 
@@ -358,6 +360,8 @@ The rest of the pin's behaviour is not firmware at all, which is easy to miss wh
 
 `jsvm_network_setup_needed()` is true when the running script has called `fetch()` or `wifi.status()`, is not connected, and a person at the setup screen could do something about that. It is what the corner button's Wi-Fi state is gated on, and it exists so that a board pinned to a network app is not a dead end.
 
+It decides about the button and nothing else. The radio does not wait for an app to show interest: this board's sketch turns it on in `setup()`, and `jsvm_app_begin()` calls `jsvm_wifi_autoconnect()` before the first script, whatever that script is. So an offline app on a board with a saved network runs with the radio on and connected, `sys.battery()` unavailable for the most part (GPIO12 is an ADC2 channel, which the Wi-Fi driver takes), and one request to a time server every 3 hours.
+
 Interest is inferred from use rather than declared through an API such as `sys.needsWifi()`. A declaration is one more thing every app author has to remember, and forgetting it fails in exactly the confusing way the button is there to prevent; using the network, on the other hand, is not something an app that needs it can omit, nor something an app that doesn't need it does by accident. The cost is timing — the flag is set on the first call, not at load — which is invisible in practice because a network app asks about the radio in its opening lines.
 
 `wifi.status()` counts alongside `fetch()` because the polite form of a network app checks before it fetches (`weather.js` does), so keying on a thrown `fetch()` alone would miss the apps that behave best. The flag is per-script: `js_teardown_wifi()` clears it, so interest never outlives the app that showed it.
@@ -410,7 +414,9 @@ There is no event loop in the usual sense. Two mechanisms cover what scripts nee
 
 **Native async** follows the `wifi.scan` pattern: start the operation, create an `lv_timer` that polls for completion, and invoke the stored JS callback from that timer. Note the ordering inside `wifi_poll_timer()`: scan state is released *before* the callback is invoked (with the function reference held alive across the call), so the callback is free to start another scan immediately without tripping the "already scanning" guard.
 
-**The time of day** needs none of that, because nothing is handed over. `supervise()` in `bindings_wifi.cpp`, on the LVGL task, starts lwIP's SNTP client when the board has joined a network and stops it when the network is gone. The client runs on lwIP's own task and sets the system clock, which `gettimeofday()` reads for both `Date` and `sys.time()`. So there is no callback, and no flag that says whether the time is known: `sys.time()` takes a clock from 2026 on for one that somebody has set, since one that starts at 1970 with the power does not get there. That is also why it needs nothing kept across a reset, which the clock itself goes on through. Nothing in this library measures time with that clock: deadlines and timers use `jsvm_uptime_ms()` and LVGL's tick.
+**The time of day** needs none of that, because nothing is handed over. `supervise()` in `bindings_wifi.cpp`, on the LVGL task, starts lwIP's SNTP client when the board has joined a network and stops it when the network is gone. The client runs on lwIP's own task and sets the system clock, which `gettimeofday()` reads for both `Date` and `sys.time()`. So there is no callback, and no flag that says whether the time is known: `sys.time()` takes a clock from 2026 on for one that somebody has set, since one that starts at 1970 with the power does not get there. That is also why it needs nothing kept across a reset, which the clock itself goes on through. lwIP has one client, so while a sketch runs it, `ask_time()` neither starts nor stops it. Nothing in this library measures time with that clock: deadlines and timers use `jsvm_uptime_ms()` and LVGL's tick.
+
+**The time zone** is an environment variable to the C library, which the engine's `Date` goes by. `apply_zone()` in `bindings_sys.cpp` sets it before each script, to `UTC0` for none. newlib reads the time of a change in it without its sign, so that the `/-1` of Greenland would be hour 65535, and summer time there would last from January on. So `apply_zone()` puts the two times into newlib's own table (`sys/_tz_structs.h`) as `time_zone.h` read them. The host build has another C library, which reads the sign, so only `app/selftest.js` on the board tests this.
 
 **Promises** are QuickJS's own job queue. `JS_ExecutePendingJob` normally belongs to quickjs-libc's event loop, which is not vendored here, so `jsvm_pump()` drains it once per `loop()`. Without that pump `.then()` and `await` continuations queue forever while everything else appears to work, which is a memorably confusing failure mode. There is no `setTimeout`; `lv.timer` with `{ once: true }` fills that role.
 
@@ -424,7 +430,7 @@ There is no event loop in the usual sense. Two mechanisms cover what scripts nee
 | PSRAM | the entire JS heap, ~80 KB at rest, via the custom `JSMallocFunctions`; the `app.js` source buffer while loading; 256 KB more of LVGL's heap, which it uses once the first 48 KB are full |
 | `loopTask` stack | 48 KB of internal SRAM via `SET_LOOP_TASK_STACK_SIZE(kJsvmTaskStackBytes)`. `set_stack_limit()` in `jsvm_core.cpp` reads how much of it is left when a script starts and gives QuickJS that less 10 KB, which is 37 KB here, so the interpreter hits its own guard before smashing the task stack. The 10 KB are for what a native function does after the engine's last check, and for interrupts. It cannot be PSRAM, which is out of reach while flash is being written |
 
-The allocator has one non-negotiable rule, learned by crashing: `js_malloc_usable_size` must report 0. See [`engine-notes.md`](engine-notes.md).
+The allocator has one non-negotiable rule, learned by crashing: `js_malloc_usable_size` must report 0. See [`engine-notes.md`](engine-notes.md). The hooks also see to it that [large garbage is collected in time](engine-notes.md#trap-6-large-blocks-do-not-count-toward-a-collection), which that 0 hides from the engine.
 
 ## Extending it
 

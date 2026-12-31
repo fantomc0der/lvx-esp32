@@ -59,13 +59,17 @@ static inline int64_t jsvm_uptime_ms() { return esp_timer_get_time() / 1000; }
 constexpr uint32_t kJsvmCallBudgetMs = 5000;
 
 // Creates a runtime and context (JS heap in PSRAM), installs the lv/sys/wifi/
-// console globals, and evaluates src. Any previously running script is torn
+// console globals, and evaluates the len bytes at src, which need a NUL behind
+// them that len does not count. Any previously running script is torn
 // down first. Returns false if evaluation threw or took longer than
 // kJsvmCallBudgetMs, in which case the exception has been reported to Serial
 // and whatever partial UI the script built is
 // still on screen — call jsvm_stop() before starting a replacement. filename
 // only labels exceptions and log lines.
-bool jsvm_start(const char *src, const char *filename);
+bool jsvm_start(const char *src, size_t len, const char *filename);
+
+// The same for a script that ends at its first NUL, such as a literal.
+inline bool jsvm_start(const char *src, const char *filename) { return jsvm_start(src, strlen(src), filename); }
 
 // First calls what the script registered with sys.onExit(), for up to 2 seconds in
 // all, so a call can take that long. A script whose evaluation threw has nothing left
@@ -154,13 +158,18 @@ bool jsvm_wifi_autoconnect();
 // Cheap enough to poll from loop().
 bool jsvm_network_setup_needed();
 
-// Where the time comes from while a host does not say.
-constexpr const char *kJsvmDefaultTimeServer = "pool.ntp.org";
+// Where the time comes from while a host does not say: Google Public NTP, whose operator lets
+// any device and any product use it, subject to its terms. Not every time server is free to be
+// named by default: pool.ntp.org wants to be asked first. docs/portability.md has both.
+constexpr const char *kJsvmDefaultTimeServer = "time.google.com";
 
 // The time server (SNTP) to ask while the board is on a network that jsvm_wifi_autoconnect()
 // or a script joined: a name or an address, or null to ask none. Its answer sets the system
 // clock, which Date and sys.time() read. The pointer is borrowed for good, so give it a
 // string literal. Without the supervisor below, call this before jsvm_wifi_autoconnect().
+//
+// Nothing is asked for as long as a sketch runs lwIP's SNTP client itself, with
+// configTime() for instance, and that client is never stopped from here.
 void jsvm_set_time_server(const char *server);
 #endif
 

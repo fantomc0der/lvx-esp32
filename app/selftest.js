@@ -975,6 +975,9 @@ check("fs.list returns an array or null", () => {
 
 check("relative paths are rejected", () => threw(() => fs.read("nope.txt")));
 
+// Without a card all of this is done in flash, which is many times slower.
+await pause();
+
 // The table under "What each call gives back" in docs/binding-api.md. Most of it is up to
 // the filesystem and not to the bindings, so only the board can show it.
 check("fs calls give back what the docs say", () => {
@@ -1027,6 +1030,8 @@ check("fs calls give back what the docs say", () => {
   return wrong.length === 0 || wrong.join("; ");
 });
 
+await pause();
+
 // Three things go through the filesystem in parts: a text, what is added to it, and the read.
 check("fs.write and fs.append store a long text whole", () => {
   if (!fs.available()) return new Skip("no storage");
@@ -1050,6 +1055,7 @@ check("fs.rename does not move a file to the other filesystem", () => {
   return !moved && !after;
 });
 
+await pause();
 check("fs.read of a file over 256 KB throws a RangeError", () => {
   if (!fs.available()) return new Skip("no storage");
   const p = "/selftest-big.txt", part = "0123456789abcdef".repeat(4096);
@@ -1062,6 +1068,7 @@ check("fs.read of a file over 256 KB throws a RangeError", () => {
   fs.remove(p);
   return full === 256 * 1024 && said === "RangeError" || `${full} ${said}`;
 });
+await pause();
 
 // ---------------------------------------------------------------- the clock
 // A board that has just joined a network has its answer within some seconds, if it gets one.
@@ -1089,6 +1096,18 @@ check("sys.timezone() is what Date goes by, summer time included", () => {
   sys.timezone(before);
   seen.push(sys.timezone() === before);
   return String(seen) === "true,13:0,14:0,true,7:0,8:0,true,17:45,17:45,true,23:0,22:0,true,12:0,12:0,true" || String(seen);
+});
+check("a change of time before midnight comes at the right second, and sys.utcOffset() says the same", () => {
+  const before = sys.timezone(), seen = [], nuuk = "<-02>2<-01>,M3.5.0/-1,M10.5.0/0";
+  const at = [Date.UTC(2026, 0, 15), Date.UTC(2026, 2, 29, 1), Date.UTC(2026, 9, 25, 1)].flatMap(t => [t - 1000, t]);
+  const other = at.map(ms => sys.utcOffset(nuuk, ms));
+  seen.push(sys.timezone() === before, sys.timezone(nuuk), ...at.map(ms => -new Date(ms).getTimezoneOffset()));
+  sys.timezone(before);
+  return String([...seen, ...other]) === "true,true" + ",-120,-120,-120,-60,-60,-120".repeat(2) || String([...seen, ...other]);
+});
+check("sys.utcOffset() refuses what is no zone or no time", () => {
+  const refused = (...args) => { try { sys.utcOffset(...args); } catch (e) { return e instanceof TypeError; } };
+  return sys.utcOffset(null, 0) === 0 && refused("Europe/Berlin", 0) && refused("CET-1", NaN) && refused("CET-1");
 });
 check("sys.timezone() refuses what the C library would take for UTC", () => {
   const before = sys.timezone();
@@ -1260,6 +1279,40 @@ check("sys.backlight still accepts 0 deliberately", () => {
   return true;
 });
 check("console.log accepts many args", () => { console.log("  (console ok)", 1, true); return true; });
+
+await pause();
+
+// 9 MB of each, and there are 8. The engine counts neither texts nor buffers of this size
+// when it decides whether to collect.
+check("texts of 100 KB in cycles are collected before memory runs out", () => {
+  const text = "x".repeat(100 * 1024);
+  for (let i = 0; i < 90; i++) { const o = { text: ["", text].join("y") }; o.o = o; }
+  return true;
+});
+check("so are buffers", () => {
+  for (let i = 0; i < 90; i++) { const o = { buffer: new Uint8Array(100 * 1024) }; o.o = o; }
+  return true;
+});
+// The engine takes its small pieces from pages it has already, so the first call of a hook
+// after a collection can be the one for the next large piece.
+check("and pieces of a third of what is free", () => {
+  sys.gc();
+  const size = sys.heap().psram * 0.35 | 0;
+  for (let i = 0; i < 8; i++) { const o = { buffer: new Uint8Array(size) }; o.o = o; }
+  return true;
+});
+// One comes once half of what the last one left is used. So 57% of what is free now brings
+// one, unless a collection after the first 42% counts.
+check("sys.gc() counts as a collection, and no other follows for nothing", () => {
+  sys.gc();
+  const free = sys.heap().psram;
+  const take = part => Array.from({ length: free * part / 102400 | 0 }, () => new Uint8Array(100 * 1024));
+  const held = [take(0.42)];
+  sys.gc();
+  const dropped = new WeakRef((() => { const o = {}; o.o = o; return o; })());
+  held.push(take(0.15));
+  return dropped.deref() !== undefined || `collected with ${sys.heap().psram} of ${free} free`;
+});
 
 await pause();
 
@@ -1512,6 +1565,7 @@ function nextApp(path, log, hung, wanted, pass, fail, skips) {
   const t = lv.timer(50, () => {
     t.stop();
     reads("a backlight level set while an app starts stands", 55);
+    is("a script goes on behind a NUL", globalThis.behindNul, true);
     // Read only now, because a timer of the last app would have added a line by then.
     const said = (fs.read(log) || "").trim().split("\n");
     const took = started - Number(said.pop());
@@ -1555,7 +1609,7 @@ function finish(left) {
 function switchApps() {
   const hung = new Error().stack.includes("/app.js:") ? HUNG : null;
   const args = [NEXT_APP, EXIT_LOG, hung, levelAtStart, pass, fail, skips].map(a => JSON.stringify(a));
-  const source = `${summarize}\n${nextApp}\nnextApp(${args});\n`;
+  const source = `${summarize}\n${nextApp}\nnextApp(${args});\n// \0\nglobalThis.behindNul = true;\n`;
   if (!fs.available() || !fs.write(NEXT_APP, source) || fs.read(NEXT_APP) !== source) {
     check("what one app leaves the next", () => new Skip("no storage to put a second app on"));
     summarize(pass, fail, skips);

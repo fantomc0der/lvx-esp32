@@ -1519,6 +1519,37 @@ it("sys.timezone() takes the zones that the board takes, and keeps the one it ha
   eq([sys.timezone(), sys.timezone(null), sys.timezone()], ["UTC0", true, null], "the next app has it, and can clear it");
 });
 
+it("sys.utcOffset() says what the board says, and leaves the zone alone", () => {
+  const cpp = readFileSync("firmware/host-test/tests/test_modules.cpp", "utf8");
+  const [, table] = cpp.match(/ kOffsets\[\] = \{\n([^]*?)\n\};/);
+  const rows = [...table.matchAll(/^    \{"(.*)", "(.*)", (-?\d+)\},$/gm)];
+  eq([rows.length, rows.length > 30], [table.split("\n").length, true], "every row is read");
+  const sys = makeSys();
+  for (const [, zone, from, minutes] of rows) eq(sys.utcOffset(zone, Date.parse(from)), +minutes, `${zone} at ${from}`);
+  const summer = "CET-1CEST,M3.5.0,M10.5.0/3", change = Date.UTC(2026, 2, 29, 1);
+  eq([sys.utcOffset(null, 0), sys.utcOffset("AAA0:00:30", 0), sys.utcOffset(summer, 8.64e15), sys.utcOffset(summer, -8.64e15),
+    sys.utcOffset(summer, change - 0.5)], [0, -0.5, 120, 120, 60]);
+  for (const bad of [undefined, 0, {}, "", "CET-1\0", "Europe/Berlin", "CET-1CEST"])
+    throws(() => sys.utcOffset(bad, 0), TypeError, "needs a POSIX time zone");
+  for (const bad of [undefined, null, "0", {}, NaN, Infinity, -Infinity, 8.64e15 + 1, -8.64e15 - 1])
+    throws(() => sys.utcOffset("CET-1", bad), TypeError, "milliseconds since 1970");
+  eq(sys.timezone(), null);
+});
+
+it("the clock of another city in the binding reference has its time and leaves the board's zone", async () => {
+  const env = makeLv(), sys = makeSys({ uptime: env.uptime });
+  new Function("lv", "sys", docExample("#### Another place's time"))(env.lv, sys);
+  const [label] = env.screen.kids;
+  await env.advance(9000);
+  eq(label.props.text, "--:--", "no answer yet");
+  sys.clockSet(Date.UTC(2026, 6, 1, 13, 5));
+  await env.advance(1000);
+  eq([label.props.text, sys.timezone()], ["09:05", null], "in summer");
+  sys.clockSet(Date.UTC(2026, 11, 31, 1, 5));
+  await env.advance(1000);
+  eq(label.props.text, "20:05", "in winter, and on the day before");
+});
+
 it("the clock in the binding reference shows the time once there is one", async () => {
   const env = makeLv(), sys = makeSys({ uptime: env.uptime });
   new Function("lv", "sys", docExample("### What time it is"))(env.lv, sys);
