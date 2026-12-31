@@ -142,7 +142,7 @@ void colour_parsing() {
 void props_may_be_missing() {
   expect_output("props: every maker and .set() take something that is no object",
                 R"JS(
-                  const tags = Object.keys(lv).filter(k => !["screen", "size", "timer", "symbol"].includes(k));
+                  const tags = Object.keys(lv).filter(k => !["screen", "size", "textWidth", "timer", "symbol"].includes(k));
                   let made = 0;
                   for (const tag of tags)
                     for (const none of [undefined, null, 5, "text"])
@@ -1645,6 +1645,235 @@ void what_a_size_follows() {
   check("sizes: and wraps at the w it is given", wrapped.first == 100 && wrapped.second > 16);
 }
 
+// ---- digits of one width, and how wide a text is -----------------------------
+
+// Every size a script can pick, and what a label with this text measures in it.
+const char *const kDigits = R"JS(
+  const s = lv.screen(), sizes = [14, 16, 20, 28, 40];
+  const wide = (text, props) => {
+    const l = lv.label(s, { text, ...props }), w = l.bounds().w;
+    l.delete();
+    return w;
+  };
+  const wrong = [], want = (is, what) => { if (!is) wrong.push(what); };
+)JS";
+
+void digits_can_have_one_width() {
+  expect_output("digits: a time is as wide as any other, in every font", (std::string(kDigits) + R"JS(
+    for (const font of sizes) {
+      const props = { font, fixedDigits: true }, zero = wide("0", props);
+      for (let d = 0; d < 10; d++) {
+        want(wide(`${d}`, props) === zero, `${font}: ${d}`);
+        // Next to each character of a time and of a readout, on either side.
+        for (const [text, as] of [[`${d}${d}:${d}${d}`, "00:00"], [`-${d}.${d} V`, "-0.0 V"], [`T${d}7%`, "T07%"], [`${d}/${d},${d}+${d}`, "0/0,0+0"]])
+          want(wide(text, props) === wide(as, props), `${font}: ${text}`);
+      }
+      want(zero === Math.max(...[..."0123456789"].map(d => wide(d, { font }))), `${font}: the widest digit's`);
+      want(wide("11:11", { font }) < wide("00:00", { font }), `${font}: differs without`);
+      for (const c of ":.-, %") want(wide(c, props) === wide(c, { font }), `${font}: ${c}`);
+      want(wide("Wave AVATAR To", props) === wide("Wave AVATAR To", { font }), `${font}: letters`);
+    }
+    console.log("digits=" + (wrong.join("; ") || "one width"));
+  )JS").c_str(), "digits=one width");
+
+  // What is drawn: every digit of 40 pixels in the middle of its room.
+  check("digits: labels are made", run_script("lv.label(lv.screen(), { font: 40 }); lv.label(lv.screen(), { font: 40, fixedDigits: true });"));
+  const lv_font_t *plain = lv_obj_get_style_text_font(on_screen(0), LV_PART_MAIN), *fixed = lv_obj_get_style_text_font(on_screen(1), LV_PART_MAIN);
+  for (uint32_t digit = '0'; digit <= '9'; digit++) {
+    lv_font_glyph_dsc_t was, is;
+    lv_font_get_glyph_dsc(plain, &was, digit, 0);
+    lv_font_get_glyph_dsc(fixed, &is, digit, '.');  // which a 7 is kerned to
+    const std::string name = std::string("digits: ") + static_cast<char>(digit);
+    check_eq((name + " is moved by half of what it is given").c_str(), is.ofs_x - was.ofs_x, (is.adv_w - was.adv_w) / 2);
+    check((name + " has the same picture").c_str(), is.gid.index == was.gid.index && is.box_w == was.box_w &&
+          lv_font_get_glyph_static_bitmap(&is) == lv_font_get_glyph_static_bitmap(&was));
+  }
+  check("digits: and lines as high", plain->line_height == fixed->line_height && plain->base_line == fixed->base_line);
+  jsvm_stop();
+  host_settle();
+}
+
+// The prop goes with the font a widget has, its own or not, and with what is in it.
+void fixed_digits_go_with_the_font() {
+  expect_output("digits: with a font given before, after or by what the widget is in", (std::string(kDigits) + R"JS(
+    const wideIn = (props, make, then) => {
+      const box = lv.box(s, props), l = make(box);
+      then?.(box, l);
+      const w = l.bounds().w;
+      box.delete();
+      return w;
+    };
+    const label = props => box => lv.label(box, { text: "11:11", ...props });
+    const fix = { fixedDigits: true }, plain = { fixedDigits: false };
+    const w = Object.fromEntries(sizes.map(font => [font, { plain: wide("11:11", { font }), fixed: wide("00:00", { font }) }]));
+    const rows = [
+      ["on its own, in the screen's font", wide("11:11", fix), w[14].fixed],
+      ["then a font", wideIn({}, label(fix), (b, l) => l.set({ font: 28 })), w[28].fixed],
+      ["a font, then the prop", wideIn({}, label({ font: 28 }), (b, l) => l.set(fix)), w[28].fixed],
+      ["another font", wideIn({}, label({ font: 28, ...fix }), (b, l) => l.set({ font: 40 })), w[40].fixed],
+      ["a font there is not", wideIn({}, label({ font: 28, ...fix }), (b, l) => l.set({ font: 99 })), w[28].fixed],
+      ["off again", wideIn({}, label({ font: 28, ...fix }), (b, l) => l.set(plain)), w[28].plain],
+      ["off, without a font", wideIn({ font: 20 }, label(fix), (b, l) => l.set(plain)), w[20].plain],
+      ["and then the box's font", wideIn({ font: 20 }, label(fix), (b, l) => { l.set(plain); b.set({ font: 40 }); }), w[40].plain],
+      ["over the box's font", wideIn({ font: 20 }, label(fix)), w[20].fixed],
+      ["which changes", wideIn({ font: 20 }, label(fix), b => b.set({ font: 40 })), w[40].fixed],
+      ["two boxes further out", wideIn({ font: 20 }, b => lv.label(lv.box(b, fix), { text: "11:11", ...fix }), b => b.set({ font: 28 })), w[28].fixed],
+      ["and off in the one between", wideIn({ font: 20 }, b => { const mid = lv.box(b, fix); mid.label = lv.label(mid, { text: "11:11" }); mid.set(plain); return mid.label; }), w[20].plain],
+      ["one with a font keeps it", wideIn({ font: 20 }, label({ font: 16, ...fix }), b => b.set({ font: 40 })), w[16].fixed],
+      ["and one with a font and not the prop", wideIn({ font: 20 }, label({ font: 16 }), b => b.set({ font: 40, ...fix })), w[16].plain],
+      ["given to the box", wideIn({ font: 20, ...fix }, label({})), w[20].fixed],
+      ["which a false in it does not end", wideIn({ font: 20, ...fix }, label(plain)), w[20].fixed],
+      ["and a false in the box does", wideIn({ font: 20, ...fix }, label({}), b => b.set(plain)), w[20].plain],
+    ];
+    for (const [name, is, as] of rows) want(is === as, `${name}: ${is}, not ${as}`);
+
+    const caption = make => make("11:11") === make("00:00");
+    want(caption(text => lv.button(s, { text, font: 28, ...fix }).bounds().w), "a button's caption");
+    want(!caption(text => lv.button(s, { text, font: 28 }).bounds().w), "a button's caption without");
+    want(caption(text => lv.checkbox(s, { text, ...fix }).bounds().w), "a checkbox's");
+    console.log("digits=" + (wrong.join("; ") || "with the font"));
+  )JS").c_str(), "digits=with the font");
+
+  // A row's caption is as wide as the row, so this looks at the font it is drawn in.
+  check("digits: a row is made", run_script("lv.list(lv.screen()).add('11').set({ fixedDigits: true });"));
+  const lv_font_t *font = lv_obj_get_style_text_font(lv_obj_get_child(lv_obj_get_child(on_screen(0), 0), 0), LV_PART_MAIN);
+  check_eq("digits: in a row's caption", lv_font_get_glyph_width(font, '1', '1'), lv_font_get_glyph_width(font, '0', 0));
+  jsvm_stop();
+  host_settle();
+
+  // One font for all that have it, however deep: they are made for good.
+  check("digits: a label is made in two boxes", run_script("const p = { fixedDigits: true }; lv.label(lv.box(lv.box(lv.screen(), p), p), p);"));
+  lv_obj_t *outer = on_screen(0), *label = lv_obj_get_child(lv_obj_get_child(outer, 0), 0);
+  check("digits: all three share a font", lv_obj_get_style_text_font(label, LV_PART_MAIN) == lv_obj_get_style_text_font(outer, LV_PART_MAIN));
+  jsvm_stop();
+  host_settle();
+}
+
+void a_text_can_be_measured() {
+  expect_output("textWidth: is what a label measures", (std::string(kDigits) + R"JS(
+    const texts = ["", "11:11", "AVATAR To 17.5 %", "one\ntwo and three\nx", "one\r\ntwo", "one\rtwo and three", "\n", " a ", "21\u00b0 " + lv.symbol.wifi, "\u00e9", "x".repeat(300), "7\t7"];
+    for (const text of texts)
+      for (const props of [{}, { font: 14 }, { font: 40 }, { fixedDigits: true }, { font: 28, fixedDigits: true }, { font: 99 }, { font: null, fixedDigits: null }]) {
+        const is = lv.textWidth(text, props), as = wide(text, props);
+        want(is === as, `${JSON.stringify(text)} ${JSON.stringify(props)}: ${is}, not ${as}`);
+      }
+    want(lv.textWidth("ab") === wide("ab", {}) && lv.textWidth("ab", undefined) === wide("ab", {}), "without props");
+    want(lv.textWidth(1234) === wide("1234", {}), "a number");
+    s.set({ font: 20 });
+    want(lv.textWidth("ab") === wide("ab", { font: 20 }), "the screen's font");
+    s.set({ font: 14 });
+    const says = fn => { try { return `${fn()}`; } catch (e) { return `${e.name}: ${e.message}`; } };
+    want(says(() => lv.textWidth()) === "TypeError: textWidth(text, props) needs a text", "no text");
+    for (const props of [40, null, "28", true])
+      want(says(() => lv.textWidth("a", props)) === "TypeError: textWidth(text, props) needs an object, as in { font: 28 }", `${props}`);
+    want(says(() => lv.textWidth("a", { get font() { throw new Error("no"); } })) === "Error: no", "a getter");
+    want(says(() => lv.textWidth("a", { font: Symbol("x") })).startsWith("TypeError"), "a symbol for a font");
+    want(says(() => lv.textWidth(Symbol("x"))).startsWith("TypeError"), "a symbol for a text");
+    console.log("text=" + (wrong.join("; ") || "as a label"));
+  )JS").c_str(), "text=as a label");
+}
+
+// ---- a list row with columns ------------------------------------------------
+
+const char *const kLog = R"JS(
+  const s = lv.screen(), list = lv.list(s, { w: 300, h: 160 });
+  const cells = (row, ...texts) => [["20%", "left"], ["45%", "left"], ["35%", "right"]].map(([w, textAlign], i) =>
+    lv.label(row, { w, textAlign, text: texts[i], fixedDigits: true }));
+  const at = ws => ws.map(w => w.bounds()).map(b => `${b.x}+${b.w}`).join(" ");
+  const got = {};
+)JS";
+
+void a_row_can_have_columns() {
+  expect_output("row: its columns are in line with those of the next", (std::string(kLog) + R"JS(
+    const a = cells(list.add().set({ gap: 0 }), "#1", "focus", "5:00"), b = cells(list.add().set({ gap: 0 }), "#118", "long break", "25:00");
+    const row = list.add("x"), inside = row.bounds();
+    const [first, , last] = a.map(w => w.bounds());
+    // Whole pixels of a part of the row, so the last can end a pixel or two short.
+    const short = inside.x + inside.w - last.x - last.w;
+    console.log("columns=" + [at(a) === at(b), first.x === inside.x, short >= 0 && short < 3, a[0].bounds().y < b[0].bounds().y]);
+  )JS").c_str(), "columns=true,true,true,true");
+
+  expect_output("row: without a text it has no label, and with one that is empty it has", R"JS(
+    const list = lv.list(lv.screen()), bare = list.add(), empty = list.add(""), said = list.add("x");
+    const next = row => lv.label(row, { text: "y" }).index();
+    const tall = [bare, empty, said].map(row => row.bounds().h);
+    console.log("labels=" + [next(bare), next(empty), next(said), tall]);
+  )JS", "labels=0,1,1,0,16,16");
+
+  // The last row's label was made by .set() and not by LVGL. All are cut where the row ends.
+  check("row: rows are made", run_script(R"JS(
+    const list = lv.list(lv.screen(), { w: 200 }), long = "x".repeat(99);
+    list.add(long);
+    list.add().set({ text: long });
+    list.add("was").clean().set({ text: long });
+  )JS"));
+  lv_obj_t *list = on_screen(0);
+  lv_obj_update_layout(list);
+  for (int32_t i = 0; i < 3; i++) {
+    lv_obj_t *caption = lv_obj_get_child(lv_obj_get_child(list, i), 0);
+    const std::string name = "row: the caption of row " + std::to_string(i);
+    check_eq((name + " runs round").c_str(), lv_label_get_long_mode(caption), LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
+    check_eq((name + " has the row's width").c_str(), lv_obj_get_width(caption), lv_obj_get_content_width(lv_obj_get_parent(caption)));
+  }
+  jsvm_stop();
+  host_settle();
+}
+
+std::string read_file(const char *path) {
+  std::string out;
+  if (FILE *f = fopen(path, "rb")) {
+    char buf[4096];
+    for (size_t n; (n = fread(buf, 1, sizeof(buf), f)) > 0;) out.append(buf, n);
+    fclose(f);
+  }
+  return out;
+}
+
+// The nth example under a heading of the binding reference.
+std::string doc_example(const char *heading, int nth = 0) {
+  const std::string text = read_file(BINDING_API_PATH);
+  size_t at = text.find(std::string("\n") + heading + "\n");
+  for (int i = 0; i <= nth && at != std::string::npos; i++) at = text.find("```js\n", at + 1);
+  if (at == std::string::npos) return "throw new Error('no such example')";
+  return text.substr(at + 6, text.find("\n```", at) - at - 6);
+}
+
+void the_examples_in_the_docs_stand_still_and_line_up() {
+  expect_output("docs: the clock never moves", (doc_example("### A number that changes") + R"JS(
+    const places = new Set();
+    for (let s = 0; s <= 25 * 60; s++) places.add(JSON.stringify(clock.set({ text: show(s) }).bounds()));
+    const still = places.size;
+    clock.set({ fixedDigits: false });
+    places.clear();
+    for (let s = 0; s <= 60; s++) places.add(clock.set({ text: show(s) }).bounds().x);
+    console.log("places=" + still + (places.size > 5 ? ", and many without" : ", and " + places.size));
+  )JS").c_str(), "places=1, and many without");
+  expect_output("docs: the width of a column", (doc_example("#### How wide a text is") +
+    "console.log('width=' + (numbers === lv.label(lv.screen(), { font: 20, fixedDigits: true, text: '11:47' }).bounds().w));").c_str(), "width=true");
+
+  check("docs: the rows with columns run", run_script(doc_example("### A row with columns").c_str()));
+  lv_obj_t *list = on_screen(0);
+  lv_obj_update_layout(list);
+  check_eq("docs: three rows", static_cast<int>(lv_obj_get_child_count(list)), 3);
+  for (int32_t row = 0; row < 3; row++) {
+    lv_obj_t *button = lv_obj_get_child(list, row);
+    lv_area_t inside;
+    lv_obj_get_content_coords(button, &inside);
+    const std::string name = "docs: row " + std::to_string(row);
+    check_eq((name + " has its height").c_str(), lv_obj_get_height(button), lv_obj_get_height(lv_obj_get_child(list, 0)));
+    for (int32_t i = 0; i < 3; i++) {
+      lv_obj_t *cell = lv_obj_get_child(button, i), *first = lv_obj_get_child(lv_obj_get_child(list, 0), i);
+      const std::string column = name + " column " + std::to_string(i);
+      check_eq((column + " starts where the first row's does").c_str(), cell->coords.x1, first->coords.x1);
+      check_eq((column + " ends there too").c_str(), cell->coords.x2, first->coords.x2);
+      check((column + " is inside the row").c_str(), cell->coords.x1 >= inside.x1 && cell->coords.x2 <= inside.x2);
+    }
+    check((name + " reaches the edge").c_str(), inside.x2 - lv_obj_get_child(button, 2)->coords.x2 < 3);
+  }
+  jsvm_stop();
+  host_settle();
+}
+
 struct Look {
   Panel panel;
   lv_obj_flag_t flags;
@@ -1696,6 +1925,8 @@ const TwoWay kTwoWay[] = {
     {"textAlign", "label", {"'theme'", "'right'", "'center'"}, "'theme'"},
     {"textAlign", "textarea", {"'theme'", "'right'", "'center'"}, "'theme'"},
     {"longMode", "label", {"'wrap'", "'dots'", "'clip'"}, "'wrap'"},
+    {"fixedDigits", "label", {"false", "true"}, "false"},
+    {"fixedDigits", "textarea", {"false", "true"}, "false"},
     {"disabled", "button", {"false", "true"}, "false"},
     {"disabled", "row", {"false", "true"}, "false"},
     {"disabled", "slider", {"false", "true"}, "false"},
@@ -1725,9 +1956,9 @@ void a_prop_can_be_set_and_set_back() {
       if (p.only && strcmp(p.only, m.tag) != 0) continue;
       const std::string name = std::string("two ways: ") + p.key + " on " + m.tag;
       const std::string others = others_than(p.key);
-      const std::string start = strcmp(m.tag, "textarea") == 0 ? "text: 'x', value: 'one two three', "
+      const std::string start = strcmp(m.tag, "textarea") == 0 ? "text: 'x', value: 'one two three 11', "
                                 // Too long for its line, and with a line that has room to move in.
-                                : strcmp(m.tag, "label") == 0 ? "text: 'one two three four five', w: 100, h: 20, "
+                                : strcmp(m.tag, "label") == 0 ? "text: '11 two three four five', w: 100, h: 20, "
                                 : strcmp(m.tag, "box") == 0 ? "w: 100, h: 40, flex: 'row', "
                                 : strcmp(m.tag, "roller") == 0 ? "options: ['a', 'b', 'c'], value: 1, "
                                 // Taller than the screen without, which then shows a scroll bar of its own.
@@ -1847,16 +2078,6 @@ void a_place_keeps_what_is_not_given() {
   }
 }
 
-std::string read_file(const char *path) {
-  std::string out;
-  if (FILE *f = fopen(path, "rb")) {
-    char buf[4096];
-    for (size_t n; (n = fread(buf, 1, sizeof(buf), f)) > 0;) out.append(buf, n);
-    fclose(f);
-  }
-  return out;
-}
-
 // The line decides while `oneLine` is on, and the `h` a script gave when it is off.
 void one_line_and_h_are_separate() {
   auto tall = [](const char *js) {
@@ -1943,6 +2164,11 @@ std::string state_of(lv_obj_t *w) {
   out += numbers("a background, opacity, gaps, text align and state",
                  {own(LV_STYLE_BG_OPA), own(LV_STYLE_OPA), own(LV_STYLE_PAD_ROW), own(LV_STYLE_PAD_COLUMN),
                   own(LV_STYLE_TEXT_ALIGN), lv_obj_has_state(w, LV_STATE_DISABLED)});
+  const lv_font_t *font = lv_obj_get_style_text_font(w, LV_PART_MAIN);
+  lv_style_value_t v;
+  out += numbers("a font of its own, and its digits",
+                 {lv_obj_get_local_style_prop(w, LV_STYLE_TEXT_FONT, &v, LV_PART_MAIN) == LV_STYLE_RES_FOUND,
+                  lv_font_get_glyph_width(font, '0', 0), lv_font_get_glyph_width(font, '1', 0)});
   if (lv_obj_check_type(w, &lv_label_class)) out += numbers("long mode", {lv_label_get_long_mode(w)});
   if (lv_obj_has_class(w, &lv_arc_class))  // a spinner too
     out += numbers("width", {lv_obj_get_style_arc_width(w, LV_PART_MAIN), lv_obj_get_style_arc_width(w, LV_PART_INDICATOR)});
@@ -1987,7 +2213,7 @@ const Reset kResets[] = {
     {"disabled", "slider", {"true", "false"}},   {"disabled", "switch", {"true", "false"}},
     {"disabled", "arc", {"true", "false"}},      {"disabled", "checkbox", {"true", "false"}},
     {"disabled", "roller", {"true", "false"}},   {"disabled", "dropdown", {"true", "false"}},
-    {"disabled", "textarea", {"true", "false"}},
+    {"disabled", "textarea", {"true", "false"}},    {"fixedDigits", nullptr, {"true", "false"}},
 };
 
 // What the runtime puts back when a prop goes from one render to the next, on every tag
@@ -2066,6 +2292,44 @@ void a_render_that_changes_one_part_of_a_place_keeps_the_rest() {
   }
   jsvm_stop();
   host_settle();
+}
+
+// A row goes from a text to columns and back, and its columns stay in line and in order.
+void the_runtime_gives_a_row_its_columns() {
+  const std::string ui = read_file(UI_RUNTIME_PATH);
+  run_script("");
+  const size_t mark = host_serial_mark();
+  jsvm_repl_line((ui + R"JS(
+    {
+    const h = UI.h, held = {};
+    const cell = (id, i, text) => h("label", { w: ["20%", "45%", "35%"][i], textAlign: i === 2 ? "right" : "left", text, ref: w => { if (w) held[id + i] = w; } });
+    const row = ([id, ...texts]) => h("row", { key: id, gap: 0, ref: w => { if (w) held[id] = w; } },
+      texts.length === 1 ? texts[0] : texts.map((text, i) => cell(id, i, text)));
+    const tree = rows => h("list", { w: 300, h: 160 }, rows.map(row));
+    globalThis.at = id => [0, 1, 2].map(i => held[id + i].bounds()).map(b => b.x + "+" + b.w).join(" ");
+    globalThis.held = held;
+    globalThis.root = UI.render(tree([["a", "1", "x", "5:00"], ["b", "22", "long one", "25:00"], ["c", "just text"], ["d", null]]));
+    globalThis.go = rows => root.update(tree(rows));
+    }
+  )JS").c_str());
+  const auto says = [&](const char *name, const char *js, const char *want) {
+    const size_t from = host_serial_mark();
+    jsvm_repl_line((std::string("console.log('says=' + (") + js + "))").c_str());
+    host_settle();
+    check((std::string("row in the runtime: ") + name).c_str(), host_serial_contains_since(from, (std::string("says=") + want + "\n").c_str()));
+  };
+  says("the columns are in line", "at('a') === at('b')", "true");
+  says("a row with nothing in it is as high as one with a text", "held.d.bounds().h === held.c.bounds().h && held.d.bounds().h > 0", "true");
+  says("a text gives way to columns", "(go([['a', '1', 'x', '5:00'], ['b', '22', 'long one', '25:00'], ['c', '3', 'y', '1:00'], ['d', '4', 'z', '2:00']]), "
+       "[at('c') === at('a'), at('d') === at('a'), held.c0.index()])", "true,true,0");
+  says("the text of a column changes", "(go([['a', '100', 'longer', '15:00'], ['b', '22', 'long one', '25:00']]), at('a') === at('b'))", "true");
+  says("rows change places", "(globalThis.was = [held.a, held.a0], go([['b', '22', 'long one', '25:00'], ['n', '3', 'new', '0:01'], ['a', '100', 'longer', '15:00']]), "
+       "[held.a.index(), held.b.index(), held.n.index(), held.a === was[0] && held.a0 === was[1], at('n') === at('a'), "
+       "[0, 1, 2].map(i => held['a' + i].index()).join('')])", "2,0,1,true,true,012");
+  says("columns give way to a text", "(go([['a', 'text again']]), held.a === was[0] && lv.label(held.a).index())", "1");
+  jsvm_stop();
+  host_settle();
+  check("row in the runtime: nothing was reported", !host_serial_contains_since(mark, "ERROR"));
 }
 
 // A `flexAlign` without a `flex` lays out as on a new widget, whatever `flex` there was.
@@ -3086,6 +3350,12 @@ int main() {
   a_gap_is_between_children();
   an_opacity_goes_for_what_is_inside();
   text_is_aligned_inside_a_label();
+  digits_can_have_one_width();
+  fixed_digits_go_with_the_font();
+  a_text_can_be_measured();
+  a_row_can_have_columns();
+  the_examples_in_the_docs_stand_still_and_line_up();
+  the_runtime_gives_a_row_its_columns();
   a_label_does_what_its_long_mode_says();
   a_box_is_plain();
   a_card_is_as_the_docs_say();

@@ -289,7 +289,7 @@ void every_kind_in_every_state() {
   std::string tags;
   for (auto &k : kKinds) tags += std::string("'") + k.tag + "',";
   run_script("");
-  const std::string missed = js_value("Object.keys(lv).filter(n => typeof lv[n] === 'function' && !['screen', 'size', 'timer', " +
+  const std::string missed = js_value("Object.keys(lv).filter(n => typeof lv[n] === 'function' && !['screen', 'size', 'textWidth', 'timer', " +
                                       tags + "].includes(n)).join()");
   if (missed.empty()) ok("degenerate: every kind of widget is in the table");
   else bad("degenerate: every kind of widget is in the table", missed);

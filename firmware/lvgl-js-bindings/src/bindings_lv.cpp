@@ -11,6 +11,8 @@
 
 #include "jsvm_internal.h"
 
+#include <forward_list>
+
 #include <lvgl_private.h>  // whether a layout pass is running, and what a finger is on
 
 // ---------------------------------------------------------------- names for values
@@ -76,6 +78,54 @@ static const lv_font_t *font_by_size(int px) {
 #endif
     default: return nullptr;
   }
+}
+
+// ---------------------------------------------------------------- digits of one width
+
+// The digits of these fonts differ in width, and LVGL has no fixed pitch to ask for. So
+// `fixedDigits` is a font of its own to LVGL: a copy of the other's few fields, with its
+// bitmaps, in which each digit takes the room of the widest one and stands in the middle of
+// that. A widget and LVGL's drawing keep a pointer to it, so one that has been made stays.
+//
+// The font is also where the prop is kept. One that is `borrowed` is on a widget that was
+// given no `font`, over the one that it takes on from the widget it is in.
+struct FixedFont {
+  lv_font_t font;
+  const lv_font_t *plain;
+  int32_t pitch;
+  bool borrowed;
+};
+
+static bool is_digit(uint32_t letter) { return letter >= '0' && letter <= '9'; }
+
+// Neither side of a digit is kerned, or how wide a text is would depend on which digit it is.
+static bool fixed_glyph_cb(const lv_font_t *font, lv_font_glyph_dsc_t *out, uint32_t letter, uint32_t next) {
+  const FixedFont *fixed = static_cast<const FixedFont *>(font->user_data);
+  const lv_font_t *plain = fixed->plain;
+  if (!plain->get_glyph_dsc(plain, out, letter, is_digit(letter) || is_digit(next) ? 0 : next)) return false;
+  if (is_digit(letter)) {
+    out->ofs_x += (fixed->pitch - out->adv_w) / 2;
+    out->adv_w = fixed->pitch;
+  }
+  return true;
+}
+
+static const FixedFont *fixed_font(const lv_font_t *font) {
+  return font->get_glyph_dsc == fixed_glyph_cb ? static_cast<const FixedFont *>(font->user_data) : nullptr;
+}
+
+static const lv_font_t *with_fixed_digits(const lv_font_t *font, bool borrowed) {
+  static std::forward_list<FixedFont> made;  // two at most for each font there is
+  const FixedFont *fixed = fixed_font(font);
+  const lv_font_t *plain = fixed ? fixed->plain : font;
+  for (const FixedFont &f : made)
+    if (f.plain == plain && f.borrowed == borrowed) return &f.font;
+  made.push_front({*plain, plain, 0, borrowed});
+  FixedFont &f = made.front();
+  f.font.get_glyph_dsc = fixed_glyph_cb;
+  f.font.user_data = &f;
+  for (uint32_t digit = '0'; digit <= '9'; digit++) f.pitch = LV_MAX(f.pitch, lv_font_get_glyph_width(plain, digit, 0));
+  return &f.font;
 }
 
 // ---------------------------------------------------------------- reading props
@@ -409,7 +459,7 @@ struct Props {
   Prop<Themed<lv_color_t>> indicator_color, knob_color, track_color;  // slider, bar, arc, spinner, switch
   Prop<Pair> range;
   Prop<WidgetValue> value;
-  Prop<bool> scroll, hidden, clickable;
+  Prop<bool> scroll, hidden, clickable, fixed_digits;
   Prop<bool> disabled;  // what a person operates
   Prop<const lv_label_long_mode_t *> long_mode;  // label
   Prop<const int32_t *> flex;
@@ -448,6 +498,7 @@ static bool read_props(JSContext *ctx, JSValueConst props, const lv_obj_class_t 
   in.theme_fill("bg", &p->bg);
   in.color("color", &p->color);
   in.number("font", &p->font);
+  in.flag("fixedDigits", &p->fixed_digits);
   in.pair("range", &p->range);
   in.value("value", cls, &p->value);
   in.number("pad", &p->pad);
@@ -524,7 +575,13 @@ static void widget_set_text(lv_obj_t *obj, const char *text) {
       lv_obj_t *c = lv_obj_get_child(obj, i);
       if (lv_obj_check_type(c, &lv_label_class)) { lbl = c; break; }
     }
-    if (!lbl) lbl = lv_label_create(obj);
+    if (!lbl) {
+      lbl = lv_label_create(obj);
+      if (lv_obj_check_type(obj, &lv_list_button_class)) {  // like the one that LVGL makes a row with
+        lv_label_set_long_mode(lbl, LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
+        lv_obj_set_flex_grow(lbl, 1);
+      }
+    }
     lv_label_set_text(lbl, text);
     lv_obj_center(lbl);
   }
@@ -1021,6 +1078,37 @@ static void set_text_align(lv_obj_t *obj, const Themed<lv_text_align_t> &align) 
   part_set_style(obj, LV_PART_MAIN, LV_STYLE_TEXT_ALIGN, align.theme, v);
 }
 
+// The font that a widget has over what the theme and the widget it is in give it, or null.
+static const lv_font_t *local_font(lv_obj_t *obj) {
+  lv_style_value_t v = {};
+  if (lv_obj_get_local_style_prop(obj, LV_STYLE_TEXT_FONT, &v, LV_PART_MAIN) != LV_STYLE_RES_FOUND) return nullptr;
+  return static_cast<const lv_font_t *>(v.ptr);
+}
+
+static void borrow_font(lv_obj_t *obj) {
+  lv_obj_remove_local_style_prop(obj, LV_STYLE_TEXT_FONT, LV_PART_MAIN);
+  lv_obj_set_style_text_font(obj, with_fixed_digits(lv_obj_get_style_text_font(obj, LV_PART_MAIN), true), 0);
+}
+
+// Either may be left out: `font` is null then. Without a font of its own a widget goes on
+// with the one it takes on, and what is in it with this one's, so whatever has borrowed one
+// in there borrows again.
+static void set_font(lv_obj_t *obj, const lv_font_t *font, const Prop<bool> &fixed_digits) {
+  const lv_font_t *had = local_font(obj);
+  const FixedFont *fixed = had ? fixed_font(had) : nullptr;
+  if (!font) font = !fixed ? had : fixed->borrowed ? nullptr : fixed->plain;
+  const bool fix = fixed_digits.given ? fixed_digits.v : fixed != nullptr;
+  if (font) lv_obj_set_style_text_font(obj, fix ? with_fixed_digits(font, false) : font, 0);
+  else if (fix) borrow_font(obj);
+  else if (had) lv_obj_remove_local_style_prop(obj, LV_STYLE_TEXT_FONT, LV_PART_MAIN);
+
+  lv_obj_tree_walk(obj, [](lv_obj_t *in, void *top) {
+    const lv_font_t *own = in == top ? nullptr : local_font(in);
+    if (own && fixed_font(own) && fixed_font(own)->borrowed) borrow_font(in);
+    return LV_OBJ_TREE_WALK_NEXT;
+  }, obj);
+}
+
 // The filled part. A switch has one only while it is on, and the theme colors it for that
 // state, which goes before a style for any state.
 static void indicator_set_color(lv_obj_t *obj, const Themed<lv_color_t> &color) {
@@ -1418,10 +1506,8 @@ static void apply_props(lv_obj_t *obj, const Props &p) {
     else lv_obj_set_style_text_color(obj, p.color.v, 0);
   }
 
-  if (p.font.given) {
-    const lv_font_t *f = font_by_size(p.font.v);
-    if (f) lv_obj_set_style_text_font(obj, f, 0);
-  }
+  if (p.font.given || p.fixed_digits.given)
+    set_font(obj, p.font.given ? font_by_size(p.font.v) : nullptr, p.fixed_digits);
   if (p.text_align.given) set_text_align(obj, p.text_align.v);
 
   if (p.range.given) {
@@ -1653,6 +1739,9 @@ static JSValue js_widget_value(JSContext *ctx, JSValueConst this_val, int argc, 
 }
 
 // list.add(text) -> button wrapper (for .on("click", ...))
+//
+// Without a text the row has no label. An empty one would take all the room that the
+// widgets a script puts in the row leave.
 static JSValue js_widget_add(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
   JsvmText text;
   if (argc >= 1 && !text.read(ctx, argv[0])) return JS_EXCEPTION;
@@ -1661,7 +1750,7 @@ static JSValue js_widget_add(JSContext *ctx, JSValueConst this_val, int argc, JS
   if (!lv_obj_check_type(obj, &lv_list_class))
     return JS_ThrowTypeError(ctx, "add() only works on lv.list widgets");
   if (!jsvm_nesting_ok(ctx, obj) || !jsvm_lvgl_room(ctx, JsvmLvglUse::kMake, length_of(text))) return JS_EXCEPTION;
-  lv_obj_t *btn = lv_list_add_button(obj, nullptr, argc >= 1 ? text.c_str() : "");
+  lv_obj_t *btn = lv_list_add_button(obj, nullptr, argc >= 1 ? text.c_str() : nullptr);
   return jsvm_wrap_widget(ctx, btn);
 }
 
@@ -2010,6 +2099,40 @@ static JSValue js_lv_size(JSContext *ctx, JSValueConst, int, JSValueConst *) {
   return o;
 }
 
+// lv.textWidth(text, props?) -> how many pixels wide a label is that has this text and these
+// of its props, `font` and `fixedDigits`, and no `w`. Without a `font` it is the screen's.
+static JSValue js_lv_text_width(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
+  if (argc < 1) return JS_ThrowTypeError(ctx, "textWidth(text, props) needs a text");
+  JsvmText text;
+  if (!text.read(ctx, argv[0])) return JS_EXCEPTION;
+  Prop<int32_t> size;
+  Prop<bool> fixed_digits;
+  if (argc > 1 && !JS_IsUndefined(argv[1])) {
+    // Refused rather than ignored: lv.textWidth(text, 40) would measure in the default font.
+    if (!JS_IsObject(argv[1]))
+      return JS_ThrowTypeError(ctx, "textWidth(text, props) needs an object, as in { font: 28 }");
+    PropReader in(ctx, argv[1]);
+    in.number("font", &size);
+    in.flag("fixedDigits", &fixed_digits);
+    if (!in.ok()) return JS_EXCEPTION;
+  }
+  const lv_font_t *font = size.given ? font_by_size(size.v) : nullptr;
+  if (!font) font = lv_obj_get_style_text_font(lv_screen_active(), LV_PART_MAIN);
+  if (fixed_digits.v) font = with_fixed_digits(font, false);
+
+  // The sum that LVGL makes for a line. Its own function takes a text whole, however long.
+  int64_t line = 0, widest = 0;
+  uint32_t at = 0;
+  uint32_t letter = lv_text_encoded_next(text.c_str(), &at);
+  while (letter) {
+    const uint32_t next = lv_text_encoded_next(text.c_str(), &at);
+    line = letter == '\n' || letter == '\r' ? 0 : line + lv_font_get_glyph_width(font, letter, next);
+    widest = LV_MAX(widest, line);
+    letter = next;
+  }
+  return JS_NewInt64(ctx, widest);
+}
+
 static JSValue js_lv_timer(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
   if (argc < 2 || !JS_IsFunction(ctx, argv[1]))
     return JS_ThrowTypeError(ctx, "timer(ms, fn) needs a function");
@@ -2057,6 +2180,7 @@ void js_install_lv(JSContext *ctx) {
   JSValue lv = JS_NewObject(ctx);
   JS_SetPropertyStr(ctx, lv, "screen", JS_NewCFunction(ctx, js_lv_screen, "screen", 0));
   JS_SetPropertyStr(ctx, lv, "size", JS_NewCFunction(ctx, js_lv_size, "size", 0));
+  JS_SetPropertyStr(ctx, lv, "textWidth", JS_NewCFunction(ctx, js_lv_text_width, "textWidth", 2));
   JS_SetPropertyStr(ctx, lv, "timer", JS_NewCFunction(ctx, js_lv_timer, "timer", 2));
   static const struct { const char *name; WidgetKind kind; } kMakers[] = {
       {"obj", W_OBJ}, {"button", W_BUTTON}, {"label", W_LABEL}, {"slider", W_SLIDER},

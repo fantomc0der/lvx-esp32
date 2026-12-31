@@ -1196,7 +1196,7 @@ void every_maker_is_in_the_table() {
   for (auto &k : kKinds) tags += std::string("'") + k.tag + "',";
   check("kinds: script evaluates", run_script(""));
   check_js("kinds: every lv function is in kKinds, or known not to be a maker",
-           ("Object.keys(lv).filter(n => typeof lv[n] === 'function' && !['screen', 'size', 'timer', " + tags +
+           ("Object.keys(lv).filter(n => typeof lv[n] === 'function' && !['screen', 'size', 'textWidth', 'timer', " + tags +
             "].includes(n)).join()").c_str(), "");
   jsvm_stop();
   host_settle();

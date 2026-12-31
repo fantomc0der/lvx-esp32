@@ -328,6 +328,48 @@ check("longMode decides whether a text wraps", () => {
   const wrap = tall({}), got = ["wrap", "nonsense", "dots", "clip", "scroll", "circular"].map(longMode => tall({ longMode }));
   return got.join() === [wrap, wrap, wrap, 16, 16, 16].join() && wrap >= 48 || `${wrap}: ${got}`;
 });
+check("with fixedDigits a number is as wide whatever its digits, in every font", () => {
+  const wrong = [];
+  for (const font of [14, 16, 20, 28, 40]) {
+    const wide = (text, fixedDigits) => inBox({}, box => lv.label(box, { font, fixedDigits, text }).bounds().w);
+    const got = ["11:11", "00:00", "47:29"].map(text => wide(text, true));
+    if (new Set(got).size > 1 || !(wide("11:11", false) < wide("00:00", false)) || wide(":", true) !== wide(":", false)) wrong.push(`${font}: ${got}`);
+  }
+  return wrong.length === 0 || wrong.join("; ");
+});
+check("and one in the middle stays where it is as it changes", () => inBox({ w: 200, h: 60, pad: 0 }, box => {
+  const clock = lv.label(box, { align: "center", font: 40, fixedDigits: true });
+  const got = ["11:11", "00:00", "10:59"].map(text => JSON.stringify(clock.set({ text }).bounds()));
+  return new Set(got).size === 1 || got.join();
+}));
+check("what is in a widget with fixedDigits has them too, until it is false", () => inBox({ font: 28, fixedDigits: true }, box => {
+  const label = lv.label(box), wide = text => label.set({ text }).bounds().w;
+  const inside = wide("11") === wide("00");
+  box.set({ fixedDigits: false });
+  return inside && wide("11") < wide("00") || `${inside}: ${wide("11")} ${wide("00")}`;
+}));
+check("textWidth is what a label measures", () => {
+  const wrong = [];
+  for (const text of ["", "11:11", "To 17.5 %", "one\ntwo and three", `21\u00b0 ${lv.symbol.wifi}`])
+    for (const props of [{}, { font: 28 }, { font: 40, fixedDigits: true }]) {
+      const is = lv.textWidth(text, props), as = inBox({}, box => lv.label(box, { ...props, text }).bounds().w);
+      if (is !== as) wrong.push(`${JSON.stringify(text)}: ${is}, not ${as}`);
+    }
+  return threw(() => lv.textWidth()) && threw(() => lv.textWidth("a", 28)) && (wrong.length === 0 || wrong.join("; "));
+});
+check("the columns of two list rows are in line, the last one at the right edge", () => {
+  const list = lv.list(scr, { w: 300, h: 100 });
+  const add = (...texts) => {
+    const row = list.add().set({ gap: 0 });
+    return [row, ...texts.map((text, i) => lv.label(row, { w: ["25%", "45%", "30%"][i], textAlign: i === 2 ? "right" : "left", text }))];
+  };
+  const [row, ...a] = add("1", "Focus", "25:00"), [, ...b] = add("118", "Long break", "5:00");
+  const at = cells => cells.map(c => c.bounds()).map(c => `${c.x}+${c.w}`).join(" ");
+  const inside = row.bounds(), last = a[2].bounds(), short = inside.x + inside.w - last.x - last.w;
+  const got = [at(a), at(b), a[0].index(), a[0].bounds().x - inside.x, short];
+  list.delete();
+  return got[0] === got[1] && got[2] === 0 && got[3] === 0 && short >= 0 && short < 3 || got.join("; ");
+});
 check("an opacity that is no number, and an align that is no name, are ignored", () => inBox({}, box => {
   const free = () => sys.info().lvglFree, bare = free();
   box.set({ opacity: "half", textAlign: "middle" });
