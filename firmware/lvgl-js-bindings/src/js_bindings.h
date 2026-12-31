@@ -61,7 +61,8 @@ constexpr uint32_t kJsvmCallBudgetMs = 5000;
 // Creates a runtime and context (JS heap in PSRAM), installs the lv/sys/wifi/
 // console globals, and evaluates src. Any previously running script is torn
 // down first. Returns false if evaluation threw or took longer than
-// kJsvmCallBudgetMs, in which case the exception has been reported to Serial and whatever partial UI the script built is
+// kJsvmCallBudgetMs, in which case the exception has been reported to Serial
+// and whatever partial UI the script built is
 // still on screen — call jsvm_stop() before starting a replacement. filename
 // only labels exceptions and log lines.
 bool jsvm_start(const char *src, const char *filename);

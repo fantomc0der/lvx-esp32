@@ -149,13 +149,23 @@ void a_board_that_boots_into_it() {
   check_text("both: the built-in screen comes up", current(), "built-in");
   check_eq("both: after one try each", times(mark, kEnded), 2);
 
-  mark = boot(kHangsLater, nullptr);
+  mark = boot("sys.onExit(() => sys.backlight(5)); lv.timer(20, () => { while (true) {} });", nullptr);
+  check_text("launcher, later: with nothing in the corner", corner(), "");
   hang(50);
   check_text("launcher, later: the built-in screen", current(), "built-in");
+  check_text("launcher, later: with a way back", corner(), LV_SYMBOL_HOME);
+  check_eq("launcher, later: as bright as any, whatever its exit handler did", jsvm_backlight(), JsvmAppConfig().backlight);
   check_eq("launcher, later: it is not tried again by itself", times(mark, "[app] running /app.js\n"), 1);
   type("home\n");
   turn();
   check_text("launcher, later: but when asked for", current(), "/app.js");
+
+  boot(nullptr, nullptr);
+  put("/app.js", kLauncher);
+  type("lv.timer(20, () => { while (true) {} }); 0\n");
+  hang(8);
+  check_text("built-in: a line can hang that too", noticed(), "the built-in screen was ended: it did not return for 5 s");
+  check_text("built-in: and then the launcher is tried", current(), "/app.js");
 }
 
 void the_button() {
@@ -207,6 +217,14 @@ void what_somebody_asked_for_meanwhile() {
   check_text("asked: another app comes instead of the launcher", current(), "/apps/other.js");
   check_eq("asked: at once", times(mark, "[app] running /app.js\n"), 1);
   check_text("asked: and the message with it", noticed(), "/apps/it.js was ended: it did not return for 5 s");
+
+  mark = boot(kLauncher, kHangsLater);
+  jsvm_app_request("/apps/it.js");
+  turn();
+  hang(1);
+  type("'line'\n");
+  hang();
+  check("asked: a line typed meanwhile finds the launcher", host_serial_contains_since(mark, "[repl] line\n"));
 
   mark = boot(kHangsLater, nullptr);
   type(upload("/app.js", kLauncher));

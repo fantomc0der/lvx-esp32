@@ -620,7 +620,7 @@ static void run_exit_handlers() {
   g_leaving = true;
   g_call_depth++;
   begin_time(kExitBudgetMs);
-  while (g_exits && !g_overdue && jsvm_uptime_ms() < g_deadline) {
+  while (g_exits && jsvm_uptime_ms() < g_deadline) {
     JSValue fn = exit_take(&g_exits);
     JSValue r = JS_Call(jsvm_ctx, fn, JS_UNDEFINED, 0, nullptr);
     if (JS_IsException(r)) jsvm_report_exception();

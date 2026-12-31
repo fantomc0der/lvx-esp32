@@ -110,6 +110,9 @@ void an_answer_that_hangs() {
       {"a setter that sees the answer to a fetch",
        "Object.defineProperty(Object.prototype, 'status', { set() { console.log('hung=yes'); while (true) {} } });\n"
        "fetch('http://a/').then(() => console.log('hung=settled'));", "yes"},
+      {"a setter that sees the networks of a scan",
+       "Object.defineProperty(Object.prototype, 'rssi', { set() { console.log('hung=yes'); while (true) {} } });\n"
+       "wifi.scan(() => console.log('hung=settled'));", "yes"},
       {"what a fetch is followed by", "fetch('http://a/').then(() => { console.log('hung=yes'); while (true) {} });", "yes"},
   };
   for (const auto &c : kCases) {
@@ -128,6 +131,26 @@ void an_answer_that_hangs() {
     finish();
     check_eq((name + ": nothing is leaked").c_str(), host_heap_live_bytes(), base);
   }
+
+  // Both are under way when the script is ended for something else, and arrive before the
+  // host has replaced it.
+  const size_t mark = host_serial_mark();
+  check("answers to a script that was ended: evaluates", run_script(R"JS(
+    wifi.save('net', 'secret');
+    for (const key of ['rssi', 'status'])
+      Object.defineProperty(Object.prototype, key, { set() { console.log('heard=' + key); } });
+    wifi.scan(() => console.log('heard=scan'));
+    fetch('http://a/').then(() => console.log('heard=fetch'));
+    lv.timer(10, () => { while (true) {} });
+  )JS"));
+  host_clock_run(100);
+  host_tick(30);
+  host_clock_run(0);
+  check("answers to a script that was ended: it is", jsvm_script_ended());
+  host_run_tasks();
+  host_tick(600);
+  check("answers to a script that was ended: it hears of none", !host_serial_contains_since(mark, "heard="));
+  finish();
 }
 
 // test_reentrancy does this for the other modules. A function added to this one has

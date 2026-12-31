@@ -171,6 +171,7 @@ void where_it_was_is_reported() {
 // Two calls that are one inside the other end together. What the outer one had left to do
 // must not go on because the inner one was reported.
 void one_inside_another() {
+  const size_t mark = host_serial_mark();
   ends("a handler run from a handler", R"JS(
     sys.onExit(() => at("left"));
     const a = lv.button(lv.screen()), b = lv.button(lv.screen());
@@ -179,6 +180,7 @@ void one_inside_another() {
     b.on("click", () => { at("inner"); while (true) {} });
     b.on("click", () => at("second of b"));
   )JS", "outer,inner");
+  check_eq("a handler run from a handler: each says so once, and the next in line is not tried", times(mark, "[js] ERROR: "), 3);
   ends("one time for both", R"JS(
     sys.onExit(() => at("left"));
     const spend = () => { for (let i = 0; i < 30; i++) sys.uptime(); };
