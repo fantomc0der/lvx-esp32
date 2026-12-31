@@ -1113,7 +1113,9 @@ it("a range is held to the width the board allows, from its first end", () => {
 // its own, with the strings as they are and the rest as numbers.
 const HOST_TEST = readFileSync("firmware/host-test/tests/test_props.cpp", "utf8");
 function hostTable(name) {
-  const body = HOST_TEST.match(new RegExp(`\\b${name}\\[\\] = \\{\\n([\\s\\S]*?)\\};\\n`))?.[1].replace(/\/\/.*/g, "");
+  const found = [...HOST_TEST.matchAll(new RegExp(`\\b${name}\\[\\] = \\{\\n([\\s\\S]*?)\\};\\n`, "g"))];
+  if (found.length > 1) throw new Error(`test_props.cpp has ${found.length} tables called ${name}[]`);
+  const body = found[0]?.[1].replace(/\/\/.*/g, "");
   const rows = [...(body ?? "").matchAll(/\{((?:"[^"]*"|[^"{}])*)\}/g)]
     .map(([, row]) => row.match(/"[^"]*"|-?\d+/g).map(cell => JSON.parse(cell)));
   if (!rows.length || rows.length !== body.split('{"').length - 1) throw new Error(`could not read ${name}[] in test_props.cpp`);
@@ -1142,17 +1144,25 @@ it("a value past 32 bits is the nearest in them, on every kind that has a number
      [], "kinds with no row");
 });
 
-it("so is a pushed one, a brightness and a number of points", () => {
+it("so is a pushed one, a brightness and a number of points or rows", () => {
   const { lv, lamp } = makeLv();
   for (const [given, drawn] of hostTable("kPushed")) {
     const chart = lv.chart(lv.screen());
     js(`c => c.push(${given})`)(chart);
     eq(chart.pushed, [drawn === "_" ? 2 ** 31 - 1 : +drawn], `push(${given})`);
   }
+  const chart = lv.chart(lv.screen());
+  for (const n of [5n, 3000000000n, Symbol()]) throws(() => chart.push(n), TypeError, "Cannot convert");
+  eq(chart.pushed, [], "what cannot be a number is not pushed");
   for (const [given, lit] of hostTable("kLamps"))
     eq(lamp(lv.led(lv.screen(), { brightness: js(given) })), lit, `brightness ${given}`);
   for (const [given, held] of hostTable("kCases"))
     eq(lv.chart(lv.screen(), { points: js(given) }).props.points, held, `points ${given}`);
+  for (const [given, rows] of hostTable("kRows")) {
+    eq(lv.roller(lv.screen(), { visibleRows: js(given) }).props.visibleRows, rows, `visibleRows ${given}`);
+    eq(lv.roller(lv.screen(), { visibleRows: 4 }).set({ visibleRows: js(given) }).props.visibleRows, rows, `visibleRows ${given}, later`);
+  }
+  eq("visibleRows" in lv.roller(lv.screen(), { value: 1 }).props, false, "one that is not given");
 });
 
 it("a value that is not given is 0 or the nearest to it", () => {

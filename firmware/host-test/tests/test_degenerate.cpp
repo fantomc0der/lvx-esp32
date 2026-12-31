@@ -176,8 +176,10 @@ const State kStates[] = {
     {"arc", "", "range: [0, 2147483647], value: 3999999, angles: [0, 360]"},
     {"arc", "", "range: [-2147483648, 2147483647], value: 0"}, {"arc", "", "range: [2147483647, -2147483648], value: 0"},
     {"arc", "", "range: [10, 0], value: 4"}, {"arc", "", "range: [3e9, 4e9], value: 0"},
+    {"arc", "", "range: [-32768, 3967232], value: -32768"}, {"arc", "", "range: [-32768, -2147483648], value: 0"},
     {"slider", "", "range: [3e9, 4e9], value: 0, w: 6, h: 4"},
     {"arc", "", "angles: [90, 90]"}, {"arc", "", "angles: [0, 360]"}, {"arc", "", "angles: [0, 0], range: [5, 5]"},
+    {"arc", "", "rotation: 2147483647"}, {"arc", "", "rotation: -2147483648, angles: [0, 360]"},
     {"arc", "", "angles: [0, Infinity]"}, {"arc", "", "angles: [-Infinity, 0]"}, {"arc", "", "angles: [3e9, -3e9], rotation: 90"},
     {"arc", "", "w: 21, h: 21, pad: 10"}, {"arc", "", "w: 22, h: 22, pad: 10"},
     // A line that is none, wider than the arc, or both.
@@ -198,6 +200,8 @@ const State kStates[] = {
     {"chart", "", "range: [-2147483648, 2147483647]"}, {"chart", "", "range: [2147483647, -2147483648]"},
     {"chart", "", "range: [-2147483648, 2147483647], h: 100000"}, {"chart", "", "range: [-2147483648, 2147483647], w: 0, h: 0"},
     {"roller", "", "visibleRows: 0"}, {"roller", "", "visibleRows: -3"}, {"roller", "", "visibleRows: 200"},
+    {"roller", "", "visibleRows: 2147483647"}, {"roller", "", "visibleRows: 16777219"}, {"roller", "", "visibleRows: 3e9, font: 40"},
+    {"roller", "w: 'content', h: 'content', flex: 'column'", "visibleRows: 16777219, flex: 'none'"},
     {"roller", "", "options: []"}, {"roller", "", "options: [], infinite: true, w: 0"}, {"roller", "", "h: 0, visibleRows: 1"},
     {"dropdown", "", "options: []"}, {"dropdown", "", "options: [], w: 0, h: 0"},
     {"spinner", "", "duration: 0"}, {"spinner", "", "sweep: 0"}, {"spinner", "", "duration: 0, sweep: 0, w: 0, h: 0"},
@@ -1001,6 +1005,58 @@ void a_dial_of_any_range_leaves_its_ends() {
   end_dial();
 }
 
+// -32768 is what LVGL has for an arc that was given no value. A finger turns one that has it
+// for a value as it does one whose range is one higher, where no number is special: the value,
+// the ring and the angle LVGL turns it on from are the same all the way.
+void a_dial_turns_at_lvgls_mark_for_no_value() {
+  struct Stop { int32_t angle; uint32_t ms; };
+  // From the last to the next by 5 degrees at a time, and there for so long.
+  static const struct { const char *name, *props; std::vector<Stop> path; } kPaths[] = {
+      {"dragged to the end it is at, past it, and back", "range: [N(-32768), N(-32668)], value: N(-32748)",
+       {{190, 100}, {135, 200}, {95, 200}, {270, 600}}},
+      {"dragged past that end at once", "range: [N(-32768), N(-32668)], value: N(-32688)", {{345, 100}, {110, 400}}},
+      {"taken hold of at that end", "range: [N(-32768), N(-32668)], value: N(-32768)", {{130, 300}, {270, 600}}},
+      {"touched far from that end", "range: [N(-32768), N(-32668)], value: N(-32768)", {{270, 600}}},
+      {"dragged to and fro, as the last of a range that goes down", "range: [N(-32668), N(-32768)], value: N(-32768)",
+       {{405, 300}, {270, 600}, {405, 300}, {440, 300}}},
+      {"dragged over it in the middle", "range: [N(-32771), N(-32765)], value: N(-32771)", {{135, 100}, {405, 600}, {135, 600}}},
+      // More values than degrees: the first look brings it to the one that LVGL has for its angle.
+      {"brought there by the first look", "range: [N(-32771), N(-31771)], value: N(-32767)", {{270, 100}}},
+      {"held there in the middle", "range: [N(-32771), N(-32765)], value: N(-32771)", {{135, 100}, {270, 600}, {315, 600}}},
+  };
+  for (const auto &p : kPaths) {
+    std::vector<std::string> ways[2];
+    bool been = false;
+    for (const bool higher : {false, true}) {
+      const std::string n = higher ? "const N = n => n + 1;" : "const N = n => n;";
+      lv_obj_t *arc = make_dial(130, p.props, (n + "const p = s;").c_str(),
+                                "globalThis.seen = []; a.on('change', () => seen.push(a.value() - N(0)));");
+      lv_timer_reset(lv_indev_get_read_timer(g_finger));  // or the two are looked at at other times
+      const lv_arc_t *a = reinterpret_cast<lv_arc_t *>(arc);
+      const auto look = [&] {
+        const auto whole = [](lv_value_precise_t angle) { return std::to_string(static_cast<int32_t>(angle)); };
+        ways[higher].push_back(std::to_string(a->value - higher) + " " + whole(a->indic_angle_start) + "-" +
+                               whole(a->indic_angle_end) + " " + whole(a->last_angle));
+        been = been || a->value == INT16_MIN;
+      };
+      int32_t at = p.path.front().angle;
+      for (const Stop &stop : p.path) {
+        for (; at != stop.angle; at += LV_CLAMP(-5, stop.angle - at, 5)) finger_at(at, 59, 4), look();
+        for (uint32_t ms = 0; ms <= stop.ms; ms += 4) finger_at(at, 59, 4), look();
+      }
+      lift();
+      look();
+      ways[higher].push_back(js_value("seen.join()"));
+      end_dial();
+    }
+    const std::string name = std::string("dial: at LVGL's mark for no value, ") + p.name;
+    check((name + ", is there").c_str(), been);
+    size_t i = 0;
+    while (i + 1 < ways[0].size() && ways[0][i] == ways[1][i]) i++;
+    check_same(name + ", turns as any other", ways[0][i], ways[1][i]);
+  }
+}
+
 constexpr int32_t kPanelW = 320, kPanelH = 172;
 using Panel = std::vector<uint16_t>;
 Panel g_panel(kPanelW * kPanelH);
@@ -1287,6 +1343,7 @@ int main() {
   a_dial_follows_a_finger_through_the_middle();
   a_dial_that_waits_may_be_changed();
   a_dial_of_any_range_leaves_its_ends();
+  a_dial_turns_at_lvgls_mark_for_no_value();
   a_dials_ring_and_knob_are_as_large_as_the_docs_say();
   lvgl_can_cut_every_corner_that_is_left();
   what_is_too_large_is_drawn_less_round_or_not_at_all();
