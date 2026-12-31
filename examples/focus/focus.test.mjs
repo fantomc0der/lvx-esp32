@@ -381,7 +381,7 @@ it("a new log row is added to the list and the old rows are kept", async () => {
 
   eq(b.find("list")[0].id, list.id, "the list widget survived");
   eq(list.kids.slice(1).map(r => r.id), before, "the old rows are the same widgets, below the new one");
-  ok(list.kids[0].props.text.startsWith("#4 "), "the new row is first: " + list.kids[0].props.text);
+  eq(list.kids[0].kids[0].props.text, "#4", "the new row is first");
   eq(b.env.stats.deleted - deleted, 0, "widgets deleted by the insert");
   const ns = b.hook.log().map(e => e.n);
   eq(new Set(ns).size, ns.length, "row numbers are unique");
@@ -413,9 +413,23 @@ it("the log is capped at 30 rows and the file is rewritten at 60 lines", async (
   eq(c.errors, [], "errors");
 });
 
+it("a log row has four columns whose widths add up to the row", async () => {
+  const b = await boot({ files: { [LOG]: entry(1, "focus", 1500000) + entry(2, "abandoned", 61000), [COUNT]: '{"seq":2,"done":1}' } });
+  b.hook.do("screen", "log");
+  await settle();
+  const rows = b.find("row");
+  eq(rows.map(r => r.kids.map(l => l.props.text)), [["#2", "stopped", "01:01", ""], ["#1", "focus", "25:00", ""]], "newest first");
+  for (const r of rows) {
+    eq([r.props.gap, "text" in r.props], [0, false], "a row has no gap and no caption");
+    eq(r.kids.reduce((sum, l) => sum + parseInt(l.props.w), 0), 100, "the widths are all of it");
+    eq(r.kids.map(l => [l.props.h, l.props.longMode]), Array(4).fill([16, "dots"]), "and no column can make its row higher");
+    eq(r.kids.map(l => !!l.props.fixedDigits), [true, false, true, true], "the numbers are in line");
+  }
+});
+
 it("an entry is dated when the board knows the time, and a row says when", async () => {
   const two = n => String(n).padStart(2, "0");
-  const rows = b => { b.hook.do("screen", "log"); return settle().then(() => b.find("row").map(r => r.props.text)); };
+  const rows = b => { b.hook.do("screen", "log"); return settle().then(() => b.find("row").map(r => r.kids.map(l => l.props.text).filter(Boolean).join("  "))); };
   const noon = new Date(2027, 2, 14, 12, 0, 0).getTime();
 
   // No time yet: the entry is the one it always was.
@@ -568,7 +582,7 @@ it("the hint says to keep holding from the long press until the finger lifts", a
 
 it("the idle ring is a dial, and geom() follows the ring through a start and a stop", async () => {
   const b = await boot();
-  const parts = () => ["ring", "d0", "d1", "d2", "d3", "d4"].filter(k => k in b.hook.geom());
+  const parts = () => ["ring", "clock"].filter(k => k in b.hook.geom());
 
   const dial = b.find("arc")[0];
   eq([dial.props.value, dial.props.range], [25, [1, 60]], "the dial shows the focus length");
@@ -576,11 +590,13 @@ it("the idle ring is a dial, and geom() follows the ring through a start and a s
   b.env.change(dial, 22);
   await settle();
   eq(b.hook.dump().time, "22:00", "dragging it sets whole minutes");
-  eq(parts().length, 6, "ring and digits measured while idle");
+  const clock = b.find("label").filter(l => l.props.font === 40);
+  eq(clock.map(l => [l.props.text, l.props.fixedDigits]), [["22:00", true]], "the clock is one label whose digits have one width");
+  eq(parts().length, 2, "ring and clock measured while idle");
 
   // The dial and the progress ring are one arc: starting a block takes its
   // knob away and gives it the block's range, and stopping gives both back.
-  // Nothing is remounted, so the ring and its digits keep their refs.
+  // Nothing is remounted, so the ring and the clock keep their refs.
   for (let round = 1; round <= 3; round++) {
     b.hook.do("start");
     await settle();
@@ -591,7 +607,7 @@ it("the idle ring is a dial, and geom() follows the ring through a start and a s
     let refused = false;
     try { b.env.change(ring, 500); } catch { refused = true; }
     ok(refused, "which a finger cannot move");
-    eq(parts().length, 6, "ring and digits measured while running, round " + round);
+    eq(parts().length, 2, "ring and clock measured while running, round " + round);
 
     b.hook.do("abandon");
     await settle();
@@ -599,7 +615,7 @@ it("the idle ring is a dial, and geom() follows the ring through a start and a s
     ok(back.id === dial.id && back.props.knob === true, "the knob is back");
     eq([back.props.value, back.props.range], [22, [1, 60]], "on the length that was dialled");
     eq(back.props.indicatorColor, "theme", "and the theme's colour");
-    eq(parts().length, 6, "ring and digits measured once the dial is back, round " + round);
+    eq(parts().length, 2, "ring and clock measured once the dial is back, round " + round);
   }
 });
 

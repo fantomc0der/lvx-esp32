@@ -16,7 +16,7 @@ node examples/focus/focus.test.mjs
 
 It keeps its files in `/focus` on the board: `settings.json`, `log.jsonl` (one JSON line per block) and `count.json`. Without storage it still runs, on defaults and without saving.
 
-It needs firmware that has `lv.box`, since its screens are grouped with `<box>`; on an older one it does not start. The other newer calls it uses (`sys.time()`, `fs.rename()`) it does without when they are not there.
+It needs firmware that has `lv.box`, since its screens are grouped with `<box>`; on an older one it does not start. Its log wants firmware that gives a list row columns, and its clock one that has `fixedDigits`: on an older one the columns are squeezed beside an empty caption, and the clock shifts sideways as it ticks. The other newer calls it uses (`sys.time()`, `fs.rename()`) it does without when they are not there.
 
 ## What it demonstrates
 
@@ -25,6 +25,7 @@ It needs firmware that has `lv.box`, since its screens are grouped with `<box>`;
 - **Input widgets.** `roller`, `dropdown`, `checkbox`, `switch`, `slider`, and an `arc` that is a dial while idle and, with its `knob` taken away, the progress ring while a block runs, beside the display-only `bar` and `led`.
 - **Storage that can fail.** Settings are validated field by field, and a missing card, a refused write or a damaged log costs only what was damaged. The log file is cut back to its newest entries by writing a new one beside it and moving it over the old with `fs.rename()`, so a card with no room keeps the log it has. A changed setting is written once the changes have stopped for 600 ms, with a one-shot timer that each change restarts, or on the way out if the app is left inside that wait (`sys.onExit()`).
 - **Keyed children.** The log's rows, and the parts of the log screen that come and go.
+- **Text that stands still.** The clock is one label with `fixedDigits`, so it does not shift as it ticks, and a log row is a `<row>` with four labels as columns, whose numbers are in line from row to row.
 
 ## Debug hook
 
@@ -38,11 +39,3 @@ What is on the screen can be read and touched from the PC with [`drive.ps1`](../
 | `__focus.geom()` | Where the widgets ended up, from `.bounds()`. |
 
 `do("set", { focusMs: 10000 })` accepts lengths the screen does not offer, so a full cycle can be watched in seconds; such a length is never saved. Every transition also prints one `focus:` line.
-
-## Workarounds in the source
-
-These are there because of a gap in the platform, not because they are good patterns to copy. Each is commented where it sits.
-
-| In the source | Why | Issue |
-|---|---|---|
-| One label per clock character | The fonts' digits differ in width, so a single label shifts as it ticks | [#76](https://github.com/fantomc0der/lvx-esp32/issues/76) |

@@ -513,7 +513,7 @@ function dispatch(type, arg, quiet) {
 // every render.
 const seen = {};
 const mark = {};
-for (const name of ["body", "ring", "d0", "d1", "d2", "d3", "d4", "bar", "button", "roller", "dropdown",
+for (const name of ["body", "ring", "clock", "bar", "button", "roller", "dropdown",
                     "checkbox", "switch", "slider", "list", "clear", ...SCREENS.map(n => "nav_" + n)]) {
   mark[name] = w => { seen[name] = w; };
 }
@@ -585,18 +585,10 @@ function Nav({ screen }) {
 }
 
 // Montserrat's digits are not all one width (a 1 is about half a 0 at this
-// size), so one centred label would shift sideways every second. Each
-// character gets a label of its own, centred on a fixed offset from the middle
-// of the ring: the pitch is the widest digit, and the colon sits between.
-const DIGIT_W = 27;
-const COLON_W = 9;
-const CLOCK_X = [-(COLON_W / 2 + DIGIT_W * 1.5), -(COLON_W / 2 + DIGIT_W / 2), 0,
-                 COLON_W / 2 + DIGIT_W / 2, COLON_W / 2 + DIGIT_W * 1.5].map(Math.round);
-
+// size), so a centred label would shift sideways every second. fixedDigits
+// gives each digit the room of the widest, and the label keeps its width.
 function Clock({ text }) {
-  return CLOCK_X.map((x, i) => (
-    <label key={i} ref={mark["d" + i]} align="center" x={x} font={40} color={INK} text={text[i]} />
-  ));
+  return <label ref={mark.clock} align="center" font={40} color={INK} fixedDigits text={text} />;
 }
 
 function TimerScreen({ s, left }) {
@@ -698,11 +690,25 @@ function when(e, today) {
   if (!e.at || today === null) return "";
   const d = new Date(e.at), t = new Date(today);
   const same = d.getFullYear() === t.getFullYear() && d.getMonth() === t.getMonth() && d.getDate() === t.getDate();
-  return "  " + (same ? two(d.getHours()) + ":" + two(d.getMinutes()) : two(d.getMonth() + 1) + "-" + two(d.getDate()));
+  return same ? two(d.getHours()) + ":" + two(d.getMinutes()) : two(d.getMonth() + 1) + "-" + two(d.getDate());
 }
 
-const rowText = (e, today) =>
-  "#" + e.n + "  " + (e.kind === "focus" ? "focus" : "abandoned") + "  " + mmss(e.ms) + when(e, today);
+// The columns of a log row: its number, what became of the block, how long it
+// ran, and when. The widths add up to 100%, which is why the row has no gap.
+// They are measured for the 188 pixels a row has inside: "#999" is 37 wide,
+// "stopped" 61, a duration 39 and a date 41. A text that outgrows its column
+// ends in dots, where without a height it would wrap and make its row higher.
+function LogRow({ e, today }) {
+  const column = { h: 16, longMode: "dots", color: e.kind === "focus" ? INK : DIM };
+  return (
+    <row gap={0}>
+      <label {...column} w="21%" fixedDigits text={"#" + e.n} />
+      <label {...column} w="33%" text={e.kind === "focus" ? "focus" : "stopped"} />
+      <label {...column} w="21%" textAlign="right" fixedDigits text={mmss(e.ms)} />
+      <label {...column} w="25%" textAlign="right" fixedDigits text={when(e, today)} />
+    </row>
+  );
+}
 
 function LogScreen({ s }) {
   const [asking, setAsking] = useState(false);
@@ -733,7 +739,7 @@ function LogScreen({ s }) {
         <list key="list" ref={mark.list} w={BODY_W - CORNER - 8} h={S.h - 40}
               align="bottom-left" x={6} y={-4} bg={CARD} border={0} radius={8}>
           {rows.map(e => (
-            <row key={e.n} text={rowText(e, today)} color={e.kind === "focus" ? INK : DIM} />
+            <LogRow key={e.n} e={e} today={today} />
           ))}
         </list>
       ) : (
