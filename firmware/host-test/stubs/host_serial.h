@@ -16,6 +16,12 @@ std::string host_serial_since(size_t mark);
 // Whether `needle` appears in the output since `mark`.
 bool host_serial_contains_since(size_t mark, const char *needle);
 
+// Puts `text` in the port's receive buffer, as if somebody had sent it.
+void host_serial_type(const char *text);
+
+// What digitalRead() says of a pin, HIGH until this is called.
+void host_pin_set(int pin, int level);
+
 // The clock millis() reports, advanced explicitly rather than by sleeping, so
 // timer tests are exact instead of racing wall time. LVGL's tick is fed from
 // the same counter (the harness's tick_cb returns millis()), which keeps

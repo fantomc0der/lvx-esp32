@@ -18,7 +18,10 @@
 //
 // There is no way to end up staring at a dead panel. A missing or throwing app
 // falls back to the launcher, and a broken launcher falls back to a screen built
-// into the firmware.
+// into the firmware. An app that hangs is ended by the core and counts as broken
+// from then on, whether that was while it started or an hour later. None of this
+// goes back to a script that failed, or touches a pin: the next boot tries it once
+// more, and that is over in kJsvmCallBudgetMs.
 
 #include <Arduino.h>
 #include <FS.h>
@@ -32,9 +35,9 @@
 // screen proves the JS stack end to end.
 static const char kFallbackScript[] = R"js(
 const scr = lv.screen().set({ bg: "#1A1022" });
-lv.label(scr, { align: "top-mid", y: 12, font: 20, color: "#FFFFFF", text: "no app.js found" });
+lv.label(scr, { align: "top-mid", y: 12, font: 20, color: "#FFFFFF", text: "app.js did not start" });
 lv.label(scr, { align: "center", y: -4, font: 14, color: "#C0B0D0",
-                text: "put app.js on the SD card,\nthen long-press the board's button to reload" });
+                text: "put a working app.js on the SD card,\nthen long-press the board's button to reload" });
 let taps = 0;
 const btn = lv.button(scr, { w: 130, h: 34, align: "bottom-mid", y: -10, text: "tap me" });
 btn.on("click", () => btn.set({ text: "taps: " + (++taps) }));
@@ -220,6 +223,36 @@ static void createCornerButton() {
   lv_obj_add_flag(g_corner_btn, LV_OBJ_FLAG_HIDDEN);
 }
 
+// ---------------------------------------------------------------- notice
+
+// Why the script that was up is not any more, over whatever is there now. On the
+// top layer for the same reason as the corner button, and it takes no touch.
+static lv_obj_t *g_notice = nullptr;
+static uint32_t g_notice_since = 0;
+static constexpr uint32_t kNoticeMs = 10000;
+
+static void createNotice() {
+  g_notice = lv_label_create(lv_layer_top());
+  lv_obj_set_width(g_notice, lv_pct(100));
+  lv_obj_set_style_bg_color(g_notice, lv_color_hex(0x8B1A1A), 0);
+  lv_obj_set_style_bg_opa(g_notice, LV_OPA_COVER, 0);
+  lv_obj_set_style_text_color(g_notice, lv_color_hex(0xFFFFFF), 0);
+  lv_obj_set_style_pad_all(g_notice, 6, 0);
+  lv_obj_add_flag(g_notice, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void showEnded(const char *path) {
+  lv_label_set_text_fmt(g_notice, "%s was ended: it did not return for %u s", path,
+                        (unsigned)(kJsvmCallBudgetMs / 1000));
+  lv_obj_remove_flag(g_notice, LV_OBJ_FLAG_HIDDEN);
+  g_notice_since = millis();
+}
+
+static void updateNotice() {
+  if (!lv_obj_has_flag(g_notice, LV_OBJ_FLAG_HIDDEN) && millis() - g_notice_since >= kNoticeMs)
+    lv_obj_add_flag(g_notice, LV_OBJ_FLAG_HIDDEN);
+}
+
 // ---------------------------------------------------------------- running apps
 
 // Every script starts here, whatever asked for it, so every script starts at the
@@ -230,6 +263,12 @@ static void createCornerButton() {
 static bool startScript(const char *src, const char *name) {
   jsvm_set_backlight(g_cfg.backlight);
   return jsvm_start(src, name);
+}
+
+static void runBuiltIn() {
+  Serial.println("[app] no launcher, using the built-in screen");
+  startScript(kFallbackScript, "built-in fallback");
+  g_current_app[0] = '\0';
 }
 
 // Starts an app. A missing or throwing app falls back to the launcher, and
@@ -253,18 +292,38 @@ static void runApp(const char *path) {
     strncpy(g_current_app, path, sizeof(g_current_app) - 1);
     g_current_app[sizeof(g_current_app) - 1] = '\0';
   } else {
+    if (jsvm_script_ended()) showEnded(path);
+    // All that can be asked for while a script evaluates is the launcher, with the
+    // button. That comes now, or is what failed.
+    g_next_app[0] = '\0';
     jsvm_stop();
     if (strcmp(path, g_cfg.launcher) != 0) {
       Serial.println("[app] falling back to the launcher");
       runApp(g_cfg.launcher);
       return;
     }
-    Serial.println("[app] no launcher, using the built-in screen");
-    startScript(kFallbackScript, "built-in fallback");
-    g_current_app[0] = '\0';
+    runBuiltIn();
   }
 
   updateCornerButton();
+}
+
+// Replaces the running script after the core has ended it. Not by itself: a loop that
+// ran once will run again, and on a launcher that would leave no way to anywhere else.
+// What a person asked for while it hung comes first, except for that launcher.
+static void leaveEnded() {
+  showEnded(g_current_app[0] ? g_current_app : "the built-in screen");
+  const bool was_launcher = strcmp(g_current_app, g_cfg.launcher) == 0;
+  if (g_next_app[0] && strcmp(g_next_app, g_cfg.launcher) != 0) return;
+  g_next_app[0] = '\0';
+  if (was_launcher) {
+    jsvm_stop();
+    runBuiltIn();
+    updateCornerButton();
+  } else {
+    Serial.println("[app] falling back to the launcher");
+    runApp(g_cfg.launcher);
+  }
 }
 
 // ---------------------------------------------------------------- serial
@@ -482,6 +541,32 @@ static void pollSerialRepl() {
   }
 }
 
+// ---------------------------------------------------------------- the button
+
+// Long-press (>= 700 ms) opens the launcher. This is the hardware escape hatch: it
+// works even if an app has covered the corner button, a pin has removed it, or the
+// touch panel has stopped responding.
+//
+// Also looked at while script runs, so that one that is busy for seconds at a time does
+// not miss it. It only queues the switch there too: a script that is slow is let
+// finish what it is doing, which may be a save, and one that hangs is ended anyway.
+static void pollHomeButton() {
+  static uint32_t down_since = 0;
+  static bool fired = false;
+  const uint32_t now = millis();
+  if (digitalRead(g_cfg.home_button_pin) == LOW) {
+    if (down_since == 0) down_since = now;
+    if (!fired && now - down_since >= 700) {
+      fired = true;
+      Serial.println("[app] launcher requested via button long-press");
+      jsvm_app_request(g_cfg.launcher);
+    }
+  } else {
+    down_since = 0;
+    fired = false;
+  }
+}
+
 // ---------------------------------------------------------------- begin / service
 
 void jsvm_app_begin(const JsvmAppConfig &cfg) {
@@ -496,9 +581,11 @@ void jsvm_app_begin(const JsvmAppConfig &cfg) {
     // Pulled up because the button shorts to ground; a board with its own
     // external pull-up is unaffected.
     pinMode(g_cfg.home_button_pin, INPUT_PULLUP);
+    jsvm_set_watch(pollHomeButton);
   }
 
   createCornerButton();
+  createNotice();
 
 #if JSVM_WITH_WIFI
   // Safe here rather than earlier: LVGL exists by now, so the binding can
@@ -519,25 +606,10 @@ void jsvm_app_begin(const JsvmAppConfig &cfg) {
 }
 
 void jsvm_app_service() {
-  // Long-press (>= 700 ms) opens the launcher. This is the hardware escape
-  // hatch: it works even if an app has covered the corner button, a pin has
-  // removed it, or the touch panel has stopped responding.
-  if (g_cfg.home_button_pin >= 0) {
-    static uint32_t down_since = 0;
-    static bool fired = false;
-    const uint32_t now = millis();
-    if (digitalRead(g_cfg.home_button_pin) == LOW) {
-      if (down_since == 0) down_since = now;
-      if (!fired && now - down_since >= 700) {
-        fired = true;
-        Serial.println("[app] launcher requested via button long-press");
-        jsvm_app_request(g_cfg.launcher);
-      }
-    } else {
-      down_since = 0;
-      fired = false;
-    }
-  }
+  if (g_cfg.home_button_pin >= 0) pollHomeButton();
+  // Ahead of the serial port, so that a line or a file sent meanwhile finds a script.
+  if (jsvm_script_ended()) leaveEnded();
+  updateNotice();
 
   pollSerialRepl();
   jsvm_pump();  // promise reactions / async continuations

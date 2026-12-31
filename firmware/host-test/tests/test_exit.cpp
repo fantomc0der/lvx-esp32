@@ -204,9 +204,10 @@ void a_handler_that_never_returns() {
     leaves(c.name, first + c.body, c.want, true);
     host_clock_run(0);
     // Two seconds for the handlers, and what else reads the clock meanwhile: the 30
-    // readings of the last case, and the 200 ms leaves() lets pass at the end.
+    // readings of the last case, one for each call into a script, and the 200 ms leaves()
+    // lets pass at the end.
     check((std::string(c.name) + ": takes about as long as it may").c_str(),
-          jsvm_uptime_ms() - before >= 2000 && jsvm_uptime_ms() - before < 4000);
+          jsvm_uptime_ms() - before >= 2000 && jsvm_uptime_ms() - before < 4500);
   }
   check("where a handler was when it was stopped is reported",
         host_serial_contains_since(start, "[js] ERROR: InternalError: interrupted\n    at <anonymous> (<test>:3:"));
