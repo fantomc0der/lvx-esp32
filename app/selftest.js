@@ -1104,6 +1104,8 @@ check("fs.write and fs.append store a long text whole", () => {
   return back && said === `true,true,${2 * text.length}` || `${said} ${back}`;
 });
 
+await pause();
+
 // Over a file that is there, a text goes into its first sector in place if both fit. Seen by
 // what it costs in flash: a file that is removed and made again is eight sectors, one that is
 // emptied and filled seven, and one written in place two. Up to two more can come from wear
