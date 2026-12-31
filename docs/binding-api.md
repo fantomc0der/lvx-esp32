@@ -753,8 +753,6 @@ Timers cannot keep the screen from being drawn or a touch from being read, whate
 
 What a callback takes is up to you. One that works for 4 seconds is within [its time](#a-call-has-5-seconds), and the screen stands still for as long, every time. The same goes for an event handler, and for the promise queue, which is run until it is empty: `await` in a loop does not let the screen be drawn, and a timer does. Timers that are due together are called with the newest first, and promise work that one of them leaves may run before the next.
 
-On firmware older than this, make the next one-shot last in a callback that is slower than its period, or use one timer and `.restart()` it.
-
 A timer that is stopped in a callback gives [its memory](#how-many-widgets-fit) back when the callbacks are through, so a loop that makes and stops thousands of them in one call can get a `RangeError`.
 
 #### Doing something once a person stops changing it
@@ -1041,7 +1039,7 @@ One task runs your script and does everything else as well: drawing, touch, the 
 
 What happens then:
 
-- **The call ends with an error that script cannot catch**, `finally` included. Serial has `[js] ERROR: InternalError: interrupted` with the place it was at, followed by `[js] ERROR: the script did not return for 5000 ms and was ended`. The first is missing when a promise took the error for its own, or when the time ran out between two of them. If it ran out inside one of the engine's own functions, the first is `RangeError: Maximum call stack size exceeded` instead, from the next function the script calls: a script can catch that one, but it can call nothing more.
+- **The call ends with an error that script cannot catch**, `finally` included. Serial has `[js] ERROR: InternalError: interrupted` with the place it was at, followed by `[js] ERROR: the script did not return for 5000 ms and was ended`. The first is missing when a promise took the error for its own, or when the time ran out between two of them. If it ran out while a native function was at work, the first can be `RangeError: Maximum call stack size exceeded` instead, from the next function the script calls: a script can catch that one, but it can call nothing more.
 - **The app is over.** It was cut off in the middle of something, and would most likely hang again, so no handler, timer or promise of it runs any more, and a `sys.launch()` it had asked for is dropped. Its [exit handlers](#when-the-app-is-left) do run, with 2 seconds of their own, unless it was the evaluation that hung. They find the state the call left behind, as they do after a handler that threw.
 - **The launcher comes up**, with a red bar at the top for 10 seconds that names the app. If the script that hung is the launcher, it is the screen built into the firmware. Neither goes back to the app by itself. If somebody asked for another app meanwhile, with the corner button for instance, that one comes instead.
 - **A pin stays**, and a board pinned to an app that hangs lands on the launcher after every boot, with the back arrow in the corner to try the app once more. A long-press on its row there [releases the pin](#reaching-a-pinned-board-and-what-the-launcher-does-there).

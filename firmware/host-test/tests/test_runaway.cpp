@@ -168,14 +168,15 @@ void every_loop_from_every_place() {
   }
 }
 
-// Each of these asks for the time, or a loop of it would go on for 10,000 turns.
+// Each of these asks for the time, or a loop of it would go on for 10,000 turns. The engine
+// frees a literal whoever still holds it, so only the path that was made shows one kept.
 void every_slow_native_call() {
   g_sd.open("/x", FILE_WRITE).write(reinterpret_cast<const uint8_t *>("text"), 4);
   for (const char *call : {"fs.read('/x')", "fs.write('/y', 'x')", "fs.append('/y', 'x')", "fs.size('/x')", "fs.exists('/x')",
-                           "fs.rename('/no', '/z')", "fs.remove('/no')", "fs.mkdir('/d')", "fs.list('/')", "fs.isDir('/x')",
+                           "fs.size(made)", "fs.rename('/no', '/z')", "fs.remove('/no')", "fs.mkdir('/d')", "fs.list('/')", "fs.isDir('/x')",
                            "sys.gc()", "sys.heap()", "sys.info()", "sys.timezone('UTC0')", "sys.pin('/x.js')", "sys.unpin()",
                            "console.log('')", "w.set({ x: 1 })", "w.bounds()", "lv.label(w, {}).delete()"}) {
-    ends(call, std::string("sys.onExit(() => at('left'));\nconst w = lv.obj(lv.screen());\nlv.timer(20, () => { at('in'); while (true) { sys.uptime(); ") +
+    ends(call, std::string("sys.onExit(() => at('left'));\nconst w = lv.obj(lv.screen()), made = '/' + 'x'.repeat(40);\nlv.timer(20, () => { at('in'); while (true) { sys.uptime(); ") +
                    call + "; } });", "in");
   }
   ends("what a binding throws then cannot be caught", R"JS(

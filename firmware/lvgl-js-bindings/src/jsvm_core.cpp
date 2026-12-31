@@ -237,7 +237,6 @@ JsvmScriptCall::~JsvmScriptCall() {
   // A promise keeps the error to itself, and what waited for it never goes on.
   if (g_alloc_failed) {
     Serial.println("[js] the script ran out of memory, and a promise or a catch has the error");
-    g_alloc_failed = false;
   }
   if (!g_overdue) return;
   g_overdue = false;

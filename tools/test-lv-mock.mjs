@@ -560,6 +560,32 @@ it("a pass begins no other callback after 100 ms, and those that waited come fir
   eq(fired.slice(0, 14), "ed|cb|a|ed|ca|", "the next one, without the one that was stopped");
 });
 
+it("a timer made while others wait for their turn comes after them", async () => {
+  const { lv, advance, wait } = makeLv();
+  let fired = "";
+  for (const name of ["a", "b", "c", "d"]) {
+    lv.timer(10, () => {
+      fired += name;
+      if (name === "d") lv.timer(10, () => { fired += "n"; }, { once: true });
+      wait(60);
+    }, { once: true });
+  }
+  await advance(10);
+  await advance(0);
+  await advance(0);
+  eq(fired, "dcban");
+});
+
+it("a timer made between two passes has its turn in the next, as the newest", async () => {
+  const { lv, advance } = makeLv();
+  let fired = "";
+  lv.timer(10, () => { fired += "a"; });
+  await advance(10);
+  lv.timer(10, () => { fired += "b"; });
+  await advance(10);
+  eq(fired, "aba");
+});
+
 it("many timers that are always due are called as often as one another", async () => {
   const { lv, advance, wait } = makeLv();
   const ran = Array(12).fill(0);
