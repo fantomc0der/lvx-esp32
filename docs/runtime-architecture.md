@@ -30,6 +30,8 @@ Inside the binding library, one file owns correctness and the rest own vocabular
 | `jsvm_internal.h` | what the core shares with the modules, and nothing more |
 | `jsvm_core.cpp` | QuickJS lifecycle, the PSRAM allocator, JSValue ownership, the trampolines, teardown order, `console` |
 | `jsvm_app.cpp` | the supervisor: the boot chain, the corner button, the serial protocol, the built-in fallback script |
+| `tree_dump.h`, `tree_dump.cpp` | the [`tree` serial command](build-and-deploy.md#what-is-on-the-screen), which reads LVGL's widgets and never asks the engine |
+| `virtual_touch.h`, `virtual_touch.cpp` | the [`touch` serial commands](#a-finger-that-a-program-moves) |
 | `bindings_lv.cpp` | the `lv` global: widget constructors, props, widget methods |
 | `bindings_sys.cpp` | the `sys` global |
 | `bindings_fs.cpp` | the `fs` global |
@@ -245,6 +247,18 @@ A dropdown and its list also point at each other, but LVGL clears that pair itse
 LVGL raises a slider's or an arc's `"change"` while it handles the event that a script hears as `"pressing"`, so a press that a `"change"` handler ends has one more on its way. `event_trampoline()` drops it, by asking the input device whether it is waiting for a release.
 
 A script still hears [one `"release"` for each `"press"`](binding-api.md#one-release-for-each-press), and LVGL has no event that means that. It raises `LV_EVENT_RELEASED` on the widget the finger is on when it lifts. After an ended press that is none, and after a slide from the screen object onto a widget it is that widget and not the screen. `LV_EVENT_PRESS_LOST` is no help: `end_press()` raises it in the middle of a script's own `.set()`, where a handler could delete what is being worked on, and the finger is still down; a scroll does not raise it at all. So `event_trampoline()` remembers which widget heard a `"press"` and from which input device, and passes `LV_EVENT_RELEASED` on for that widget only. If the device reports the finger up and that has not happened, `jsvm_pump()` runs the handlers itself, right after the `lv_timer_handler()` call that read it. Deleting the widget forgets the press. One case is left for the next `"press"`: LVGL can read the panel twice in one `lv_timer_handler()` call when a script has kept it waiting, so a finger may be down again before `jsvm_pump()` looks. The old press is then ended first if the new one is on a widget that has handlers, and otherwise when that finger lifts, with the place of that one. For the same reason the layer keeps the last place of the finger itself, from each event of the press and each `jsvm_pump()` until the lift: LVGL has only the newest one, and none once the device is gone. An event that LVGL passes on from a child to its parent (`LV_OBJ_FLAG_EVENT_BUBBLE`, which no prop sets) counts as no press on the parent, so it does not end the child's.
+
+### A finger that a program moves
+
+The [`touch` commands](build-and-deploy.md#a-finger-from-the-pc) make no events. `virtual_touch.cpp` gives LVGL a second pointer device and answers when LVGL reads it, so clicks, long presses, scrolls and what a slider does with a drag are LVGL's work, as for the panel. The gesture moves on in the read callback alone. However long a script has kept LVGL waiting, it sees a finger come down, sees it at the end of its way, and sees it lift, in that order. The device's timer is paused while there is nothing to read.
+
+LVGL would let the two devices press at the same time. Little else would: `g_pressed` in `jsvm_core.cpp` is one widget, and a slider or a roller keeps the state of one drag. So there is one finger at a time, and a person's comes first:
+
+- **A command is refused while another pointer is pressed**, and the first read looks again.
+- **A callback on the other devices ends the gesture under way.** LVGL raises `LV_EVENT_PRESSED` on the device before it does on the widget, so the old press is over, its `"release"` included, before the new one reaches a script. It ends as [a press that a script ends](#a-press-that-a-script-ends) does, through `end_press()`. LVGL raises no such event for a press on nothing, or on something disabled, so `jsvm_touch_service()` looks at the state of the other devices as well.
+- **What was pressed last is handed over.** LVGL keeps `last_pressed` for each device and takes the focus from that widget when the same device presses another, which is what closes a dropdown's list. Without the handover a list that one finger opened would stay open under the other.
+
+After `end_press()` LVGL ignores the device until it has read it as released, so the next read says that whatever is asked for by then. Before another script starts, `startScript()` stops the gesture, or its finger would come down on a widget of the next app.
 
 ### Handlers that delete what LVGL is working on
 

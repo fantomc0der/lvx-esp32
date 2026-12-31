@@ -1,0 +1,50 @@
+// drive-check.js — widgets for tools/drive-check.ps1 to touch.
+//
+// Not an app: that script sends it to /drive-check.js, moves a finger over it with the
+// firmware's `touch` command, reads the screen with `tree`, and removes it again. Run
+//
+//   .\tools\drive-check.ps1
+//
+// Everything a widget raises goes into `heard`, which the script takes over serial.
+
+let heard = [];
+
+function listen(widget, name, ...events) {
+  for (const event of events) {
+    const valued = event === "change" && widget.value() !== undefined;
+    widget.on(event, w => { heard.push(name + ":" + event + (valued ? "=" + w.value() : "")); });
+  }
+  return widget;
+}
+
+// What was heard since the last time, once.
+function take() {
+  const all = heard.join(" ");
+  heard = [];
+  return all;
+}
+
+const TOUCH = ["press", "longpress", "release", "click"];
+const S = lv.size();
+lv.screen().set({ pad: 0, scroll: false });
+
+const tabs = lv.tabview(lv.screen(), { w: "100%", h: "100%", bar: 30 });
+listen(tabs, "tabs", "change");
+
+const first = tabs.addTab("Touch").set({ pad: 0, scroll: false });
+listen(lv.button(first, { x: 8, y: 6, w: 90, h: 36, text: "Tap me" }), "button", ...TOUCH);
+listen(lv.switch(first, { x: 110, y: 8, w: 60, h: 30 }), "switch", "change");
+listen(lv.slider(first, { x: 20, y: 60, w: 150, h: 12, range: [0, 100], value: 10 }), "slider", "press", "release", "change");
+listen(lv.dropdown(first, { x: 185, y: 6, w: 120, options: ["red", "green", "blue"] }), "dropdown", "ready", "change", "cancel");
+listen(lv.checkbox(first, { x: 8, y: 95, text: "Check me" }), "checkbox", "change");
+// Gone with the first touch, while LVGL is in the middle of it.
+const gone = listen(lv.button(first, { x: 185, y: 60, w: 100, h: 34, text: "Delete me" }), "gone", "press");
+gone.on("press", () => gone.delete());
+
+const second = tabs.addTab("Scroll").set({ pad: 0, scroll: false });
+const list = lv.list(second, { x: 0, y: 0, w: S.w - 60, h: "100%" });
+for (let i = 1; i <= 20; i++) listen(list.add("Row " + i), "row" + i, "click", "release");
+
+const third = tabs.addTab("Turn").set({ pad: 0, scroll: false });
+listen(lv.roller(third, { x: 10, y: 4, w: 90, h: 100, options: ["one", "two", "three", "four", "five"] }), "roller", "change");
+listen(lv.arc(third, { x: 130, y: 4, w: 110, h: 110, range: [0, 100], value: 0 }), "arc", "change");

@@ -73,6 +73,19 @@ JSValue jsvm_wrap_widget(JSContext *ctx, lv_obj_t *obj);
 // kind of widget is refused like a deleted one.
 lv_obj_t *jsvm_arg_widget(JSContext *ctx, JSValueConst v, const lv_obj_class_t *cls = nullptr);
 
+// What the layer notes on a widget in LVGL's flags, for tree_dump.cpp to tell what a script
+// made or was given from what LVGL built around it, and an lv.box from an lv.obj.
+constexpr lv_obj_flag_t kJsvmScriptFlag = LV_OBJ_FLAG_USER_1;
+constexpr lv_obj_flag_t kJsvmBoxFlag = LV_OBJ_FLAG_USER_2;
+
+// Whether an LED is lit, which LVGL does not know (led_set() in bindings_lv.cpp).
+bool jsvm_led_is_on(lv_obj_t *led);
+
+// Ends the press of an input device, if it is on anything: nothing that LVGL or a script
+// makes of a finger lifting comes of it but the "release", and the device is ignored until
+// LVGL has read it as released.
+void jsvm_end_press(lv_indev_t *in);
+
 // The class of the widget, checked the same way. Unlike the widget, it is constant
 // data that script cannot take away.
 const lv_obj_class_t *jsvm_arg_class(JSContext *ctx, JSValueConst v);

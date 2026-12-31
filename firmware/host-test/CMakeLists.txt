@@ -116,14 +116,16 @@ target_compile_options(host_quickjs PRIVATE -w -fno-strict-aliasing)
 target_compile_options(host_quickjs_arenas PRIVATE -w -fno-strict-aliasing -fno-sanitize=address)
 
 # ---- the binding layer + stubs ---------------------------------------------
-# jsvm_app.cpp, the supervisor, is in test_app, and in test_wifi for the one thing it tells
-# that module. No other suite has it behind the scripts it runs.
+# jsvm_app.cpp, the supervisor, is in test_app, in test_remote for the serial commands that
+# read and touch the screen, and in test_wifi for the one thing it tells that module. No other suite has it behind the scripts it runs.
 set(HOST_BINDINGS_SOURCES
   ${BINDINGS_DIR}/jsvm_core.cpp
   ${BINDINGS_DIR}/bindings_lv.cpp
   ${BINDINGS_DIR}/bindings_sys.cpp
   ${BINDINGS_DIR}/bindings_fs.cpp
   ${BINDINGS_DIR}/build_info.cpp
+  ${BINDINGS_DIR}/tree_dump.cpp
+  ${BINDINGS_DIR}/virtual_touch.cpp
   ${BINDINGS_DIR}/write_file.cpp
   stubs/host_stubs.cpp
   stubs/fs_stub.cpp
@@ -178,11 +180,11 @@ enable_testing()
 
 # One binary per suite: a crash under ASan takes the process down, so separate
 # binaries mean one failing suite still lets the others report.
-foreach(suite test_ownership test_props test_reentrancy test_reuse test_reload test_exit test_runaway test_app
+foreach(suite test_ownership test_props test_reentrancy test_reuse test_reload test_exit test_runaway test_app test_remote
         test_modules test_wifi test_wifi_retry test_depth test_degenerate test_lvgl_memory
         test_memory test_memory_arenas)
   add_executable(${suite} tests/${suite}.cpp)
-  if(suite STREQUAL test_app OR suite STREQUAL test_wifi)
+  if(suite STREQUAL test_app OR suite STREQUAL test_remote OR suite STREQUAL test_wifi)
     target_sources(${suite} PRIVATE ${BINDINGS_DIR}/jsvm_app.cpp)
   endif()
   if(suite STREQUAL test_wifi)
