@@ -117,6 +117,37 @@ Adding a tag is a firmware change, not a runtime one: a tag is only a name for a
 
 Passing a fresh arrow function on every render is free and expected. The runtime registers one trampoline per widget per event and swaps the function it reads, so there is never a second `.on()` and never a stale closure.
 
+#### Tapping or holding
+
+`onLongPress` comes once, [400 ms into the press](binding-api.md#tapping-or-holding), and `onClick` still follows when the finger lifts. A component that does one thing when it is tapped and another when it is held keeps a flag in a ref, as the rows of [the launcher](../app/src/app.jsx) do:
+
+```jsx
+function Row({ name, onOpen, onHold }) {
+  const held = useRef(false);
+  return <button w={200} h={48} text={name}
+                 onPress={() => { held.current = false; }}
+                 onLongPress={() => { held.current = true; onHold(); }}
+                 onClick={() => { if (!held.current) onOpen(); }} />;
+}
+```
+
+400 ms is short for something that cannot be undone, and no prop changes it. A one-shot timer from the press to the release is a hold of any length. The cleanup is for a button that is taken away under the finger, which gets no `onRelease`:
+
+```jsx
+function HoldButton({ ms, onHold, ...rest }) {
+  const hold = useRef(null);
+  const from = useRef(null);
+  const stop = () => hold.current?.stop();
+  useEffect(() => stop, []);
+  return <button {...rest}
+                 onPress={e => { from.current = e; hold.current = lv.timer(ms, onHold, { once: true }); }}
+                 onPressing={e => { if (Math.hypot(e.x - from.current.x, e.y - from.current.y) > 30) stop(); }}
+                 onRelease={stop} />;
+}
+```
+
+`<HoldButton ms={1500} onHold={erase} w={200} h={48} text="Hold to erase" />` then calls `erase` after a second and a half, unless the finger lifts or moves away first.
+
 ### Controlled inputs
 
 **An input that has a `value` prop goes back to it after every change a person makes; one that does not keeps what the person did.** That is React's rule, and it covers the eight inputs: `<slider>`, `<switch>`, `<arc>`, `<checkbox>`, `<roller>`, `<dropdown>`, `<textarea>` and `<tabview>`, whose value is the index of the tab it shows.
@@ -361,7 +392,7 @@ A parent holds one tree. A second `render()` into it first unmounts the tree of 
 - **When the app deletes the parent, or empties it with `.clean()`, call `.unmount()` first.** Nothing tells the runtime about either. A tree whose parent was deleted is unmounted at the next `render()` or the next time any tree takes something down (if that is the tree itself, once the render or the `.update()` that did is over, which can report widgets that are gone), but not if LVGL has given the parent's address to a new widget by then, and in that case its intervals go on until the next reload. One whose parent was only emptied is unmounted by the next `render()` there.
 - **A tree cannot be replaced while it is being rendered or taken down.** A `render()` into its parent throws when it is called from the body of one of its components, from a function ref, or from a cleanup that runs because its component is going. So does one onto the screen while any tree is in the middle of that. What comes of the throw is [the same as for any other](#when-a-render-throws): one from a ref or a cleanup is reported and stops nothing, and one from a component's body stops the render. Call `render()` from an effect or an event handler instead. A cleanup that runs because its effect is about to run again can also call it. A `render()` into any other widget further up is not caught. The tree it is called from then goes on until it is done or needs a widget that is gone, which throws, and after that it is unmounted, with its widgets gone already. Until then, what it makes can end up in the new tree, if LVGL has given the address of one of those widgets to a new one.
 - **A component that goes while it renders ends there.** Its own body, a function ref or a cleanup can take it down in the middle of a render, by the handle's `.unmount()` or by an `.update()` that leaves it out. What it returned is then not mounted, and no effect that this render asked for in it runs. If a function ref does it when it is called with `null` to make way for another ref, that one never gets the widget.
-- **An `.update()` or `.unmount()` from inside a render has the last word**, whether a body, a function ref, a cleanup or the `toString()` or `valueOf()` of a prop calls it, at any depth of the tree. The render it was called from writes nothing more of its own to that tree: once the inner call has returned, the screen shows what the inner one rendered, or nothing after an `.unmount()`, and what the outer one had begun to mount is taken down. Code of yours that was running goes on to its end, but what the body returns is dropped, and so are the effects it asks for and the `useInterval` callback it passes after the call. Effects that a component asked for before the call can still run, ahead of those of the inner render. If the inner `.update()` throws part way, the outer render ends there all the same, and [the next one starts from what is there](#when-a-render-throws). A prop that makes such a call as the firmware converts it is not written, and neither are the others that go to its widget with it. A function ref that goes to a widget of the inner render from one that the outer render was taking down, or had begun to mount, is called with `null` for that one first and with the new one last, and so is one that a `render()` into another parent takes from a tree that is being taken down.
+- **An `.update()` or `.unmount()` from inside a render has the last word**, whether a body, a function ref, a cleanup or the `toString()` or `valueOf()` of a prop calls it, at any depth of the tree. The render it was called from writes nothing more of its own to that tree: once the inner call has returned, the screen shows what the inner one rendered, or nothing after an `.unmount()`, and what the outer one had begun to mount is taken down. Code of yours that was running goes on to its end, but what the body returns is dropped, and so are the effects it asks for and the `useInterval` callback it passes after the call. Effects that a component asked for before the call can still run, ahead of those of the inner render. If the inner `.update()` throws part way, the outer render ends there all the same, and [the next one starts from what is there](#when-a-render-throws). A prop that makes such a call as the firmware converts it is not written, and neither are the others that go to its widget with it. The one exception is an entry of a `range`, `angles` or `divs` given as an object that is not an array, such as `{ 0: a, 1: b }`: that call still renders, but the props of the outer render are written over its own. A function ref that goes to a widget of the inner render from one that the outer render was taking down, or had begun to mount, is called with `null` for that one first and with the new one last, and so is one that a `render()` into another parent takes from a tree that is being taken down.
 
 The runtime keeps a tree until one of these ends it, whether or not the app kept the handle.
 

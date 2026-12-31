@@ -17,6 +17,7 @@ import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { transformJsx } from "./jsx.mjs";
 import { makeLv, makeFs, makeSys, MADE_WITHOUT, MADE_FLEX, MADE_ALIGN } from "./lv-mock.mjs";
+import { docBlocks } from "./doc-blocks.mjs";
 import { deriveModel } from "./widget-methods.mjs";
 import { derivePropModel } from "./widget-props.mjs";
 
@@ -4319,6 +4320,17 @@ it("two widgets of one new component can share a function ref, whatever tree is 
   eq([heard, errors], [["label", "bar", "arc"], []], "none of them is on its way out");
 }));
 
+it("nor is one that an .update() from inside a render mounts", () => reporting(async errors => {
+  const { ui, dump } = fresh();
+  const { h, render } = ui;
+  const heard = [], ref = w => heard.push(w ? w.tag : null);
+  const New = () => [h("label", { ref }), h("arc", { ref })];
+  const Acts = () => { tree.update(h(New)); return null; };
+  const tree = render(null);
+  tree.update(h("obj", null, h(Acts)));
+  eq([heard, dump(), errors], [["label", "arc"], "label \"\"\narc\n", []]);
+}));
+
 it("nor is one that a state write mounts, after an .update() from inside a render", async () => {
   const { ui } = fresh();
   const { h, render, useState } = ui;
@@ -4547,6 +4559,35 @@ it("an object reaches the board as what it is converted to", () => {
     eq([like.rows, like.value(), list.rows, on.value()], [["a", "b"], 1, ["a", "b", ""], true], how + ": the rest");
   }
 });
+
+// The mock keeps an object that the board does not convert, and a getter gets the one that is sent.
+it("an object that a prop was sent as can be converted once the render is done", () => {
+  const { ui, screen } = fresh();
+  const { h, render } = ui;
+  let kept;
+  const range = { 0: 5, get 1() { kept = this; return 9; }, valueOf: () => 7 };
+  render([h("obj", { bg: { toString: () => "#ff0000" } }), h("bar", { range, value: 8 })]);
+  eq([String(screen.kids[0].props.bg), +kept, screen.kids[1].value()], ["#ff0000", 7, 8]);
+});
+
+// A button gets its text again when what was in the way of it is gone, and that text may be
+// an object, which is converted for it once more.
+for (const then of ["update", "unmount"]) it(`the text of a button whose conversion calls .${then}() is not written after it, whichever one it is`, () => reporting(async errors => {
+  let reached = 0;
+  for (let at = 1; ; at++) {
+    const { ui, screen } = fresh();
+    const { h, render } = ui;
+    let calls = 0;
+    const text = { toString() { if (++calls === at) tree[then](h("button", { text: "last" })); return "stale"; } };
+    const Inner = () => { tree.update(h("button", { text })); return null; };
+    const tree = render(h("button", null, h("label", null, "a")));
+    tree.update(h("button", null, h(Inner), h("label", null, "b")));
+    if (calls < at) break;
+    reached++;
+    eq([screen.kids.map(w => w.kids.map(k => k.props.text)), errors], [then === "update" ? [["last"]] : [], []], "conversion " + at);
+  }
+  ok(reached >= 3, "the one that puts the text back was reached");
+}));
 
 for (const [then, left] of [["update", 3], ["unmount", null]]) it(`an input that is put back to a value whose conversion calls .${then}() is not written after it`, () => reporting(async errors => {
   const { ui, screen, change } = fresh();
@@ -5170,8 +5211,7 @@ it("a cleanup that renders at the exit does not go on for ever", () => {
 });
 
 it("the debounced save in the docs saves once, and when the component or the app goes", async () => {
-  const doc = readFileSync("docs/ui-runtime.md", "utf8");
-  const [, jsx] = doc.slice(doc.indexOf("### Saving once a person stops")).match(/```jsx\r?\n([^]*?)```/);
+  const [jsx] = docBlocks("docs/ui-runtime.md", "### Saving once a person stops changing it", "jsx");
   const code = transformJsx(jsx);
   for (const [how, wait] of [["app", 0], ["component", 0], ["app", 700], ["component", 700]]) {
     const { ui, lv, sys, screen, change, advance } = leavable();
@@ -5190,6 +5230,43 @@ it("the debounced save in the docs saves once, and when the component or the app
     eq(fs.exists("/settings.json"), !wait, `${how} left after ${wait}`);
     if (!wait) eq(fs.read("/settings.json"), '{"level":30}');
   }
+});
+
+it("the tap-or-hold components in the docs do as the docs say", async () => {
+  const blocks = docBlocks("docs/ui-runtime.md", "#### Tapping or holding", "jsx").slice(0, 2).map(jsx => transformJsx(jsx));
+  const { ui, lv, screen, fire, advance } = leavable();
+  const { Row, HoldButton } = new Function("lv", ...Object.keys(ui), blocks.join("\n") + "\nreturn { Row, HoldButton };")(lv, ...Object.values(ui));
+  const log = [];
+
+  const list = ui.render(ui.h(Row, { name: "a", onOpen: () => log.push("open"), onHold: () => log.push("hold") }));
+  const touch = (...events) => { log.length = 0; for (const e of events) fire(screen.kids[0], e); return log.join(); };
+  eq(touch("press", "release", "click"), "open");
+  eq(touch("press", "longpress", "release", "click"), "hold");
+  eq(touch("press", "release", "click"), "open", "the tap after it");
+  list.unmount();
+
+  log.length = 0;
+  const tree = ui.render(ui.h(HoldButton, { ms: 1500, onHold: () => log.push("erase"), text: "Hold" }));
+  const [button] = screen.kids;
+  eq(button.props.text, "Hold", "the other props go to the button");
+  fire(button, "press", 10, 10);
+  await advance(1400);
+  fire(button, "release", 10, 10);
+  await advance(3000);
+  fire(button, "press", 10, 10);
+  fire(button, "pressing", 10, 60);
+  await advance(3000);
+  fire(button, "release", 10, 60);
+  eq(log, [], "let go too early, and slid away");
+  fire(button, "press", 90, 10);
+  fire(button, "pressing", 95, 10);
+  await advance(1500);
+  eq(log, ["erase"]);
+  fire(button, "release", 95, 10);
+  fire(button, "press", 10, 10);
+  tree.unmount();
+  await advance(3000);
+  eq(log, ["erase"], "taken away under the finger");
 });
 
 it("useReducer gives the state and a dispatch that stays the same, and renders once per change", async () => {
@@ -5289,8 +5366,7 @@ it("a dispatch that never settles is stopped like any state", () => reporting(as
 
 // The example in the docs, with what it is given to run on.
 function docExample(heading, names, env, more = {}) {
-  const doc = readFileSync("docs/ui-runtime.md", "utf8");
-  const [, jsx] = doc.slice(doc.indexOf(heading)).match(/```jsx\r?\n([^]*?)```/);
+  const [jsx] = docBlocks("docs/ui-runtime.md", heading, "jsx");
   const scope = { ...env.ui, lv: env.lv, ...more };
   return new Function(...Object.keys(scope), transformJsx(jsx) + `\nreturn { ${names} };`)(...Object.values(scope));
 }

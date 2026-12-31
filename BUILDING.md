@@ -65,4 +65,4 @@ On Windows the board needs no driver: it enumerates as a `USB Serial Device (COM
 Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -match 'VID_303A' }
 ```
 
-A port that Device Manager still lists but `GetPortNames()` does not is a phantom: remembered, not present. An upload that fails with `exit status 2` usually means a monitor still holds the port. Reopen the monitor after every reset, because native USB re-enumerates and the old handle dies. The DTR/RTS trap that can park the chip in the ROM bootloader is in [`docs/engine-notes.md`](docs/engine-notes.md).
+A port that Device Manager still lists but `GetPortNames()` does not is a phantom: remembered, not present. An upload that fails with `exit status 2` usually means a monitor still holds the port. Reopen the monitor after every reset, because native USB re-enumerates and the old handle dies. Opening the port can itself [restart the board](docs/build-and-deploy.md#opening-the-port-can-restart-the-board). The DTR/RTS trap that can park the chip in the ROM bootloader is in [`docs/engine-notes.md`](docs/engine-notes.md).

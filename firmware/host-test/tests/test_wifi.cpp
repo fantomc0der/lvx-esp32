@@ -29,11 +29,11 @@ void a_fetch_answers() {
   const size_t mark = host_serial_mark();
   check("fetch: script evaluates", run_script(R"JS(
     wifi.save("net", "secret");
-    fetch("http://a/").then(r => console.log("got=" + r.status + " " + r.body));
+    fetch("http://a/").then(r => console.log("got=" + r.status + " " + r.body + " " + Object.keys(r)));
   )JS"));
   check_eq("fetch: one worker is started", g_host_tasks.size(), 1);
   deliver();
-  check_printed("fetch: the promise settles", mark, "got", "200 http://a/");
+  check_printed("fetch: the promise settles", mark, "got", "200 http://a/ status,ok,body");
   finish();
   check_eq("fetch: nothing is leaked", host_heap_live_bytes(), base);
 }

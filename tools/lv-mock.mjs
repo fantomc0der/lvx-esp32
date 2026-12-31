@@ -77,8 +77,10 @@ const MAX_READ = 256 * 1024;   // kMaxRead in bindings_fs.cpp
 // A memory-backed `fs`, enough for an app that keeps a little state. Same
 // contract as bindings_fs.cpp: read() gives the text or null, write() gives a
 // boolean, and available() is how a script finds out whether to bother. Writing
-// does not create a missing directory, so it returns false there. `dirs` maps a
-// directory to the names in it, and the directories `files` needs are added.
+// does not create a missing directory, so it returns false there, and neither does
+// mkdir() for the one above. remove() takes an empty directory as well as a file.
+// `dirs` maps a directory to the names in it, and the directories `files` needs are
+// added.
 //
 // Two methods are the test's, not the board's:
 //
@@ -105,9 +107,17 @@ export function makeFs(files = {}, dirs = {}) {
   }
   for (const p in files) enter(p);
 
-  function put(p, text) {
+  // Takes a path out of the listing of its directory.
+  function leave(p) {
     const d = parentOf(p);
-    if (!(p in files) && !isRoot(d) && !(d in dirs)) return false;
+    if (d in dirs) dirs[d] = dirs[d].filter(n => n !== nameOf(p));
+  }
+
+  const isDir = p => p in dirs || p === "/" || p === "flash:/";
+  const hasParent = p => isRoot(parentOf(p)) || parentOf(p) in dirs;
+
+  function put(p, text) {
+    if (isDir(p) || (!(p in files) && !hasParent(p))) return false;
     files[p] = text;
     enter(p);
     return true;
@@ -122,20 +132,29 @@ export function makeFs(files = {}, dirs = {}) {
     },
     write: (p, text) => put(p, String(text)),
     append: (p, text) => put(p, (files[p] || "") + String(text)),
-    exists: p => p in files,
+    exists: p => p in files || isDir(p),
     remove: p => {
-      if (!(p in files)) return false;
-      delete files[p];
-      const d = parentOf(p);
-      if (d in dirs) dirs[d] = dirs[d].filter(n => n !== nameOf(p));
+      if (p in files) delete files[p];
+      else if (p in dirs && !dirs[p].length) delete dirs[p];
+      else return false;
+      leave(p);
       return true;
     },
-    mkdir: p => { dirs[p] = dirs[p] || []; return true; },
-    isDir: p => p in dirs,
+    mkdir: p => {
+      if (isDir(p)) return true;
+      if (p in files || !hasParent(p)) return false;
+      dirs[p] = [];
+      enter(p);
+      return true;
+    },
+    isDir,
     // Bare names, and null for anything that is not a directory — the same
     // shape bindings_fs.cpp returns, because a script that checks for null is
     // relying on it.
-    list: p => (p in dirs ? dirs[p].slice() : null),
+    list: p => {
+      if (p in dirs) return dirs[p].slice();
+      return isDir(p) ? Object.keys({ ...files, ...dirs }).filter(q => parentOf(q) === parentOf(p)).map(nameOf) : null;
+    },
   };
 
   const fs = {
@@ -292,13 +311,14 @@ export const READS = {
 };
 
 // A value as the board converts it, before it looks at the widget. What cannot run script is
-// returned as it was given, so that w.props has what the app wrote.
+// returned as it was given, so that w.props has what the app wrote, but for a pair: the board
+// reads entries 0 and 1 of anything, and a number, a boolean or a Symbol has none, which is 0.
 function convert(tag, how, v) {
   if (how === "value")
     how = tag === "textarea" ? "text" : [...RANGED, "roller", "dropdown", "tabview"].includes(tag) ? "number" : null;
   let to = v;
   if (how === "text" || how === "word") to = `${v}`;
-  else if (how === "pair") to = [+v[0], +v[1]];
+  else if (how === "pair") return [+v[0], +v[1]];
   else if (how === "options") {
     const { length } = v;
     if (length !== undefined) to = Array.from({ length }, (_, i) => `${v[i]}`);
