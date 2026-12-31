@@ -57,8 +57,8 @@ const valueOfKey = key => (key in VALUES ? VALUES[key] : 1);
 
 // The props whose value is looked at but never converted, being a flag, a colour or
 // a list, and the kinds of widget whose value is a number or text.
-const AS_IT_IS = ["bg", "color", "borderColor", "seriesColor", "scroll", "hidden", "clickable",
-                  "knob", "infinite", "password", "oneLine", "flexAlign", "range", "angles",
+const AS_IT_IS = ["bg", "color", "borderColor", "seriesColor", "indicatorColor", "knobColor", "scroll", "hidden",
+                  "clickable", "knob", "infinite", "password", "oneLine", "flexAlign", "range", "angles",
                   "divs", "options"];
 const VALUED = ["slider", "bar", "arc", "roller", "dropdown", "tabview", "textarea"];
 const isConverted = (kind, key) => (key === "value" ? VALUED.includes(kind) : !AS_IT_IS.includes(key));

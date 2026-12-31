@@ -984,6 +984,117 @@ void an_arcs_knob_and_clickable_are_separate() {
   check_eq("knob: an arc can be touched when it has a knob and is clickable", wrong, 0);
 }
 
+// ---- the colors of a widget's parts -----------------------------------------
+
+constexpr lv_style_selector_t kFilled = LV_PART_INDICATOR,
+                              kFilledOn = static_cast<lv_style_selector_t>(LV_PART_INDICATOR) |
+                                          static_cast<lv_style_selector_t>(LV_STATE_CHECKED);
+
+int pixels_of(uint32_t rgb) {
+  const uint16_t want = lv_color_to_u16(lv_color_hex(rgb));
+  return static_cast<int>(std::count(g_panel.begin(), g_panel.end(), want));
+}
+
+// Each part of each kind is drawn in the color it is given, and nothing else is.
+void a_part_is_drawn_in_its_color() {
+  lv_display_set_flush_cb(lv_display_get_default(), flush_to_panel);
+  static const struct { const char *make, *key; } kParts[] = {
+      {"lv.slider(s, { x: 40, y: 40, w: 200, h: 20, value: 50 })", "indicatorColor"},
+      {"lv.slider(s, { x: 40, y: 40, w: 200, h: 20, value: 50 })", "knobColor"},
+      {"lv.bar(s, { x: 40, y: 40, w: 200, h: 20, value: 50 })", "indicatorColor"},
+      {"lv.arc(s, { x: 40, y: 20, w: 130, h: 130, value: 50 })", "indicatorColor"},
+      {"lv.arc(s, { x: 40, y: 20, w: 130, h: 130, value: 50 })", "knobColor"},
+      {"lv.switch(s, { x: 40, y: 40, w: 100, h: 50, value: true })", "indicatorColor"},
+      {"lv.switch(s, { x: 40, y: 40, w: 100, h: 50, value: true })", "knobColor"},
+  };
+  for (const auto &c : kParts) {
+    const std::string name = std::string("parts: ") + c.key + " of " + c.make;
+    run_script((std::string("const s = lv.screen(); globalThis.w = ") + c.make).c_str());
+    lv_obj_invalidate(lv_screen_active());
+    lv_refr_now(nullptr);
+    const Panel plain = g_panel;
+    check_eq((name + ", the theme does not have this color").c_str(), pixels_of(0xff8800), 0);
+    const auto set = [&](const char *color) {
+      jsvm_repl_line((std::string("w.set({ ") + c.key + ": " + color + " })").c_str());
+      lv_refr_now(nullptr);
+    };
+    for (const char *color : {"'#ff8800'", "'ff8800'", "0xff8800"}) {
+      set(color);
+      check((name + ", " + color).c_str(), pixels_of(0xff8800) > 200);
+      set("'theme'");
+      check((name + ", and the theme's again").c_str(), g_panel == plain);
+    }
+    set("'#ff8800'");
+    const Panel colored = g_panel;
+    for (const char *none : {"null", "undefined", "false", "{}", "{ toString: () => 'theme' }"}) set(none);
+    check((name + ", and what is no color leaves it").c_str(), g_panel == colored);
+    jsvm_stop();
+    host_settle();
+  }
+}
+
+// LVGL colors a switch that is turned on little by little, from the color it had to the one
+// it is to have when that is done. One that a script sets in the meantime is there at once.
+void a_switch_that_is_turning_on_takes_a_color() {
+  lv_display_set_flush_cb(lv_display_get_default(), flush_to_panel);
+  run_script("globalThis.w = lv.switch(lv.screen(), { w: 100, h: 50 })");
+  lv_obj_t *w = on_screen(0);
+  lv_refr_now(nullptr);
+  const uint32_t off = rgb_of(lv_obj_get_style_bg_color(w, LV_PART_MAIN));
+  jsvm_repl_line("w.set({ value: true })");
+  host_tick(400);
+  const uint32_t blue = rgb_of(lv_obj_get_style_bg_color(w, LV_PART_INDICATOR));
+  jsvm_repl_line("w.set({ value: false })");
+  host_tick(400);
+  check("parts: a switch that is on has another color than one that is off", blue != off);
+
+  jsvm_repl_line("w.set({ indicatorColor: '#ff8800' }).set({ value: true })");
+  check("parts: a switch that is turned on starts out in another color",
+        rgb_of(lv_obj_get_style_bg_color(w, LV_PART_INDICATOR)) != 0xff8800);
+  jsvm_repl_line("w.set({ indicatorColor: 'theme' })");
+  check_eq("parts: and one given back to the theme does not go on to its last color",
+           rgb_of(lv_obj_get_style_bg_color(w, LV_PART_INDICATOR)), blue);
+  host_tick(400);
+  check_eq("parts: nor is it there in the end", rgb_of(lv_obj_get_style_bg_color(w, LV_PART_INDICATOR)), blue);
+  jsvm_stop();
+  host_settle();
+}
+
+// A color that is taken back leaves the widget no style of its own, however often. And one
+// that was never given one gets none from it.
+void a_part_given_back_to_the_theme_has_no_style_left() {
+  run_script("const s = lv.screen(); lv.arc(s).set({ indicatorColor: 'theme', knobColor: 'theme', arcWidth: 'theme' }); lv.arc(s);"
+             "const w = lv.arc(s); for (const c of ['red', 'theme', 1, 2, 'theme', 'theme'])"
+             "  w.set({ indicatorColor: c, knobColor: c, arcWidth: c });");
+  check_eq("parts: the theme's word alone makes no style", on_screen(0)->style_cnt, on_screen(1)->style_cnt);
+  lv_style_value_t v;
+  for (const lv_style_selector_t part : {LV_PART_MAIN, LV_PART_INDICATOR, LV_PART_KNOB})
+    for (const lv_style_prop_t prop : {LV_STYLE_ARC_COLOR, LV_STYLE_ARC_WIDTH, LV_STYLE_BG_COLOR})
+      check("parts: and after others it leaves none", lv_obj_get_local_style_prop(on_screen(2), prop, &v, part) != LV_STYLE_RES_FOUND);
+  jsvm_stop();
+  host_settle();
+}
+
+// How wide the line of an arc is for what a script gives. tools/test-lv-mock.mjs tries the
+// same rows on the mock.
+void an_arcs_width_is_held_to_what_can_be_drawn() {
+  static const struct { const char *given; int32_t held; } kRings[] = {
+      {"0", 0}, {"1", 1}, {"20", 20}, {"99", 99}, {"100", 100}, {"101", 100}, {"-1", 0}, {"-2147483648", 0},
+      {"2147483647", 100}, {"3e9", 100}, {"-3e9", 0}, {"2 ** 32", 100}, {"Infinity", 100}, {"NaN", 0},
+      {"7.9", 7}, {"'8'", 8}, {"false", 0}, {"'thick'", 0}, {"({ valueOf: () => 9 })", 9},
+  };
+  for (const auto &c : kRings)
+    for (const char *how : {"lv.arc(lv.screen(), { arcWidth: P })", "lv.arc(lv.screen(), { arcWidth: 8 }).set({ arcWidth: P })"}) {
+      std::string script = how;
+      script.replace(script.find("P }"), 1, c.given);
+      check(("props: evaluates: " + script).c_str(), run_script(script.c_str()));
+      check_eq(("props: " + script + ", the ring").c_str(), lv_obj_get_style_arc_width(on_screen(0), LV_PART_MAIN), c.held);
+      check_eq(("props: " + script + ", the filled part").c_str(), lv_obj_get_style_arc_width(on_screen(0), LV_PART_INDICATOR), c.held);
+      jsvm_stop();
+      host_settle();
+    }
+}
+
 // ---- props that go both ways ------------------------------------------------
 
 // Every kind a script can hold, and what LVGL makes it with. This is the table in
@@ -1220,6 +1331,14 @@ const TwoWay kTwoWay[] = {
     {"oneLine", "textarea", {"false", "true"}, "false"},
     {"password", "textarea", {"false", "true"}, "false"},
     {"infinite", "roller", {"false", "true"}, "false"},
+    {"indicatorColor", "slider", {"'theme'", "'#ff8800'", "'#00ff00'"}, "'theme'"},
+    {"indicatorColor", "bar", {"'theme'", "'#ff8800'", "'#00ff00'"}, "'theme'"},
+    {"indicatorColor", "arc", {"'theme'", "'#ff8800'", "'#00ff00'"}, "'theme'"},
+    {"indicatorColor", "switch", {"'theme'", "'#ff8800'", "'#00ff00'"}, "'theme'"},
+    {"knobColor", "slider", {"'theme'", "'#ff8800'", "'#00ff00'"}, "'theme'"},
+    {"knobColor", "arc", {"'theme'", "'#ff8800'", "'#00ff00'"}, "'theme'"},
+    {"knobColor", "switch", {"'theme'", "'#ff8800'", "'#00ff00'"}, "'theme'"},
+    {"arcWidth", "arc", {"'theme'", "3", "25"}, "'theme'"},
 };
 
 // The rest of what a script can say, `h` and `flexAlign` included, which LVGL ties to
@@ -1239,7 +1358,10 @@ void a_prop_can_be_set_and_set_back() {
       const std::string start = strcmp(m.tag, "textarea") == 0 ? "text: 'x', value: 'one two three', "
                                 : strcmp(m.tag, "roller") == 0 ? "options: ['a', 'b', 'c'], value: 1, "
                                 // Taller than the screen without, which then shows a scroll bar of its own.
-                                : strcmp(m.tag, "list") == 0 ? "h: 100, " : "";
+                                : strcmp(m.tag, "list") == 0 ? "h: 100, "
+                                : strcmp(m.tag, "switch") == 0 ? "value: true, "  // which fills it
+                                : strcmp(m.tag, "slider") == 0 || strcmp(m.tag, "bar") == 0 || strcmp(m.tag, "arc") == 0
+                                    ? "value: 40, " : "";
       const size_t n = p.values[2] ? 3 : 2;
       auto given = [&](int v) {
         return "{ " + start + (v < 0 ? "" : std::string(p.key) + ": " + p.values[v]) + " }";
@@ -1427,6 +1549,16 @@ std::string state_of(lv_obj_t *w) {
   if (lv_obj_check_type(w, &lv_spinner_class))
     out += numbers("duration and sweep", {static_cast<int32_t>(lv_spinner_get_anim_duration(w)),
                                           static_cast<int32_t>(lv_spinner_get_arc_sweep(w))});
+  // A color in the theme is not a script's to know, so it is whether there is one over it.
+  const auto over = [&](lv_style_selector_t part, lv_style_prop_t prop) {
+    lv_style_value_t v;
+    const bool own = lv_obj_get_local_style_prop(w, prop, &v, part) == LV_STYLE_RES_FOUND;
+    return own ? static_cast<int32_t>(rgb_of(v.color)) : -1;
+  };
+  out += numbers("colors of its parts", {over(kFilled, LV_STYLE_BG_COLOR), over(kFilledOn, LV_STYLE_BG_COLOR),
+                                         over(kFilled, LV_STYLE_ARC_COLOR), over(LV_PART_KNOB, LV_STYLE_BG_COLOR)});
+  if (lv_obj_check_type(w, &lv_arc_class))
+    out += numbers("width", {lv_obj_get_style_arc_width(w, LV_PART_MAIN), lv_obj_get_style_arc_width(w, LV_PART_INDICATOR)});
   if (lv_obj_check_type(w, &lv_led_class)) out += numbers("brightness", {lv_led_get_brightness(w)});
   if (lv_obj_check_type(w, &lv_textarea_class))
     out += ", password " + std::to_string(lv_textarea_get_password_mode(w)) + ", one line " +
@@ -1454,6 +1586,10 @@ const Reset kResets[] = {
     {"duration", "spinner", {"300", "5000"}},    {"sweep", "spinner", {"60", "300"}},
     {"x", nullptr, {"9", "-30"}},                {"y", nullptr, {"9", "-30"}},
     {"align", nullptr, {"'center'", "'bottom-right'", "'top-left'"}},
+    {"indicatorColor", "slider", {"'#ff8800'", "0x00ff00"}}, {"indicatorColor", "bar", {"'#ff8800'", "0x00ff00"}},
+    {"indicatorColor", "arc", {"'#ff8800'", "0x00ff00"}},    {"indicatorColor", "switch", {"'#ff8800'", "0x00ff00"}},
+    {"knobColor", "slider", {"'#ff8800'", "0x00ff00"}},      {"knobColor", "arc", {"'#ff8800'", "0x00ff00"}},
+    {"knobColor", "switch", {"'#ff8800'", "0x00ff00"}},      {"arcWidth", "arc", {"3", "0", "25"}},
 };
 
 // What the runtime puts back when a prop goes from one render to the next, on every tag
@@ -2531,6 +2667,10 @@ int main() {
   an_arc_without_a_value_is_drawn_empty();
   an_arcs_angles_are_within_a_turn_or_two();
   an_arcs_knob_and_clickable_are_separate();
+  a_part_is_drawn_in_its_color();
+  a_switch_that_is_turning_on_takes_a_color();
+  a_part_given_back_to_the_theme_has_no_style_left();
+  an_arcs_width_is_held_to_what_can_be_drawn();
   every_maker_starts_as_the_table_says();
   every_maker_has_the_size_the_table_says();
   what_a_size_follows();

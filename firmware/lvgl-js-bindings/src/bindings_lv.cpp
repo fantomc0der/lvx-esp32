@@ -79,6 +79,13 @@ struct Prop {
   T v{};
 };
 
+// A style that a script sets over the theme's, or gives back to it with the word "theme".
+template <typename T>
+struct Themed {
+  bool theme = false;
+  T v{};
+};
+
 struct Pair { int32_t a, b; };
 struct FlexAlign { lv_flex_align_t main, cross; };
 
@@ -194,19 +201,20 @@ class PropReader {
 
   // 0xff8800, "#ff8800" or "ff8800". Anything else is not a colour, and ignored.
   void color(const char *key, Prop<lv_color_t> *out) {
+    read(key, out, [&](JSValueConst v) { return to_color(v, &out->v, &out->given); });
+  }
+
+  // One of those, or "theme".
+  void theme_color(const char *key, Prop<Themed<lv_color_t>> *out) {
     read(key, out, [&](JSValueConst v) {
-      uint32_t rgb = 0;
-      if (JS_IsNumber(v)) {
-        JS_ToUint32(ctx_, &rgb, v);
-      } else if (JS_IsString(v)) {
-        JsvmText s;
-        if (!s.read(ctx_, v)) return false;
-        rgb = strtoul(s.c_str() + (s.c_str()[0] == '#'), nullptr, 16);
-      } else {
-        out->given = false;
-      }
-      out->v = lv_color_hex(rgb);
-      return true;
+      return says_theme(v, &out->v.theme) && (out->v.theme || to_color(v, &out->v.v, &out->given));
+    });
+  }
+
+  // A number that the widget holds to limits of its own, or "theme".
+  void theme_number(const char *key, Prop<Themed<int32_t>> *out) {
+    read(key, out, [&](JSValueConst v) {
+      return says_theme(v, &out->v.theme) && (out->v.theme || to_nearest_int32(ctx_, v, &out->v.v));
     });
   }
 
@@ -284,6 +292,29 @@ class PropReader {
     JS_FreeValue(ctx_, v);
   }
 
+  bool to_color(JSValueConst v, lv_color_t *out, bool *given) {
+    uint32_t rgb = 0;
+    if (JS_IsNumber(v)) {
+      JS_ToUint32(ctx_, &rgb, v);
+    } else if (JS_IsString(v)) {
+      JsvmText s;
+      if (!s.read(ctx_, v)) return false;
+      rgb = strtoul(s.c_str() + (s.c_str()[0] == '#'), nullptr, 16);
+    } else {
+      *given = false;
+    }
+    *out = lv_color_hex(rgb);
+    return true;
+  }
+
+  bool says_theme(JSValueConst v, bool *out) {
+    if (!JS_IsString(v)) return true;
+    JsvmText s;
+    if (!s.read(ctx_, v)) return false;
+    *out = strcmp(s.c_str(), "theme") == 0;
+    return true;
+  }
+
   bool item(JSValueConst list, uint32_t i, int32_t *out) {
     JSValue v = JS_GetPropertyUint32(ctx_, list, i);
     const bool ok = to_nearest_int32(ctx_, v, out);  // fails for an exception too
@@ -317,6 +348,7 @@ struct Props {
   Prop<const lv_align_t *> align;
   Prop<JsvmText> text;
   Prop<lv_color_t> bg, color, border_color;
+  Prop<Themed<lv_color_t>> indicator_color, knob_color;  // slider, bar, arc, switch
   Prop<Pair> range;
   Prop<WidgetValue> value;
   Prop<bool> scroll, hidden, clickable;
@@ -325,6 +357,7 @@ struct Props {
   Prop<int32_t> rotation;  // arc
   Prop<Pair> angles;
   Prop<bool> knob;
+  Prop<Themed<int32_t>> arc_width;
   Prop<int32_t> points;  // chart
   Prop<Pair> divs;
   Prop<int32_t> bar;  // tabview
@@ -371,7 +404,12 @@ static bool read_props(JSContext *ctx, JSValueConst props, const lv_obj_class_t 
     in.number("rotation", &p->rotation);
     in.pair("angles", &p->angles);
     in.flag("knob", &p->knob);
+    in.theme_number("arcWidth", &p->arc_width);
   }
+  if (cls == &lv_slider_class || cls == &lv_bar_class || cls == &lv_arc_class || cls == &lv_switch_class)
+    in.theme_color("indicatorColor", &p->indicator_color);
+  if (cls == &lv_slider_class || cls == &lv_arc_class || cls == &lv_switch_class)
+    in.theme_color("knobColor", &p->knob_color);
   if (cls == &lv_chart_class) {
     in.held_number("points", &p->points);
     in.pair("divs", &p->divs);
@@ -699,6 +737,47 @@ static uint8_t led_brightness(lv_obj_t *led) { return static_cast<uint8_t>(led_s
 static void led_set(lv_obj_t *led, bool on, uint8_t brightness) {
   lv_obj_set_user_data(led, reinterpret_cast<void *>(brightness | (on ? kLedOn : 0)));
   lv_led_set_brightness(led, on ? brightness : 0);
+}
+
+// Sets one style of a part of a widget over the theme's, or takes that off again.
+static void part_set_style(lv_obj_t *obj, lv_style_selector_t part, lv_style_prop_t prop, bool theme, lv_style_value_t v) {
+  if (theme && lv_obj_get_local_style_prop(obj, prop, &v, part) != LV_STYLE_RES_FOUND) return;
+  // Also for a style that goes: setting one ends a transition to it, which removing it does
+  // not, and a switch that has just changed would go on to the color it no longer has.
+  lv_obj_set_local_style_prop(obj, prop, v, part);
+  if (theme) lv_obj_remove_local_style_prop(obj, prop, part);
+}
+
+static void part_set_color(lv_obj_t *obj, lv_style_selector_t part, lv_style_prop_t prop, const Themed<lv_color_t> &color) {
+  lv_style_value_t v = {};
+  v.color = color.v;
+  part_set_style(obj, part, prop, color.theme, v);
+}
+
+// The filled part. A switch has one only while it is on, and the theme colors it for that
+// state, which goes before a style for any state.
+static void indicator_set_color(lv_obj_t *obj, const Themed<lv_color_t> &color) {
+  if (lv_obj_check_type(obj, &lv_arc_class))
+    part_set_color(obj, LV_PART_INDICATOR, LV_STYLE_ARC_COLOR, color);
+  else if (lv_obj_check_type(obj, &lv_switch_class))
+    part_set_color(obj, static_cast<lv_style_selector_t>(LV_PART_INDICATOR) | static_cast<lv_style_selector_t>(LV_STATE_CHECKED),
+                   LV_STYLE_BG_COLOR, color);
+  else
+    part_set_color(obj, LV_PART_INDICATOR, LV_STYLE_BG_COLOR, color);
+}
+
+// LVGL draws the round ends of an arc from a square of memory as wide as its line, or as
+// half the arc if that is less, and restarts the board when there is none. This is 10 KB,
+// of what jsvm_lvgl_room() always leaves, and wider than half of the panel's shorter side.
+static constexpr int32_t kMaxArcWidth = 100;
+
+// The ring and its filled part are one line. LVGL makes the knob as large as the latter is
+// wide, with its padding around that.
+static void arc_set_width(lv_obj_t *arc, const Themed<int32_t> &width) {
+  lv_style_value_t v = {};
+  v.num = LV_CLAMP(0, width.v, kMaxArcWidth);
+  for (const lv_style_selector_t part : {LV_PART_MAIN, LV_PART_INDICATOR})
+    part_set_style(arc, part, LV_STYLE_ARC_WIDTH, width.theme, v);
 }
 
 // What an arc without a knob wears on that part, over the theme's style and whatever
@@ -1082,11 +1161,15 @@ static void apply_props(lv_obj_t *obj, const Props &p) {
   if (p.border.given) lv_obj_set_style_border_width(obj, p.border.v, 0);
   if (p.border_color.given) lv_obj_set_style_border_color(obj, p.border_color.v, 0);
 
+  if (p.indicator_color.given) indicator_set_color(obj, p.indicator_color.v);
+  if (p.knob_color.given) part_set_color(obj, LV_PART_KNOB, LV_STYLE_BG_COLOR, p.knob_color.v);
+
   if (p.clickable.given) lv_obj_set_flag(obj, LV_OBJ_FLAG_CLICKABLE, p.clickable.v);
 
   if (lv_obj_check_type(obj, &lv_arc_class)) {
     if (p.rotation.given) lv_arc_set_rotation(obj, p.rotation.v);
     if (p.angles.given) lv_arc_set_bg_angles(obj, within_turns(p.angles.v.a), within_turns(p.angles.v.b));
+    if (p.arc_width.given) arc_set_width(obj, p.arc_width.v);
     if (p.knob.given || p.clickable.given) arc_set_touch(obj, p.knob, p.clickable);
   }
 

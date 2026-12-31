@@ -363,7 +363,7 @@ it("the props that are converted are the ones in the C, each read the same way",
     else if (line.startsWith("  in.") || line === "  }") tags = [""];
     const read = line.match(/\bin\.(\w+)\("(\w+)"/);
     // Those never run script: an object is true, no colour, or a list of words that are strings.
-    if (read && !["flag", "color", "flex_align"].includes(read[1])) for (const tag of tags) (found[tag] ??= {})[read[2]] = read[1];
+    if (read && !["flag", "color", "theme_color", "flex_align"].includes(read[1])) for (const tag of tags) (found[tag] ??= {})[read[2]] = read[1];
   }
   const sorted = o => Object.keys(o).sort().map(k => [k, typeof o[k] === "object" ? sorted(o[k]) : o[k]]);
   eq(sorted(READS), sorted(found));
@@ -990,6 +990,27 @@ it("a value that is not given is 0 or the nearest to it", () => {
   }
 });
 
+it("an arc's width is held to what the board draws, and goes back to the theme's", () => {
+  const { lv } = makeLv();
+  for (const [given, held] of hostTable("kRings")) {
+    const arc = lv.arc(lv.screen(), { arcWidth: js(given) });
+    eq(arc.props.arcWidth, held, given);
+    eq(arc.set({ arcWidth: "theme" }).set({ value: 1 }).props.arcWidth, "theme", `${given}, then the theme's`);
+    eq(arc.set({ arcWidth: js(given) }).set({ value: 2 }).props.arcWidth, held, `${given}, later`);
+  }
+  eq("arcWidth" in lv.arc(lv.screen(), { value: 1 }).props, false, "one that is not given");
+});
+
+it("the color of a part stays as it is for what is no color", () => {
+  const { lv } = makeLv();
+  for (const key of ["indicatorColor", "knobColor"]) {
+    const w = lv.slider(lv.screen(), { [key]: false });
+    eq(key in w.props, false, `${key}: a new one`);
+    for (const color of ["#ff8800", 0, "theme"])
+      for (const none of [false, true, {}, null, undefined]) eq(w.set({ [key]: color }).set({ [key]: none }).props[key], color, `${key}: ${none}`);
+  }
+});
+
 it("an arc's angles are brought within a turn or two, by whole turns", () => {
   const { lv } = makeLv();
   const once = a => a > 360 ? a - 360 : a;   // which LVGL does as they are set
@@ -1037,7 +1058,8 @@ it("fire() raises only what this kind of widget raises on the board", () => {
 
 it("the limits are the ones in the C", () => {
   const c = readFileSync("firmware/lvgl-js-bindings/src/bindings_lv.cpp", "utf8"), mock = readFileSync("tools/lv-mock.mjs", "utf8");
-  for (const [inC, here] of [["kMaxChartPoints", "MAX_CHART_POINTS"], ["kMaxRangeSpan", "MAX_RANGE_SPAN"]]) {
+  for (const [inC, here] of [["kMaxChartPoints", "MAX_CHART_POINTS"], ["kMaxRangeSpan", "MAX_RANGE_SPAN"],
+                              ["kMaxArcWidth", "MAX_ARC_WIDTH"]]) {
     const limit = c.match(new RegExp(`constexpr int32_t ${inC} = (\\d+);`))?.[1];
     if (!limit) throw new Error(`could not find ${inC} in bindings_lv.cpp`);
     eq(mock.match(new RegExp(`const ${here} = (\\d+);`))?.[1], limit, here);
