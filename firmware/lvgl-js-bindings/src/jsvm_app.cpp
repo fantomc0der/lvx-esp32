@@ -26,6 +26,7 @@
 #include <lvgl.h>
 
 #include "js_bindings.h"
+#include "write_file.h"
 
 // The script run when nothing else loads. Doubles as a minimal self-test:
 // it builds widgets, wires a click handler and logs, so a working fallback
@@ -297,11 +298,7 @@ static bool writeScript(const char *path, const String &text) {
     }
   }
 
-  File f = dest->open(p, FILE_WRITE);
-  if (!f) return false;
-  f.print(text);
-  f.close();
-  return true;
+  return jsvm_write_file(*dest, p, text.c_str(), text.length(), false);
 }
 
 // One line from serial = one JS eval in the running app's context, except for

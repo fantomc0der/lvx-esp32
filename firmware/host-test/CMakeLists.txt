@@ -110,7 +110,7 @@ target_compile_options(host_quickjs PRIVATE -w -fno-strict-aliasing)
 # ---- the binding layer + stubs ---------------------------------------------
 # jsvm_app.cpp is deliberately absent. It is the supervisor — the boot chain, the
 # corner button, the serial upload protocol — and it is written against Arduino
-# String, Serial.available()/read() and File.print(), none of which the layer's
+# String and Serial.available()/read(), none of which the layer's
 # own logic needs. Stubbing them is a bigger surface than everything here put
 # together, and it is the surface most likely to rot. Issue #16 scopes the first
 # pass to jsvm_core.cpp + bindings_lv.cpp for exactly this reason; the path
@@ -122,6 +122,7 @@ set(HOST_BINDINGS_SOURCES
   ${BINDINGS_DIR}/bindings_sys.cpp
   ${BINDINGS_DIR}/bindings_fs.cpp
   ${BINDINGS_DIR}/build_info.cpp
+  ${BINDINGS_DIR}/write_file.cpp
   stubs/host_stubs.cpp
   stubs/fs_stub.cpp
   stubs/preferences_stub.cpp
@@ -161,6 +162,8 @@ foreach(lib host_bindings host_bindings_wifi host_bindings_heap)
     target_link_libraries(${lib} PUBLIC host_quickjs lvgl)
   endif()
   target_compile_definitions(${lib} PUBLIC JSVM_WITH_SYS=1 JSVM_WITH_FS=1)
+  # fs_stub.cpp answers these for the paths of its filesystems.
+  target_link_options(${lib} INTERFACE -Wl,--wrap=open,--wrap=write,--wrap=close)
 endforeach()
 
 # ---- tests ------------------------------------------------------------------

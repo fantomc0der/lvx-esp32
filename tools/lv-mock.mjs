@@ -70,7 +70,8 @@ import { SYMBOLS } from "./font-glyphs.mjs";
 
 // What the board returns from each call when storage refuses it.
 const REFUSED = { read: null, list: null, write: false, append: false,
-                  exists: false, remove: false, mkdir: false, isDir: false };
+                  exists: false, remove: false, mkdir: false, isDir: false,
+                  size: null, rename: false };
 
 const MAX_READ = 256 * 1024;   // kMaxRead in bindings_fs.cpp
 
@@ -78,7 +79,8 @@ const MAX_READ = 256 * 1024;   // kMaxRead in bindings_fs.cpp
 // contract as bindings_fs.cpp: read() gives the text or null, write() gives a
 // boolean, and available() is how a script finds out whether to bother. Writing
 // does not create a missing directory, so it returns false there, and neither does
-// mkdir() for the one above. remove() takes an empty directory as well as a file.
+// mkdir() for the one above. remove() takes an empty directory as well as a file, and
+// rename() takes a file only and replaces nothing.
 // `dirs` maps a directory to the names in it, and the directories `files` needs are
 // added.
 //
@@ -114,6 +116,7 @@ export function makeFs(files = {}, dirs = {}) {
   }
 
   const isDir = p => p in dirs || p === "/" || p === "flash:/";
+  const onFlash = p => p.startsWith("flash:");
   const hasParent = p => isRoot(parentOf(p)) || parentOf(p) in dirs;
 
   function put(p, text) {
@@ -132,6 +135,16 @@ export function makeFs(files = {}, dirs = {}) {
     },
     write: (p, text) => put(p, String(text)),
     append: (p, text) => put(p, (files[p] || "") + String(text)),
+    size: p => p in files ? Buffer.byteLength(files[p]) : null,
+    rename: (from, to) => {
+      if (!(from in files) || onFlash(from) !== onFlash(to)) return false;
+      if (from === to) return true;
+      const text = files[from];
+      if (to in files || !put(to, text)) return false;
+      delete files[from];
+      leave(from);
+      return true;
+    },
     exists: p => p in files || isDir(p),
     remove: p => {
       if (p in files) delete files[p];

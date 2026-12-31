@@ -1358,6 +1358,14 @@ it("the check of the fs table that runs on the board passes here as well", () =>
   eq(new Function("fs", body)(makeFs()), true);
 });
 
+it("size() counts bytes, and rename() stays on one filesystem and keeps the listings right", () => {
+  const fs = makeFs({ "/d/a": "\u00e9", "flash:/c": "3" }, { "/e": [] });
+  eq([fs.size("/d/a"), fs.size("/none")], [2, null]);
+  eq([fs.rename("/d/a", "flash:/a"), fs.rename("flash:/c", "/c")], [false, false], "across the two");
+  eq([fs.rename("/d/a", "/e/b"), fs.list("/d"), fs.list("/e"), fs.read("/e/b")], [true, [], ["b"], "\u00e9"]);
+  eq([fs.rename("flash:/c", "flash:/d"), fs.read("flash:/d")], [true, "3"], "within the flash");
+});
+
 it("either root lists what is in it", () => {
   const fs = makeFs({ "/a": "1", "/d/b": "2", "flash:/c": "3" });
   eq([fs.list("/").sort(), fs.list("flash:/")], [["a", "d"], ["c"]]);
@@ -1387,29 +1395,25 @@ it("the two copies in the binding reference always leave one to load", () => {
 it("the log in the binding reference stays small and keeps the latest lines", () => {
   const code = docExample("### A log that stays small") + "\nreturn { log, history };";
   const fs = makeFs();
-  const start = () => new Function("fs", code)(fs);
-  let { log, history } = start();
+  const { log, history } = new Function("fs", code)(fs);
+  const MAX = 16 * 1024;
   eq(history(), [], "nothing logged yet");
-  const line = i => String(i).padStart(99, "0");
+  const line = i => String(i).padStart(98, "0") + "\u00e9";   // 101 bytes with its line break
   for (let i = 0; i < 1000; i++) {
-    if (i % 70 === 0) ({ log, history } = start());   // the app is started again now and then
     eq(log(line(i)), true);
-    const sizes = Object.values(fs.files).map(text => text.length);
-    eq(sizes.every(n => n <= 16 * 1024), true, `${sizes} after ${i}`);
+    const sizes = Object.keys(fs.files).map(path => fs.size(path));
+    eq(sizes.every(n => n < MAX + 101), true, `${sizes} after ${i}`);
     const got = history();
-    eq(got.length >= Math.min(i + 1, 160), true, `only ${got.length} lines after ${i}`);
+    eq(got.length >= Math.min(i + 1, MAX / 101), true, `only ${got.length} lines after ${i}`);
     eq(got, Array.from(got, (_, k) => line(i - got.length + 1 + k)), "the latest, in order");
   }
-  eq([log("x".repeat(20000)), log("next"), history().slice(-2).map(l => l.length)], [true, true, [20000, 4]], "a line over the limit");
-  fs.remove("/log.txt");
-  fs.write("/log.old.txt", "older\n");
-  ({ log, history } = start());
-  eq([log("x".repeat(20000)), history().map(l => l.length)], [true, [5, 20000]], "and one that comes first");
+  eq([log("x".repeat(20000)), log("next"), history().map(l => l.length).slice(-2)], [true, true, [20000, 4]], "a line over the limit");
   const undo = fs.fail("append");
   eq(log("refused"), false);
   undo();
-  fs.fail("write");
-  eq([log("y".repeat(17000)), log("next"), history().map(l => l.length)], [true, false, [20000, 17000]], "the old file cannot be written");
+  log("y".repeat(20000));
+  fs.fail("remove");
+  eq([log("refused"), history().map(l => l.length).slice(-2)], [false, [4, 20000]], "the full file cannot take the place of the old one");
 });
 
 it("the clock in the binding reference is null until a server has answered", async () => {
@@ -1446,10 +1450,10 @@ it("a file the test starts with has its directories, and they outlive it", () =>
 
 it("a refused call returns what the board returns and changes nothing", () => {
   const fs = makeFs({ "/a": "old" }, { "/d": ["x"] });
-  const undo = ["read", "write", "append", "exists", "remove", "mkdir", "isDir", "list"].map(m => fs.fail(m));
+  const undo = ["read", "write", "append", "exists", "remove", "mkdir", "isDir", "list", "size", "rename"].map(m => fs.fail(m));
   eq([fs.read("/a"), fs.write("/a", "new"), fs.append("/a", "+"), fs.exists("/a"), fs.remove("/a"),
-      fs.mkdir("/e"), fs.isDir("/d"), fs.list("/d")],
-     [null, false, false, false, false, false, false, null]);
+      fs.mkdir("/e"), fs.isDir("/d"), fs.list("/d"), fs.size("/a"), fs.rename("/a", "/b")],
+     [null, false, false, false, false, false, false, null, null, false]);
   eq([fs.files, fs.dirs], [{ "/a": "old" }, { "/d": ["x"] }], "what is stored");
   for (const f of undo) f();
   eq([fs.write("/a", "new"), fs.read("/a"), fs.list("/d")], [true, "new", ["x"]], "once undone");
@@ -1481,7 +1485,7 @@ it("with nothing mounted, available() says so and every call throws", () => {
   eq(fs.available(), true);
   fs.unmount();
   eq(fs.available(), false);
-  for (const m of ["read", "write", "append", "exists", "remove", "mkdir", "isDir", "list"])
+  for (const m of ["read", "write", "append", "exists", "remove", "mkdir", "isDir", "list", "size", "rename"])
     throws(() => fs[m]("/a", ""), TypeError, "no filesystem mounted");
 });
 

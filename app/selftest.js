@@ -841,7 +841,7 @@ check("fs calls give back what the docs say", () => {
   if (!fs.available()) return new Skip("no storage");
   const d = "/selftest-dir", wrong = [];
   const is = (what, got, want) => { if (got !== want) wrong.push(`${what}: ${got}`); };
-  const wipe = () => ["/f", "/sub", ""].map(n => fs.remove(d + n)).join();
+  const wipe = () => ["/sub/f", "/g", "/f", "/sub", ""].map(n => fs.remove(d + n)).join();
   wipe();
   is("mkdir under a missing directory", fs.mkdir(d + "/sub"), false);
   is("write under a missing directory", fs.write(d + "/f", "x"), false);
@@ -867,11 +867,47 @@ check("fs calls give back what the docs say", () => {
   is("isDir of nothing", fs.isDir(d + "/no"), false);
   is("list of a file", fs.list(d + "/f"), null);
   is("list", fs.list(d).sort().join(), "f,sub");
+  is("size", fs.write(d + "/f", "\u00e9\u20ac") && fs.size(d + "/f"), 5);
+  is("size of a directory", fs.size(d), null);
+  is("size of nothing", fs.size(d + "/no"), null);
+  is("size under a missing directory", fs.size(d + "/no/f"), null);
+  is("rename to a directory", fs.rename(d + "/f", d + "/sub"), false);
+  is("rename under a missing directory", fs.rename(d + "/f", d + "/no/f"), false);
+  is("rename of nothing", fs.rename(d + "/no", d + "/g"), false);
+  is("rename of a directory", fs.rename(d + "/sub", d + "/g"), false);
+  is("rename to itself", fs.rename(d + "/f", d + "/f") && fs.size(d + "/f"), 5);
+  is("rename into a directory", fs.rename(d + "/f", d + "/sub/f") && fs.size(d + "/sub/f"), 5);
+  is("the old name afterwards", fs.exists(d + "/f"), false);
+  is("rename over a file", fs.write(d + "/f", "x") && fs.rename(d + "/sub/f", d + "/f"), false);
+  is("both files after that", fs.size(d + "/f") + "," + fs.size(d + "/sub/f"), "1,5");
   is("remove of a full directory", fs.remove(d), false);
   is("remove of a missing file", fs.remove(d + "/no"), false);
-  is("remove, the empty directories included", wipe(), "true,true,true");
+  is("remove, the empty directories included", wipe(), "true,false,true,true,true");
   is("exists afterwards", fs.exists(d), false);
   return wrong.length === 0 || wrong.join("; ");
+});
+
+// Three things go through the filesystem in parts: a text, what is added to it, and the read.
+check("fs.write and fs.append store a long text whole", () => {
+  if (!fs.available()) return new Skip("no storage");
+  const p = "/selftest-long.txt", text = Array.from({ length: 5000 }, (_, i) => i).join();
+  const said = fs.write(p, text) + "," + fs.append(p, text) + "," + fs.size(p);
+  const back = fs.read(p) === text + text;
+  fs.remove(p);
+  return back && said === `true,true,${2 * text.length}` || `${said} ${back}`;
+});
+
+check("fs.rename does not move a file to the other filesystem", () => {
+  if (!fs.available()) return new Skip("no storage");
+  const p = "/selftest-move.txt", there = "flash:" + p;
+  fs.write(p, "x");
+  let flash = null;
+  try { flash = fs.exists(there); } catch (e) {}
+  const moved = flash === false && fs.rename(p, there);
+  const after = flash === false && fs.remove(there);
+  fs.remove(p);
+  if (flash !== false) return new Skip(flash ? "no card" : "no flash");
+  return !moved && !after;
 });
 
 check("fs.read of a file over 256 KB throws a RangeError", () => {
