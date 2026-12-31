@@ -250,6 +250,25 @@ void a_row_with_columns() {
   check("columns: they are the script's", labels[0].find("\"part\"") == std::string::npos);
   check_has("columns: and a caption is not", labels[3], "\"part\":true,");
   check_text("columns: 11:11 is as wide as 00:00", widths[0], widths[1]);
+
+  // A finger on a column is on the row, for a tap and for a drag.
+  boot(std::string(kListen) + R"JS(
+    const list = lv.list(lv.screen(), { w: 300, h: 150 });
+    for (let i = 0; i < 9; i++) {
+      const row = list.add().set({ gap: 0 });
+      row.on("click", () => heard.push("row" + i));
+      for (const text of ["#" + i, "Focus", "5:00"]) lv.label(row, { w: "30%", text });
+    }
+    0;
+  )JS");
+  ask("touch tap 150 60");
+  const std::string tapped = repl("heard.join()");
+  check("columns: a tap on one is a click on its row", tapped.rfind("row", 0) == 0 && tapped.find(',') == std::string::npos);
+  const auto scrolled = [] { return lv_obj_get_scroll_top(lv_obj_get_child(lv_screen_active(), 0)); };
+  check_eq("columns: the list is at its top", scrolled(), 0);
+  ask("touch drag 150 130 150 40 300");
+  check("columns: a drag from one scrolls the list", scrolled() >= 60);
+  check_text("columns: and is no click", repl("heard.join()"), tapped);
 }
 
 // Whatever is added to `lv` is in here without a change, but for what it is given.

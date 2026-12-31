@@ -7,7 +7,7 @@
 # does for a person. Then it goes through the launcher to the Vitals app, which has to be
 # in /apps, and back by the firmware's corner button. It ends with
 #
-#   DRIVECHECK 42 passed, 0 failed
+#   DRIVECHECK 51 passed, 0 failed
 #
 # The exit code is 0 if none failed and 1 otherwise, or push.ps1's when the push failed.
 #
@@ -86,6 +86,8 @@ function Start-Script {
 try {
     Open-Board $Port
     Start-Script
+
+    $size = (Ask "S.w + ' ' + S.h") -split ' ' | ForEach-Object { [int]$_ }
 
     # ---- a button
     $button = Find-Widget { $_.kind -eq 'button' -and $_.text -eq 'Tap me' }
@@ -207,8 +209,8 @@ try {
         Touch "tap $(Center $two.columns[$i])"
         Assert-Equal "a tap on column $($i + 1) is one on the row" (Ask 'take()') 'log2:press log2:release log2:click'
     }
-    $from = @(Get-BoardTree | Where-Object { $_.kind -eq 'label' -and $_.text -eq 'Focus' -and $_.y -gt 120 -and $_.y -lt 160 })[0]
-    Touch "drag $($from.x + 10) $($from.y + 8) $($from.x + 10) 45 300"
+    $from = Get-BoardTree | Where-Object { $_.kind -eq 'label' -and $_.text -cmatch '^(Focus|Long break)$' -and $_.y + 8 -lt $size[1] } | Select-Object -Last 1
+    Touch "drag $($from.x + 10) $($from.y + 8) $($from.x + 10) $($from.y - 90) 300"
     Start-Sleep -Milliseconds 1200
     $list = Get-BoardTree | Where-Object { $_.kind -eq 'list' } | Select-Object -Last 1
     Assert-Board 'a drag that starts on a column scrolls the list' ($list.beyond[1] -ge 60) "$($list.beyond)"
@@ -216,7 +218,6 @@ try {
     Assert-Board 'and is no click' ($heard -cnotmatch 'click') $heard
 
     # ---- what the board refuses
-    $size = (Ask "S.w + ' ' + S.h") -split ' '
     Assert-Equal 'a tap off the screen is refused' (Invoke-Board "touch tap $($size[0]) 5").Answer "[touch] refused tap $($size[0]) 5: that is not on the screen"
 
     # ---- the firmware's corner button, which leads to the pinned app or to the launcher
