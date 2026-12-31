@@ -674,6 +674,52 @@ it("a handler, a ref or a key of null is none", () => {
   }
 });
 
+it("a row with nothing in it has an empty caption, and one with columns has none from the start", () => {
+  const { ui, screen } = fresh();
+  const { h, render } = ui;
+  render(h("list", null, h("row"), h("row", null, null, false), h("row", null, h("label", { text: "a" })), h("row", { text: "" }, h("label"))));
+  eq(screen.kids[0].kids.map(row => row.kids.map(k => [!!k.synthetic, k.props.text])),
+     [[[true, ""]], [[true, ""]], [[false, "a"]], [[true, ""]]]);
+});
+
+it("a prop that takes a row down on its way to columns leaves nothing to empty", () => reporting(async errors => {
+  const { ui, screen } = fresh();
+  const { h, render } = ui;
+  const tree = render(h("list", null, h("row", null, "text")));
+  tree.update(h("list", null, h("row", { pad: { valueOf() { tree.unmount(); return 1; } } }, h("label"))));
+  eq([errors, screen.kids], [[], []]);
+}));
+
+it("the rows of the log in the docs move with their columns, and only what changed is written", () => {
+  const env = fresh(), { ui, screen, stats } = env;
+  const { Log } = docExample("### A row with columns", "Log", env);
+  const entry = (id, took) => ({ id, at: `09:0${id}`, what: `Work ${id}`, took });
+  const log = ids => ui.h(Log, { entries: ids.map(([id, took]) => entry(id, took)) });
+  const tree = ui.render(log([[1, "25:00"], [2, "5:00"], [3, "1:15"]]));
+  const [list] = screen.kids, rows = [...list.kids], cells = rows.map(row => [...row.kids]);
+  eq(rows.map(row => row.kids.map(k => k.props.text)), [["09:01", "Work 1", "25:00"], ["09:02", "Work 2", "5:00"], ["09:03", "Work 3", "1:15"]]);
+  const { created, sets } = stats;
+  tree.update(log([[3, "1:15"], [1, "26:00"], [2, "5:00"]]));
+  eq(list.kids.map(row => rows.indexOf(row)), [2, 0, 1], "the same rows, in their new order");
+  eq(rows.every((row, i) => row.kids.every((k, n) => k === cells[i][n])), true, "each with its own columns");
+  eq([stats.created - created, stats.sets - sets, cells[0][2].props.text], [0, 1, "26:00"], "and one text is written");
+  tree.update(log([[2, "5:00"]]));
+  eq(list.kids.map(row => row.kids.map(k => k.props.text)), [["09:02", "Work 2", "5:00"]]);
+});
+
+it("a row whose own update throws goes from a text to columns at the next render", () => reporting(async errors => {
+  const { ui, screen } = fresh();
+  const { h, render } = ui;
+  const at = (...kids) => h("list", null, h("row", null, ...kids)), columns = [h("label", { text: "a" }), h("label", { text: "b" })];
+  const tree = render(at("text")), [row] = screen.kids[0].kids, clean = row.clean;
+  row.clean = () => { throw new Error("nope"); };
+  try { tree.update(at(...columns)); } catch (e) { errors.push(e.message); }
+  eq(errors.length, 1, "it is reported");
+  row.clean = clean;
+  tree.update(at(...columns));
+  eq(row.kids.map(k => [!!k.synthetic, k.props.text]), [[false, "a"], [false, "b"]]);
+}));
+
 it("list rows are made by the list and deleted individually", async () => {
   const { ui, stats, dump } = fresh();
   const { h, render, useState } = ui;
@@ -1571,6 +1617,7 @@ function hostOf(tag, first) {
       ok(!w.dead, when + ": the widget itself is kept");
       eq(shown, takesText ? s.text : "", when + ": its text");
       eq(env.dump(w).split("\n").slice(0, -1), takesText ? s.kids : s.plain || s.kids, when + ": its child widgets");
+      if (tag === "row" && s.kids.length) eq(caption, undefined, when + ": no caption that takes the columns' room");
       // A list makes a row's label before the row can be given anything else.
       if (tag !== "row" && caption)
         eq(w.kids.indexOf(caption), w.kids.length - 1, when + ": the label it grew comes last");

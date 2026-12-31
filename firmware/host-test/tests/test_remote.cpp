@@ -9,6 +9,7 @@
 #include <lvgl.h>
 #include <lvgl_private.h>
 
+#include <sstream>
 #include <vector>
 
 #include "jsvm_internal.h"
@@ -215,10 +216,65 @@ void the_tree() {
   check_has("tree: a first byte that is none", widget("label"), "\"text\":\"\\ufffd\\ufffd\\ufffd\\ufffd\"}");
 }
 
+// A row's text is that of the first label in it, whoever made that, and each column is a
+// widget of its own.
+void a_row_with_columns() {
+  boot(R"JS(
+    const list = lv.list(lv.screen(), { w: 300, h: 150 });
+    list.add();
+    const row = list.add().set({ gap: 0 });
+    for (const text of ["#1", "Focus", "5:00"]) lv.label(row, { w: "30%", text });
+    list.add().set({ text: "caption" });
+    for (const text of ["11:11", "00:00"]) lv.label(lv.screen(), { text, fixedDigits: true });
+    0;
+  )JS");
+  const std::string all = ask("tree");
+  std::vector<std::string> rows, labels, widths;
+  std::istringstream lines(all);
+  for (std::string line; std::getline(lines, line);) {
+    if (line.find("\"kind\":\"row\"") != std::string::npos) rows.push_back(line);
+    if (line.find("\"depth\":3,\"kind\":\"label\"") != std::string::npos) labels.push_back(line);
+    if (line.find("\":\"11:11\"") != std::string::npos || line.find("\":\"00:00\"") != std::string::npos) {
+      const size_t w = line.find("\"w\":");
+      widths.push_back(line.substr(w, line.find(',', w) - w));
+    }
+  }
+  check_eq("columns: three rows", static_cast<int>(rows.size()), 3);
+  check_eq("columns: and four labels in them", static_cast<int>(labels.size()), 4);
+  check_eq("columns: two labels with digits of one width", static_cast<int>(widths.size()), 2);
+  if (rows.size() != 3 || labels.size() != 4 || widths.size() != 2) return;
+  check("columns: a row with no label has no text", rows[0].find("\"text\"") == std::string::npos);
+  check_has("columns: a row has that of its first column", rows[1], "\"text\":\"#1\"");
+  check_has("columns: which has it too", labels[0], "\"text\":\"#1\"");
+  check_has("columns: as has the last", labels[2], "\"text\":\"5:00\"");
+  check("columns: they are the script's", labels[0].find("\"part\"") == std::string::npos);
+  check_has("columns: and a caption is not", labels[3], "\"part\":true,");
+  check_text("columns: 11:11 is as wide as 00:00", widths[0], widths[1]);
+
+  // A finger on a column is on the row, for a tap and for a drag.
+  boot(std::string(kListen) + R"JS(
+    const list = lv.list(lv.screen(), { w: 300, h: 150 });
+    for (let i = 0; i < 9; i++) {
+      const row = list.add().set({ gap: 0 });
+      row.on("click", () => heard.push("row" + i));
+      for (const text of ["#" + i, "Focus", "5:00"]) lv.label(row, { w: "30%", text });
+    }
+    0;
+  )JS");
+  ask("touch tap 150 60");
+  const std::string tapped = repl("heard.join()");
+  check("columns: a tap on one is a click on its row", tapped.rfind("row", 0) == 0 && tapped.find(',') == std::string::npos);
+  const auto scrolled = [] { return lv_obj_get_scroll_top(lv_obj_get_child(lv_screen_active(), 0)); };
+  check_eq("columns: the list is at its top", scrolled(), 0);
+  ask("touch drag 150 130 150 40 300");
+  check("columns: a drag from one scrolls the list", scrolled() >= 60);
+  check_text("columns: and is no click", repl("heard.join()"), tapped);
+}
+
 // Whatever is added to `lv` is in here without a change, but for what it is given.
 void every_kind() {
   boot(std::string(kListen) + R"JS(
-    globalThis.kinds = Object.keys(lv).filter(k => typeof lv[k] === "function" && !["screen", "size", "timer"].includes(k));
+    globalThis.kinds = Object.keys(lv).filter(k => typeof lv[k] === "function" && !["screen", "size", "textWidth", "timer"].includes(k));
     globalThis.w = {};
     for (const k of kinds) w[k] = lv[k](lv.screen(), { w: 60, h: 40, x: 1, y: 1 });
     w.list.add("first");
@@ -706,6 +762,7 @@ int main() {
   }
   the_tree();
   every_kind();
+  a_row_with_columns();
   a_tree_of_many();
   a_tree_at_any_time();
   the_gestures();

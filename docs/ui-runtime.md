@@ -60,7 +60,7 @@ Tag names are the `lv` maker names, so there is no second vocabulary and nothing
 | Tag | |
 |---|---|
 | `<obj>` `<button>` `<label>` `<slider>` `<switch>` `<arc>` `<list>` `<chart>` `<tabview>` `<textarea>` `<keyboard>` `<bar>` `<checkbox>` `<roller>` `<dropdown>` `<spinner>` `<led>` `<box>` | the eighteen makers |
-| `<row>` | a list row. Only valid directly inside a `<list>`, because the widget comes from `list.add(text)` rather than from a maker |
+| `<row>` | a list row. Only valid directly inside a `<list>`, because the widget comes from `list.add()` rather than from a maker. It holds a text, or [columns](#a-row-with-columns) |
 | `<tab name="…">` | a tabview tab, and likewise only inside a `<tabview>`. Its children go into the content container `addTab()` returns |
 | `<>…</>` | a fragment: several elements where one is expected, with no container widget |
 
@@ -79,7 +79,30 @@ One of those four tags has either text or child widgets, never both. Its childre
 - **A `text` prop wins, unless it is [no text](#what-counts-as-text).** Whatever the children are, they are not mounted while it is there. `text=""` is text and wins too.
 - **A component counts as an element**, whatever it returns. A `<Caption />` that returns a string puts a `<label>` inside the button instead of setting the button's text, and that label is not centred the way the button's own text is. A fragment is a component too.
 - **Child widgets that give way to text are removed like any others**: cleanups run, refs are cleared, and going back mounts them afresh with new state.
-- **A button that has had text keeps the label LVGL gave it for that**, empty, after its other children. In a flex button it still takes up one gap.
+- **A button that has had text keeps the label LVGL gave it for that**, empty, after its other children. In a flex button it still takes up one gap. A row does not: its label goes when children take over, and they have the room.
+- **A `<row>` with nothing in it is as high as one with a line of text**, for a row whose text is still to come.
+
+### A row with columns
+
+The children of a `<row>` are laid out from left to right. `<label>`s with a `w` in percent are columns, and are in line with those of the other rows, because every row of a list has the same width:
+
+```jsx
+const Entry = ({ at, what, took }) => (
+  <row gap={0}>
+    <label w="25%" text={at} fixedDigits />
+    <label w="45%" h={16} text={what} longMode="dots" />
+    <label w="30%" text={took} textAlign="right" fixedDigits />
+  </row>
+);
+
+const Log = ({ entries }) => (
+  <list w="100%" h="100%">
+    {entries.map(e => <Entry key={e.id} {...e} />)}
+  </list>
+);
+```
+
+`gap={0}` goes with widths that add up to 100%, `textAlign="right"` is what puts the last column at the edge, and `fixedDigits` keeps digits under digits. [The binding reference](binding-api.md#a-row-with-columns) has the rest: what wraps, what takes a tap, and what an imperative `.set({ text })` on such a row does. Rows with a `key` move with their columns, and no widget is made again. Firmware older than this leaves the columns too little room.
 
 On every other tag each string and each number is a `<label>` of its own, so `<obj>Page {n}</obj>` is two labels. Join them yourself (`{"Page " + n}`) to get one.
 
@@ -445,6 +468,7 @@ Five limits are real and worth reading before you hit them:
 | `indicatorColor`, `knobColor`, `trackColor`, `arcWidth` | `"theme"`, which is [what the theme gives them](binding-api.md#the-filled-part-and-the-knob) |
 | `bg`, `opacity`, `gap`, `textAlign` | `"theme"`, which is what the tag starts with. For the `bg` of a `<box>` that is [none](binding-api.md#a-box-and-a-card) |
 | `longMode` | `"wrap"` |
+| `fixedDigits` | `false`, which leaves [what the widget takes on](binding-api.md#a-number-that-changes) from the one it is in |
 
 Every other prop stays as it was last given. For those, pass a value both ways: `color={active ? BLUE : GREY}`, not `color={active ? BLUE : null}`. They are:
 
@@ -484,7 +508,7 @@ Widgets alone have [a limit of their own](binding-api.md#how-many-widgets-fit), 
 
 ## Testing without a board
 
-The reconciler is pure bookkeeping over `lv` calls, so a fake `lv` proves the bookkeeping. [`tools/lv-mock.mjs`](../tools/lv-mock.mjs) is that fake, and it mirrors the C layer where the behaviour is load-bearing: a handle to a deleted widget throws the way `jsvm_arg_widget()` does, `lv.screen()` returns a new handle on every call, `.set()` ignores `undefined` and `null` and an `align` that is no name the board has, `.on()` throws for a name that is no event, a button or list row given `text` puts it in the first label inside it or grows one, a label or checkbox given none shows LVGL's placeholder, a roller, a textarea and a tabview refuse a widget made inside them, a picker given new options keeps the option it has selected, `.value()` returns a number held to the range, a boolean or a string whatever was written, `.index(n)` ignores a position that is out of range, a deleted tab page takes its tab along, a `flexAlign` turns flex on unless the widget was told `"none"`, every value is converted before any prop is written, so one that cannot be leaves the widget as it was, a tabview's `value` past its last tab waits for the tab, a field's text is cut to `maxLength`, and nothing done from code raises `change`.
+The reconciler is pure bookkeeping over `lv` calls, so a fake `lv` proves the bookkeeping. [`tools/lv-mock.mjs`](../tools/lv-mock.mjs) is that fake, and it mirrors the C layer where the behaviour is load-bearing: a handle to a deleted widget throws the way `jsvm_arg_widget()` does, `lv.screen()` returns a new handle on every call, `.set()` ignores `undefined` and `null` and an `align` that is no name the board has, `.on()` throws for a name that is no event, a button or list row given `text` puts it in the first label inside it or grows one, a list's `add()` makes a row without a label and `add("")` one with an empty one, `lv.textWidth()` takes what the board takes and estimates the width, a label or checkbox given none shows LVGL's placeholder, a roller, a textarea and a tabview refuse a widget made inside them, a picker given new options keeps the option it has selected, `.value()` returns a number held to the range, a boolean or a string whatever was written, `.index(n)` ignores a position that is out of range, a deleted tab page takes its tab along, a `flexAlign` turns flex on unless the widget was told `"none"`, every value is converted before any prop is written, so one that cannot be leaves the widget as it was, a tabview's `value` past its last tab waits for the tab, a field's text is cut to `maxLength`, and nothing done from code raises `change`.
 
 ```powershell
 node tools/test-jsx.mjs     # the transform

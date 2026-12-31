@@ -32,7 +32,7 @@ const HOST_TAGS = ["obj", "button", "label", "slider", "switch", "arc", "list",
 
 // Two tags that are not makers, because their widget is created by the parent
 // rather than by lv.<tag>(parent):
-//   <row> in a <list>     -> list.add(text)
+//   <row> in a <list>     -> list.add(text), or list.add() for one with child widgets
 //   <tab> in a <tabview>  -> tabview.addTab(name), and children go into the
 //                            content container that returns
 const PARENT_MADE = { row: "list", tab: "tabview" };
@@ -73,7 +73,7 @@ const RESET = { hidden: false, scroll: true, clickable: true, knob: true, flex: 
                 x: 0, y: 0, align: "top-left",
                 indicatorColor: "theme", knobColor: "theme", arcWidth: "theme", trackColor: "theme",
                 bg: "theme", opacity: "theme", gap: "theme", textAlign: "theme",
-                longMode: "wrap", disabled: false };
+                longMode: "wrap", disabled: false, fixedDigits: false };
 
 // The props that take a word or a pair, which false is not, so there it is no value either
 // and flex={wrap && "row"} is safe to write for a wrap that is a boolean. Nor is it for one
@@ -599,7 +599,7 @@ function make(inst, create) {
     }
     // The parent applies one prop as it creates the widget; the rest goes on below.
     if (tag === "row") {
-      inst.w = owner.w.add(create.text || "");
+      inst.w = "text" in create ? owner.w.add(create.text) : owner.w.add();
       delete create.text;
     } else {
       inst.w = owner.w.addTab(noText(create.name) ? "" : String(create.name));
@@ -872,11 +872,12 @@ function updateEvents(inst, props) {
 // A host widget has either text or child widgets, never both. This is the text,
 // or null when its children are to be mounted: the tag takes no text, or the
 // `text` prop is none and the children are not all text. A prop that is text wins
-// over any children, and one element among them makes the strings label widgets too.
+// over any children, and one element among them makes the strings label widgets too. A row
+// with nothing in it has an empty text, which keeps it as high as a line.
 function textOf(vnode) {
   if (!TEXT_PROP[vnode.type]) return null;
   if (!noText(vnode.props.text)) return String(vnode.props.text);
-  if (!vnode.kids.length) return null;
+  if (!vnode.kids.length) return vnode.type === "row" ? "" : null;
   if (!vnode.kids.every(isText)) return null;
   return vnode.kids.join("");
 }
@@ -931,11 +932,14 @@ function diffProps(inst, oldVnode, newVnode) {
     patchProps.value = newProps.value;
 
   const oldText = textOf(oldVnode), newText = textOf(newVnode);
+  // The label of a row that had a text would take the room its children are to have.
+  const bare = inst.tag === "row" && newText === null && oldText !== null;
   if (newText !== oldText) { patchProps.text = newText || ""; any = true; }
   if (hintOf(newProps) !== hintOf(oldProps)) { patchProps.placeholder = hintOf(newProps) || ""; any = true; }
 
   guard(patchProps);   // before untilOver() looks, because an entry of an array can be a getter
   if (any) untilOver(() => inst.w.set(patchProps));
+  if (bare) untilOver(() => inst.w.clean());
 }
 
 // Shallow, with one level for arrays: range={[0, 100]} and divs={[3, 5]} are a

@@ -141,7 +141,7 @@ What this cannot help with is a power cut in the middle of one of these steps. F
 It takes about 16 seconds on the board, after about 35 to send it. It exercises the binding surface and prints a `PASS`/`FAIL` line per check, or `SKIP` and why for one that the board's state rules out, ending with a count:
 
 ```
-SELFTEST 219 passed, 0 failed, 1 skipped
+SELFTEST 224 passed, 0 failed, 1 skipped
 ```
 
 Anything other than `0 failed` means the bindings regressed. Two checks need Wi-Fi to be connected, one of them with a time server in reach, and one needs it not to be, so at least one is always skipped; run it connected after a change to `fetch()`. It covers widget construction, props, values, chaining, misuse rejection, `sys.*`, `fs.*`, timers, promise resolution, and the `.delete()`/`.index()` pair the component runtime is built on, plus regression checks for two use-after-free bugs that were found on hardware (a timer callback stopping its own timer, and a widget handle used after its container was cleaned). The last checks are what one app leaves the next, and what its [exit handlers](binding-api.md#when-the-app-is-left) did, so the script finishes by launching a second one it writes to `/selftest-next.js`, which makes those checks and has already deleted its own file. That one then hangs on purpose, for [the firmware to end it](binding-api.md#a-call-has-5-seconds) and go back to `/app.js`, which is the selftest again. This time it finds what the second one noted, checks how long that took and prints the `SELFTEST` line. So a red bar at the top of the screen near the end belongs to the test. Deployed under another path the script skips that part. Touch-driven behaviour is not covered, since no script can make a tap. [The driven check](#checking-what-a-finger-does) does that from the PC. Of what a network answers only the time is covered. Run it after any change to the binding library, then re-deploy `app.js`.
@@ -156,10 +156,10 @@ It is also the only functional test of the binding layer, and it cannot run in C
 .\tools\drive-check.ps1
 ```
 
-It pushes [`app/drive-check.js`](../app/drive-check.js), a screen of widgets that note what they hear, and then moves a finger over them with the [`touch` and `tree` commands](#a-finger-from-the-pc). LVGL raises the events as it does for a person's finger, so this covers what neither selftest can: a click, a long press, a slider dragged to a value, a switch, a checkbox, a dropdown opened, chosen from and dismissed, a button that deletes itself under the finger, a tabview swiped and tapped, a list scrolled, a roller, a dial, a finger that goes past the end of a dial and of a dropdown's list, and the firmware's corner button. After that it scrolls the launcher, taps Vitals, and drags the dot and the backlight slider there. It takes about 30 seconds and ends with a count:
+It pushes [`app/drive-check.js`](../app/drive-check.js), a screen of widgets that note what they hear, and then moves a finger over them with the [`touch` and `tree` commands](#a-finger-from-the-pc). LVGL raises the events as it does for a person's finger, so this covers what neither selftest can: a click, a long press, a slider dragged to a value, a switch, a checkbox, a dropdown opened, chosen from and dismissed, a button that deletes itself under the finger, a tabview swiped and tapped, a list scrolled, one whose rows have columns tapped and scrolled by a column, a roller, a dial, a finger that goes past the end of a dial and of a dropdown's list, and the firmware's corner button. After that it scrolls the launcher, taps Vitals, and drags the dot and the backlight slider there. It takes about 30 seconds and ends with a count:
 
 ```
-DRIVECHECK 52 passed, 0 failed
+DRIVECHECK 61 passed, 0 failed
 ```
 
 Run it after a change to the event code, to anything under [the press rules](runtime-architecture.md#a-press-that-a-script-ends), or to the commands themselves. It needs `/apps/vitals.js` on the card. It takes its own script off the card again, moves no pin, and leaves the board in the launcher. It says nothing about the touch panel: the points come from the PC, so the chip, its wiring and the mapping of its axes are as untested as before, and so is what a picture looks like.
@@ -176,7 +176,7 @@ node tools/build-app.mjs ui-selftest
 It takes about a minute on the board. Most of that comes after the `eval ok` line, in two checks that run the stack out at every position and print nothing until they are done, a few positions at a time, since [a call has 5 seconds](binding-api.md#a-call-has-5-seconds). Like the binding selftest it ends in a second script, `/ui-selftest-next.js`, which sees whether leaving the first ran its effect cleanups:
 
 ```
-UISELFTEST 71 passed, 0 failed
+UISELFTEST 74 passed, 0 failed
 ```
 
 Unlike the binding selftest, most of this ground *is* covered without hardware — [`tools/test-ui.mjs`](../tools/test-ui.mjs) runs the reconciler against a fake `lv` in CI, and covers more cases than this does, since a mock can count widget creations and inspect the props of each `.set()`. What only the board can show is that the bookkeeping matches LVGL: that `lv_obj_move_to_index` really reorders, that a deleted widget really invalidates its handle, and that a render deferred into a promise microtask really lands within a frame. Run it after changing [`app/lib/ui.js`](../app/lib/ui.js), then put the launcher back with `.\push.ps1 app\app.js`.
@@ -270,7 +270,7 @@ A line has `depth`, `kind`, `x`, `y`, `w` and `h`, and of the others only those 
 | `x`, `y`, `w`, `h` | the whole widget, in pixels of the screen, border included. (`.bounds()` is the area inside the border and the padding.) What is scrolled away is outside the screen |
 | `hidden`, `clickable`, `disabled`, `pressed`, `scrollable` | `true`, or not there. They are the widget's own: one inside a hidden widget is not `hidden` itself. LVGL has labels as `scrollable`, though a finger goes through one that is not `clickable` |
 | `beyond` | how many pixels of content are out of sight on the left, at the top, on the right and at the bottom, if there are any. The second is how far a list is scrolled down |
-| `text` | of a label, a checkbox or a textarea, the selected option of a dropdown or a roller, and the caption of a button, a row or a tab's button. A label shows its text as it is on the screen, dots included |
+| `text` | of a label, a checkbox or a textarea, the selected option of a dropdown or a roller, and the caption of a button, a row or a tab's button, which is the first label in it. So for [a row with columns](binding-api.md#a-row-with-columns) it is the first column, and the labels that follow the row have each their own. A row with no label has no `text`. A label shows its text as it is on the screen, dots included |
 | `cut` | `true` if the text has more than 200 characters, of which the first 200 are here |
 | `password` | how many characters a textarea with `password` holds. The text is never printed |
 | `value` | a number for a slider, a bar, an arc, a roller, a dropdown and a tabview, `true` or `false` for a switch, a checkbox and an LED |
