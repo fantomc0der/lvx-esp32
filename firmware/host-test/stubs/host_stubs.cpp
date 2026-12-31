@@ -86,7 +86,7 @@ bool host_serial_contains_since(size_t mark, const char *needle) {
 
 static std::string g_serial_in;
 
-void host_serial_type(const char *text) { g_serial_in += text; }
+void host_serial_type(const std::string &text) { g_serial_in += text; }
 
 int HostSerial::available() { return static_cast<int>(g_serial_in.size()); }
 

@@ -34,7 +34,7 @@ size_t File::read(uint8_t *buf, size_t len) {
 size_t File::write(const uint8_t *buf, size_t len) {
   if (!valid_ || !data_) return 0;
   if (pos_ + len > data_->size()) data_->resize(pos_ + len);
-  memcpy(data_->data() + pos_, buf, len);
+  if (len) memcpy(data_->data() + pos_, buf, len);
   pos_ += len;
   return len;
 }
@@ -58,7 +58,19 @@ File File::openNextFile() {
   return File(owner_, child, dir, data, false);
 }
 
+String File::getNextFileName(bool *is_dir) {
+  File next = openNextFile();
+  if (next) *is_dir = next.isDirectory();
+  return String(next.path());
+}
+
 // ---------------------------------------------------------------- FS
+
+bool FS::may_change() {
+  if (changes_left_ == 0) return false;
+  changes_left_--;
+  return true;
+}
 
 // Normalizes to a leading slash and no trailing slash, so "/a/" and "a" agree.
 static std::string normalize(const char *raw) {
@@ -105,6 +117,7 @@ std::vector<std::string> FS::children_of(const std::string &path) const {
 }
 
 File FS::open(const char *path, const char *mode) {
+  if (path[0] != '/') return File();
   const std::string p = normalize(path);
   const bool writing = mode && (mode[0] == 'w' || mode[0] == 'a');
   const bool append = mode && mode[0] == 'a';
@@ -128,11 +141,18 @@ bool FS::exists(const char *path) {
 }
 
 bool FS::remove(const char *path) {
-  return files_.erase(normalize(path)) != 0;
+  if (std::exchange(fail_remove_, false) || !may_change()) return false;
+  const std::string p = normalize(path);
+  if (files_.erase(p)) return true;
+  const auto dir = std::find(dirs_.begin(), dirs_.end(), p);
+  if (dir == dirs_.end() || !children_of(p).empty()) return false;
+  dirs_.erase(dir);
+  return true;
 }
 
 bool FS::mkdir(const char *path) {
   const std::string p = normalize(path);
+  if (!may_change()) return false;
   if (std::find(dirs_.begin(), dirs_.end(), p) == dirs_.end()) dirs_.push_back(p);
   return true;
 }
@@ -140,6 +160,8 @@ bool FS::mkdir(const char *path) {
 bool FS::rename(const char *from, const char *to) {
   const std::string a = normalize(from), b = normalize(to);
   if (!exists(from) || (a != b && exists(to))) return false;
+  if (!is_directory(b.substr(0, std::max<size_t>(b.rfind('/'), 1)))) return false;
+  if (std::exchange(fail_rename_, false) || !may_change()) return false;
   const auto moved = [&](const std::string &p) {
     return p == a || p.compare(0, a.size() + 1, a + "/") == 0 ? b + p.substr(a.size()) : p;
   };
@@ -155,6 +177,9 @@ void FS::host_clear() {
   dirs_.clear();
   capacity_ = SIZE_MAX;
   fail_close_ = false;
+  fail_remove_ = false;
+  fail_rename_ = false;
+  changes_left_ = SIZE_MAX;
   unmounted_ = false;
 }
 
@@ -177,6 +202,7 @@ const char *FS::mountpoint() {
 int FS::host_open(const std::string &path, int flags) {
   const std::string p = normalize(path.c_str());
   if (is_directory(p) || (!files_.count(p) && !(flags & O_CREAT))) return -1;
+  if (((flags & O_TRUNC) || !files_.count(p)) && !may_change()) return -1;
   if (flags & O_TRUNC) files_[p].clear();
   files_[p];
   handles_.push_back({p, true});
@@ -190,7 +216,7 @@ long FS::host_write(int fd, const void *data, size_t len) {
   size_t used = 0;
   for (const auto &kv : files_) used += kv.second.size();
   const size_t n = std::min({len, size_t{4096}, capacity_ - std::min(used, capacity_)});
-  if (n == 0 && len != 0) return -1;
+  if ((n == 0 && len != 0) || !may_change()) return -1;
   const uint8_t *bytes = static_cast<const uint8_t *>(data);
   std::vector<uint8_t> &file = files_[handles_[fd].path];
   file.insert(file.end(), bytes, bytes + n);

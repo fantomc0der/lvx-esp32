@@ -128,8 +128,8 @@ if ($odd.Success) {
     $why = switch ($u) {
         '000D' { "line break U+$u in the script. The board does not read it as Node does: the upload drops a \r, " +
                  "so the next line joins this one. End the line with \n, or write \u$u in a string." }
-        '0000' { "control character U+$u in the script. Node accepts it, and the board takes it for the end of " +
-                 "the script. Write \u$u in a string." }
+        '0000' { "control character U+$u in the script. Node accepts it, and the board can take it for the " +
+                 "end of the script. Write \u$u in a string." }
         default { "line break U+$u in the script. The board does not read it as Node does: QuickJS takes one that " +
                   "ends a // comment as part of the comment. End the line with \n, or write \u$u in a string." }
     }

@@ -741,7 +741,7 @@ Everything but `list`, `read` and `size` returns a boolean, and `false` comes wi
 
 ### What a write promises
 
-**`fs.write()` is not atomic.** It empties the file first and then fills it, so a reset or a power cut in between leaves it empty or cut short. `fs.append()` leaves what was there alone, and only what it adds can be cut short.
+**`fs.write()` is not atomic.** It empties the file first and then fills it, so a reset or a power cut in between leaves it empty or cut short. (An upload over serial [does it another way](build-and-deploy.md#when-an-upload-is-cut-off).) `fs.append()` leaves what was there alone, and only what it adds can be cut short.
 
 **`true` means that the filesystem took all of the text and closed the file without an error.** `false` can come from a full card or one that is no longer there, and then a part of the text may be in the file: after `fs.write()` what was there before is gone, and after `fs.append()` it is still there, with whatever did fit behind it. So writing once more is right after `fs.write()`, and can leave half a line in front of the new one after `fs.append()`.
 
