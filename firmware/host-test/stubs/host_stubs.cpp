@@ -1,11 +1,12 @@
 // host_stubs.cpp — implementations for the Arduino/IDF surface the layer needs.
 //
-// Five groups, each small on purpose: Serial (recorded so tests can assert on
-// what a script printed), restarting, the heap_caps_* shim over malloc, the clock, and
-// where the stack ends.
+// Six groups, each small on purpose: Serial (recorded so tests can assert on
+// what a script printed), the pins, restarting, the heap_caps_* shim over malloc, the clock,
+// and where the stack ends.
 
 #include "Arduino.h"
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -81,6 +82,26 @@ bool host_serial_contains_since(size_t mark, const char *needle) {
   return host_serial_since(mark).find(needle) != std::string::npos;
 }
 
+static std::string g_serial_in;
+
+void host_serial_type(const char *text) { g_serial_in += text; }
+
+int HostSerial::available() { return static_cast<int>(g_serial_in.size()); }
+
+int HostSerial::read() {
+  if (g_serial_in.empty()) return -1;
+  const uint8_t c = g_serial_in[0];
+  g_serial_in.erase(0, 1);
+  return c;
+}
+
+// ---------------------------------------------------------------- pins
+
+static std::map<int, int> g_pins;
+
+void host_pin_set(int pin, int level) { g_pins[pin] = level; }
+
+int digitalRead(int pin) { return g_pins.count(pin) ? g_pins[pin] : HIGH; }
 
 // ---------------------------------------------------------------- chip identity
 

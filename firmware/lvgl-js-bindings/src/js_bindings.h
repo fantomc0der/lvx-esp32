@@ -50,10 +50,19 @@ constexpr size_t kJsvmTaskStackBytes = 48 * 1024;
 // one as a deadline, is not. Anything stored to be compared later uses this.
 static inline int64_t jsvm_uptime_ms() { return esp_timer_get_time() / 1000; }
 
+// How long one call into a script may take: its evaluation, one event handler or timer
+// callback, or one turn of the promise queue, whatever that calls included. Everything
+// else the board does waits for it. A script that is still running after this is ended with
+// an error it cannot catch. The engine looks at the clock after every 10,000 calls or loop
+// turns of the script, so the time a native function takes counts, and the function is
+// finished first.
+constexpr uint32_t kJsvmCallBudgetMs = 5000;
+
 // Creates a runtime and context (JS heap in PSRAM), installs the lv/sys/wifi/
 // console globals, and evaluates src. Any previously running script is torn
-// down first. Returns false if evaluation threw, in which case the exception
-// has been reported to Serial and whatever partial UI the script built is
+// down first. Returns false if evaluation threw or took longer than
+// kJsvmCallBudgetMs, in which case the exception has been reported to Serial
+// and whatever partial UI the script built is
 // still on screen — call jsvm_stop() before starting a replacement. filename
 // only labels exceptions and log lines.
 bool jsvm_start(const char *src, const char *filename);
@@ -73,8 +82,20 @@ void jsvm_stop();
 
 bool jsvm_running();
 
+// True once the running script was ended for taking longer than kJsvmCallBudgetMs, until
+// jsvm_stop() or the next jsvm_start(). What it was doing was cut off anywhere, so nothing
+// of it is called from then on except its exit handlers, and its screen stays as it is:
+// the host has to replace it. Poll this from loop().
+bool jsvm_script_ended();
+
+// Has fn called every so often while script runs, from inside the engine, so that a host
+// can notice what would be over by the time the script returns, such as a button being
+// held. fn must not touch the VM or LVGL. Null for none.
+void jsvm_set_watch(void (*fn)());
+
 // Evaluates one line in the running context and prints the result, or the
-// exception, to Serial. No-op when the VM is down.
+// exception, to Serial. No-op when the VM is down. A line that takes longer than
+// kJsvmCallBudgetMs is stopped, and the script goes on.
 void jsvm_repl_line(const char *src);
 
 // Runs QuickJS's pending-job queue (promise reactions, async/await

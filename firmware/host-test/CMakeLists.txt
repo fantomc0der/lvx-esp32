@@ -108,14 +108,8 @@ target_compile_definitions(host_quickjs PRIVATE _GNU_SOURCE)
 target_compile_options(host_quickjs PRIVATE -w -fno-strict-aliasing)
 
 # ---- the binding layer + stubs ---------------------------------------------
-# jsvm_app.cpp is deliberately absent. It is the supervisor — the boot chain, the
-# corner button, the serial upload protocol — and it is written against Arduino
-# String, Serial.available()/read() and File.print(), none of which the layer's
-# own logic needs. Stubbing them is a bigger surface than everything here put
-# together, and it is the surface most likely to rot. Issue #16 scopes the first
-# pass to jsvm_core.cpp + bindings_lv.cpp for exactly this reason; the path
-# resolution in jsvm_app.cpp it also lists is the natural next step, and
-# docs/host-test.md records what adding it would cost.
+# jsvm_app.cpp, the supervisor, is in test_app only, and no other suite has it behind the
+# scripts it runs.
 set(HOST_BINDINGS_SOURCES
   ${BINDINGS_DIR}/jsvm_core.cpp
   ${BINDINGS_DIR}/bindings_lv.cpp
@@ -168,9 +162,13 @@ enable_testing()
 
 # One binary per suite: a crash under ASan takes the process down, so separate
 # binaries mean one failing suite still lets the others report.
-foreach(suite test_ownership test_props test_reentrancy test_reuse test_reload test_exit test_modules test_wifi
-        test_wifi_retry test_depth test_degenerate test_lvgl_memory test_memory)
+foreach(suite test_ownership test_props test_reentrancy test_reuse test_reload test_exit test_runaway test_app
+        test_modules test_wifi test_wifi_retry test_depth test_degenerate test_lvgl_memory
+        test_memory)
   add_executable(${suite} tests/${suite}.cpp)
+  if(suite STREQUAL test_app)
+    target_sources(${suite} PRIVATE ${BINDINGS_DIR}/jsvm_app.cpp)
+  endif()
   if(suite STREQUAL test_wifi)
     target_link_libraries(${suite} PRIVATE host_bindings_wifi)
   elseif(suite STREQUAL test_lvgl_memory)

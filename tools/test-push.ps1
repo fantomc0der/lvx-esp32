@@ -41,6 +41,7 @@ $Says = @{
     fallback  = '[app] falling back to the launcher'
     builtIn   = '[app] no launcher, using the built-in screen'
     error     = '[js] ERROR: %s'
+    ended     = '[js] ERROR: the script did not return for '
     eval      = '[js] %s: eval %s in %lu ms'
     repl      = '[repl] %s'
     noVm      = '[repl] no VM running'
@@ -276,7 +277,8 @@ try {
 
     # ---- a script that does not run
     Test-Push 'a script that throws is still verified' @{ eval = $Threw } 3 'verified: ', 'EVAL FAILED - /apps/x.js is on the board, and it throws: [js] ERROR: SyntaxError: no' $Whole
-    Test-Push 'and reported with -NoVerify' @{ eval = $Threw } 3 'EVAL FAILED' 'app-begin app-end' @{ NoVerify = $true } 'verified'
+    Test-Push 'one that hangs is reported as that' @{ eval = { param($b) (Say error 'InternalError: interrupted'), "    at $($b.Dest):1:1`n", (Say ended 5000), (Say eval $b.Dest FAILED 5001), (Say fallback) } } 3 'verified: ', 'EVAL FAILED - /apps/x.js is on the board, and it throws: [js] ERROR: the script did not return for 5000 ms and was ended' $Whole
+    Test-Push 'and one that throws, with -NoVerify' @{ eval = $Threw } 3 'EVAL FAILED' 'app-begin app-end' @{ NoVerify = $true } 'verified'
     Test-Push 'and a damaged file is reported as that' @{ write = $Damage; eval = $Threw } 2 'MISMATCH', 'EVAL FAILED' $Whole @{} 'verified: '
     Test-Push 'an eval line after a stack with no newline' @{ eval = { param($b) (Say error no), ('own stack' + (Say eval $b.Dest FAILED 3)), (Say fallback) } } 3 'EVAL FAILED' $Whole
     Test-Push 'a script that quotes the eval line' @{ eval = { param($b) "not [js] $($b.Dest): eval ok in 1 ms`n"; & $Threw $b } } 3 'EVAL FAILED' $Whole

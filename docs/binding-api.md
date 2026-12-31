@@ -692,6 +692,24 @@ lv.slider(lv.screen(), { align: "center", w: "80%", range: [0, 100], value: leve
 
 The timer goes with the app, so a change made less than 600 ms before the app is left would be lost without [`sys.onExit()`](#when-the-app-is-left). `unsaved` is what keeps that from writing a file that is already right, and it stays true when `fs.write()` returns `false`, so the exit tries once more. A reset or a power cut within those 600 ms still loses the change, so keep the time short. [In JSX](ui-runtime.md#saving-once-a-person-stops-changing-it) an effect's cleanup does the same.
 
+#### Long work, a piece at a time
+
+While your code runs, nothing is drawn and no touch is read, and a call that takes [more than 5 seconds](#a-call-has-5-seconds) ends the app. So work that takes longer than a moment goes into a timer that does a piece of it each time, and stops by the clock rather than after so many items, since the board may be busier than when you measured:
+
+```js
+function inPieces(items, each, done) {
+  let i = 0;
+  const t = lv.timer(10, () => {
+    const until = sys.uptime() + 20;
+    while (i < items.length && sys.uptime() < until) each(items[i++]);
+    if (i === items.length) { t.stop(); done(); }
+  });
+  return t;   // .stop() gives up on the rest
+}
+```
+
+An `await` in a loop is no such pause unless something outside your script settles it. `await null`, or an `async` function that has nothing to wait for, goes on within the same turn of the promise queue, before anything is drawn. A promise that a timer resolves is one: `await new Promise(go => lv.timer(10, go, { once: true }))`.
+
 ## fs — files
 
 Paths are absolute. An unprefixed path uses the SD card, falling back to the flash partition when no card is fitted; a `flash:` prefix always means flash. Everything here blocks the UI task and a file over 256 KB cannot be read, so this is for config, logs, and cached data rather than large media.
@@ -880,6 +898,27 @@ You never opt into the Wi-Fi one: calling `fetch()` or `wifi.status()` is what t
 
 It stays hidden for failures that retrying can still resolve: a dropped link, a router mid-reboot, the first few attempts at anything. Those are yours to report, and "offline" is the honest thing to say — you can tell them apart with `wifi.status().error` and `.attempts`, which counts up to 255 and holds there.
 
+## A call has 5 seconds
+
+One task runs your script and does everything else as well: drawing, touch, the corner button, BOOT and the serial port. So each call into the script has 5 seconds, and a script that is still running after them is ended. Otherwise a `while (true)` would leave a board that only flashing it again, or taking the card out, can bring back.
+
+**A call** is the evaluation of the file, one event handler, one timer callback, one answer from `wifi.scan()`, or one turn of the promise queue, each with everything it calls. The queue runs until it is empty, so all promise work that is ready counts together. Each has its own 5 seconds, so an app may be busy for as long as it likes in shorter calls. The apps in this repo stay far below it: the slowest call in one takes about 0.7 seconds, and starting one 0.25 to 0.35. If one of yours comes near it, the screen has stood still for seconds, and the work belongs in [pieces](#long-work-a-piece-at-a-time).
+
+What happens then:
+
+- **The call ends with an error that script cannot catch**, `finally` included. Serial has `[js] ERROR: InternalError: interrupted` with the place it was at, followed by `[js] ERROR: the script did not return for 5000 ms and was ended`. The first is missing when a promise took the error for its own, or when the time ran out between two of them.
+- **The app is over.** It was cut off in the middle of something, and would most likely hang again, so no handler, timer or promise of it runs any more, and a `sys.launch()` it had asked for is dropped. Its [exit handlers](#when-the-app-is-left) do run, with 2 seconds of their own, unless it was the evaluation that hung. They find the state the call left behind, as they do after a handler that threw.
+- **The launcher comes up**, with a red bar at the top for 10 seconds that names the app. If the script that hung is the launcher, it is the screen built into the firmware. Neither goes back to the app by itself. If somebody asked for another app meanwhile, with the corner button for instance, that one comes instead.
+- **A pin stays**, and a board pinned to an app that hangs lands on the launcher after every boot, with the back arrow in the corner to try the app once more. A long-press on its row there [releases the pin](#reaching-a-pinned-board-and-what-the-launcher-does-there).
+
+A line typed over serial has 5 seconds too, but only the line is stopped and the app goes on. The error is then `the line did not return for 5000 ms and was stopped`.
+
+**The time is looked at after every 10,000 calls or turns of a loop**, and after as many steps of a regular expression, which is some 25 ms of a plain loop. It is not looked at inside a native function, such as `JSON.parse()`, `fs.write()` or `.set()`, so one that is slow is finished first, and a loop that does little but call slow ones can go on past the 5 seconds until its 10,000 are full. A call that returns by itself is never held against the app, however long it took.
+
+A long-press of BOOT is noticed while a script is busy, also if the button is up again by the time the call returns. It does not cut the call short, which may be in the middle of a save. The launcher opens once it is over.
+
+On firmware older than this nothing ends a script.
+
 ## When the app is left
 
 `sys.onExit(fn)` registers a function to call when another script is about to take over, or the same one is about to start again. It is there for state that is in memory and belongs on the card, such as [a save that a timer is still putting off](#doing-something-once-a-person-stops-changing-it). An `fn` that is not a function throws a `TypeError`. Firmware older than this has no `sys.onExit`, so an app that has to run there too tests for it: `if (sys.onExit) sys.onExit(save);`.
@@ -892,10 +931,11 @@ It stays hidden for failures that retrying can still resolve: a dropped link, a 
 | `home` or `reload` over serial | yes |
 | a push over serial (`app-end`), of this app or of another | yes, after the new file has been written. Not if it could not be |
 | any of these with a path that turns out not to exist | yes. The launcher starts instead |
-| the script throwing while it is first evaluated | no: the handlers it had registered are dropped. No person has touched anything by then, and a script that throws before it has read its settings must not write its defaults over them |
+| the firmware, because [a call took more than 5 seconds](#a-call-has-5-seconds) | yes, unless it was the first evaluation |
+| the script throwing, or being ended, while it is first evaluated | no: the handlers it had registered are dropped. No person has touched anything by then, and a script that throws before it has read its settings must not write its defaults over them. A `sys.launch()` it made is dropped as well |
 | a reset, a crash of the firmware, flashing, or the power going | no, and nothing can. A change that must survive those has to be written when it is made |
 
-An error in a handler or a timer does not end an app, and `pin`, `unpin`, `sys.pin()` and `sys.unpin()` do not leave it, so none of those runs anything.
+An ordinary error in a handler or a timer does not end an app, and `pin`, `unpin`, `sys.pin()` and `sys.unpin()` do not leave it, so none of those runs anything.
 
 - **Several can be registered**, and each is called once, without arguments, the newest first. So what was set up last is wound up first, and the [component runtime](ui-runtime.md#leaving-the-app), which registers its own before the app starts, comes after all of the app's. The same function registered twice is called twice.
 - **The function that `sys.onExit()` returns takes that one registration back.** Calling it again, or once the handler has run, does nothing. A handler may use it on one that has yet to run.
@@ -903,7 +943,7 @@ An error in a handler or a timer does not end an app, and `pin`, `unpin`, `sys.p
 - **Only what is done by the time the handler returns counts.** There is no later turn of the loop for this script, so a promise that is returned is not waited for, an `async` function runs as far as its first `await`, and a `.then()` is not called. A `fetch()` can be started, but the answer reaches nobody, the request may be cut off by a reset like any other, and it keeps the next app from [fetching](#fetch--http) until it has finished. So write a file.
 - **It cannot be used to stay.** Which script comes next has been decided. A `sys.launch()` in a handler does nothing but print a line over serial, and there is nothing to return that would keep the app.
 - **A handler that throws is reported over serial** like any callback, and the others still run.
-- **All of them together have 2 seconds**, in which the screen stands still. Script that is running after that is ended with an error it cannot catch, the handlers that were left are not called, and a line over serial says so. That is what keeps a handler that never returns from making the app impossible to leave. The firmware can only step in between two steps of the script, so a single slow call into it, such as writing a large file to a slow card, is finished first.
+- **All of them together have 2 seconds**, in which the screen stands still. Script that is running after that is ended with an error it cannot catch, the handlers that were left are not called, and a line over serial says so. That is what keeps a handler that never returns from making the app impossible to leave. The time is [looked at after every 10,000 calls or turns of a loop](#a-call-has-5-seconds) and between two handlers. So a handler that spends it in native calls, such as a few dozen `fs.write()` to a slow card, is never asked and runs to its end, and then the ones after it are not called.
 - **One that is registered by a handler** runs next, in what is left of the time.
 
 ## Pinning one app
@@ -933,7 +973,7 @@ Two consequences of that middle row are easy to meet by accident. Repinning is a
 
 Over serial, `pin [path]` and `unpin` do the same thing, with one difference worth knowing: `pin` refuses to pin the launcher itself, while `sys.pin()` from a script does not check. Pinning `/app.js` would leave every app showing a back arrow to the launcher rather than a home icon, which works but reads oddly.
 
-A pin that names a missing or broken script costs you the appliance behaviour, not the board: the load fails, and the firmware falls back to the launcher exactly as it does for any other app. A pin that no `/apps` row accounts for still gets a row of its own there, marked `(missing)` when the file is genuinely gone, because a pin you cannot see is a pin you cannot release without a serial cable.
+A pin that names a missing or broken script costs you the appliance behaviour, not the board: the load fails, and the firmware falls back to the launcher exactly as it does for any other app. So does one that [hangs](#a-call-has-5-seconds), at the start or later, and the pin is kept in either case. A pin that no `/apps` row accounts for still gets a row of its own there, marked `(missing)` when the file is genuinely gone, because a pin you cannot see is a pin you cannot release without a serial cable.
 
 A multi-screen app can rebuild the screen from inside a click handler. That deletes the button whose handler is running, which is safe:
 

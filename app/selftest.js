@@ -2,7 +2,7 @@
 //
 //   .\push.ps1 app\selftest.js -Dest /app.js -Until 'SELFTEST \d+ passed'
 //
-// or from the SD card, watching the monitor at 115200. Takes about 6 seconds and
+// or from the SD card, watching the monitor at 115200. Takes about 16 seconds and
 // ends with a SELFTEST line giving the count;
 // anything other than "0 failed" means the binding layer regressed.
 //
@@ -13,6 +13,13 @@
 // Touch-driven behaviour cannot be covered here (no way to synthesize a tap),
 // so event coverage stops at registration, argument validation, and what does not
 // raise an event. No call a script makes raises one.
+
+// A function, so that the last checks can leave the rest out: see finish(). It is async for
+// pause(), without which all of this would be one call, and that has 5 seconds.
+(async function selftest() {
+
+// The files of the last checks, which take more than one app: see switchApps().
+const NEXT_APP = "/selftest-next.js", EXIT_LOG = "/selftest-exit.txt", HUNG = "/selftest-hung.txt";
 
 let pass = 0, fail = 0, skips = 0;
 
@@ -46,6 +53,11 @@ class Skip {
 function threw(fn) {
   try { fn(); return false; } catch (e) { return true; }
 }
+
+const pause = () => new Promise(go => lv.timer(10, go, { once: true }));
+
+const cameBack = hungBefore();
+if (cameBack) return finish(cameBack);
 
 // The level this script was started at, or null on firmware that cannot read it.
 let levelAtStart = null;
@@ -700,6 +712,8 @@ check("set() recursing without end throws", () => {
   return ok;
 });
 
+await pause();
+
 // ---------------------------------------------------------------- text input
 check("textarea round-trips its text", () => {
   const ta = lv.textarea(scr, { w: 80, h: 30, oneLine: true, hidden: true });
@@ -974,7 +988,7 @@ check("sys.launch exists and defers", () => {
 });
 
 // What the handlers do as the app is left is for the app after it to see: switchApps().
-check("sys.onExit() takes a function, and returns one that takes it back", () => {
+check("sys.onExit() takes a function, and returns one that returns nothing, however often", () => {
   const off = sys.onExit(() => {});
   return typeof off === "function" && off() === undefined && off() === undefined;
 });
@@ -1093,6 +1107,8 @@ check("sys.backlight still accepts 0 deliberately", () => {
   return true;
 });
 check("console.log accepts many args", () => { console.log("  (console ok)", 1, true); return true; });
+
+await pause();
 
 // ---------------------------------------------------------------- LVGL's memory
 //
@@ -1323,10 +1339,10 @@ function summarize(pass, fail, skips) {
 // make them: a script written here from the source of the function below, which is
 // why that uses nothing from outside itself but summarize(). It removes its own
 // file, so a reload after it finds nothing and falls back to the launcher.
-const NEXT_APP = "/selftest-next.js";
-const EXIT_LOG = "/selftest-exit.txt";
-
-function nextApp(path, log, wanted, pass, fail, skips) {
+//
+// Then that one hangs, which the firmware has to end. The launcher comes up in its place,
+// and if this script is that, it finds HUNG and makes the checks that are left.
+function nextApp(path, log, hung, wanted, pass, fail, skips) {
   const is = (name, got, want) => {
     if (got === want) { pass++; console.log("PASS " + name); }
     else { fail++; console.log(`FAIL ${name}: got ${got}, wanted ${want}`); }
@@ -1350,12 +1366,42 @@ function nextApp(path, log, wanted, pass, fail, skips) {
     is("and one that never returns is stopped after two seconds", took >= 2000 && took < 4000 || took + " ms", true);
     fs.remove(log);
     sys.backlight(wanted === null ? 80 : wanted);
-    summarize(pass, fail, skips);
+    if (hung === null) {
+      console.log("SKIP an app that hangs: this script is not the launcher");
+      summarize(pass, fail, skips + 1);
+      return;
+    }
+    sys.onExit(() => fs.write(log, "left"));
+    fs.write(hung, JSON.stringify({ pass, fail, skips, at: sys.uptime() }));
+    lv.timer(10, () => { while (true) {} });
   });
 }
 
+// What the app that hung left for this one, or null. A file from before a reset, or from a
+// board that hung for good, is not from a moment ago.
+function hungBefore() {
+  let left = null;
+  try {
+    left = JSON.parse(fs.read(HUNG));
+    fs.remove(HUNG);
+  } catch (e) {}
+  const ago = left ? sys.uptime() - left.at : -1;
+  return ago >= 0 && ago < 30000 ? left : null;
+}
+
+function finish(left) {
+  const took = sys.uptime() - left.at;
+  ({ pass, fail, skips } = left);
+  check("an app that hangs is ended after five seconds, and the launcher takes its place", () =>
+    took >= 5000 && took < 9000 || took + " ms");
+  check("and its exit handler ran", () => fs.read(EXIT_LOG) === "left");
+  fs.remove(EXIT_LOG);
+  summarize(pass, fail, skips);
+}
+
 function switchApps() {
-  const args = [NEXT_APP, EXIT_LOG, levelAtStart, pass, fail, skips].map(a => JSON.stringify(a));
+  const hung = new Error().stack.includes("/app.js:") ? HUNG : null;
+  const args = [NEXT_APP, EXIT_LOG, hung, levelAtStart, pass, fail, skips].map(a => JSON.stringify(a));
   const source = `${summarize}\n${nextApp}\nnextApp(${args});\n`;
   if (!fs.available() || !fs.write(NEXT_APP, source) || fs.read(NEXT_APP) !== source) {
     check("what one app leaves the next", () => new Skip("no storage to put a second app on"));
@@ -1365,14 +1411,17 @@ function switchApps() {
   sys.backlight(levelAtStart === 10 ? 20 : 10);
 
   // The last of these runs first. If the launch in there counted, the board would leave
-  // the next app before that had printed its SELFTEST line.
+  // the next app before that had printed its SELFTEST line. The first of them to run takes
+  // the time, which is that of all of them together.
   const say = line => fs.append(EXIT_LOG, line + "\n");
   fs.remove(EXIT_LOG);
   sys.onExit(() => say("out of time"));
-  sys.onExit(() => { say("looping\n" + sys.uptime()); while (true) {} });
+  let began;
+  sys.onExit(() => { say("looping\n" + began); while (true) {} });
   const off = sys.onExit(() => say("taken back"));
   sys.onExit(() => { throw new Error("this one is part of the test"); });
   sys.onExit(() => {
+    began = sys.uptime();
     off();
     sys.launch("/selftest-nowhere.js");
     lv.timer(10, () => say("timer"));
@@ -1383,3 +1432,5 @@ function switchApps() {
 }
 
 console.log("selftest: synchronous checks done, waiting on timers/promises");
+
+})().catch(e => console.log(`FAIL outside of a check: ${e}\n${e.stack}`));
