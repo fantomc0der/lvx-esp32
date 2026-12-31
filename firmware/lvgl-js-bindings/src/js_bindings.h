@@ -53,9 +53,9 @@ static inline int64_t jsvm_uptime_ms() { return esp_timer_get_time() / 1000; }
 // How long one call into a script may take: its evaluation, one event handler or timer
 // callback, or one turn of the promise queue, whatever that calls included. Everything
 // else the board does waits for it. A script that is still running after this is ended with
-// an error it cannot catch. The engine looks at the clock after every 10,000 calls or loop
-// turns of the script, so the time a native function takes counts, and the function is
-// finished first.
+// an error it cannot catch. The clock is looked at after every 10,000 calls or loop turns of
+// the script, before a native function that can take long, and whenever the engine asks for
+// memory. A native function that has begun is finished first.
 constexpr uint32_t kJsvmCallBudgetMs = 5000;
 
 // Creates a runtime and context (JS heap in PSRAM), installs the lv/sys/wifi/
@@ -106,7 +106,8 @@ void jsvm_repl_line(const char *src);
 // continuations). quickjs-libc's event loop normally does this; without your
 // own pump a .then() callback would never fire. Before that it raises a "release"
 // that LVGL has no event for, on a widget whose finger has lifted since the press on it
-// was ended. Call once per loop(), after lv_timer_handler().
+// was ended. Last it gives the script's timers their next turn: each is called once
+// between two calls of this at most. Call once per loop(), after lv_timer_handler().
 void jsvm_pump();
 
 // ---- when LVGL fails --------------------------------------------------------

@@ -207,6 +207,8 @@ const BOOT_UPTIME = 125000;
 
 // The longest period lv.timer() takes. Anything over it is held to it.
 const MAX_TIMER_MS = 2 ** 31 - 1;
+// kTimerShareMs in the C.
+const TIMER_SHARE_MS = 100;
 
 // The backlight level every app starts at: cfg.backlight in the board sketch.
 export const START_BACKLIGHT = 80;
@@ -798,7 +800,6 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
 
   let now = BOOT_UPTIME;
   const timers = new Set();
-  let timersChanged = false;
   let advancing = false;
 
   // The period runs from when the callback started, so a timer that is late is
@@ -817,27 +818,44 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
 
   function startTimer(t) {
     timers.add(t);
-    timersChanged = true;
+    t.round = round;
   }
 
-  function endTimer(t) {
-    if (timers.delete(t)) timersChanged = true;
-  }
+  const endTimer = t => { timers.delete(t); };
 
   // lv_timer_create() adds at the head of the list, so the newest goes first.
   const newestFirst = () => [...timers].reverse();
 
-  // One lv_timer_handler() call. Like LVGL's, it starts again from the head
-  // after a callback that created or stopped a timer.
+  // As has_turn() does in the C: no callback begins once those of this pass have had
+  // TIMER_SHARE_MS, and no timer is called again before each that was due has been.
+  let round = 0, leftWaiting = false, shareSince = null;
+
+  function hasTurn(t) {
+    if (t.round === round) return false;
+    if (shareSince === null) shareSince = now;
+    else if (now - shareSince >= TIMER_SHARE_MS) {
+      leftWaiting = true;
+      return false;
+    }
+    t.round = round;
+    return true;
+  }
+
+  // Also before the first pass, for the timers made since the last one.
+  function endPass() {
+    if (!leftWaiting) round++;
+    shareSince = null;
+  }
+
+  // One lv_timer_handler() call, which calls each timer once at most, and none that a
+  // callback in it has made. One that is due and has no turn stays due.
   function runDue() {
-    do {
-      timersChanged = false;
-      for (const t of newestFirst()) {
-        if (now - t.last < t.ms) continue;
-        runTimer(t);
-        if (timersChanged) break;
-      }
-    } while (timersChanged);
+    leftWaiting = false;
+    for (const t of newestFirst()) {
+      if (!timers.has(t) || now - t.last < t.ms) continue;
+      if (hasTurn(t)) runTimer(t);
+      else t.last = now - t.ms;
+    }
   }
 
   const checkMs = ms => {
@@ -855,12 +873,14 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
     try {
       const end = now + ms;
       await drainJobs();
+      endPass();
       for (;;) {
         const next = Math.min(...[...timers].map(t => t.last + t.ms));
         if (next > end) break;
         now = Math.max(now, next);
         runDue();
         await drainJobs();
+        endPass();
       }
       now = Math.max(now, end);
     } finally {

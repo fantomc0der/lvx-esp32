@@ -19,6 +19,8 @@
 //     it takes anything down, and nothing after them calls into JS.
 //   * Script runs only inside a JsvmScriptCall, which bounds how long. One that is still
 //     running then is ended, and nothing of it runs any more but its exit handlers.
+//   * A timer is made with jsvm_lv_timer_create() and deleted with jsvm_lv_timer_delete(),
+//     so that LVGL gets round to the display whatever script does in a callback.
 //   * Every widget with bindings also sits in a global intrusive list;
 //     jsvm_stop() walks whatever LV_EVENT_DELETE didn't reach (the screen object,
 //     which lv_obj_clean() does not delete) before freeing the context.
@@ -110,9 +112,13 @@ static void note_free() {
   }
 }
 
+// Whether one failed since the outermost call into script began, with nobody told yet.
+static bool g_alloc_failed = false;
+
 // After it. One that failed asks as well, for whoever tries again: the error that the
 // engine makes of it is an object.
 static void *ask_if_low(void *p) {
+  if (!p) g_alloc_failed = true;
   if (g_rt && (!p || heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < g_most_free / 2)) JS_SetGCThreshold(g_rt, 0);
   return p;
 }
@@ -123,8 +129,11 @@ void jsvm_collect() {
   JS_SetGCThreshold(g_rt, JS_GetGCThreshold(g_rt) & ~static_cast<size_t>(1));
 }
 
+static void end_if_late();
+
 template <typename Allocate>
 static void *watched(Allocate allocate) {
+  end_if_late();
   note_free();
   return ask_if_low(allocate());
 }
@@ -149,6 +158,8 @@ static const JSMallocFunctions kMallocFns = {qjs_calloc, qjs_malloc, qjs_free, q
 
 static int g_call_depth = 0;          // JsvmScriptCalls on the stack
 static int64_t g_deadline = 0;        // of the outermost one
+static TickType_t g_began = 0;        // the same time for native functions, in ticks
+static TickType_t g_native_ticks = 0;
 static bool g_overdue = false;        // it was still running then
 static bool g_script_ended = false;   // the script was, and is not to run again
 static void (*g_watch)() = nullptr;
@@ -159,9 +170,15 @@ void jsvm_set_watch(void (*fn)()) { g_watch = fn; }
 
 bool jsvm_script_ended() { return g_script_ended; }
 
-static void begin_time(int64_t ms) {
+bool jsvm_in_script_call() { return g_call_depth > 0; }
+
+// `native_ms` is the time after which no native function is begun any more.
+static void begin_time(int64_t ms, uint32_t native_ms) {
   g_overdue = false;
+  g_alloc_failed = false;
   g_deadline = jsvm_uptime_ms() + ms;
+  g_began = xTaskGetTickCount();
+  g_native_ticks = pdMS_TO_TICKS(native_ms);
 }
 
 // The error that the engine makes of this cannot be caught by script. The engine itself
@@ -176,20 +193,55 @@ static void end_time() {
 // The engine asks this after every 10,000 calls and loop turns of a script, or steps of a
 // regular expression, and ends what is running on a true answer.
 static int is_overdue(JSRuntime *, void *) {
-  if (g_call_depth == 0) return 0;
+  if (g_call_depth == 0) {
+    Serial.println("[js] BUG: script was started outside of a JsvmScriptCall, where it has no time. Stopped");
+    return 1;
+  }
   if (g_watch) g_watch();
   if (jsvm_uptime_ms() < g_deadline) return 0;
   end_time();
   return 1;
 }
 
+// A script that spends its time in native functions gets to those 10,000 far too late: 10,000
+// times fs.read() is minutes. So the functions that can take long ask jsvm_in_time() before
+// they begin, and the allocator hooks look as well, which is where the engine's own come by:
+// JSON.parse() of a long text, or a sort. The tick count is the cheaper clock to read, and a
+// hook is called often.
+static bool native_late() {
+  return g_call_depth > 0 && xTaskGetTickCount() - g_began >= g_native_ticks;
+}
+
+// An error is being put into words, which takes both memory and stack.
+static bool g_reporting = false;
+
+// A hook cannot throw. With no stack left the script's next call does.
+static void end_if_late() {
+  if (!g_overdue && !g_reporting && native_late()) end_time();
+}
+
+bool jsvm_in_time(JSContext *ctx) {
+  if (!native_late()) return true;
+  end_time();
+  JS_ThrowInternalError(ctx, "interrupted");
+  JSValue error = JS_GetException(ctx);
+  JS_SetUncatchableError(ctx, error);
+  JS_Throw(ctx, error);
+  return false;
+}
+
 JsvmScriptCall::JsvmScriptCall(bool ends_script) : ends_script_(ends_script) {
-  if (g_call_depth++ == 0) begin_time(kJsvmCallBudgetMs);
+  if (g_call_depth++ == 0) begin_time(kJsvmCallBudgetMs, kJsvmCallBudgetMs);
   allowed_ = !g_script_ended && !g_overdue;
 }
 
 JsvmScriptCall::~JsvmScriptCall() {
-  if (--g_call_depth > 0 || !g_overdue) return;
+  if (--g_call_depth > 0) return;
+  // A promise keeps the error to itself, and what waited for it never goes on.
+  if (g_alloc_failed) {
+    Serial.println("[js] the script ran out of memory, and a promise or a catch has the error");
+  }
+  if (!g_overdue) return;
   g_overdue = false;
   JS_SetMaxStackSize(g_rt, g_script_stack);
   if (!ends_script_) {
@@ -207,9 +259,13 @@ void jsvm_report_exception() {
   // Putting an error into words can call functions of the script's, which takes stack. The
   // time that is left for it, if any, is that of the call that threw.
   JS_SetMaxStackSize(g_rt, g_script_stack);
+  const bool was_reporting = g_reporting;
+  g_reporting = true;
   JSValue exc = JS_GetException(jsvm_ctx);
   const char *msg = JS_ToCString(jsvm_ctx, exc);
   Serial.printf("[js] ERROR: %s\n", msg ? msg : "(unprintable)");
+  // Any other error is not what says that the memory ran out.
+  if (msg && strstr(msg, "out of memory")) g_alloc_failed = false;
   JS_FreeCString(jsvm_ctx, msg);
 
   // A thrown null or undefined carries no stack, so the line above is the whole
@@ -232,6 +288,7 @@ void jsvm_report_exception() {
     JS_FreeValue(jsvm_ctx, stack);
   }
   JS_FreeValue(jsvm_ctx, exc);
+  g_reporting = was_reporting;
   if (g_overdue) JS_SetMaxStackSize(g_rt, 1);
 }
 
@@ -398,6 +455,7 @@ const char *jsvm_take_pending_launch() {
 // ---------------------------------------------------------------- console
 
 static JSValue js_console_log(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
+  if (!jsvm_in_time(ctx)) return JS_EXCEPTION;
   for (int i = 0; i < argc; i++) {
     const char *s = JS_ToCString(ctx, argv[i]);
     if (s) {
@@ -434,7 +492,7 @@ lv_obj_t *jsvm_arg_widget(JSContext *ctx, JSValueConst v, const lv_obj_class_t *
     JS_ThrowTypeError(ctx, "widget has been deleted");
     return nullptr;
   }
-  return obj;
+  return jsvm_in_time(ctx) ? obj : nullptr;
 }
 
 const lv_obj_class_t *jsvm_arg_class(JSContext *ctx, JSValueConst v) {
@@ -626,6 +684,44 @@ bool jsvm_bind_event(JSContext *ctx, lv_obj_t *obj, lv_event_code_t code,
 
 // ---------------------------------------------------------------- timer bindings
 
+// lv_timer_handler() goes round its timers from the newest to the oldest, and starts over
+// after a callback that created or deleted one. The display and the touch panel have the
+// oldest timers there are. So script that makes a timer in each call, and is slower than the
+// timers it makes, would keep LVGL from ever getting that far. Hence no change that the layer
+// makes to the list counts as one while LVGL goes round it, and each timer is called at most
+// once in a pass.
+
+// LVGL has worked out the next timer to look at before it calls one, and puts a new one at
+// the head, behind it. So going on is safe, and the new timer waits for the next pass.
+lv_timer_t *jsvm_lv_timer_create(lv_timer_cb_t cb, uint32_t ms, void *user_data) {
+  bool &created = LV_GLOBAL_DEFAULT()->timer_state.timer_created;
+  const bool was = created;
+  lv_timer_t *t = lv_timer_create(cb, ms, user_data);
+  created = was;
+  return t;
+}
+
+// Deleted while LVGL goes round, which may be about to look at them: paused until the pass is
+// over, and linked through their user_data.
+static lv_timer_t *g_over = nullptr;
+
+void jsvm_lv_timer_delete(lv_timer_t *t) {
+  if (!LV_GLOBAL_DEFAULT()->timer_state.already_running) {
+    lv_timer_delete(t);
+    return;
+  }
+  lv_timer_pause(t);
+  lv_timer_set_user_data(t, g_over);
+  g_over = t;
+}
+
+static void delete_timers_over() {
+  while (lv_timer_t *t = g_over) {
+    g_over = static_cast<lv_timer_t *>(lv_timer_get_user_data(t));
+    lv_timer_delete(t);
+  }
+}
+
 // What a timer handle holds, freed by the handle's finalizer. While its LVGL timer
 // exists the C side holds a reference to the handle, so a script need not keep one.
 // Once that timer is gone the script's own references decide, and a handle it still
@@ -638,15 +734,48 @@ struct TimerBinding {
   bool once;
   bool calling;   // fn is running
   bool again;     // while it is: whether the timer goes on afterwards
+  uint32_t round; // the one it was last called in, or started in
   TimerBinding *prev, *next;
 };
 static TimerBinding *g_timers = nullptr;  // those with an LVGL timer
 
 static void timer_trampoline(lv_timer_t *t);
 
+// Many timers that are due at once, or always, could still take a pass of any length. So
+// between two looks at the display their callbacks have kTimerShareMs together, plus what
+// the last one to begin takes. The rest stay due. Those come first in the next pass: no timer
+// is called again before each that was due had its turn, which makes a round.
+static const uint32_t kTimerShareMs = 100;
+static uint32_t g_round = 0;
+static bool g_left_waiting = false;    // a timer has yet to have its turn in this round
+static bool g_share_began = false;     // a callback was called in this pass
+static uint32_t g_share_since = 0;
+
+static bool has_turn(TimerBinding *b) {
+  if (b->round == g_round) return false;
+  if (!g_share_began) {
+    g_share_began = true;
+    g_share_since = millis();
+  } else if (millis() - g_share_since >= kTimerShareMs) {
+    g_left_waiting = true;
+    return false;
+  }
+  b->round = g_round;
+  return true;
+}
+
+// Between two passes, after the last of the script that runs there: in jsvm_pump(), or where
+// a script starts or ends. What it started by then can have a turn in the next pass.
+static void end_timer_pass() {
+  delete_timers_over();
+  if (!g_left_waiting) g_round++;
+  g_left_waiting = g_share_began = false;
+}
+
 static void timer_start(TimerBinding *b) {
   JS_DupValue(jsvm_ctx, b->self);
-  b->t = lv_timer_create(timer_trampoline, b->ms, b);
+  b->t = jsvm_lv_timer_create(timer_trampoline, b->ms, b);
+  b->round = g_round;
   b->prev = nullptr;
   b->next = g_timers;
   if (g_timers) g_timers->prev = b;
@@ -657,13 +786,17 @@ static void timer_start(TimerBinding *b) {
 static void timer_end(TimerBinding *b) {
   if (b->prev) b->prev->next = b->next; else g_timers = b->next;
   if (b->next) b->next->prev = b->prev;
-  lv_timer_delete(b->t);
+  jsvm_lv_timer_delete(b->t);
   b->t = nullptr;
   JS_FreeValue(jsvm_ctx, b->self);
 }
 
 static void timer_trampoline(lv_timer_t *t) {
   TimerBinding *b = static_cast<TimerBinding *>(lv_timer_get_user_data(t));
+  if (!has_turn(b)) {
+    lv_timer_ready(t);
+    return;
+  }
   // The callback may stop its own timer, or start it again. JS_Call only *borrows*
   // func_obj, so the closure must outlive the call (verified: LoadProhibited panic).
   // It does because the timer is ended here, afterwards, and never by the callback.
@@ -683,12 +816,10 @@ static JSValue js_timer_stop(JSContext *ctx, JSValueConst this_val, int, JSValue
   return JS_UNDEFINED;
 }
 
-// A timer that exists keeps its LVGL timer. After a callback that made one, LVGL goes
-// round all its timers again, so a callback slower than its period that got a new one
-// each time would keep the screen from ever being drawn.
 static JSValue js_timer_restart(JSContext *ctx, JSValueConst this_val, int, JSValueConst *) {
   TimerBinding *b = static_cast<TimerBinding *>(JS_GetOpaque(this_val, g_timer_class));
   if (!b) return JS_UNDEFINED;
+  if (!jsvm_in_time(ctx)) return JS_EXCEPTION;
   b->again = true;
   if (b->t) {
     lv_timer_reset(b->t);
@@ -700,7 +831,7 @@ static JSValue js_timer_restart(JSContext *ctx, JSValueConst this_val, int, JSVa
 }
 
 JSValue jsvm_create_timer(JSContext *ctx, int32_t ms, bool once, JSValueConst fn) {
-  if (!jsvm_lvgl_room(ctx, JsvmLvglUse::kMake)) return JS_EXCEPTION;
+  if (!jsvm_in_time(ctx) || !jsvm_lvgl_room(ctx, JsvmLvglUse::kMake)) return JS_EXCEPTION;
   JSValue self = JS_NewObjectClass(ctx, g_timer_class);
   if (JS_IsException(self)) return self;
   // From the engine's heap, which is what decides when it collects handles that only
@@ -712,7 +843,7 @@ JSValue jsvm_create_timer(JSContext *ctx, int32_t ms, bool once, JSValueConst fn
   }
   b->fn = JS_DupValue(ctx, fn);
   b->self = self;
-  b->ms = ms < 10 ? 10 : ms;  // floor: a 0ms JS timer would starve rendering
+  b->ms = ms < 10 ? 10 : ms;  // floor: one that is always due would never let loop() sleep
   b->once = once;
   JS_SetOpaque(self, b);
   timer_start(b);
@@ -763,6 +894,7 @@ static void drop_exit_handlers() {
 }
 
 static JSValue js_exit_remove(JSContext *ctx, JSValueConst, int, JSValueConst *, int, JSValueConst *data) {
+  if (!jsvm_in_time(ctx)) return JS_EXCEPTION;
   int64_t id = 0;
   JS_ToInt64(ctx, &id, data[0]);
   for (ExitHandler **at = &g_exits; *at; at = &(*at)->next) {
@@ -794,7 +926,9 @@ JSValue jsvm_on_exit(JSContext *ctx, JSValueConst fn) {
 static void run_exit_handlers() {
   g_leaving = true;
   g_call_depth++;
-  begin_time(kExitBudgetMs);
+  // A handler that saves in several files on a slow card may finish, and one that goes on
+  // for ever in native functions may not.
+  begin_time(kExitBudgetMs, kJsvmCallBudgetMs);
   while (g_exits && jsvm_uptime_ms() < g_deadline) {
     JSValue fn = exit_take(&g_exits);
     JSValue r = JS_Call(jsvm_ctx, fn, JS_UNDEFINED, 0, nullptr);
@@ -929,6 +1063,7 @@ bool jsvm_start(const char *src, size_t len, const char *filename) {
     // write defaults over a file that the script threw before it had read.
     drop_exit_handlers();
   }
+  end_timer_pass();
   Serial.printf("[js] %s: eval %s in %lu ms\n", filename, ok ? "ok" : "FAILED",
                 (unsigned long)(millis() - t0));
   return ok;
@@ -951,9 +1086,10 @@ void jsvm_repl_line(const char *src) {
   JS_FreeValue(jsvm_ctx, r);
 }
 
-void jsvm_pump() {
-  if (!g_rt) return;
-  follow_heard_press();
+// All of them have one JsvmScriptCall together. The queue is run until it is empty, and
+// nothing is drawn before, so what counts is how long the board waits for all and not how
+// short each job is. Stopping early to draw would show what a component has half rendered.
+static void run_jobs() {
   if (!JS_IsJobPending(g_rt)) return;
   JsvmScriptCall call;
   if (!call.allowed()) return;
@@ -964,6 +1100,13 @@ void jsvm_pump() {
     if (jsvm_uptime_ms() >= g_deadline && JS_IsJobPending(g_rt)) end_time();
   }
   if (r < 0) jsvm_report_exception();
+}
+
+void jsvm_pump() {
+  if (!g_rt) return;
+  follow_heard_press();
+  run_jobs();
+  end_timer_pass();
 }
 
 void jsvm_stop() {
@@ -980,6 +1123,7 @@ void jsvm_stop() {
   js_teardown_wifi();
 #endif
   while (g_timers) timer_end(g_timers);
+  end_timer_pass();
 
   // Deleting the widget tree fires LV_EVENT_DELETE, releasing per-widget
   // bindings while the context is still alive.

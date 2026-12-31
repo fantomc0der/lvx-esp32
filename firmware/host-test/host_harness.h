@@ -30,6 +30,13 @@ void host_tick(uint32_t ms);
 // script did at evaluation time.
 void host_settle();
 
+// How often script was started outside of a JsvmScriptCall since the last time this was
+// asked. A suite that ends with any fails. See stubs/script_call_watch.cpp.
+int host_calls_outside();
+
+// Frames LVGL has handed to the display so far.
+int host_frames();
+
 // What the host hooks report, so a test can set a battery voltage or an FPS and
 // check what a script reads back.
 void host_set_fps(uint32_t fps);
