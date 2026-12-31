@@ -151,6 +151,25 @@ exit 1
     Write-Text "$at/$lock" 'left by a build that was killed'
     Is 'a lock that was left behind stops nobody' (Get-Told $at) "$head-dirty"
     Is 'and is gone afterwards' (Test-Path "$at/$lock") False
+    # The other way round, a run that starts in between would lose its stamp to this one.
+    # Register-ObjectEvent hands two events over in the wrong order now and then.
+    Add-Type @"
+public class Deletions {
+    readonly System.Collections.Generic.List<string> names = new System.Collections.Generic.List<string>();
+    public Deletions(System.IO.FileSystemWatcher watcher) {
+        watcher.Deleted += (sender, e) => { lock (names) names.Add(System.IO.Path.GetFileName(e.Name)); };
+    }
+    public string[] Names { get { lock (names) return names.ToArray(); } }
+}
+"@
+    $watcher = New-Object IO.FileSystemWatcher (Join-Path $at 'firmware') -Property @{ IncludeSubdirectories = $true }
+    $gone = New-Object Deletions $watcher
+    $watcher.EnableRaisingEvents = $true
+    $null = Get-Told $at
+    $until = [DateTime]::UtcNow.AddSeconds(10)
+    while ($gone.Names.Count -lt 2 -and [DateTime]::UtcNow -lt $until) { Start-Sleep -Milliseconds 50 }
+    $watcher.Dispose()
+    Is 'and goes after the stamp' ($gone.Names -join ' ') 'build_stamp.h flash.lock'
 
     # The compiler starts a second run in the same folder. An empty second.txt asks it to.
     Write-Text $Second ''
