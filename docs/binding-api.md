@@ -46,7 +46,7 @@ Accepted at creation and via `.set(props)`. Unknown keys are ignored (scripts sh
 
 | Key | Value |
 |---|---|
-| `w`, `h` | pixels (`120`), a percentage of the parent's content area (`"50%"`), or `"content"` to shrink-wrap children. What each kind is without them is [in this table](#default-sizes) |
+| `w`, `h` | pixels (`120`), a percentage of the parent's content area (`"50%"`), or `"content"` to shrink-wrap children. A percentage in a parent that is itself as large as its content [adds nothing to it](#a-percentage-of-a-box-that-fits-its-content). What each kind is without them is [in this table](#default-sizes) |
 | `flex` | `"row"`, `"column"`, `"row-wrap"`, `"column-wrap"` — children position themselves instead of being placed by hand. `"none"` turns that off again, and they go back to their own `x`, `y` and `align`. What each kind is made with is [in this table](#touch-and-scrolling) |
 | `flexAlign` | `"center"`, or `["main", "cross"]`; each of `start`, `end`, `center`, `between`, `around`, `evenly`. On a widget with no `flex` it turns that on, as `"row"`, unless the widget was told `"none"` |
 | `align` | `center`, `top-left`, `top-mid`, `top-right`, `left-mid`, `right-mid`, `bottom-left`, `bottom-mid`, `bottom-right`; `x`/`y` are offsets from it. A name that is none of these is ignored |
@@ -67,7 +67,7 @@ Accepted at creation and via `.set(props)`. Unknown keys are ignored (scripts sh
 | `visibleRows`, `infinite` | roller only: how many rows show, and whether it wraps around. Each can be set alone, and new `options` leave both [as they are](#what-a-picker-has-selected) |
 | `brightness` | led only: how bright it is while it is on, 0–255, and a number outside that is held to it. 255 until set |
 | `duration`, `sweep` | spinner only: milliseconds per turn, and the arc's length in degrees |
-| `pad`, `radius` | style shorthands, pixels |
+| `pad`, `radius` | style shorthands, pixels. A corner is never rounder than [a radius of 921](#round-parts-of-something-huge) |
 | `border`, `borderColor` | border width (pixels) and color |
 | `scroll` | boolean: whether a drag scrolls what does not fit. [What it starts as](#touch-and-scrolling) depends on the widget |
 | `clickable` | boolean: whether the widget takes touches. Most do [until told otherwise](#touch-and-scrolling), a plain `lv.obj` included. An arc also needs [its knob](#an-arcs-knob) |
@@ -92,7 +92,23 @@ lv.label(row, { text: "Volume" });
 lv.slider(row, { w: 150, value: 40 });
 ```
 
-Every prop works on a box as it does on an obj, so `bg`, `radius` or `border` give it that one part of a card, and `clickable: true` makes it one thing to tap. A percentage inside a box needs a size to be a part of, so give the box a `w` for children with `w: "50%"`.
+Every prop works on a box as it does on an obj, so `bg`, `radius` or `border` give it that one part of a card, and `clickable: true` makes it one thing to tap. A percentage inside a box is a part of the box, so give the box a `w` for children that are to share it.
+
+#### A percentage of a box that fits its content
+
+A box without a `w` is as wide as what is in it, and a child with `w: "50%"` is half as wide as the box, so each would wait for the other. The child is the one that waits: a size in percent adds nothing to a parent as large as its content, and is then worked out from what the others came to. That holds for `w` and `h` alike, for every widget that can be a parent, with `flex` or without, whichever of the two sizes is given first or changed later:
+
+```js
+const card = lv.box(lv.screen(), { flex: "column", gap: 4 });
+lv.label(card, { text: "Volume" });
+lv.box(card, { w: "100%", h: 1, bg: "#808080" });   // a line as wide as the text
+```
+
+- **With `flex`, a `gap` still counts for such a child**, and so does what it needs in the other direction. In a row that wraps, how many lines the parent makes room for is worked out without it.
+- **It can stick out.** In a row of a 40 pixel box and one with `w: "50%"`, the row is 40 wide and the second one 20, which starts where the row ends. Give the row a `w` if both are to be in it.
+- **If all children are in percent there is nothing to be a part of**, and they are 0 wide, or a part of the gaps between them. That is a box that shows nothing: `lv.box(scr, { flex: "row" })` with two labels of `w: "50%"` needs a `w` of its own.
+
+Firmware older than this rule hangs on many of these, for good and with the screen as it was, until the board is reset.
 
 **`bg` takes two words beside a color.** `"none"` is no background, on any widget: what is behind shows through, while the border, the text and the children stay. `"theme"` takes back both a color and a `"none"`, which on a box is none and on an obj the card's. A screen with `bg: "none"` is white, since there is nothing behind it.
 
@@ -275,14 +291,14 @@ These are what one takes, and how many there were when the error came, each meas
 | button, with a text | 440 | 352 |
 | slider | 390 | 407 |
 | roller, with four options | 490 | 319 |
-| tabview, without tabs | 610 | 280 |
+| tabview, without tabs | 620 | 270 |
 | a tab, with its page | 620 | not measured |
 | chart, with 60 points | 630 | 248 |
 | textarea | 620 | 262 |
 | dropdown, with four options | 650 | 238 |
-| keyboard | 1,190 | 129 |
+| keyboard | 1,200 | 127 |
 
-The other kinds take from 130 bytes (led, list, a button without a text) to 470 (spinner). A widget's first `w`, `color`, `font` and the like add to that, 67 bytes for a label with five of them, and so do its first handler and each character of its text. A chart takes 4 bytes for each of its `points`.
+The other kinds take from 130 bytes (led, list, a button without a text) to 470 (spinner). A widget's first `w`, `color`, `font` and the like add to that, 67 bytes for a label with five of them (a size in percent counts for two), and so do its first handler and each character of its text. A chart takes 4 bytes for each of its `points`.
 
 **An app gets slow long before it is full.** Each new widget takes longer than the last, and so does laying them out. A list took 0.1 s to make 50 rows, 0.4 s for 150 and 0.9 s for 300, and the frame after its 349th row came 2.6 s later. Nothing runs in the meantime, touch included. With many of the cheapest kind it is worse: 1,934 plain containers in a flex column took 22 s to come up. This screen shows five or six rows at a time, so show a page of a long list and fill it again (`.clean()`, then `.add()`) as a person goes on. An app that only ever adds, a log for instance, has to delete its oldest: `rows.push(list.add(line)); if (rows.length > 50) rows.shift().delete();`.
 
@@ -296,7 +312,17 @@ The other kinds take from 130 bytes (led, list, a button without a text) to 470 
 
 **How deep widgets can go inside one another** has a limit too, because LVGL needs stack for each level. A widget at the 50th throws `RangeError: too many widgets inside one another: 49 is the most`, where the screen is the first and a page of a tabview is two below it.
 
-**Two things are not covered.** Lists that fill one another, without a border or padding, take memory to draw their round corners: 13 of them were drawn with the memory nearly full and 33 with nothing else there, and more take the board down. `radius: 0` avoids it. The other is a single widget that is far larger than the screen. A button and an LED have a shadow, which LVGL draws in memory that grows with the square of their size. An LED 3,000 pixels across takes the board down: it says `LVGL failed while /apps/big.js ran` on serial and restarts, and does not start the script that did it on that one boot. [Only a failure that LVGL notices](runtime-architecture.md#when-lvgl-fails-all-the-same) ends that way.
+**Two things are not covered.** Lists that fill one another, without a border or padding, take memory to draw their round corners: 13 of them were drawn with the memory nearly full and 33 with nothing else there, and more take the board down. `radius: 0` avoids it. The other is a bar or a slider far larger than the screen. Where the filled part is less round than the whole, as it is while it is short, LVGL draws it in memory of its own, 4 bytes for each pixel of it: 400 KB for a bar of 1,844 x 1,844 pixels at 3 of 100, and too much for one of 600 x 600 at 20 as well. Either takes the board down: it says `LVGL failed while /apps/big.js ran` on serial and restarts, and does not start the script that did it on that one boot. [Only a failure that LVGL notices](runtime-architecture.md#when-lvgl-fails-all-the-same) ends that way.
+
+#### Round parts of something huge
+
+LVGL can cut a round corner with a radius of up to 921 pixels, and draws a shadow in memory that grows with the square of its size. So on a widget several times as large as the screen:
+
+- **A corner is drawn with a radius of at most 921**, whatever `radius` or the size of the widget asks for. That goes for the round parts of a slider, a switch, a knob and an LED as well.
+- **An arc or a spinner whose ring is over 1,843 pixels across is not drawn**, since a ring cannot be drawn smaller. Its knob is, and it works as before.
+- **The shadow is left out** where it and the radius of the corner come to more than 128 pixels. That is the glow around an LED from somewhere over 200 pixels on, and the thin shadow under a button that is rounded to a circle of that size.
+
+Firmware older than this rule can write past its memory for a radius from 922 on, which hangs or restarts the board.
 
 ### Writing for more than one screen
 

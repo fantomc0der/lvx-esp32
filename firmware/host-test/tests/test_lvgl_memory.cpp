@@ -298,6 +298,26 @@ static void an_opacity_is_drawn_in_what_is_left() {
   stop();
 }
 
+// The shadow of an LED or a round button, and the round corners of what is larger than LVGL
+// can cut, take memory by the radius. The first of these used to restart the board.
+static void a_huge_widget_is_drawn_in_what_is_left() {
+  static const char *const kHuge[] = {
+      "lv.led(scr, { w: 3000, h: 3000 })", "lv.led(scr, { w: 224, h: 224 })", "lv.led(scr, { w: 200, h: 200 })",
+      "lv.button(scr, { w: 3000, h: 3000, radius: 32767 })", "lv.button(scr, { w: 240, h: 240, radius: 32767 })",
+      "lv.obj(scr, { w: 1842, h: 1842, radius: 32767, bg: '#204060' })", "lv.arc(scr, { w: 1842, h: 1842, value: 50 })",
+      "lv.slider(scr, { w: 3000, h: 3000 })", "lv.switch(scr, { w: 3000, h: 3000 })", "lv.spinner(scr, { w: 1842, h: 1842 })",
+  };
+  for (const char *huge : kHuge) {
+    start(huge, std::string(kPrelude) + "const at = lv.obj(scr, { w: 1, h: 1 }), all = [];\n" + huge + ";\n" + R"js(
+      until(() => all.push(lv.label(at, { text: "l" })));
+      until(i => all[i % all.length].set({ text: text(500 + i) }));
+    )js");
+    draw();
+    check((std::string("drawn with the memory nearly full: ") + huge).c_str(), true);
+    stop();
+  }
+}
+
 static size_t deepest(lv_obj_t *obj) {
   size_t most = 0;
   for (uint32_t i = 0; i < lv_obj_get_child_count(obj); i++) {
@@ -377,16 +397,15 @@ static void a_failure_restarts_the_board() {
   host_set_reset_reason(ESP_RST_SW);
   check("nor does one that restarts itself later on", jsvm_failed_script() == nullptr);
 
-  // One widget, and far too large a shadow for it.
-  jsvm_repl_line("lv.led(lv.screen(), { w: 3000, h: 3000 }).bounds()");
+  // More widgets than there is room for, made without asking the layer.
   mark = host_serial_mark();
   if (setjmp(host_restart.back) == 0) {
     host_restart.armed = true;
-    draw();
+    for (int i = 0; i < 100000; i++) lv_label_create(lv_screen_active());
     host_restart.armed = false;
-    bad("a shadow LVGL has no memory for restarts the board", "it did not");
+    bad("a widget LVGL has no memory for restarts the board", "it did not");
   } else {
-    check("a shadow LVGL has no memory for restarts the board",
+    check("a widget LVGL has no memory for restarts the board",
           host_serial_contains_since(mark, "LVGL failed while /apps/memory.js ran"));
   }
   const char *failed = jsvm_failed_script();
@@ -405,6 +424,7 @@ int main() {
   a_timer_is_not_restarted_without_room();
   a_wide_arc_is_drawn_in_what_is_left();
   an_opacity_is_drawn_in_what_is_left();
+  a_huge_widget_is_drawn_in_what_is_left();
   too_deep_throws();
   a_failure_restarts_the_board();
   const int status = report("test_lvgl_memory");
