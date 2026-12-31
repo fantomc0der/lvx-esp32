@@ -1269,6 +1269,8 @@ void a_label_does_what_its_long_mode_says() {
         lv_refr_now(nullptr);
         moved = moved || g_panel != first;
       }
+      check_eq((std::string("longMode: '") + mode + "' is LVGL's mode of that name").c_str(), lv_label_get_long_mode(on_screen(0)),
+               strcmp(mode, "scroll") == 0 ? LV_LABEL_LONG_MODE_SCROLL : LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
       check((std::string("longMode: '") + mode + (wide ? "' moves a text that is too wide" : "' leaves one that fits")).c_str(), moved == wide);
       jsvm_stop();
       host_settle();
