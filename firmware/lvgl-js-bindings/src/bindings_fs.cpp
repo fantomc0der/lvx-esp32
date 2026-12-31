@@ -4,10 +4,10 @@
 // jsvm_set_filesystem(), so this module stays board-agnostic: it never names
 // SD_MMC or FFat, only the fs::FS interface both implement.
 //
-// Paths are SD-card-relative by default. A "flash:" prefix targets the second
-// filesystem instead, e.g. fs.read("flash:/app.js"). That is deliberately
-// explicit rather than falling back between the two, so a script's writes
-// always land somewhere predictable.
+// A path is on the SD card, or on the flash partition when no card was mounted
+// at boot. A "flash:" prefix always means flash, e.g. fs.read("flash:/app.js").
+// The choice is made once per call from what is mounted, never from whether the
+// file is there, so a script reads a file back from where it wrote it.
 //
 // Reads block the UI task, which is fine for the config-and-log sized files
 // this is meant for and bad for megabytes; hence kMaxRead.
