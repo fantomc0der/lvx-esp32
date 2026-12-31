@@ -15,10 +15,20 @@
 #include "lvgl.h"
 #include <src/core/lv_obj_draw_private.h>
 #include <src/core/lv_obj_private.h>
+#include <src/widgets/arc/lv_arc_private.h>
 #include <src/widgets/chart/lv_chart_private.h>
 #include <src/widgets/dropdown/lv_dropdown_private.h>
 
 using namespace host_test;
+
+// The linker sends the binding layer's calls of lv_arc_set_rotation() here, because LVGL turns
+// the angle round one turn at a time and keeps nothing of how far it had to.
+static int32_t g_rotation_asked;
+extern "C" void __real_lv_arc_set_rotation(lv_obj_t *obj, int32_t rotation);
+extern "C" void __wrap_lv_arc_set_rotation(lv_obj_t *obj, int32_t rotation) {
+  g_rotation_asked = rotation;
+  __real_lv_arc_set_rotation(obj, rotation);
+}
 
 namespace {
 
@@ -948,6 +958,80 @@ void an_arcs_angles_are_within_a_turn_or_two() {
                (std::to_string(c.start) + " to " + std::to_string(c.end)).c_str());
     jsvm_stop();
     host_settle();
+  }
+}
+
+// So are they off a `rotation`, which LVGL brings to 0 to 359 by one turn at a time.
+void an_arcs_rotation_is_within_a_turn_or_two() {
+  static const struct { const char *given; int32_t turned; } kRotations[] = {
+      {"2147483647", 127}, {"-2147483648", 232}, {"3e9", 224}, {"Infinity", 0}, {"NaN", 0}, {"-90.9", 270}};
+  const auto near = [] { return g_rotation_asked >= -360 && g_rotation_asked <= 720; };
+  for (const auto &c : kRotations) {
+    run_script((std::string("lv.arc(lv.screen(), { rotation: ") + c.given + " })").c_str());
+    check_eq((std::string("rotation: ") + c.given).c_str(), lv_arc_get_rotation(on_screen(0)), c.turned);
+    check((std::string("rotation: ") + c.given + ", in a few steps").c_str(), near());
+    jsvm_stop();
+    host_settle();
+  }
+  run_script("globalThis.a = lv.arc(lv.screen())");
+  std::string wrong;
+  for (int32_t n = -1100; n <= 1100; n++) {
+    jsvm_repl_line(("a.set({ rotation: " + std::to_string(n) + " })").c_str());
+    if (lv_arc_get_rotation(on_screen(0)) != (n % 360 + 360) % 360 || !near()) wrong += " " + std::to_string(n);
+  }
+  check_text("rotation: every one from -1100 to 1100 points the way it says", wrong.c_str(), "");
+  jsvm_stop();
+  host_settle();
+}
+
+// -32768 is what LVGL has for an arc that was given no value. One that really has it is drawn
+// like an arc with the same steps, each on a range one higher, in which no number is special.
+// N(n) is n in the first and n + 1 in the second.
+void an_arc_is_drawn_at_lvgls_mark_for_no_value() {
+  lv_display_set_flush_cb(lv_display_get_default(), flush_to_panel);
+  static const struct { const char *made, *then; int32_t from, to; } kSteps[] = {
+      {"range: [N(-32768), N(-32668)], value: N(-32768)", "", 0, 0},
+      {"range: [N(-32768), N(-32668)], value: N(-32718)", "a.value(N(-32768))", 0, 0},
+      {"range: [N(-32768), N(-32668)], value: N(-32718)", "a.set({ value: N(-32768) })", 0, 0},
+      {"range: [N(-32768), N(-32668)], value: N(-32768)", "a.value(N(-32718))", 0, 50},
+      {"range: [N(-32768), N(-32668)], value: N(-32768)", "a.value(N(-32767))", 0, 1},
+      // In the middle of a range, and at its larger end, which is the nearest to 0.
+      {"range: [N(-32818), N(-32718)], value: N(-32768)", "", 0, 50},
+      {"range: [N(-32868), N(-32768)]", "", 0, 100},
+      {"range: [N(-32668), N(-32768)], value: N(-32768)", "", 100, 100},
+      {"range: [N(-32718), N(-32818)], value: N(-32768)", "", 50, 100},
+      // What else moves the ring and the knob while it stays.
+      {"range: [N(-32768), N(-32668)], value: N(-32768)", "a.set({ range: [N(-32818), N(-32718)] })", 0, 50},
+      {"range: [N(-32818), N(-32718)], value: N(-32768)", "a.set({ range: [N(-32718), N(-32818)] })", 50, 100},
+      {"range: [N(-32718), N(-32818)], value: N(-32768)", "a.set({ range: [N(-32818), N(-32718)] })", 0, 50},
+      {"range: [N(-32818), N(-32718)], value: N(-32768)", "a.set({ angles: [100, 300] })", 100, 200},
+      {"range: [N(-32818), N(-32718)], value: N(-32768)", "a.set({ angles: [100, 300], rotation: 30 })", 100, 200},
+      {"range: [N(-32768), N(-32768)]", "", 0, 0},
+  };
+  for (const auto &c : kSteps) {
+    const std::string name = std::string("no value: { ") + c.made + " } " + c.then;
+    ArcLook looks[2];
+    for (const bool higher : {false, true}) {
+      run_script((std::string("globalThis.N = n => n + ") + (higher ? "1" : "0") + "; globalThis.a = lv.arc(lv.screen(), " +
+                  "{ w: 120, h: 120, angles: [0, 100], " + c.made + " })").c_str());
+      lv_obj_t *arc = on_screen(0);
+      lv_refr_now(nullptr);
+      jsvm_repl_line(c.then);
+      looks[higher] = look_at(arc);
+      const lv_arc_t *a = reinterpret_cast<lv_arc_t *>(arc);
+      const std::string at = name + (higher ? ", one higher" : "");
+      check_text((at + ", is filled").c_str(),
+                 (std::to_string(static_cast<int32_t>(a->indic_angle_start)) + " to " +
+                  std::to_string(static_cast<int32_t>(a->indic_angle_end))).c_str(),
+                 (std::to_string(c.from) + " to " + std::to_string(c.to)).c_str());
+      lv_obj_invalidate(lv_screen_active());
+      check((at + ", and all of that is drawn").c_str(), look_at(arc).panel == looks[higher].panel);
+      jsvm_stop();
+      host_settle();
+    }
+    check((name + ", looks the same").c_str(), looks[0].panel == looks[1].panel);
+    check_eq((name + ", reads").c_str(), looks[0].value, looks[1].value - 1);
+    check((name + ", in its own range").c_str(), looks[0].min == looks[1].min - 1 && looks[0].max == looks[1].max - 1);
   }
 }
 
@@ -2757,21 +2841,64 @@ void a_pushed_value_past_32_bits_is_the_nearest_in_them() {
   }
 }
 
+// How many rows of a roller show for what a script gives. The height is LVGL's, in 32 bits and
+// without a look at the result, which is a size in percent for 16777219 rows and less than
+// nothing for 2147483647. tools/test-lv-mock.mjs tries the same rows on the mock.
+void a_rollers_rows_are_held_to_what_makes_a_height() {
+  static const struct { const char *given; int32_t rows; } kRows[] = {
+      {"-2147483648", 1}, {"-3", 1}, {"0", 1}, {"1", 1}, {"2", 2}, {"5", 5}, {"999", 999}, {"1000", 1000}, {"1001", 1000},
+      {"16777219", 1000}, {"2147483647", 1000}, {"3e9", 1000}, {"2 ** 32", 1000}, {"Infinity", 1000},
+      {"-3e9", 1}, {"-(2 ** 32) + 3", 1}, {"-Infinity", 1}, {"NaN", 1}, {"2.9", 2}, {"'3'", 3},
+  };
+  for (const auto &c : kRows)
+    for (const char *how : {"lv.roller(lv.screen(), { visibleRows: P })", "lv.roller(lv.screen(), { visibleRows: 4 }).set({ visibleRows: P })",
+                            "lv.roller(lv.screen(), { font: 40, visibleRows: P })"}) {
+      std::string script = how;
+      script.replace(script.find("P }"), 1, c.given);
+      check(("pickers: evaluates: " + script).c_str(), run_script(script.c_str()));
+      lv_obj_t *r = on_screen(0);
+      const int32_t row = lv_font_get_line_height(lv_obj_get_style_text_font(r, LV_PART_MAIN)) +
+                          lv_obj_get_style_text_line_space(r, LV_PART_MAIN);
+      lv_obj_update_layout(r);
+      check_eq(("pickers: " + script + ", its height").c_str(), lv_obj_get_height(r),
+               c.rows * row + 2 * lv_obj_get_style_border_width(r, LV_PART_MAIN));
+      jsvm_stop();
+      host_settle();
+    }
+}
+
 // The buffer that a wide chart is drawn from has room for as many points as the prop
-// allows, and needs a series. No binding makes a chart that has more, or none.
+// allows, and needs a series. No binding makes a chart that has more, or none. What LVGL is
+// given for the draw is seen as it begins, since the layer puts everything back at its end.
 void a_wide_chart_that_no_binding_makes_can_be_drawn() {
   const char *const kWideChart = "lv.chart(lv.screen(), { w: 300, h: 160, range: [-2147483648, 2147483647], points: 1024 })";
-  const auto draw = [] {
+  static struct { const int32_t *values; int32_t top; } seen;
+  const auto draw = [](lv_obj_t *chart) {
+    seen = {};
+    lv_obj_add_event_cb(chart, [](lv_event_t *e) {
+      lv_obj_t *obj = static_cast<lv_obj_t *>(lv_event_get_current_target(e));
+      lv_chart_series_t *ser = lv_chart_get_series_next(obj, nullptr);
+      seen = {ser ? lv_chart_get_series_y_array(obj, ser) : nullptr, reinterpret_cast<lv_chart_t *>(obj)->ymax[0]};
+    }, static_cast<lv_event_code_t>(LV_EVENT_DRAW_MAIN | LV_EVENT_PREPROCESS), nullptr);
     lv_obj_invalidate(lv_screen_active());
     lv_refr_now(nullptr);
   };
   run_script(kWideChart);
   lv_obj_t *chart = on_screen(0);
+  draw(chart);
+  check("wide chart: LVGL is given pixels for the values of any that a script makes",
+        seen.values && seen.values != lv_chart_get_series_y_array(chart, lv_chart_get_series_next(chart, nullptr)) &&
+            seen.top == lv_obj_get_content_height(chart));
+  jsvm_stop();
+  host_settle();
+
+  run_script(kWideChart);
+  chart = on_screen(0);
   lv_chart_series_t *ser = lv_chart_get_series_next(chart, nullptr);
   lv_chart_set_point_count(chart, 5000);
   const int32_t *const values = lv_chart_get_series_y_array(chart, ser);
-  draw();
-  check("wide chart: 5000 points are left to LVGL", lv_chart_get_series_y_array(chart, ser) == values);
+  draw(chart);
+  check("wide chart: 5000 points are left to LVGL", seen.values == values && seen.top == INT32_MAX);
   jsvm_stop();
   host_settle();
 
@@ -2779,8 +2906,8 @@ void a_wide_chart_that_no_binding_makes_can_be_drawn() {
   chart = on_screen(0);
   lv_chart_remove_series(chart, lv_chart_get_series_next(chart, nullptr));
   lv_obj_set_user_data(chart, nullptr);
-  draw();
-  check("wide chart: so is one without a series", reinterpret_cast<lv_chart_t *>(chart)->ymax[0] == INT32_MAX);
+  draw(chart);
+  check("wide chart: so is one without a series", !seen.values && seen.top == INT32_MAX);
   jsvm_stop();
   host_settle();
 }
@@ -2964,7 +3091,7 @@ void check_places(const std::string &screen, const ListPlace *places, size_t cou
 
 // The dropdown is 36 high, and n options in full are 32n + 14.
 void a_dropdowns_list_opens_where_there_is_room() {
-  static const ListPlace kWide[] = {
+  static const ListPlace kWideScreen[] = {
       {"options: O(1)", "0,36 130x46", 1},
       {"options: O(3)", "0,36 130x110", 3},
       {"options: O(4)", "0,36 130x136", 4},
@@ -2996,7 +3123,7 @@ void a_dropdowns_list_opens_where_there_is_room() {
       // Its rows are the same with a dropdown in another font.
       {"options: O(3), font: 28", "0,50 130x110", 3},
   };
-  check_places("on 320x172", kWide, std::size(kWide));
+  check_places("on 320x172", kWideScreen, std::size(kWideScreen));
 
   // The other way up, which no board here has.
   static const ListPlace kTall[] = {
@@ -3450,6 +3577,8 @@ int main() {
   an_arc_takes_its_knob_off_and_puts_it_back();
   an_arc_without_a_value_is_drawn_empty();
   an_arcs_angles_are_within_a_turn_or_two();
+  an_arcs_rotation_is_within_a_turn_or_two();
+  an_arc_is_drawn_at_lvgls_mark_for_no_value();
   an_arcs_knob_and_clickable_are_separate();
   a_part_is_drawn_in_its_color();
   a_switch_that_is_turning_on_takes_a_color();
@@ -3488,6 +3617,7 @@ int main() {
   a_picker_keeps_what_is_selected();
   a_new_picker_starts_on_the_first_option();
   a_rollers_mode_is_remembered();
+  a_rollers_rows_are_held_to_what_makes_a_height();
   every_symbol_is_in_every_font();
   a_charts_points_are_held_to_what_fits();
   a_chart_given_other_points_keeps_its_newest_values();
