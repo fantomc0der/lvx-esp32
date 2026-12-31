@@ -262,6 +262,7 @@ These are what one takes, and how many there were when the error came, each meas
 | Widget | Bytes for one | How many fit |
 |---|---|---|
 | obj | 80 | 1,934 |
+| box | 100 | 1,666 |
 | label, with a text like `Row 12` | 190 | 762 |
 | the row `.add()` returns | 450 | 349 |
 | button, with a text | 440 | 352 |

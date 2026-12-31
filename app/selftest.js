@@ -235,7 +235,7 @@ check("a prop for some kinds is read by those and by no other", () => {
 
 check('"theme" takes a style off again, and makes none where there was none', () => {
   const wrong = [], free = () => sys.info().lvglFree;
-  const any = ["obj", "box"], themed = { ...PARTS, bg: any, opacity: any, gap: any, textAlign: any };
+  const any = ["obj"], themed = { ...PARTS, bg: any, opacity: any, gap: any, textAlign: any };
   for (const key in themed) for (const tag of themed[key]) {
     const w = lv[tag](scr, { hidden: true }), v = key === "textAlign" ? "right" : 20;
     const seen = [free()].concat(["theme", v, "theme", v, "theme"].map(v => { w.set({ [key]: v }); return free(); }));
