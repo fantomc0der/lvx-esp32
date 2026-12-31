@@ -108,8 +108,8 @@ target_compile_definitions(host_quickjs PRIVATE _GNU_SOURCE)
 target_compile_options(host_quickjs PRIVATE -w -fno-strict-aliasing)
 
 # ---- the binding layer + stubs ---------------------------------------------
-# jsvm_app.cpp, the supervisor, is in test_app only, and no other suite has it behind the
-# scripts it runs.
+# jsvm_app.cpp, the supervisor, is in test_app, and in test_wifi for the one thing it tells
+# that module. No other suite has it behind the scripts it runs.
 set(HOST_BINDINGS_SOURCES
   ${BINDINGS_DIR}/jsvm_core.cpp
   ${BINDINGS_DIR}/bindings_lv.cpp
@@ -156,8 +156,9 @@ foreach(lib host_bindings host_bindings_wifi host_bindings_heap)
     target_link_libraries(${lib} PUBLIC host_quickjs lvgl)
   endif()
   target_compile_definitions(${lib} PUBLIC JSVM_WITH_SYS=1 JSVM_WITH_FS=1)
-  # fs_stub.cpp answers these for the paths of its filesystems.
-  target_link_options(${lib} INTERFACE -Wl,--wrap=open,--wrap=write,--wrap=close)
+  # fs_stub.cpp answers the first three for the paths of its filesystems, and host_stubs.cpp
+  # the last from the clock that the tests move.
+  target_link_options(${lib} INTERFACE -Wl,--wrap=open,--wrap=write,--wrap=close,--wrap=gettimeofday)
 endforeach()
 
 # ---- tests ------------------------------------------------------------------
@@ -169,7 +170,7 @@ foreach(suite test_ownership test_props test_reentrancy test_reuse test_reload t
         test_modules test_wifi test_wifi_retry test_depth test_degenerate test_lvgl_memory
         test_memory)
   add_executable(${suite} tests/${suite}.cpp)
-  if(suite STREQUAL test_app)
+  if(suite STREQUAL test_app OR suite STREQUAL test_wifi)
     target_sources(${suite} PRIVATE ${BINDINGS_DIR}/jsvm_app.cpp)
   endif()
   if(suite STREQUAL test_wifi)

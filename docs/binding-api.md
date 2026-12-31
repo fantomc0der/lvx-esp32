@@ -10,7 +10,7 @@ Six globals exist in every script: `lv`, `sys`, `fs`, `wifi`, `fetch`, and `cons
 
 The full modern language is available (closures, template literals, BigInt, JSON, `Promise`, `async`/`await` — the host pumps QuickJS's job queue every loop, so promise reactions actually run). There is no `setTimeout`; use [`lv.timer` with `{ once: true }`](#timers).
 
-`Date` is there too, but **the board does not know what time it is**: `new Date()` is some time in 1970, with or without Wi-Fi. [What time it is](#what-time-it-is) says what to use instead.
+`Date` is there too, but **the board knows what time it is only once it has been on a network**: until then `new Date()` is some time in 1970, and `sys.time()` is `null`. [What time it is](#what-time-it-is) has the rules, and how to get local time.
 
 ## lv — widgets
 
@@ -812,6 +812,8 @@ Credentials are write-only by design: a script can set them but no API hands the
 - `sys.gc()` → collects the script's garbage, and returns `{ bytes, objects, blocks }` of what is left: [what they count](#looking-for-a-leak). It may be called anywhere, a handler or a timer included, and frees nothing that anything still refers to. Everything stands still while it runs, which was 5 ms for an app with next to nothing in it and 130 ms for one with 10,000 objects more, so keep it out of what runs often. The engine collects by itself as an app goes on, and an app needs this call only if it drops large strings along with things that refer to each other: the engine does not count large pieces when it decides whether to collect, and 80 such strings of 100 KB used up the PSRAM and ended in `InternalError: out of memory`
 - `sys.battery()` → volts, or `null` when the ADC is unavailable (GPIO12 is ADC2, which the WiFi driver arbitrates; also `null`-prone while the radio is busy)
 - `sys.uptime()` → milliseconds since boot, as a whole number that only goes up. It does not wrap: it is a 64-bit count underneath, exact as a JavaScript number for longer than any board will last. This is the clock to measure with, because nothing sets it while the app runs. Store when something ends and work out what is left each time, rather than counting timer ticks, since a late tick then costs a late repaint and not lost time: `const endAt = sys.uptime() + length`, then `endAt - sys.uptime()`. It restarts from zero at every reboot, so a value saved to storage means nothing to the next boot
+- `sys.time()` → milliseconds since 1970, the same as `Date.now()`, or `null` while the board does not know the time: [what time it is](#what-time-it-is)
+- `sys.timezone(tz)` → sets the zone that `Date` takes for local time, stores it in NVS and returns `true`, or `false` with nothing changed if it could not be stored. `null` clears it. With no argument, reads it: the string, or `null` for none, which is UTC. [Local time](#local-time) says what `tz` looks like
 - `sys.fps()` → panel flushes over the last 1 s window (host-measured)
 - `sys.backlight()` → the level in force, 0–100: the last one set, after clamping and truncating, so `sys.backlight(sys.backlight())` changes nothing. The firmware remembers it, because the hardware cannot be asked. **Every script starts at the board's own level, which is 80 on this one** (`cfg.backlight` in the board sketch), however it was started and whatever the last script set: a launch, a reload of the same script, the corner button, a long-press of BOOT, a push over serial, or a fallback after a script that failed. So an app that dims the panel has nothing to put back when it is left, and an app that wants another level sets it when it starts
 - `sys.backlight(pct)` → sets the level by PWM, clamped 0–100. `0` is the dimmest level and not off: this board never drives the backlight below 12/255, about 5%, so that the picture stays faintly there. That is still easy to take for a crashed board in a lit room. `pct` must genuinely be a number, and everything else throws a `TypeError` rather than being converted, including `null`, `undefined`, `NaN`, booleans, objects and strings (`sys.backlight("80")` throws; convert it yourself). That is stricter than the rest of the API on purpose. JavaScript sends `null`, `false` and `""` to `0`, and a script that dimmed the panel that far by accident would get no error and no clue, as `sys.backlight(cfg.brightness)` would against a config with `"brightness": null`. An `undefined` that is passed throws too: only a call with no argument at all reads. Asking for `0` deliberately works, it just has to be `0`. `Infinity` clamps to 100, and a fraction truncates, so `62.7` is 62.
@@ -856,32 +858,44 @@ All three are the script's own. A widget is LVGL's, so one that is never deleted
 
 ### What time it is
 
-**There is no wall clock.** The board has nothing that keeps the time while it is off, and the firmware does not ask the network for it. `Date.now()` and `new Date()` count from 1 January 1970, 00:00, starting when the board got its power. They start there again each time the power goes, so a date made from them is wrong and says nothing about the order of things.
-
-- **To measure how long something takes, or when it is due, use [`sys.uptime()`](#sys).** It starts from zero at every restart. `Date` goes on through one, a reset by the USB port or a crash for instance, so the two do not agree, and a time from one must not be compared with a time from the other.
-- **To put records in order, number them.** Neither clock can say which of two records from different days is the later one.
-- **To work with a date that comes from elsewhere, `Date` is fine**: parsing, arithmetic and `toISOString()` need no clock. There is no time zone, so local time is UTC (`getHours()` is `getUTCHours()`), and there is no `Intl`.
-
-With Wi-Fi an app can ask for the time itself. The answer to a [`fetch()`](#fetch--http) has no headers, so the `Date` header is out of reach, and the time has to be in the body. Nothing can set the clock either, so keep how far the time is ahead of `sys.uptime()`:
+`sys.time()` says, in milliseconds since 1970, and is `null` for as long as the board does not know. Nothing keeps the time while the board is off, so it does not know when the power comes. It asks a time server once it has joined a network, and from the answer on `Date` is right as well:
 
 ```js
-const TIME_URL = "https://www.cloudflare.com/cdn-cgi/trace";   // one line of it is ts=<seconds since 1970>
-let ahead = null;
+const clock = lv.label(lv.screen(), { align: "center", font: 40, text: "--:--" });
+const two = n => String(n).padStart(2, "0");
 
-async function askTime() {
-  try {
-    const found = /^ts=([\d.]+)$/m.exec((await fetch(TIME_URL)).body);
-    if (found) { ahead = found[1] * 1000 - sys.uptime(); return; }
-  } catch (e) {}                             // not connected yet, or no answer
-  lv.timer(10000, askTime, { once: true });
+function show() {
+  const ms = sys.time();
+  if (ms === null) return;      // nobody knows yet
+  const now = new Date(ms);
+  clock.set({ text: `${two(now.getHours())}:${two(now.getMinutes())}` });
 }
-askTime();
-
-// The time, or null for as long as nobody knows it.
-const now = () => ahead === null ? null : new Date(sys.uptime() + ahead);
+show();
+lv.timer(1000, show);
 ```
 
-Any server whose answer has the time in it will do, one of your own included. The result is late by as long as the answer took, which is a second or so. It is in UTC, so add your own offset: `new Date(+now() + 2 * 3600e3)` and `getUTCHours()` for a place two hours ahead. Another app starts without it and has to ask again. Whatever shows a date needs something to show while `now()` is `null`, because a board without a network never gets further.
+- **An app has nothing to do for it.** The firmware joins the saved network when the board starts, whatever app that is, and asks the server then: no `fetch()` is needed, and none makes it faster. The answer comes a few seconds after the board has joined. There is no event for it, so look again now and then, as above.
+- **It may never come**, on a board without a network or on one that lets nothing out to a time server, so an app needs something to show for `null`. `sys.time()` does not count as [asking about the network](#apps-and-getting-back), and brings up no Wi-Fi button. An app that is no use without the time calls `wifi.status()` too, which does.
+- **`Date` does not say whether it is right.** Before the answer it counts from 1 January 1970, 00:00, starting when the board got its power, and then it jumps by decades in the middle of a running app. So take the time from `sys.time()` where it matters, and store no date while that is `null`. A record that is written anyway can have a number instead, to keep the order.
+- **To measure how long something takes, or when it is due, use [`sys.uptime()`](#sys)**, always. Nothing sets that one, while two readings of `Date` can be 56 years apart or, after a later answer has put the clock right, a little less than nothing. The firmware's own timers do not go by `Date` either.
+- **It lasts until the power goes.** Another app has it from the start, and so has one that starts after a reset by the USB port or a crash, or once the network is gone. The board asks again every 3 hours while it is connected, because its clock drifts, and each time it joins.
+
+The server is `pool.ntp.org`, or [what the board sketch says](portability.md#the-porting-contract). A script cannot change it. The question has nothing about the board or the app in it, and the answer is not authenticated, so do not rest anything on it that somebody on the same network must not be able to change. On firmware older than this there is no `sys.time`, and `Date` always counts from 1970: `sys.time ? sys.time() : null` works on both.
+
+#### Local time
+
+Local time is UTC until somebody sets a zone, so `getHours()` is `getUTCHours()`. The zone belongs to the board and not to the app: one call is enough, every app has it from then on, and it survives reboots and reflashes. The network does not tell, so a person has to be asked.
+
+```js
+sys.timezone("CET-1CEST,M3.5.0,M10.5.0/3");   // most of Europe
+sys.timezone("EST5EDT,M3.2.0,M11.1.0");       // New York
+sys.timezone("IST-5:30");                     // India, which has no summer time
+sys.timezone(null);                           // none, so UTC
+```
+
+It takes effect at once, in `getHours()` and the other local methods, in `toString()`, and in `new Date(2026, 0, 15, 9)`. `Date.now()`, `sys.time()` and `toISOString()` have no zone and stay as they are. A `Date` made from local fields can be an hour off within a few hours of a change to or from summer time, because the engine takes the offset of a slightly different moment. The other direction, from a moment to its local time, is right to the minute.
+
+The string is a POSIX time zone, since the board has no list of cities and `"Europe/Berlin"` throws a `TypeError`. It is a name of 3 to 10 letters, and what to **add to local time to get UTC**, so places east of Greenwich have a minus. With summer time, the name of that follows, its own offset if it is not one hour ahead, and when it starts and ends: `M3.5.0` is month 3, week 5 (the last), day 0 (Sunday), at 02:00 or the hour after a `/`. A name with digits in it goes between `<` and `>`, as in `"<+0545>-5:45"`. Both dates are needed with a second name, and other forms of them (`J60`, negative hours) are refused, as is anything longer than 63 characters. There is no `Intl`.
 
 ## Apps and getting back
 

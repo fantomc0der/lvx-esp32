@@ -15,6 +15,8 @@ std::map<std::string, std::map<std::string, std::string>> &store() {
   return s;
 }
 
+bool g_refuse = false;
+
 }  // namespace
 
 bool Preferences::begin(const char *name, bool read_only) {
@@ -38,7 +40,7 @@ void Preferences::end() {
 }
 
 size_t Preferences::putString(const char *key, const char *value) {
-  if (!open_ || read_only_ || !key || !value) return 0;
+  if (!open_ || read_only_ || g_refuse || !key || !value) return 0;
   store()[ns_][key] = value;
   return strlen(value);
 }
@@ -68,7 +70,7 @@ String Preferences::getString(const char *key, const char *fallback) {
 }
 
 bool Preferences::remove(const char *key) {
-  if (!open_ || read_only_ || !key) return false;
+  if (!open_ || read_only_ || g_refuse || !key) return false;
   auto ns_it = store().find(ns_);
   if (ns_it == store().end()) return false;
   return ns_it->second.erase(key) != 0;
@@ -79,6 +81,8 @@ bool Preferences::clear() {
   store()[ns_].clear();
   return true;
 }
+
+void Preferences::host_refuse(bool refuse) { g_refuse = refuse; }
 
 void Preferences::host_clear() { store().clear(); }
 

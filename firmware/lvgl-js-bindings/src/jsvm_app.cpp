@@ -610,6 +610,7 @@ void jsvm_app_begin(const JsvmAppConfig &cfg) {
   createNotice();
 
 #if JSVM_WITH_WIFI
+  jsvm_set_time_server(g_cfg.time_server);
   // Safe here rather than earlier: LVGL exists by now, so the binding can
   // create the lv_timer that supervises reconnection.
   if (!jsvm_wifi_autoconnect()) {
