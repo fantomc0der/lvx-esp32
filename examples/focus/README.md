@@ -28,7 +28,7 @@ It needs firmware that has `lv.box`, since its screens are grouped with `<box>`;
 
 ## Debug hook
 
-A built app's variables are out of the serial REPL's reach, so this one publishes `globalThis.__focus`:
+What is on the screen can be read and touched from the PC with [`drive.ps1`](../../docs/build-and-deploy.md#a-finger-from-the-pc): `.\drive.ps1 'touch tap 261 114' tree` taps the timer's button and prints every widget with its text and value. A built app's variables are still out of the serial REPL's reach, so for the state behind the screen this one publishes `globalThis.__focus`:
 
 | Call | What it does |
 |---|---|
@@ -45,5 +45,4 @@ These are there because of a gap in the platform, not because they are good patt
 
 | In the source | Why | Issue |
 |---|---|---|
-| `__focus` itself | A built app cannot be inspected or driven over serial | [#55](https://github.com/fantomc0der/lvx-esp32/issues/55) |
 | One label per clock character | The fonts' digits differ in width, so a single label shifts as it ticks | [#76](https://github.com/fantomc0der/lvx-esp32/issues/76) |
