@@ -473,6 +473,7 @@ void an_upload_that_meets_an_error() {
   g_sd.mkdir("/apps");
   send(upload("/apps", "x"));
   check_eq("error: a directory is not replaced", times(mark, "[app] write to /apps FAILED\n"), 1);
+  check_eq("error: which is said to be one", times(mark, "[fs] /apps is a folder, and in the way of the upload\n"), 1);
   File apps = g_sd.open("/apps");
   check("error: and stays one", apps.isDirectory());
   check_text("error: with nothing beside it", names("/"), "app.js apps ");
@@ -527,6 +528,38 @@ void a_name_that_is_the_firmwares() {
   send(upload("/a/x.js.upload-over/it.js", "1;"));
   check_eq("names: nor can a folder that it would make", times(mark, "[fs] names ending in .upload-new and .upload-over are the firmware's\n"), 1);
   check_text("names: which is not made", names("/a"), "");
+}
+
+// A folder can have one all the same: made on a PC, or by firmware that did not refuse it.
+void a_folder_that_has_such_a_name() {
+  for (fs::FS *f : {&g_sd, &g_flash})
+    for (const char *ending : {".upload-new", ".upload-over"})
+      for (const bool full : {false, true})
+        for (const bool there : {false, true}) {
+          const std::string dir = std::string("/apps/it.js") + ending;
+          const std::string name = "folder: " + std::string(f == &g_sd ? "" : "flash:") + dir + (full ? ", with a file" : ", empty") + (there ? ", beside the old file" : "");
+          boot(kLauncher, nullptr);
+          f->mkdir("/apps");
+          if (there) put("/apps/it.js", "console.log('up=old');", *f);
+          f->mkdir(dir.c_str());
+          if (full) put(dir + "/mine.txt", "mine", *f);
+          const std::string before = names("/apps", *f);
+          size_t mark = host_serial_mark();
+          f->host_cut_after(100);
+          send(upload((f == &g_sd ? "" : "flash:") + std::string("/apps/it.js"), "console.log('up=new');"));
+          check_eq((name + ": nothing is changed").c_str(), static_cast<int>(f->host_cut_after(SIZE_MAX)), 100);
+          check_eq((name + ": it is said to be in the way").c_str(), times(mark, "[fs] " + dir + " is a folder, and in the way of the upload\n"), 1);
+          check_eq((name + ": and the upload to have failed").c_str(), times(mark, "[app] write to " + std::string(f == &g_sd ? "" : "flash:") + "/apps/it.js FAILED\n"), 1);
+          start();
+          check_text(name + ": it is there after a start", names("/apps", *f), before);
+          if (full) check_text(name + ": with what is in it", read((dir + "/mine.txt").c_str(), *f), "mine");
+          if (there) check_text(name + ": and the old file", read("/apps/it.js", *f), "console.log('up=old');");
+          if (full) f->remove((dir + "/mine.txt").c_str());
+          f->remove(dir.c_str());
+          mark = host_serial_mark();
+          send(upload((f == &g_sd ? "" : "flash:") + std::string("/apps/it.js"), "console.log('up=new');"));
+          check_eq((name + ": without it the upload is stored").c_str(), times(mark, "up=new\n"), 1);
+        }
 }
 
 // A part of a script can be a script as well.
@@ -736,6 +769,7 @@ int main() {
   an_upload_that_meets_an_error();
   what_a_start_finishes();
   a_name_that_is_the_firmwares();
+  a_folder_that_has_such_a_name();
   a_script_that_is_read_short();
   what_pin_takes();
   a_script_with_a_nul_in_it();

@@ -101,16 +101,16 @@ bool jsvm_is_upload_name(const char *path) {
 }
 
 bool jsvm_replace_file(fs::FS &fs, const char *path, const char *data, size_t len) {
-  const bool there = fs.exists(path);
-  if (there) {
-    // remove() takes an empty directory too.
-    File f = fs.open(path);
-    const bool is_dir = f && f.isDirectory();
-    if (f) f.close();
-    if (is_dir) return false;
-  }
   String temp(path), over(path);
   if (!temp.concat(kNew) || !over.concat(kOver)) return false;
+  // A folder at any of the three is somebody's, and remove() takes an empty one too. So this
+  // is before anything is changed.
+  for (const char *place : {path, temp.c_str(), over.c_str()}) {
+    if (!fs.open(place).isDirectory()) continue;
+    Serial.printf("[fs] %s is a folder, and in the way of the upload\n", place);
+    return false;
+  }
+  const bool there = fs.exists(path);
   // One that an error left is in the way of the next. While the file itself is there nobody
   // needs it, and otherwise it stays until that is.
   const bool stale = fs.exists(over.c_str());

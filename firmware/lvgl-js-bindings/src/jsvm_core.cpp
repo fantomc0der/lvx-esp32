@@ -1153,6 +1153,8 @@ void jsvm_stop() {
   // object. Only now, when nothing that LVGL raises for it can reach the script.
   for (lv_indev_t *in = lv_indev_get_next(nullptr); in; in = lv_indev_get_next(in)) {
     jsvm_end_press(in);
+    // One that has lifted may have thrown the screen object, which LVGL goes on scrolling.
+    if (lv_obj_t *thrown = lv_indev_get_scroll_obj(in)) lv_indev_reset(in, thrown);
   }
 
   JS_FreeContext(jsvm_ctx);
