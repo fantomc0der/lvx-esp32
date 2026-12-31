@@ -1,7 +1,7 @@
 // bindings_wifi.cpp — the `wifi` global and `fetch()`.
 //
 // Owns everything network: joining an access point, remembering credentials,
-// staying joined, and HTTP. Compile out with -DJSVM_WITH_WIFI=0, which also
+// staying joined, HTTP, and asking for the time. Compile out with -DJSVM_WITH_WIFI=0, which also
 // drops WiFi.h and HTTPClient from the firmware.
 //
 // Two rules shape this file.
@@ -28,6 +28,7 @@
 #include <NetworkClientSecure.h>
 #include <Preferences.h>
 #include <WiFi.h>
+#include <esp_sntp.h>
 #include <esp_wifi.h>
 
 // ---------------------------------------------------------------- credentials
@@ -103,13 +104,45 @@ static void wifi_event(WiFiEvent_t event, WiFiEventInfo_t info) {
   }
 }
 
+// ---------------------------------------------------------------- the time
+
+// lwIP does the asking, on a task of its own, for as long as the board is on a network. It
+// sends the first request within 5 seconds of being started, asks again after 15 seconds
+// and then ever less often until there is an answer, and every 3 hours once there was one.
+// It sets the system clock itself, which is all that Date and sys.time() look at, so there
+// is no callback here and nothing to hand from one task to the other.
+static const char *g_time_server = kJsvmDefaultTimeServer;
+static bool g_asking_time = false;
+
+// Stopped along with the network, so that a board that joins again asks at once and not
+// when lwIP's next try is due.
+static void ask_time(bool on) {
+  if (!g_time_server) on = false;
+  if (on == g_asking_time) return;
+  g_asking_time = on;
+  if (!on) {
+    esp_sntp_stop();
+    return;
+  }
+  esp_sntp_setoperatingmode(ESP_SNTP_OPMODE_POLL);
+  esp_sntp_setservername(0, g_time_server);
+  esp_sntp_init();
+}
+
+void jsvm_set_time_server(const char *server) {
+  ask_time(false);  // supervise() starts it again, with this one
+  g_time_server = server && server[0] ? server : nullptr;
+}
+
 // Runs on the LVGL task. The ESP32 does not retry on its own — a router reboot
 // or an expired DHCP lease otherwise leaves it off the network indefinitely —
 // so this keeps asking, with a widening gap so a permanent failure costs an
 // occasional line rather than a flood.
 static void supervise(lv_timer_t *) {
+  const bool up = WiFi.status() == WL_CONNECTED;
+  ask_time(up);
   if (!g_want_connection) return;
-  if (WiFi.status() == WL_CONNECTED) {
+  if (up) {
     g_retry.connected();
     return;
   }

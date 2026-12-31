@@ -5,8 +5,8 @@
 // rest are ESP32 facts any board reports. Compile out with -DJSVM_WITH_SYS=0.
 //
 // This module holds no JS state, so it needs no teardown. The pinned-app path
-// below is C state and deliberately outlives every script: it is a device
-// setting, not something an app owns.
+// and the time zone below are C state and deliberately outlive every script: they
+// are device settings, not something an app owns.
 
 #include "jsvm_internal.h"
 
@@ -14,6 +14,11 @@
 
 #include <Preferences.h>
 #include <esp_heap_caps.h>
+#include <stdlib.h>
+#include <sys/time.h>
+#include <time.h>
+
+#include "time_zone.h"
 
 // What the ESP32 has left, whoever took the rest: the script, LVGL, Wi-Fi or a task.
 static JSValue js_sys_heap(JSContext *ctx, JSValueConst, int, JSValueConst *) {
@@ -212,7 +217,77 @@ static JSValue js_sys_pinned(JSContext *ctx, JSValueConst, int, JSValueConst *) 
   return path ? JS_NewString(ctx, path) : JS_NULL;
 }
 
+// ---------------------------------------------------------------- the time
+
+// From here on the clock has been set. It starts at 1970 when the power comes, so it does
+// not get this far by itself.
+//
+// The clock is asked, and no flag kept, because the clock goes on through a reset that RAM
+// does not outlive. It also makes no difference who set it: SNTP, on a task of its own
+// (bindings_wifi.cpp), or a sketch for a board with a clock chip.
+static constexpr int64_t kClockSetFromMs = 1767225600000;  // 2026-01-01T00:00:00Z
+
+// What Date.now() says, which reads the same clock, or null while that is not the time.
+static JSValue js_sys_time(JSContext *ctx, JSValueConst, int, JSValueConst *) {
+  struct timeval tv;
+  gettimeofday(&tv, nullptr);
+  const int64_t ms = static_cast<int64_t>(tv.tv_sec) * 1000 + tv.tv_usec / 1000;
+  return ms < kClockSetFromMs ? JS_NULL : JS_NewInt64(ctx, ms);
+}
+
+// Empty while none is set, which is UTC.
+static char g_zone[64];
+
+// The engine works out local time with localtime_r(), so all that is needed for Date to
+// follow is to tell the C library.
+static void apply_zone() {
+  if (g_zone[0]) setenv("TZ", g_zone, 1); else unsetenv("TZ");
+  tzset();
+}
+
+// Before each script, which may make a Date at once.
+static void load_zone() {
+  Preferences p;
+  if (p.begin(kPrefsNamespace, true /* read-only */)) {
+    p.getString("timezone", g_zone, sizeof(g_zone));
+    p.end();
+  }
+  apply_zone();
+}
+
+// `zone` is one that fits and is valid, or empty for none.
+static bool set_zone(const char *zone) {
+  // An app may well set its zone each time it starts, and flash wears out.
+  if (strcmp(zone, g_zone) == 0) return true;
+  Preferences p;
+  const bool stored = p.begin(kPrefsNamespace, false) &&
+                      (zone[0] ? p.putString("timezone", zone) != 0 : p.remove("timezone"));
+  p.end();
+  if (!stored) return false;
+  strcpy(g_zone, zone);
+  apply_zone();
+  return true;
+}
+
+// Nothing is converted: what is not a string is no time zone either.
+static JSValue js_sys_timezone(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
+  if (argc < 1) return g_zone[0] ? JS_NewString(ctx, g_zone) : JS_NULL;
+  if (JS_IsNull(argv[0])) return JS_NewBool(ctx, set_zone(""));
+  if (!JS_IsString(argv[0])) return JS_ThrowTypeError(ctx, "timezone(tz) needs a string, or null for UTC");
+  size_t len;
+  const char *s = JS_ToCStringLen(ctx, &len, argv[0]);
+  if (!s) return JS_EXCEPTION;
+  // The length also refuses one with a NUL in it, of which C sees only the start.
+  const bool valid = len < sizeof(g_zone) && strlen(s) == len && jsvm_time_zone::valid(s);
+  const bool stored = valid && set_zone(s);
+  JS_FreeCString(ctx, s);
+  if (!valid)
+    return JS_ThrowTypeError(ctx, "timezone(tz) needs a POSIX time zone, e.g. \"CET-1CEST,M3.5.0,M10.5.0/3\"");
+  return JS_NewBool(ctx, stored);
+}
+
 void js_install_sys(JSContext *ctx) {
+  load_zone();
   JSValue global = JS_GetGlobalObject(ctx);
 
   JSValue sys = JS_NewObject(ctx);
@@ -220,6 +295,8 @@ void js_install_sys(JSContext *ctx) {
   JS_SetPropertyStr(ctx, sys, "gc", JS_NewCFunction(ctx, js_sys_gc, "gc", 0));
   JS_SetPropertyStr(ctx, sys, "battery", JS_NewCFunction(ctx, js_sys_battery, "battery", 0));
   JS_SetPropertyStr(ctx, sys, "uptime", JS_NewCFunction(ctx, js_sys_uptime, "uptime", 0));
+  JS_SetPropertyStr(ctx, sys, "time", JS_NewCFunction(ctx, js_sys_time, "time", 0));
+  JS_SetPropertyStr(ctx, sys, "timezone", JS_NewCFunction(ctx, js_sys_timezone, "timezone", 1));
   JS_SetPropertyStr(ctx, sys, "fps", JS_NewCFunction(ctx, js_sys_fps, "fps", 0));
   JS_SetPropertyStr(ctx, sys, "backlight", JS_NewCFunction(ctx, js_sys_backlight, "backlight", 1));
   JS_SetPropertyStr(ctx, sys, "info", JS_NewCFunction(ctx, js_sys_info, "info", 0));

@@ -975,10 +975,38 @@ check("fs.read of a file over 256 KB throws a RangeError", () => {
 });
 
 // ---------------------------------------------------------------- the clock
-// docs/binding-api.md says that Date starts in 1970 and is in UTC, under "What time it is".
-check("nothing sets the clock behind Date", () => {
-  const d = new Date();
-  return d.getFullYear() === 1970 && d.getTimezoneOffset() === 0 || String(d);
+// A board that has just joined a network has its answer within some seconds, if it gets one.
+if (typeof sys.time === "function") {
+  const until = sys.uptime() + 8000;
+  while (sys.time() === null && wifi.status().connected && sys.uptime() < until) await pause();
+}
+check("sys.time() is null or what Date says, and never a time in 1970", () => {
+  const t = sys.time(), d = Date.now();
+  return (t === null ? d < Date.UTC(2026, 0, 1) : t >= Date.UTC(2026, 0, 1) && d - t >= 0 && d - t < 100) || `${t} ${d}`;
+});
+check("a time server has set the clock", () =>
+  sys.time() !== null || new Skip(wifi.status().connected ? "no answer from one" : "not connected"));
+
+// Writes NVS, so put back whatever was set before the test ran.
+check("sys.timezone() is what Date goes by, summer time included", () => {
+  const before = sys.timezone(), seen = [];
+  for (const zone of ["CET-1CEST,M3.5.0,M10.5.0/3", "EST5EDT,M3.2.0,M11.1.0", "<+0545>-5:45", "AEST-10AEDT,M10.1.0,M4.1.0/3", null]) {
+    seen.push(sys.timezone(zone) && sys.timezone() === zone);
+    for (const month of [0, 6]) {
+      const d = new Date(Date.UTC(2026, month, 15, 12));
+      seen.push(`${d.getHours()}:${d.getMinutes()}`);
+    }
+  }
+  sys.timezone(before);
+  seen.push(sys.timezone() === before);
+  return String(seen) === "true,13:0,14:0,true,7:0,8:0,true,17:45,17:45,true,23:0,22:0,true,12:0,12:0,true" || String(seen);
+});
+check("sys.timezone() refuses what the C library would take for UTC", () => {
+  const before = sys.timezone();
+  const bad = ["Europe/Berlin", "CET-1CEST", "", "CET-1\0", 1, undefined, {}];
+  return bad.every(zone => {
+    try { sys.timezone(zone); return false; } catch (e) { return e instanceof TypeError; }
+  }) && sys.timezone() === before;
 });
 
 // ---------------------------------------------------------------- network

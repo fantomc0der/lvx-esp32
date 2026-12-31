@@ -33,6 +33,11 @@ void host_clock_advance(uint32_t ms);
 // interval of most of 49.7 days.
 void host_clock_set_us(int64_t us);
 
+// Sets the clock that gettimeofday() and so Date read, to `ms` past 1970. Until then it says
+// how long the board has been up, as on the board after the power comes. It goes on with the
+// clock above.
+void host_wall_clock_set_ms(int64_t ms);
+
 // From here on each reading of the 64-bit clock (sys.uptime() is one) finds it `ms`
 // further, for script that never returns and so gives a test no chance to advance it.
 // 0 stops that.
