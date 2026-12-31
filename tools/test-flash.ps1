@@ -12,6 +12,7 @@ $Repo = Split-Path $PSScriptRoot
 $Temp = Join-Path ([IO.Path]::GetTempPath()) "test-flash-$PID"
 $Bin = Join-Path $Temp 'bin'
 $Seen = Join-Path $Temp 'seen.txt'
+$Uploads = Join-Path $Temp 'uploads.txt'
 $Second = Join-Path $Temp 'second.txt'
 $Fqbn = Join-Path $Temp 'fqbn.txt'
 $Blocked = Join-Path $Temp 'blocked.txt'
@@ -57,11 +58,12 @@ function New-Repo([string]$Name) {
 }
 
 # Runs flash.ps1 there and says which commit the build was told, or what went wrong.
-function Get-Told([string]$At, [string]$Compiles = 'yes') {
-    Write-Text (Join-Path $Bin 'compiles.txt') $Compiles
+# $Works has the commands of arduino-cli that end well.
+function Get-Told([string]$At, [string]$Works = 'compile upload monitor', [hashtable]$Options = @{ BuildOnly = $true }) {
+    Write-Text (Join-Path $Bin 'works.txt') $Works
     if (Test-Path $Seen) { Remove-Item $Seen }
     $script:threw = ''
-    try { $null = & (Join-Path $At 'flash.ps1') -BuildOnly 6>&1 } catch { $script:threw = "$_" }
+    try { $null = & (Join-Path $At 'flash.ps1') @Options 6>&1 } catch { $script:threw = "$_" }
     if (Test-Path "$At/firmware/lvgl-js-bindings/src/build_stamp.h") { return 'the stamp is still there' }
     if (-not (Test-Path $Seen)) { return 'no stamp was there' }
     $script:stamp = [IO.File]::ReadAllText($Seen)
@@ -71,16 +73,20 @@ function Get-Told([string]$At, [string]$Compiles = 'yes') {
 
 try {
     Write-Text (Join-Path $Bin 'arduino-cli.ps1') @'
-$sketch = $args[-1]
-[IO.File]::WriteAllText((Join-Path $PSScriptRoot '../fqbn.txt'), "$args")
+# A monitor is not told the sketch.
+$last = Join-Path $PSScriptRoot '../sketch.txt'
+$sketch = if ($args[0] -eq 'monitor') { [IO.File]::ReadAllText($last) } else { $args[-1] }
+[IO.File]::WriteAllText($last, $sketch)
+if ($args[0] -eq 'compile') { [IO.File]::WriteAllText((Join-Path $PSScriptRoot '../fqbn.txt'), "$args") }
 $stamp = Join-Path $sketch '../../lvgl-js-bindings/src/build_stamp.h'
 $second = Join-Path $PSScriptRoot '../second.txt'
-if ((Test-Path $second) -and -not [IO.File]::ReadAllText($second)) {
+if ($args[0] -eq 'upload') { [IO.File]::WriteAllText((Join-Path $PSScriptRoot '../uploads.txt'), "stamp: $(Test-Path $stamp)") }
+if ((Test-Path $second) -and [IO.File]::ReadAllText($second) -eq $args[0]) {
     [IO.File]::WriteAllText($second, 'it ran')
-    [IO.File]::AppendAllText($stamp, '// of the first')
+    if ($args[0] -eq 'compile') { [IO.File]::AppendAllText($stamp, '// of the first') }
     try { $null = & (Join-Path $sketch '../../../flash.ps1') -BuildOnly 6>&1 } catch { [IO.File]::WriteAllText($second, "$_") }
     # What the second run's compiler saw, if it came to that.
-    Remove-Item (Join-Path $PSScriptRoot '../seen.txt') -ErrorAction SilentlyContinue
+    if ($args[0] -eq 'compile') { Remove-Item (Join-Path $PSScriptRoot '../seen.txt') -ErrorAction SilentlyContinue }
 }
 if ($args[0] -eq 'compile' -and (Test-Path $stamp)) { Copy-Item $stamp (Join-Path $PSScriptRoot '../seen.txt') }
 if (Test-Path (Join-Path $PSScriptRoot '../blocked.txt')) {
@@ -88,7 +94,7 @@ if (Test-Path (Join-Path $PSScriptRoot '../blocked.txt')) {
     Remove-Item $stamp
     $null = New-Item -ItemType Directory $stamp
 }
-if ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'compiles.txt')) -eq 'yes') { exit 0 }
+if ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'works.txt')) -match $args[0]) { exit 0 }
 exit 1
 '@
     $env:PATH = $Bin + [IO.Path]::PathSeparator + $PathBefore
@@ -144,13 +150,18 @@ exit 1
     $null = Invoke-Git $at add $new
     Is 'and so is one that is only staged' (Get-Told $at) "$head-dirty"
 
-    Is 'a build that fails takes the stamp along' (Get-Told $at 'no') "$head-dirty"
+    Is 'a build that fails takes the stamp along' (Get-Told $at 'upload') "$head-dirty"
     Is 'and says so' $script:threw 'Compile failed.'
     Write-Text "$at/firmware/lvgl-js-bindings/src/build_stamp.h" 'left by a build that was killed'
     Is 'one that was left behind is replaced' (Get-Told $at) "$head-dirty"
     Write-Text "$at/$lock" 'left by a build that was killed'
     Is 'a lock that was left behind stops nobody' (Get-Told $at) "$head-dirty"
     Is 'and is gone afterwards' (Test-Path "$at/$lock") False
+    # Open is enough, whatever the other one allows, or two that start together both get in.
+    $open = [IO.File]::Open("$at/$lock", 'OpenOrCreate', 'Read', 'ReadWrite, Delete')
+    Is 'but one that is open does' (Get-Told $at) 'no stamp was there'
+    $open.Dispose()
+    Is 'until it is closed' (Get-Told $at) "$head-dirty"
     # The other way round, a run that starts in between would lose its stamp to this one.
     # Register-ObjectEvent hands two events over in the wrong order now and then.
     Add-Type @"
@@ -171,14 +182,38 @@ public class Deletions {
     $watcher.Dispose()
     Is 'and goes after the stamp' ($gone.Names -join ' ') 'build_stamp.h flash.lock'
 
-    # The compiler starts a second run in the same folder. An empty second.txt asks it to.
-    Write-Text $Second ''
+    # arduino-cli starts a second run in the same folder at the command that second.txt has.
+    Write-Text $Second 'compile'
     Is 'a build keeps its stamp when another is started in its folder' (Get-Told $at) "$head-dirty"
     Is 'and it is the one it wrote' ($script:stamp -match '// of the first$') True
     Is 'and is fine' $script:threw ''
-    Is 'and the other one says why it does not build' ([IO.File]::ReadAllText($Second) -match '^Another build is running') True
+    Is 'and the other one says why it does not build' ([IO.File]::ReadAllText($Second) -match '^Another build or upload is running') True
     Remove-Item $Second
     Is 'and builds once the first is done' (Get-Told $at) "$head-dirty"
+
+    # Another build would write to the folder that the upload reads from.
+    $upload = @{ Port = 'COM99' }
+    Write-Text $Second 'upload'
+    Is 'a build that is uploaded' (Get-Told $at -Options $upload) "$head-dirty"
+    Is 'is fine too' $script:threw ''
+    Is 'and its stamp is gone by then' ([IO.File]::ReadAllText($Uploads)) 'stamp: False'
+    Is 'and others are kept out until it is on the board' ([IO.File]::ReadAllText($Second) -match '^Another build or upload is running') True
+    Write-Text $Second 'monitor'
+    $null = Get-Told $at -Options $upload
+    Is 'but not while it is watched' ([IO.File]::ReadAllText($Second)) 'it ran'
+    Remove-Item $Second
+    $null = Get-Told $at 'compile' $upload
+    Is 'an upload that fails says so' ($script:threw -match '^Upload failed\.') True
+    Is 'and does not keep the next build out' (Get-Told $at) "$head-dirty"
+
+    # What is wrong with these is not another build. The errors differ between the shells.
+    foreach ($name in ('long' * 75), 'nowhere/flash.lock') {
+        Write-Text "$at/flash.ps1" $flash.Replace("'flash.lock'", "'$name'")
+        Is "a lock that cannot be made ($($name.Substring(0, 7))...) stops the build" (Get-Told $at) 'no stamp was there'
+        Is 'and is not put down to another one' ($script:threw -and $script:threw -notmatch '^Another') True
+    }
+    Is 'but to what is wrong' ($script:threw -match 'nowhere') True
+    Write-Text "$at/flash.ps1" $flash
 
     Write-Text $Blocked ''
     Is 'a stamp that cannot be removed' (Get-Told $at) 'the stamp is still there'
@@ -208,14 +243,12 @@ public class Deletions {
         while (-not (Test-Path $compiling) -and [DateTime]::UtcNow -lt $until) { Start-Sleep -Milliseconds 100 }
         Is 'a build in a process of its own compiles' (Test-Path $compiling) True
         Is 'and keeps others out' (Get-Told $at) 'the stamp is still there'
-        Is 'which say why' ($script:threw -match '^Another build is running') True
+        Is 'which say why' ($script:threw -match '^Another build or upload is running') True
         $killed.Kill()
         # Without a limit it also waits for the output, which the compiler holds open on Linux.
         $null = $killed.WaitForExit(10000)
-        if ($env:OS -eq 'Windows_NT') {
-            Is 'as does its compiler when it is killed' (Get-Told $at) 'the stamp is still there'
-            Is 'and they say why' ($script:threw -match '^Another build is running') True
-        }
+        Is 'as does its compiler when it is killed' (Get-Told $at) 'the stamp is still there'
+        Is 'and they say why' ($script:threw -match '^Another build or upload is running') True
     } finally {
         if (Test-Path $compiling) { Remove-Item $compiling }
         if (-not $killed.HasExited) { $killed.Kill() }
