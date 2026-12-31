@@ -828,7 +828,7 @@ it("sys has what the board's has, and its readings the same fields", () => {
   const c = readFileSync("firmware/lvgl-js-bindings/src/bindings_sys.cpp", "utf8");
   const keys = (text, on) => [...text.matchAll(new RegExp(`JS_SetPropertyStr\\(ctx, ${on}, "(\\w+)"`, "g"))].map(m => m[1]).sort();
   const sys = makeSys();
-  const { nextApp, ...board } = sys;   // what only a test calls
+  const { nextApp, clockSet, ...board } = sys;   // what only a test calls
   eq(Object.keys(board).sort(), keys(c, "sys"));
   for (const name of ["heap", "gc", "info"]) {
     const [, body] = c.match(new RegExp(`static JSValue js_sys_${name}\\([^]*?\\{\\n([^]*?)\\n\\}`));
@@ -1438,28 +1438,52 @@ it("the log in the binding reference stays small and keeps the latest lines", ()
   eq([log("refused"), history().map(l => l.length).slice(-2)], [false, [4, 20000]], "the full file cannot take the place of the old one");
 });
 
-it("the clock in the binding reference is null until a server has answered", async () => {
-  const env = makeLv();
-  const replies = [];
-  // As the board does: a throw with no connection, and an answer with nothing but these three.
-  const fetch = () => {
-    const body = replies.shift();
-    if (body === undefined) throw new Error("not connected to wifi");
-    return Promise.resolve({ status: 200, ok: true, body });
-  };
-  const code = docExample("### What time it is") + "\nreturn now;";
-  const now = new Function("lv", "sys", "fetch", code)(env.lv, makeSys({ uptime: env.uptime }), fetch);
+it("sys.time() is null until the clock is set, and then goes on with the uptime", async () => {
+  const { advance, uptime } = makeLv();
+  const sys = makeSys({ uptime });
+  eq(sys.time(), null, "at first");
+  await advance(5000);
+  eq(sys.time(), null, "and not by itself");
+  sys.clockSet(1798761600000);
+  eq(sys.time(), 1798761600000);
+  await advance(60000);
+  eq(sys.time(), 1798761660000, "a minute on");
+  sys.nextApp();
+  eq(sys.time(), 1798761660000, "in the next app");
+});
+
+it("sys.timezone() takes the zones that the board takes, and keeps the one it had otherwise", () => {
+  const cpp = readFileSync("firmware/host-test/tests/test_modules.cpp", "utf8");
+  const [, table] = cpp.match(/ kZones\[\] = \{\n([^]*?)\n\};/);
+  const rows = [...table.matchAll(/^    \{"(.*)", (true|false)\},$/gm)];
+  eq([rows.length, rows.length > 40], [table.split("\n").length, true], "every row is read");
+  const sys = makeSys();
+  eq(sys.timezone(), null, "none at first");
+  for (const [, zone, valid] of rows) {
+    sys.timezone("UTC0");
+    if (valid === "true") eq([sys.timezone(zone), sys.timezone()], [true, zone]);
+    else {
+      throws(() => sys.timezone(zone), TypeError, "POSIX time zone");
+      eq(sys.timezone(), "UTC0", `after ${zone}`);
+    }
+  }
+  for (const bad of [undefined, 0, true, {}, "CET-1\0", "CET-1\n"]) throws(() => sys.timezone(bad), TypeError, "timezone(tz) needs");
+  sys.nextApp();
+  eq([sys.timezone(), sys.timezone(null), sys.timezone()], ["UTC0", true, null], "the next app has it, and can clear it");
+});
+
+it("the clock in the binding reference shows the time once there is one", async () => {
+  const env = makeLv(), sys = makeSys({ uptime: env.uptime });
+  new Function("lv", "sys", docExample("### What time it is"))(env.lv, sys);
+  const [label] = env.screen.kids;
   await env.advance(9000);
-  eq(now(), null, "no connection");
-  replies.push("<html>sign in</html>");
-  await env.advance(10000);
-  eq([now(), replies], [null, []], "an answer without the time");
-  replies.push("h=example\nts=1767139200.250\nvisit_scheme=https\n");
-  await env.advance(10000);
-  const at = +now();
-  eq(Math.abs(at - 1767139200250) < 10000, true, `${at}`);
+  eq(label.props.text, "--:--", "no answer yet");
+  const nine = new Date(2026, 11, 31, 9, 5).getTime();
+  sys.clockSet(nine);
+  await env.advance(1000);
+  eq(label.props.text, "09:05");
   await env.advance(60000);
-  eq([now() - at, env.timers.size], [60000, 0], "it goes on by itself");
+  eq(label.props.text, "09:06", "a minute on");
 });
 
 it("a file the test starts with has its directories, and they outlive it", () => {

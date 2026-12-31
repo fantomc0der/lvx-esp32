@@ -6,7 +6,7 @@ Answering "would this run on anything other than this board?" The short answer i
 
 | Component | Lines | Board-specific? |
 |---|---|---|
-| `lvgl-js-bindings/src/` | 5031 | **0%** — knows LVGL, QuickJS and the Arduino ESP32 core. No pins, no panel, no resolution. The `sys` and `wifi` modules compile out via `-DJSVM_WITH_SYS=0` / `-DJSVM_WITH_WIFI=0`, and the supervisor (`jsvm_app.cpp`, 661 lines) is optional. |
+| `lvgl-js-bindings/src/` | 5253 | **0%** — knows LVGL, QuickJS and the Arduino ESP32 core. No pins, no panel, no resolution. The `sys` and `wifi` modules compile out via `-DJSVM_WITH_SYS=0` / `-DJSVM_WITH_WIFI=0`, and the supervisor (`jsvm_app.cpp`, 662 lines) is optional. |
 | `quickjs-ng/src/` | vendored | **0%** — plain C, unmodified upstream, copied in by `tools/vendor-quickjs.ps1`. |
 | `boards/<name>/<name>.ino` | 193 | **~95%** — display construction, pin use, SD_MMC wiring, the three host hooks, and a config struct. Almost nothing here is reusable, which is the point: everything that was got moved. |
 | `boards/<name>/` hardware headers | — | **Mostly 100%** — this is the board, by definition. Broken down file by file [below](#inside-the-hardware-headers). |
@@ -31,7 +31,7 @@ This excludes the **ESP32-C3 and C6** (no PSRAM at all) as written. It includes 
 
 **Flash: 4 MB realistically, 8–16 MB comfortably.** The engine alone is ~429 KB, plus LVGL, plus the Arduino core and WiFi stack. This project's firmware is 1.98 MB, 66% of its 3 MB app partition. The default 4 MB partition scheme gives roughly 1.2 MB of app space, which is not enough, so a custom partition scheme is part of any port.
 
-**LVGL 9.x and the Arduino ESP32 core.** The bindings call LVGL 9 APIs directly (`lv_obj_remove_flag`, `lv_chart_set_axis_range`, and other names that changed from v8), `WiFi.*` for `wifi.scan()`, `ESP.get*` and `getCpuFrequencyMhz()` for `sys.info()`, `esp_heap_caps.h` for the allocator, `esp_timer.h` for the clock behind `sys.uptime()`, and `esp_system.h` and `esp_attr.h` for the restart when LVGL fails. That set is the entire platform surface.
+**LVGL 9.x and the Arduino ESP32 core.** The bindings call LVGL 9 APIs directly (`lv_obj_remove_flag`, `lv_chart_set_axis_range`, and other names that changed from v8), `WiFi.*` for `wifi.scan()`, `ESP.get*` and `getCpuFrequencyMhz()` for `sys.info()`, `esp_heap_caps.h` for the allocator, `esp_timer.h` for the clock behind `sys.uptime()`, `esp_sntp.h`, `gettimeofday()` and `setenv("TZ")` for the time of day, and `esp_system.h` and `esp_attr.h` for the restart when LVGL fails. That set is the entire platform surface.
 
 ## What is *not* a requirement
 
@@ -101,6 +101,7 @@ cfg.sd = &SD_MMC;                 // or null
 cfg.flash = &FFat;                // or null
 cfg.launcher = "/app.js";
 cfg.wifi_app = "/apps/wifi.js";   // null to not offer setup
+cfg.time_server = "pool.ntp.org"; // asked for the time while on a network; null to ask none; this one if you leave it out
 cfg.home_button_pin = 0;          // active low, long-press opens the launcher; -1 for none
 cfg.backlight = 80;               // 0-100, the level every script starts at; 80 if you leave it out
 jsvm_app_begin(cfg);              // in setup(), after LVGL and storage
@@ -109,7 +110,9 @@ jsvm_app_service();               // in loop(), after lv_timer_handler()
 
 The supervisor sets `cfg.backlight` through `jsvm_host_backlight()` before every script, the first one included, so `setup()` can keep the panel dark while it initialises and never has to turn it on. The PWM pin has to be ready by the time `jsvm_app_begin()` is called. A board that needs the level changed from C calls `jsvm_set_backlight()` rather than writing the pin, or `sys.backlight()` reports a level the panel is not at.
 
-One rule about that struct: everything in it is borrowed. `jsvm_app_begin()` copies the struct and keeps it forever, but not what the pointers point at, so the two paths have to be literals or other storage that outlives the call — a `String`'s `c_str()` dangles the moment the `String` does, and the supervisor reads through those pointers on every service pass.
+One rule about that struct: everything in it is borrowed. `jsvm_app_begin()` copies the struct and keeps it forever, but not what the pointers point at, so the two paths and the time server have to be literals or other storage that outlives the call — a `String`'s `c_str()` dangles the moment the `String` does, and the supervisor reads through those pointers on every service pass.
+
+The time server is what `sys.time()` and `Date` get [the time](binding-api.md#what-time-it-is) from. A board with a clock chip can set the system clock itself, with `settimeofday()` in `setup()`, and needs no network for it: `sys.time()` looks at the clock and not at who set it. Without the supervisor, `jsvm_set_time_server()` changes the server.
 
 So a whole board sketch is: bring LVGL up however the hardware requires, implement three hooks, fill in that struct, and call two functions. This board's is 193 lines, and roughly 70 of them are the display stack.
 
