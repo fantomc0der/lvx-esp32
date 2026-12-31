@@ -41,7 +41,7 @@ static lv_point_t g_from, g_to;
 static int32_t g_ms;       // from the one to the other
 static bool g_lifts;       // at the end of it
 static bool g_started;     // LVGL has seen it at g_from
-static uint32_t g_since;   // then, and once it is done, the time of that
+static uint32_t g_since;   // when that was
 
 static bool g_down = false;       // as LVGL last saw it
 static bool g_let_go = false;     // it was stopped while it was down, and LVGL has to see it up
@@ -113,7 +113,7 @@ static void move_on() {
   if (!g_started) {
     g_started = true;
     g_since = lv_tick_get();
-    if (!g_down) take_focus();
+    take_focus();
     g_down = true;
     g_at = g_from;
   } else {
@@ -230,7 +230,6 @@ void jsvm_touch_service() {
   g_stopped = nullptr;
   if (g_phase == kDone) {
     g_phase = kNone;
-    g_since = lv_tick_get();
     Serial.printf("[touch] done %s\n", g_command);
   }
   // Nothing is read while there is nothing to read.

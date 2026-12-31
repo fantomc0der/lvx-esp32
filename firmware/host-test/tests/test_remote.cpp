@@ -379,7 +379,7 @@ void what_is_refused() {
     {"", kUsage}, {"tap", kUsage}, {"tap 1", kUsage}, {"tap 1 2 3", kUsage}, {"tap 1 x", kUsage}, {"tap 1.5 2", kUsage},
     {"tapp 1 2", kUsage}, {"ta 1 2", kUsage}, {"up 1", kUsage}, {"hold 1 2", kUsage}, {"drag 1 2 3 4", kUsage},
     {"tap -1 5", kOff}, {"tap 320 5", kOff}, {"tap 5 -1", kOff}, {"tap 5 172", kOff}, {"tap 4294967297 5", kOff},
-    {"drag 5 5 320 5 10", kOff}, {"down 400 400", kOff},
+    {"drag 5 5 320 5 10", kOff}, {"drag 320 5 5 5 10", kOff}, {"down 400 400", kOff},
     {"hold 5 5 -1", kMs}, {"hold 5 5 10001", kMs}, {"drag 5 5 6 6 10001", kMs},
     {"up", "the finger is not down"}, {"move 5 5", "the finger is not down"},
   };
@@ -476,6 +476,24 @@ void whose_line_it_is() {
 
 // ---------------------------------------------------------------- two fingers
 
+// Starts a tap at `place`, and has the person press at x, y once LVGL has read the first of
+// it and before it reads the rest, whichever of the two its timers would read first.
+void land_in_a_tap(Person &person, const std::string &place, int32_t x, int32_t y) {
+  host_serial_type("touch tap " + place + "\n");
+  const auto pressed = [] {
+    lv_obj_t *screen = lv_screen_active();
+    for (uint32_t i = 0; i < lv_obj_get_child_count(screen); i++)
+      if (lv_obj_has_state(lv_obj_get_child(screen, i), LV_STATE_PRESSED)) return true;
+    return false;
+  };
+  for (int i = 0; i < 20 && !pressed(); i++) turn();
+  Person::at = {x, y};
+  Person::down = true;
+  lv_indev_read(person.indev);
+  host_clock_advance(16);
+  turn(4);
+}
+
 // `heard` is what comes of a tap that a person's finger lands with, which goes by whose is
 // read first.
 void two_fingers(const char *order, Person &person, const char *heard) {
@@ -536,6 +554,14 @@ void two_fingers(const char *order, Person &person, const char *heard) {
   check_done(at + "and all is well", "tap 50 25");
   check_text(at + "again", repl("told()"), "a:press a:release a:click");
 
+  // One that lands when LVGL has seen this one come down and would see it lift next.
+  repl("b.set({ disabled: false }); 0");
+  mark = host_serial_mark();
+  land_in_a_tap(person, "50 25", 150, 25);
+  check_text(at + "one in the middle of a tap leaves no click of that", repl("told()"), "a:press a:release b:press");
+  check_eq((at + "which is stopped").c_str(), times(since(mark), "[touch] stopped tap 50 25: a finger is on the panel\n"), 1);
+  person.lift();
+
   // The focus is one for both: a tap elsewhere closes a list, whoever opened it.
   boot(std::string(kListen) + R"JS(
     globalThis.d = lv.dropdown(lv.screen(), { x: 0, y: 0, w: 100, options: ["a", "b"] });
@@ -560,6 +586,11 @@ void two_fingers(const char *order, Person &person, const char *heard) {
   check((at + "and one opened over that finger").c_str(), !widget(kOpen).empty());
   answer(kElsewhere);
   check((at + "closes too").c_str(), widget(kOpen).empty());
+  land_in_a_tap(person, "240 120", 50, 15);
+  person.lift();
+  check((at + "one opened in the middle of a tap").c_str(), !widget(kOpen).empty());
+  person.tap(240, 30);
+  check((at + "closes as well").c_str(), widget(kOpen).empty());
 }
 
 // ---------------------------------------------------------------- under the finger
