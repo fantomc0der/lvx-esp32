@@ -48,6 +48,10 @@ class Preferences {
   // read and nothing in the library resets it.
   static void host_seed(const char *ns, const char *key, const char *value);
 
+  // While set, opening for writing works and nothing can be stored or removed, as when NVS
+  // is full.
+  static void host_refuse(bool refuse);
+
  private:
   const char *ns_ = nullptr;
   bool read_only_ = false;

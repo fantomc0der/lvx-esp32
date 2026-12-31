@@ -153,6 +153,15 @@ bool jsvm_wifi_autoconnect();
 // them as "offline" rather than sending anyone somewhere with nothing to fix.
 // Cheap enough to poll from loop().
 bool jsvm_network_setup_needed();
+
+// Where the time comes from while a host does not say.
+constexpr const char *kJsvmDefaultTimeServer = "pool.ntp.org";
+
+// The time server (SNTP) to ask while the board is on a network that jsvm_wifi_autoconnect()
+// or a script joined: a name or an address, or null to ask none. Its answer sets the system
+// clock, which Date and sys.time() read. The pointer is borrowed for good, so give it a
+// string literal. Without the supervisor below, call this before jsvm_wifi_autoconnect().
+void jsvm_set_time_server(const char *server);
 #endif
 
 // ---- backlight --------------------------------------------------------------
@@ -242,7 +251,7 @@ constexpr size_t kJsvmSerialRxBytes = kJsvmMaxSerialLine + 256;
 
 // jsvm_app_begin() copies this struct but not what its pointers point at, and
 // keeps the copy for the life of the board. Every pointer in it is borrowed:
-// the filesystems, and the two paths, which must be string literals or other
+// the filesystems, the two paths and the time server, which must be string literals or other
 // storage that outlives the call. A String's c_str() is the trap — it dangles
 // as soon as the String goes out of scope, and the supervisor then compares
 // and loads through it on every service pass.
@@ -261,6 +270,13 @@ struct JsvmAppConfig {
   // Where the corner button sends an app that wants a network it hasn't got.
   // Null disables that offer, which on a pinned board leaves no route to setup.
   const char *wifi_app = nullptr;
+
+#if JSVM_WITH_WIFI
+  // Asked for the time whenever the board is on a network: see jsvm_set_time_server().
+  // Null for a board that must not ask, whose sys.time() then stays null unless the
+  // sketch sets the clock.
+  const char *time_server = kJsvmDefaultTimeServer;
+#endif
 
   // A button that opens the launcher on a long-press (>= 700 ms), active low.
   // This is the escape hatch that survives an app covering the corner button, a

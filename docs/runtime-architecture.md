@@ -37,6 +37,7 @@ Inside the binding library, one file owns correctness and the rest own vocabular
 | `bindings_wifi.cpp` | the `wifi` global and `fetch` |
 | `build_info.cpp` | [which source the firmware was built from](build-and-deploy.md#which-build-a-board-runs), in a file by itself because it is compiled again for every build |
 | `wifi_retry.h` | when the Wi-Fi supervisor retries, and after how many attempts the network counts as gone; no radio in it, so the host build tests it |
+| `time_zone.h` | which strings `sys.timezone()` takes; nothing of the board in it either |
 
 The rule that keeps the split honest: **a module hands its callbacks to the core rather than owning them.** Anything that must outlive a call goes through `jsvm_bind_event()` or `jsvm_create_timer()`, which dup it and free it at one place, so the ownership rules for every event handler and every timer can be reasoned about by reading `jsvm_core.cpp` alone.
 
@@ -393,6 +394,8 @@ This covers what LVGL notices, an assert or a layer it could not allocate, and n
 There is no event loop in the usual sense. Two mechanisms cover what scripts need.
 
 **Native async** follows the `wifi.scan` pattern: start the operation, create an `lv_timer` that polls for completion, and invoke the stored JS callback from that timer. Note the ordering inside `wifi_poll_timer()`: scan state is released *before* the callback is invoked (with the function reference held alive across the call), so the callback is free to start another scan immediately without tripping the "already scanning" guard.
+
+**The time of day** needs none of that, because nothing is handed over. `supervise()` in `bindings_wifi.cpp`, on the LVGL task, starts lwIP's SNTP client when the board has joined a network and stops it when the network is gone. The client runs on lwIP's own task and sets the system clock, which `gettimeofday()` reads for both `Date` and `sys.time()`. So there is no callback, and no flag that says whether the time is known: `sys.time()` takes a clock from 2026 on for one that somebody has set, since one that starts at 1970 with the power does not get there. That is also why it needs nothing kept across a reset, which the clock itself goes on through. Nothing in this library measures time with that clock: deadlines and timers use `jsvm_uptime_ms()` and LVGL's tick.
 
 **Promises** are QuickJS's own job queue. `JS_ExecutePendingJob` normally belongs to quickjs-libc's event loop, which is not vendored here, so `jsvm_pump()` drains it once per `loop()`. Without that pump `.then()` and `await` continuations queue forever while everything else appears to work, which is a memorably confusing failure mode. There is no `setTimeout`; `lv.timer` with `{ once: true }` fills that role.
 

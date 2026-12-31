@@ -1,6 +1,6 @@
-// test_wifi.cpp — the arguments of fetch() and wifi.save().
+// test_wifi.cpp — the arguments of fetch() and wifi.save(), and when the time is asked for.
 //
-// Both keep state outside the VM, in g_fetch_* and in storage, and converting what
+// The first two keep state outside the VM, in g_fetch_* and in storage, and converting what
 // they are given can run script that reaches the same state. The radio and the HTTP
 // client are stubs, so nothing here says anything about a network.
 
@@ -8,6 +8,7 @@
 
 #include "stubs/Preferences.h"
 #include "stubs/WiFi.h"
+#include "stubs/esp_sntp.h"
 
 using namespace host_test;
 
@@ -194,11 +195,76 @@ void saving_is_all_or_nothing() {
   finish();
 }
 
+// Runs first, while the board has been on no network. A second is how often the module looks
+// at the connection.
+void the_time_comes_with_the_network() {
+  constexpr int64_t kNow = 1798000000000;
+  const char kRead[] = "console.log('time=' + [sys.time(), new Date().getUTCFullYear()])";
+  const auto reads = [&](const char *name, const char *want) {
+    const size_t mark = host_serial_mark();
+    jsvm_repl_line(kRead);
+    check_printed(name, mark, "time", want);
+  };
+
+  check("time: script evaluates", run_script(""));
+  host_tick(5000);
+  check("time: nobody is asked without a network", !host_sntp.asking && !host_sntp_answer(kNow));
+  reads("time: and it is not known", ",1970");
+
+  jsvm_repl_line("wifi.save('net', 'secret')");
+  host_tick(1000);
+  check("time: a board that joins one asks", host_sntp.asking);
+  check("time: the default server", host_sntp.server == kJsvmDefaultTimeServer);
+  reads("time: which has yet to answer", ",1970");
+  check("time: the answer comes", host_sntp_answer(kNow));
+  reads("time: and a running script has it, from Date too", "1798000000000,2026");
+  host_tick(60000);
+  check_eq("time: the asking is started once", host_sntp.started, 1);
+  reads("time: and the clock goes on", "1798000060000,2026");
+
+  jsvm_repl_line("wifi.forget()");
+  host_tick(1000);
+  check("time: a board that leaves the network stops asking", !host_sntp.asking);
+  reads("time: and still knows it", "1798000061000,2026");
+  finish();
+  check("time: the next script evaluates", run_script(""));
+  reads("time: and knows it from the start", "1798000061000,2026");
+  jsvm_repl_line("wifi.save('net', 'secret')");
+  host_tick(1000);
+  check_eq("time: a board that joins again asks again", host_sntp.started, 2);
+
+  // As a host does that has no supervisor.
+  jsvm_set_time_server("10.0.0.1");
+  host_tick(1000);
+  check("time: another server is asked from the next look on", host_sntp.asking && host_sntp.server == "10.0.0.1");
+  for (const char *none : {static_cast<const char *>(nullptr), ""}) {
+    jsvm_set_time_server("10.0.0.1");
+    host_tick(1000);
+    jsvm_set_time_server(none);
+    check("time: with none, the asking stops", !host_sntp.asking);
+    host_tick(5000);
+    check("time: and does not start", !host_sntp.asking);
+  }
+  finish();
+}
+
+// Last, because the supervisor stays.
+void the_board_sketch_chooses_the_server() {
+  JsvmAppConfig cfg;
+  check("time: a sketch that says nothing gets the default", strcmp(cfg.time_server, kJsvmDefaultTimeServer) == 0);
+  cfg.time_server = "ntp.lan";
+  jsvm_app_begin(cfg);
+  host_tick(1000);
+  check("time: the one a sketch names is asked", host_sntp.asking && host_sntp.server == "ntp.lan");
+  finish();
+}
+
 }  // namespace
 
 int main() {
   host_lvgl_begin();
 
+  the_time_comes_with_the_network();
   a_fetch_answers();
   a_fetch_from_the_url_of_another();
   a_url_that_throws_or_disconnects();
@@ -206,6 +272,7 @@ int main() {
   an_exit_handler_that_uses_the_radio();
   an_answer_that_hangs();
   every_function_is_known();
+  the_board_sketch_chooses_the_server();
 
   host_lvgl_end();
   return report("test_wifi");
