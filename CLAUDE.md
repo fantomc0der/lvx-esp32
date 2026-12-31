@@ -53,7 +53,7 @@ pwsh -NoProfile -File tools/test-push.ps1   # push.ps1 against a fake board that
 pwsh -NoProfile -File tools/test-flash.ps1  # what flash.ps1 tells a build about its commit, with a fake arduino-cli
 ```
 
-Plus the host build, which is the one place the C layer is *executed* off-hardware (`docs/host-test.md`). It compiles `jsvm_core.cpp`, `bindings_lv.cpp`, `bindings_sys.cpp`, `bindings_fs.cpp` and `write_file.cpp` against Arduino stubs and runs them under AddressSanitizer, with both historical use-after-frees as regression cases. `test_wifi` links a second build that also has `bindings_wifi.cpp`, against a stub radio, `test_lvgl_memory` links a third, with LVGL's own heap at the board's size, `test_app` also compiles `jsvm_app.cpp`, the supervisor, and the Wi-Fi retry schedule (`wifi_retry.h`) is tested on its own:
+Plus the host build, which is the one place the C layer is *executed* off-hardware (`docs/host-test.md`). It compiles `jsvm_core.cpp`, `bindings_lv.cpp`, `bindings_sys.cpp`, `bindings_fs.cpp` and `write_file.cpp` against Arduino stubs and runs them under AddressSanitizer, with both historical use-after-frees as regression cases. `test_wifi` links a second build that also has `bindings_wifi.cpp`, against a stub radio, `test_lvgl_memory` links a third, with LVGL's own heap at the board's size, `test_app` also compiles `jsvm_app.cpp`, the supervisor, as does `test_wifi` for the time server it passes on, and the Wi-Fi retry schedule (`wifi_retry.h`) is tested on its own:
 
 ```
 cmake -S firmware/host-test -B firmware/host-test/.build -G Ninja
