@@ -151,7 +151,10 @@ export function makeFs(files = {}, dirs = {}) {
     // Bare names, and null for anything that is not a directory — the same
     // shape bindings_fs.cpp returns, because a script that checks for null is
     // relying on it.
-    list: p => (p in dirs ? dirs[p].slice() : null),
+    list: p => {
+      if (p in dirs) return dirs[p].slice();
+      return isDir(p) ? Object.keys({ ...files, ...dirs }).filter(q => parentOf(q) === parentOf(p)).map(nameOf) : null;
+    },
   };
 
   const fs = {

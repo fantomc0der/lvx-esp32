@@ -17,6 +17,7 @@ import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { transformJsx } from "./jsx.mjs";
 import { makeLv, makeFs, makeSys, MADE_WITHOUT, MADE_FLEX, MADE_ALIGN } from "./lv-mock.mjs";
+import { docBlocks } from "./doc-blocks.mjs";
 import { deriveModel } from "./widget-methods.mjs";
 import { derivePropModel } from "./widget-props.mjs";
 
@@ -5210,8 +5211,7 @@ it("a cleanup that renders at the exit does not go on for ever", () => {
 });
 
 it("the debounced save in the docs saves once, and when the component or the app goes", async () => {
-  const doc = readFileSync("docs/ui-runtime.md", "utf8");
-  const [, jsx] = doc.slice(doc.indexOf("### Saving once a person stops")).match(/```jsx\r?\n([^]*?)```/);
+  const [jsx] = docBlocks("docs/ui-runtime.md", "### Saving once a person stops changing it", "jsx");
   const code = transformJsx(jsx);
   for (const [how, wait] of [["app", 0], ["component", 0], ["app", 700], ["component", 700]]) {
     const { ui, lv, sys, screen, change, advance } = leavable();
@@ -5233,9 +5233,7 @@ it("the debounced save in the docs saves once, and when the component or the app
 });
 
 it("the tap-or-hold components in the docs do as the docs say", async () => {
-  const doc = readFileSync("docs/ui-runtime.md", "utf8");
-  const section = doc.slice(doc.indexOf("#### Tapping or holding\n"));
-  const blocks = [...section.matchAll(/```jsx\r?\n([^]*?)```/g)].slice(0, 2).map(m => transformJsx(m[1]));
+  const blocks = docBlocks("docs/ui-runtime.md", "#### Tapping or holding", "jsx").slice(0, 2).map(jsx => transformJsx(jsx));
   const { ui, lv, screen, fire, advance } = leavable();
   const { Row, HoldButton } = new Function("lv", ...Object.keys(ui), blocks.join("\n") + "\nreturn { Row, HoldButton };")(lv, ...Object.values(ui));
   const log = [];
@@ -5368,8 +5366,7 @@ it("a dispatch that never settles is stopped like any state", () => reporting(as
 
 // The example in the docs, with what it is given to run on.
 function docExample(heading, names, env, more = {}) {
-  const doc = readFileSync("docs/ui-runtime.md", "utf8");
-  const [, jsx] = doc.slice(doc.indexOf(heading)).match(/```jsx\r?\n([^]*?)```/);
+  const [jsx] = docBlocks("docs/ui-runtime.md", heading, "jsx");
   const scope = { ...env.ui, lv: env.lv, ...more };
   return new Function(...Object.keys(scope), transformJsx(jsx) + `\nreturn { ${names} };`)(...Object.values(scope));
 }

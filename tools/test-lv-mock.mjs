@@ -8,6 +8,7 @@
 
 import { readFileSync } from "node:fs";
 import { makeLv, makeFs, makeSys, makeWifi, MADE_OF_PARTS, ALIGNS, RAISES, READS, START_BACKLIGHT } from "./lv-mock.mjs";
+import { docBlocks } from "./doc-blocks.mjs";
 import { deriveModel } from "./widget-methods.mjs";
 
 let passed = 0;
@@ -667,8 +668,7 @@ it("a timer slower than its period that restarts itself leaves the others their 
 
 it("the debounce in the binding reference saves once, after the last change", async () => {
   const { lv, advance, change, screen } = makeLv();
-  const doc = readFileSync("docs/binding-api.md", "utf8");
-  const [, code] = doc.slice(doc.indexOf("#### Doing something once")).match(/```js\r?\n([^]*?)```/);
+  const code = docExample("#### Doing something once a person stops changing it");
   const written = [];
   let full = false;
   const fs = { write: (path, text) => !full && written.push([path, text]) > 0 };
@@ -696,8 +696,7 @@ it("the debounce in the binding reference saves once, after the last change", as
 it("the debounce in the binding reference saves at the exit what it has yet to save, and only that", async () => {
   for (const [how, wait, want] of [["at once", 0, 1], ["after the timer", 700, 0], ["with no change", null, 0]]) {
     const { lv, advance, change, screen } = makeLv();
-    const doc = readFileSync("docs/binding-api.md", "utf8");
-    const [, code] = doc.slice(doc.indexOf("#### Doing something once")).match(/```js\r?\n([^]*?)```/);
+    const code = docExample("#### Doing something once a person stops changing it");
     const written = [];
     const sys = makeSys();
     new Function("lv", "fs", "sys", code)(lv, { write: (path, text) => written.push(text) > 0 }, sys);
@@ -709,11 +708,13 @@ it("the debounce in the binding reference saves at the exit what it has yet to s
 });
 
 // The `nth` block of JavaScript under a heading of the binding reference.
-function docExample(heading, nth = 0) {
-  const doc = readFileSync("docs/binding-api.md", "utf8");
-  const section = doc.slice(doc.indexOf(`\n${heading}\n`) + 1);
-  return [...section.matchAll(/```js\r?\n([^]*?)```/g)][nth][1];
-}
+function docExample(heading, nth = 0) { return docBlocks("docs/binding-api.md", heading, "js")[nth]; }
+
+it("a heading that is not in the document, or has no such block, is named", () => {
+  throws(() => docExample("### Tapping"), Error, 'has no heading "### Tapping"');
+  throws(() => docBlocks("docs/binding-api.md", "### Tapping or holding", "sh"), Error, 'no sh block under "### Tapping or holding"');
+  eq(docBlocks("docs/binding-api.md", "### What a write promises", "js").length, 1, "those of the next section are not in it");
+});
 
 it("the tap-or-hold example in the binding reference does one or the other", () => {
   const { lv, fire, screen } = makeLv();
@@ -1324,6 +1325,16 @@ it("directories are made one level at a time and removed when they are empty, as
   eq([fs.list("/d"), fs.exists("/d"), fs.isDir("/")], [["e"], true, true]);
   eq([fs.mkdir("/f"), fs.write("/d", "x"), fs.append("/d", "x")], [false, false, false], "a file is no directory, nor the other way round");
   eq([fs.remove("/d"), fs.remove("/d/e"), fs.list("/d"), fs.remove("/d"), fs.exists("/d")], [false, true, [], true, false]);
+});
+
+it("the check of the fs table that runs on the board passes here as well", () => {
+  const [, body] = readFileSync("app/selftest.js", "utf8").match(/check\("fs calls give back what the docs say", \(\) => \{\r?\n([^]*?)\n\}\);/);
+  eq(new Function("fs", body)(makeFs()), true);
+});
+
+it("either root lists what is in it", () => {
+  const fs = makeFs({ "/a": "1", "/d/b": "2", "flash:/c": "3" });
+  eq([fs.list("/").sort(), fs.list("flash:/")], [["a", "d"], ["c"]]);
 });
 
 it("the two copies in the binding reference always leave one to load", () => {
