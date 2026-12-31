@@ -48,7 +48,7 @@ const STEP_MS = 10;
 
 // Starts the app. `files` seeds the memory fs and `fsOver` replaces methods of
 // it, which is how a test takes storage away or makes one call fail.
-async function boot({ files = {}, storage = () => {} } = {}) {
+async function boot({ files = {}, storage = () => {}, clock = null } = {}) {
   const env = makeLv();
 
   const dirs = Object.keys(files).some(p => p.startsWith("/focus/")) ? { "/focus": [] } : {};
@@ -63,6 +63,7 @@ async function boot({ files = {}, storage = () => {} } = {}) {
 
   const levels = [];
   const board = makeSys({ uptime: env.uptime, battery: () => null });
+  if (clock !== null) board.clockSet(clock);
   const sys = {
     ...board,
     backlight: (...args) => {
@@ -85,6 +86,8 @@ async function boot({ files = {}, storage = () => {} } = {}) {
     env, fs, lines, errors, levels, find, run,
     // The switch to another app, as the board makes it.
     leave: () => board.nextApp(),
+    // The time arriving from the network, or changing.
+    clockSet: board.clockSet,
     hook: globalThis.__focus,
     // Moves the clock with no timer firing: a finger held down, or a UI task
     // that stalled.
@@ -408,6 +411,39 @@ it("the log is capped at 30 rows and the file is rewritten at 60 lines", async (
   eq(c.fs.files[LOG], before, "a rewrite the card refuses leaves the log as it was");
   eq(Object.keys(c.fs.files).filter(p => p.startsWith(LOG)), [LOG], "and takes away what it began");
   eq(c.errors, [], "errors");
+});
+
+it("an entry is dated when the board knows the time, and a row says when", async () => {
+  const two = n => String(n).padStart(2, "0");
+  const rows = b => { b.hook.do("screen", "log"); return settle().then(() => b.find("row").map(r => r.props.text)); };
+  const noon = new Date(2027, 2, 14, 12, 0, 0).getTime();
+
+  // No time yet: the entry is the one it always was.
+  const a = await boot();
+  a.hook.do("set", { focusMs: 1000, breakMs: 1000 });
+  await a.block(1000, 1000);
+  eq(a.fs.files[LOG], entry(1, "focus", 1000), "an entry made without the time has none");
+  eq(await rows(a), ["#1  focus  00:01"], "and its row says none");
+
+  // The time arrives, and the next entry has it.
+  a.hook.do("screen", "timer");
+  a.clockSet(noon);
+  await a.block(1000, 1000);
+  const second = JSON.parse(a.fs.files[LOG].trim().split("\n")[1]);
+  ok(second.n === 2 && second.at >= noon && second.at < noon + 5000, "the next entry is dated: " + JSON.stringify(second));
+  const at = new Date(second.at);
+  eq(await rows(a), ["#2  focus  00:01  " + two(at.getHours()) + ":" + two(at.getMinutes()), "#1  focus  00:01"],
+     "today's entry shows its time of day");
+
+  // Read back on another day, and with a time in the file that is none.
+  const files = { [LOG]: a.fs.files[LOG] + '{"n":3,"kind":"focus","ms":1000,"at":"noon"}\n' + '{"n":4,"kind":"focus","ms":1000,"at":5}\n' };
+  const b = await boot({ files, clock: noon + 3 * 86400000 });
+  eq(await rows(b), ["#4  focus  00:01", "#3  focus  00:01", "#2  focus  00:01  03-14", "#1  focus  00:01"],
+     "an older entry shows its day, and a time that is none is dropped");
+  const c = await boot({ files });
+  eq(await rows(c), ["#4  focus  00:01", "#3  focus  00:01", "#2  focus  00:01", "#1  focus  00:01"],
+     "and a board that does not know today's date shows neither");
+  eq([a.errors, b.errors, c.errors], [[], [], []], "errors");
 });
 
 it("a damaged log loads what it can and is repaired", async () => {

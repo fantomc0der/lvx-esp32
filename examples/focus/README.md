@@ -3,7 +3,7 @@
 An offline work/break interval timer for the desk. Three peer screens share one running countdown, so a block keeps counting whichever of them is showing.
 
 - **Timer.** A ring with `mm:ss` inside it that takes the colour of the phase, a phase lamp, an "n of 4 done" bar and one button: tap to start, pause and resume, hold for a second to abandon the block. While idle the ring is a dial, and dragging it sets the focus length from 1 to 60 minutes. The board has no speaker, so a block ends with three flashes of the backlight.
-- **Log.** Finished and abandoned blocks, newest first, with a confirmed clear.
+- **Log.** Finished and abandoned blocks, newest first, with a confirmed clear. A block that ended while the board knew the time (`sys.time()`, which needs the board to have been on a network since it got its power) shows when: the time of day for today's, the month and day for an older one. The others show their number only, which is also what orders them.
 - **Settings.** Focus length, break length, whether the break starts by itself, whether the panel dims while a block runs, and brightness.
 
 From the repo root:
@@ -46,4 +46,3 @@ These are there because of a gap in the platform, not because they are good patt
 | `__focus` itself | A built app cannot be inspected or driven over serial | [#55](https://github.com/fantomc0der/lvx-esp32/issues/55) |
 | One label per clock character | The fonts' digits differ in width, so a single label shifts as it ticks | [#76](https://github.com/fantomc0der/lvx-esp32/issues/76) |
 | `Box`, a container with five props turned off | A plain `obj` arrives with the theme's card styling | [#69](https://github.com/fantomc0der/lvx-esp32/issues/69) |
-| Log entries are numbered, not dated | There is no wall clock | [#49](https://github.com/fantomc0der/lvx-esp32/issues/49) |

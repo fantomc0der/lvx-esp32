@@ -216,8 +216,10 @@ function pulse() {
 
 // One JSON line per block that ended: {"n":12,"kind":"focus","ms":1500000}.
 // `n` numbers every entry for the life of the card and is the row's key, so it
-// lives in its own file and survives the log being cleared. There is no clock
-// to date an entry with, which is why a number is all a row carries.
+// lives in its own file and survives the log being cleared. An entry made
+// while the board knew the time has `at` as well, in epoch milliseconds; the
+// number stays what orders the rows, because a board that was never online
+// has no time to give.
 const LOG = DIR + "/log.jsonl";
 const FRESH = LOG + ".new";
 const COUNT = DIR + "/count.json";
@@ -233,6 +235,9 @@ let logLines = 0;
 // written. The ceiling is far below that and far above any real card.
 const MAX_COUNT = 1e9;
 const wholeNumber = v => (Number.isInteger(v) && v >= 0 && v <= MAX_COUNT ? v : 0);
+
+// A time from a file is taken only if it is one: past 2026, as sys.time() is.
+const dated = (e, at) => (Number.isFinite(at) && at >= 1767225600000 ? { ...e, at } : e);
 
 const validEntry = e =>
   e && typeof e === "object" && wholeNumber(e.n) > 0 &&
@@ -262,7 +267,7 @@ function readLog() {
       logLines++;
       let e = null;
       try { e = JSON.parse(line); } catch (err) { e = null; }
-      if (validEntry(e)) entries.push({ n: e.n, kind: e.kind, ms: e.ms });
+      if (validEntry(e)) entries.push(dated({ n: e.n, kind: e.kind, ms: e.ms }, e.at));
       else out.repair = true;
     }
     // The last line for a number wins, so keys stay unique whatever the file holds.
@@ -374,8 +379,8 @@ const toIdle = s => ({
   left: s.cfg.focusMs, total: s.cfg.focusMs,
 });
 
-const withEntry = (s, kind, ms) => ({
-  ...s, seq: s.seq + 1, log: [...s.log, { n: s.seq + 1, kind, ms }].slice(-LOG_CAP),
+const withEntry = (s, kind, ms, at) => ({
+  ...s, seq: s.seq + 1, log: [...s.log, dated({ n: s.seq + 1, kind, ms }, at)].slice(-LOG_CAP),
 });
 
 function mergeSettings(cfg, arg) {
@@ -393,7 +398,7 @@ function mergeSettings(cfg, arg) {
 
 // Returns the same object when the action changes nothing, which is how
 // dispatch() tells a transition from a no-op.
-function reduce(s, type, arg, now) {
+function reduce(s, type, arg, now, at) {
   switch (type) {
     case "screen":
       return SCREENS.includes(arg) && arg !== s.screen ? { ...s, screen: arg } : s;
@@ -418,13 +423,13 @@ function reduce(s, type, arg, now) {
     case "abandon":
       if (s.phase === "idle") return s;
       // Only focus time is worth a row; walking away from a break is not news.
-      return toIdle(s.phase === "focus" ? withEntry(s, "abandoned", s.total - leftAt(s, now)) : s);
+      return toIdle(s.phase === "focus" ? withEntry(s, "abandoned", s.total - leftAt(s, now), at) : s);
 
     case "expire":
       if (!s.running || now < s.endAt) return s;
       if (s.phase === "focus") {
         return {
-          ...withEntry(s, "focus", s.total), phase: "break", done: s.done + 1,
+          ...withEntry(s, "focus", s.total, at), phase: "break", done: s.done + 1,
           running: s.cfg.autoBreak, waiting: !s.cfg.autoBreak,
           total: s.cfg.breakMs, left: s.cfg.breakMs, endAt: now + s.cfg.breakMs,
         };
@@ -478,14 +483,18 @@ function useStore(store) {
   return state;
 }
 
-const store = createStore((s, [type, arg, now]) => reduce(s, type, arg, now), START);
+const store = createStore((s, [type, arg, now, at]) => reduce(s, type, arg, now, at), START);
+
+// What time it is, or null on a board that has not been told, and on firmware
+// older than sys.time(). Durations never use it: it jumps when the time arrives.
+const wallTime = () => (sys.time ? sys.time() : null);
 
 // `quiet` is for the brightness slider, which would otherwise print a line for
 // every step of a drag; the settings write that follows reports where it ended.
 function dispatch(type, arg, quiet) {
   const now = sys.uptime();
   const prev = store.get();
-  store.dispatch([type, arg, now]);
+  store.dispatch([type, arg, now, wallTime()]);
   const next = store.get();
   if (next === prev) {
     if (!quiet) console.log("focus: " + type + " ignored, still " + brief(prev, now));
@@ -695,12 +704,24 @@ h("button", {w: 72, h: 34, bg: RAISED, color: INK, text: "Keep", onClick: onNo})
   );
 }
 
-const rowText = e => "#" + e.n + "  " + (e.kind === "focus" ? "focus" : "abandoned") + "  " + mmss(e.ms);
+// When an entry was made: the time of day if that was today, or else the month
+// and the day, and nothing for an entry that has no time or on a board that
+// does not know today's.
+function when(e, today) {
+  if (!e.at || today === null) return "";
+  const d = new Date(e.at), t = new Date(today);
+  const same = d.getFullYear() === t.getFullYear() && d.getMonth() === t.getMonth() && d.getDate() === t.getDate();
+  return "  " + (same ? two(d.getHours()) + ":" + two(d.getMinutes()) : two(d.getMonth() + 1) + "-" + two(d.getDate()));
+}
+
+const rowText = (e, today) =>
+  "#" + e.n + "  " + (e.kind === "focus" ? "focus" : "abandoned") + "  " + mmss(e.ms) + when(e, today);
 
 function LogScreen({ s }) {
   const [asking, setAsking] = useState(false);
   const rows = useMemo(() => [...s.log].reverse(), [s.log]);
   const confirming = asking && rows.length > 0;
+  const today = wallTime();
 
   // The button and the three things that can fill the body come and go, so
   // each carries a key: without one they are matched by position, and the list
@@ -725,7 +746,7 @@ onNo: () => setAsking(false)})
         h("list", {key: "list", ref: mark.list, w: BODY_W - CORNER - 8, h: S.h - 40,
 align: "bottom-left", x: 6, y: -4, bg: CARD, border: 0, radius: 8},
 rows.map(e => (
-            h("row", {key: e.n, text: rowText(e), color: e.kind === "focus" ? INK : DIM})
+            h("row", {key: e.n, text: rowText(e, today), color: e.kind === "focus" ? INK : DIM})
           )))
 
       ) : (
