@@ -282,12 +282,12 @@ static void runInsteadOf(const char *path, const char *failure) {
   // All that can have been asked for by now is the launcher, with the button. That
   // comes anyway, or is what failed.
   g_next_app[0] = '\0';
-  const bool launcher = strcmp(path, g_cfg.launcher) != 0;
+  const bool to_launcher = strcmp(path, g_cfg.launcher) != 0;
   if (failure) {
     Serial.printf("[app] %s while %s ran, %s\n", failure, path[0] ? path : "the built-in screen",
-                  launcher ? "opening the launcher" : "using the built-in screen");
+                  to_launcher ? "opening the launcher" : "using the built-in screen");
   }
-  if (launcher) {
+  if (to_launcher) {
     if (!failure) Serial.println("[app] falling back to the launcher");
     runApp(g_cfg.launcher);
     return;

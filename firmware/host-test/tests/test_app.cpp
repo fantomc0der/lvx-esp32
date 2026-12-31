@@ -7,6 +7,7 @@
 
 #include <lvgl.h>
 
+#include "esp_system.h"
 #include "jsvm_internal.h"
 #include "stubs/Preferences.h"
 
@@ -96,7 +97,7 @@ void an_app_that_hangs() {
   check_text("app: it runs", current(), "/apps/it.js");
   hang();
   check_text("app: the launcher takes its place", current(), "/app.js");
-  check("app: which is said over serial", host_serial_contains_since(mark, "[app] falling back to the launcher\n"));
+  check("app: which is said over serial", host_serial_contains_since(mark, "[app] a call did not return while /apps/it.js ran, opening the launcher\n"));
   check_text("app: and on the screen", noticed(), "/apps/it.js was ended: it did not return for 5 s");
   check_eq("app: its exit handler has run", times(mark, "up=saved\n"), 1);
   check_eq("app: the launch it asked for has not", times(mark, "[app] running /apps/it.js\n"), 1);
@@ -233,6 +234,59 @@ void what_somebody_asked_for_meanwhile() {
   check_text("asked: is run", current(), "/app.js");
 }
 
+// LVGL fails under the script that is running.
+void lvgl_fails() {
+  if (setjmp(host_restart.back)) return;
+  host_restart.armed = true;
+  jsvm_lvgl_failed();
+}
+
+// What failed is known until the next restart, which only this is in here. So a board that
+// starts with nothing to remember is one where something else failed that it does not run.
+size_t boot_afresh(const char *launcher, const char *app, bool pinned = false) {
+  jsvm_start("", "none of these");
+  lvgl_fails();
+  return boot(launcher, app, pinned);
+}
+
+// The board finds out only after a restart, and the same rule holds as for a script that
+// hangs: nothing that failed is started again by itself.
+void when_lvgl_fails() {
+  const char kUp[] = "console.log('up=it');";
+  boot_afresh(kLauncher, kUp, true);
+  lvgl_fails();
+  size_t mark = boot(kLauncher, kUp, true);
+  check_text("lvgl, pinned: the launcher comes up", current(), "/app.js");
+  check("lvgl, pinned: which is said over serial",
+        host_serial_contains_since(mark, "[app] LVGL failed while /apps/it.js ran, opening the launcher\n"));
+  check_text("lvgl, pinned: and on the screen", noticed(), "/apps/it.js took the display down, and the board restarted");
+  check_eq("lvgl, pinned: it is not started", times(mark, "[app] running /apps/it.js\n"), 0);
+  check("lvgl, pinned: the pin stays", jsvm_pinned_app() && strcmp(jsvm_pinned_app(), "/apps/it.js") == 0);
+
+  boot_afresh(kLauncher, kUp, true);
+  lvgl_fails();
+  mark = boot(kHangs, kUp, true);
+  check_text("lvgl, pinned, and the launcher hangs: the built-in screen", current(), "built-in");
+  check_eq("lvgl, pinned, and the launcher hangs: the pinned app is not started", times(mark, "[app] running /apps/it.js\n"), 0);
+
+  // The launcher is only running because the pinned app hung.
+  boot_afresh(kLauncher, kHangs, true);
+  lvgl_fails();
+  mark = boot(kLauncher, kHangs, true);
+  check_text("hang, then lvgl under the launcher: the built-in screen", current(), "built-in");
+  check("hang, then lvgl under the launcher: is said",
+        host_serial_contains_since(mark, "[app] LVGL failed while /app.js ran, using the built-in screen\n"));
+  check_eq("hang, then lvgl under the launcher: nothing else is started", times(mark, "[app] running "), 0);
+
+  boot_afresh(kLauncher, kUp);
+  jsvm_app_request("/apps/it.js");
+  turn();
+  lvgl_fails();
+  mark = boot(kLauncher, kUp);
+  check_text("lvgl, an app: the board starts as usual", current(), "/app.js");
+  check_text("lvgl, an app: and says why", noticed(), "/apps/it.js took the display down, and the board restarted");
+}
+
 }  // namespace
 
 int main() {
@@ -242,6 +296,7 @@ int main() {
   a_board_that_boots_into_it();
   the_button();
   what_somebody_asked_for_meanwhile();
+  when_lvgl_fails();  // last: what failed is known until the next restart
 
   jsvm_stop();
   host_lvgl_end();
