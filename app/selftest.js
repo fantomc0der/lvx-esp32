@@ -1078,6 +1078,15 @@ check("fs calls give back what the docs say", () => {
   is("both files after that", fs.size(d + "/f") + "," + fs.size(d + "/sub/f"), "1,5");
   is("remove of a full directory", fs.remove(d), false);
   is("remove of a missing file", fs.remove(d + "/no"), false);
+  const threw = call => { try { return call(); } catch (e) { return e instanceof TypeError && /firmware's/.test(e.message); } };
+  for (const name of [".upload-new", ".upload-over", ".UPLOAD-NEW", ".upload-over. "]) {
+    is("write to x" + name, threw(() => fs.write(d + "/x" + name, "x")), true);
+    is("append to x" + name, threw(() => fs.append(d + "/x" + name, "x")), true);
+    is("mkdir x" + name, threw(() => fs.mkdir(d + "/x" + name)), true);
+    is("rename to x" + name, threw(() => fs.rename(d + "/f", d + "/x" + name)), true);
+  }
+  is("what those left", fs.list(d).sort().join() + fs.size(d + "/f"), "f,sub1");
+  is("write to a name with more behind it", fs.write(d + "/g.upload-news", "x") && fs.remove(d + "/g.upload-news"), true);
   is("remove, the empty directories included", wipe(), "true,false,true,true,true");
   is("exists afterwards", fs.exists(d), false);
   return wrong.length === 0 || wrong.join("; ");

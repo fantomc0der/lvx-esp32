@@ -25,7 +25,7 @@ File::File(FS *owner, std::string path, bool is_dir, std::vector<uint8_t> *data,
 size_t File::read(uint8_t *buf, size_t len) {
   if (!valid_ || !data_) return 0;
   const size_t avail = data_->size() - std::min(pos_, data_->size());
-  const size_t n = std::min(len, avail);
+  const size_t n = std::min({len, avail, std::exchange(owner_->read_limit_, SIZE_MAX)});
   if (n) memcpy(buf, data_->data() + pos_, n);
   pos_ += n;
   return n;
@@ -83,14 +83,11 @@ static std::string normalize(const char *raw) {
 }
 
 bool FS::is_directory(const std::string &path) const {
-  if (path == "/") return true;
-  if (std::find(dirs_.begin(), dirs_.end(), path) != dirs_.end()) return true;
-  // Implied by any file living beneath it.
-  const std::string prefix = path + "/";
-  for (const auto &kv : files_) {
-    if (kv.first.compare(0, prefix.size(), prefix) == 0) return true;
-  }
-  return false;
+  return path == "/" || std::find(dirs_.begin(), dirs_.end(), path) != dirs_.end();
+}
+
+bool FS::has_directory(const std::string &path) const {
+  return is_directory(path.substr(0, std::max<size_t>(path.rfind('/'), 1)));
 }
 
 std::vector<std::string> FS::children_of(const std::string &path) const {
@@ -100,17 +97,12 @@ std::vector<std::string> FS::children_of(const std::string &path) const {
     const std::string &f = kv.first;
     if (f.size() <= prefix.size()) continue;
     if (f.compare(0, prefix.size(), prefix) != 0) continue;
-    // Direct children only: take the first segment after the prefix.
-    const size_t slash = f.find('/', prefix.size());
-    const std::string child =
-        (slash == std::string::npos) ? f : f.substr(0, slash);
-    if (std::find(out.begin(), out.end(), child) == out.end()) out.push_back(child);
+    if (f.find('/', prefix.size()) == std::string::npos) out.push_back(f);
   }
   for (const auto &d : dirs_) {
     if (d.size() <= prefix.size()) continue;
     if (d.compare(0, prefix.size(), prefix) != 0) continue;
-    if (d.find('/', prefix.size()) != std::string::npos) continue;
-    if (std::find(out.begin(), out.end(), d) == out.end()) out.push_back(d);
+    if (d.find('/', prefix.size()) == std::string::npos) out.push_back(d);
   }
   std::sort(out.begin(), out.end());
   return out;
@@ -129,8 +121,9 @@ File FS::open(const char *path, const char *mode) {
     return File(this, p, false, &it->second, false);
   }
 
-  // Writing to a directory path fails, as it does on a real filesystem.
-  if (is_directory(p)) return File();
+  // Writing to a directory path fails, as it does on a real filesystem, and so does writing
+  // under one that is not there.
+  if (is_directory(p) || !has_directory(p)) return File();
   if (mode[0] == 'w') files_[p].clear();
   return File(this, p, false, &files_[p], append);
 }
@@ -152,16 +145,17 @@ bool FS::remove(const char *path) {
 
 bool FS::mkdir(const char *path) {
   const std::string p = normalize(path);
-  if (!may_change()) return false;
-  if (std::find(dirs_.begin(), dirs_.end(), p) == dirs_.end()) dirs_.push_back(p);
+  if (is_directory(p)) return true;
+  if (files_.count(p) || !has_directory(p) || !may_change()) return false;
+  dirs_.push_back(p);
   return true;
 }
 
 bool FS::rename(const char *from, const char *to) {
   const std::string a = normalize(from), b = normalize(to);
   if (!exists(from) || (a != b && exists(to))) return false;
-  if (!is_directory(b.substr(0, std::max<size_t>(b.rfind('/'), 1)))) return false;
-  if (std::exchange(fail_rename_, false) || !may_change()) return false;
+  if (!has_directory(b)) return false;
+  if ((fail_rename_ && --fail_rename_ == 0) || !may_change()) return false;
   const auto moved = [&](const std::string &p) {
     return p == a || p.compare(0, a.size() + 1, a + "/") == 0 ? b + p.substr(a.size()) : p;
   };
@@ -178,7 +172,8 @@ void FS::host_clear() {
   capacity_ = SIZE_MAX;
   fail_close_ = false;
   fail_remove_ = false;
-  fail_rename_ = false;
+  fail_rename_ = 0;
+  read_limit_ = SIZE_MAX;
   changes_left_ = SIZE_MAX;
   unmounted_ = false;
 }
@@ -201,7 +196,7 @@ const char *FS::mountpoint() {
 
 int FS::host_open(const std::string &path, int flags) {
   const std::string p = normalize(path.c_str());
-  if (is_directory(p) || (!files_.count(p) && !(flags & O_CREAT))) return -1;
+  if (is_directory(p) || (!files_.count(p) && !((flags & O_CREAT) && has_directory(p)))) return -1;
   if (((flags & O_TRUNC) || !files_.count(p)) && !may_change()) return -1;
   if (flags & O_TRUNC) files_[p].clear();
   files_[p];

@@ -107,8 +107,9 @@ The exit code says what happened, and so does the last thing printed. It is `$LA
 | 6 | The board did not answer in time. If it had written the file, that may still be fine |
 | 7 | The script was evaluated and the `-Until` line did not come in time. The checksum was not asked for |
 | 8 | The board restarted |
+| 9 | The script was evaluated, and then [did not return](binding-api.md#a-call-has-5-seconds) and was ended before the `-Until` line came. The message repeats what the board said. This is only about the script that was pushed, not about another one that it started. Without `-Until` nothing is waited for, so that goes unnoticed |
 
-After 3 and 4 the copy is still verified, because a file damaged on the way is one reason a script does not parse; if it is damaged the code is 2. An exit code of 0 with `-Until` says that the line came and not what is in it, so read the count of a selftest. PowerShell itself turns down an option with no value after it (`-Port` at the end of the line) or an abbreviation that fits two options (`-P`). `push.ps1` never starts then, so in a session `$LASTEXITCODE` keeps the value it had.
+After 3, 4 and 9 the copy is still verified, because a file damaged on the way is one reason a script does not parse; if it is damaged the code is 2. An exit code of 0 with `-Until` says that the line came and not what is in it, so read the count of a selftest. PowerShell itself turns down an option with no value after it (`-Port` at the end of the line) or an abbreviation that fits two options (`-P`). `push.ps1` never starts then, so in a session `$LASTEXITCODE` keeps the value it had.
 
 A change to `push.ps1` has a test that needs no board, [`tools/test-push.ps1`](../tools/test-push.ps1). It runs the whole script against a fake one that prints the firmware's lines, read out of its source, so it also fails when one of them changes into something `push.ps1` does not recognise. It needs Node. CI runs it in PowerShell 7 on Linux, so what is left to do by hand is Windows PowerShell: `powershell.exe -ExecutionPolicy Bypass -File tools\test-push.ps1`.
 
@@ -116,19 +117,22 @@ Note that the stored copy always ends with exactly one more newline than the fil
 
 ### When an upload is cut off
 
-The board does not write an upload over the old file. It writes the text beside it, as `/app.js.upload-over` for `/app.js`, then removes the old file and gives the new one its name. The filesystem renames nothing over a file that is there, so for a moment neither has that name. That moment is why the temporary name says whether there was an old file: `.upload-over` if there was, and `.upload-new` if the file is a new one. The launcher lists neither, since they do not end in `.js`. Before it starts the first script, the board looks for both, on the card and in flash, in the folder of the launcher, in `/apps` and in the folder of the pinned app:
+The board does not write an upload over the old file. It writes the text beside it, as `/app.js.upload-new` for `/app.js`. Once that is whole it becomes `/app.js.upload-over`, the old file is removed, and the new one gets its name. The filesystem renames nothing over a file that is there, so for a moment neither has that name. That moment is what the second temporary name is for: a file that has it is whole, so it can take the place of an old one that is gone. A file that is new goes from `.upload-new` to its name directly. The launcher lists neither, since they do not end in `.js`. Before it starts the first script, the board looks for both, on the card and in flash, in the folder of the launcher, in `/apps` and in the folder of the pinned app:
 
 | The power goes | What is there then | What the next start does |
 |---|---|---|
 | before `app-end`, or before anything is written | the old file | nothing |
-| while the text is written | the old file, and a part of the new one or all of it as `.upload-over` | removes `.upload-over`, and runs the old file |
+| while the text is written | the old file, and a part of the new one or all of it as `.upload-new` | removes `.upload-new`, and runs the old file |
+| after that, before the old file is removed | the old file, and the whole new one as `.upload-over` | removes `.upload-over`, and runs the old file |
 | after the old file was removed, before the new one has its name | the whole new file as `.upload-over`, and nothing under the name itself | gives it its name, and runs it |
 | after that | the new file | nothing |
 | at any time before a file that is new has its name | a part of it or all of it as `.upload-new` | removes that |
 
 It says what it does: `[app] an upload to /app.js was cut off, putting the new file in place`, or `removing what came of it`, with ` FAILED` behind it if that did not work. In any other folder nothing is looked for. There a file can be left under its temporary name, for `rm` to remove or `fs.rename()` to put in place.
 
-An error is handled in the same way. If the text cannot be written, because the card is full for example, the part that was is removed at once, the board says `write to /app.js FAILED`, and the old file is as it was. If the old file cannot be removed, it stays. Only if the last step fails, the rename, is there no file under the name until the next start. So a filesystem needs room for the old file and the new one at the same time. An upload to the path of a folder fails.
+**The two endings are the firmware's**, in every folder. The board goes by the name alone when it starts, so in the folders where it looks it would remove a file of an app's own just the same, and a file or a folder of that name anywhere can be in the way of an upload. `fs.write()`, `fs.append()`, `fs.rename()` and `fs.mkdir()` [refuse to put one there](binding-api.md#what-each-call-gives-back), in upper case as well, which is the same name on the card. (One in upper case that a PC put on the card is left alone at the start.) An upload to such a name, or into a folder of such a name that is not there yet, fails too, with `[fs] names ending in .upload-new and .upload-over are the firmware's`.
+
+An error is handled in the same way. If the text cannot be written, because the card is full for example, the part that was is removed at once, or when the board starts if that fails too, the board says `write to /app.js FAILED`, and the old file is as it was. If the old file cannot be removed, it stays. Only if the last step fails, the rename, is there no file under the name until the next start. So a filesystem needs room for the old file and the new one at the same time. An upload to the path of a folder fails.
 
 What this cannot help with is a power cut in the middle of one of these steps. FAT has no journal, and a rename writes the new name before it takes away the old one, so for an instant both lead to the same data.
 
@@ -158,10 +162,10 @@ It is also the only functional test of the binding layer, and it cannot run in C
 .\tools\drive-check.ps1
 ```
 
-It pushes [`app/drive-check.js`](../app/drive-check.js), a screen of widgets that note what they hear, and then moves a finger over them with the [`touch` and `tree` commands](#a-finger-from-the-pc). LVGL raises the events as it does for a person's finger, so this covers what neither selftest can: a click, a long press, a slider dragged to a value, a switch, a checkbox, a dropdown opened, chosen from and dismissed, a button that deletes itself under the finger, a tabview swiped and tapped, a list scrolled, one whose rows have columns tapped and scrolled by a column, a roller, a dial, a finger that goes past the end of a dial and of a dropdown's list, and the firmware's corner button. After that it scrolls the launcher, taps Vitals, and drags the dot and the backlight slider there. It takes about 30 seconds and ends with a count:
+It pushes [`app/drive-check.js`](../app/drive-check.js), a screen of widgets that note what they hear, and then moves a finger over them with the [`touch` and `tree` commands](#a-finger-from-the-pc). LVGL raises the events as it does for a person's finger, so this covers what neither selftest can: a click, a long press, a slider dragged to a value, a switch, a checkbox, a dropdown opened, chosen from and dismissed, a button that deletes itself under the finger, a script that starts while a finger is down, a tabview swiped and tapped, a list scrolled, one whose rows have columns tapped and scrolled by a column, a roller, a dial, a finger that goes past the end of a dial and of a dropdown's list, and the firmware's corner button. After that it scrolls the launcher, taps Vitals, and drags the dot and the backlight slider there. It takes about 30 seconds and ends with a count:
 
 ```
-DRIVECHECK 61 passed, 0 failed
+DRIVECHECK 65 passed, 0 failed
 ```
 
 Run it after a change to the event code, to anything under [the press rules](runtime-architecture.md#a-press-that-a-script-ends), or to the commands themselves. It needs `/apps/vitals.js` on the card. It takes its own script off the card again, moves no pin, and leaves the board in the launcher. It says nothing about the touch panel: the points come from the PC, so the chip, its wiring and the mapping of its axes are as untested as before, and so is what a picture looks like.
@@ -219,7 +223,7 @@ While the firmware runs, the serial port accepts one line at a time:
 |---|---|
 | `home` | open the launcher (same as the on-screen home button, or a BOOT long-press) |
 | `reload` | restart the current app from storage |
-| `pin [path]` | boot straight into this app from now on and stop drawing over it. With no path it pins whatever is running. Replaces any existing pin, and refuses to pin the launcher |
+| `pin [path]` | boot straight into this app from now on and stop drawing over it. With no path it pins whatever is running. Replaces any existing pin, and refuses to pin the launcher, or a path that does not begin with `/` or `flash:/` |
 | `unpin` | back to booting the launcher |
 | `ls [dir]` | list a directory, default `/` |
 | `rm <path>` | delete a file |
@@ -372,4 +376,4 @@ launcher: 3 app(s) found
 
 The `[boot]` lines come from the sketch and the `[app]`/`[js]` lines from the library, which is the seam visible in the log: everything after storage is mounted is board-independent. On a pinned board the launcher line is replaced by `[app] <path> is pinned — skipping the launcher`.
 
-A script that throws at boot is reported over serial (message + stack) and replaced by the launcher, or by the fallback screen if it is the launcher; the firmware never goes down with the script. One that hangs, at boot or later, is [ended after 5 seconds](binding-api.md#a-call-has-5-seconds) with `[js] ERROR: the script did not return for 5000 ms and was ended`, and replaced the same way. A push of a script that hangs while it is evaluated therefore ends with exit code 3, and the next push works as usual. One that hangs later has been reported as a success by then, so look at the panel or keep a monitor open. Engine-level traps (heap poisoning vs `usable_size`, the promise job pump, the DTR/RTS bootloader trap) live in [`engine-notes.md`](engine-notes.md).
+A script that throws at boot is reported over serial (message + stack) and replaced by the launcher, or by the fallback screen if it is the launcher; the firmware never goes down with the script. One that hangs, at boot or later, is [ended after 5 seconds](binding-api.md#a-call-has-5-seconds) with `[js] ERROR: the script did not return for 5000 ms and was ended`, and replaced the same way. A push of a script that hangs while it is evaluated therefore ends with exit code 3, and the next push works as usual. One that hangs later has been reported as a success by then, unless [`-Until`](#deploying-appjs) is still waiting for a line, which ends with code 9. So look at the panel or keep a monitor open. Engine-level traps (heap poisoning vs `usable_size`, the promise job pump, the DTR/RTS bootloader trap) live in [`engine-notes.md`](engine-notes.md).
