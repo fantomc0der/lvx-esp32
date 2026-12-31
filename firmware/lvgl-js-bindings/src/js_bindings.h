@@ -59,13 +59,17 @@ static inline int64_t jsvm_uptime_ms() { return esp_timer_get_time() / 1000; }
 constexpr uint32_t kJsvmCallBudgetMs = 5000;
 
 // Creates a runtime and context (JS heap in PSRAM), installs the lv/sys/wifi/
-// console globals, and evaluates src. Any previously running script is torn
+// console globals, and evaluates the len bytes at src, which need a NUL behind
+// them that len does not count. Any previously running script is torn
 // down first. Returns false if evaluation threw or took longer than
 // kJsvmCallBudgetMs, in which case the exception has been reported to Serial
 // and whatever partial UI the script built is
 // still on screen — call jsvm_stop() before starting a replacement. filename
 // only labels exceptions and log lines.
-bool jsvm_start(const char *src, const char *filename);
+bool jsvm_start(const char *src, size_t len, const char *filename);
+
+// The same for a script that ends at its first NUL, such as a literal.
+inline bool jsvm_start(const char *src, const char *filename) { return jsvm_start(src, strlen(src), filename); }
 
 // First calls what the script registered with sys.onExit(), for up to 2 seconds in
 // all, so a call can take that long. A script whose evaluation threw has nothing left

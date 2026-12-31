@@ -534,6 +534,9 @@ void fs_write_says_when_a_text_is_not_stored() {
                   console.log('full=' + log);
                 )JS",
                 "full=true,0123456789,false,0123456789,true,0123456789");
+  expect_output("fs: an append that fits in part leaves that part behind what was there",
+                "console.log('part=' + [fs.write('/f', '012345678'), fs.append('/f', 'ab'), fs.read('/f')]);",
+                "part=true,false,012345678a");
   expect_output("fs: a full filesystem still replaces a file with one as long",
                 "console.log('again=' + fs.write('/f', '9876543210') + fs.read('/f'));", "again=true9876543210");
 
@@ -569,6 +572,13 @@ void fs_size_and_rename() {
                   console.log('moved=' + log.map(String));
                 )JS",
                 "moved=true,null,5,false,5,0,false,false");
+  expect_output("fs: rename() makes no directory, and puts nothing under a file",
+                "console.log('under=' + [fs.rename('/g', '/no/g'), fs.exists('/no'), fs.rename('/g', '/d/empty/g'), fs.size('/g')]);",
+                "under=false,false,false,5");
+  expect_output("fs: remove() takes a directory only when it is empty",
+                "fs.mkdir('/e'); fs.write('/e/f', 'x');"
+                "console.log('removed=' + [fs.remove('/e'), fs.size('/e/f'), fs.remove('/e/f'), fs.remove('/e'), fs.isDir('/e')]);",
+                "removed=false,1,true,true,false");
   expect_output("fs: rename() leaves a directory where it is",
                 "console.log('dir=' + [fs.rename('/d', '/e'), fs.rename('/d', '/d/d'), fs.isDir('/e'), fs.size('/d/empty')]);",
                 "dir=false,false,false,0");

@@ -940,6 +940,9 @@ check("fs.list returns an array or null", () => {
 
 check("relative paths are rejected", () => threw(() => fs.read("nope.txt")));
 
+// Without a card all of this is done in flash, which is many times slower.
+await pause();
+
 // The table under "What each call gives back" in docs/binding-api.md. Most of it is up to
 // the filesystem and not to the bindings, so only the board can show it.
 check("fs calls give back what the docs say", () => {
@@ -992,6 +995,8 @@ check("fs calls give back what the docs say", () => {
   return wrong.length === 0 || wrong.join("; ");
 });
 
+await pause();
+
 // Three things go through the filesystem in parts: a text, what is added to it, and the read.
 check("fs.write and fs.append store a long text whole", () => {
   if (!fs.available()) return new Skip("no storage");
@@ -1015,6 +1020,7 @@ check("fs.rename does not move a file to the other filesystem", () => {
   return !moved && !after;
 });
 
+await pause();
 check("fs.read of a file over 256 KB throws a RangeError", () => {
   if (!fs.available()) return new Skip("no storage");
   const p = "/selftest-big.txt", part = "0123456789abcdef".repeat(4096);
@@ -1027,6 +1033,7 @@ check("fs.read of a file over 256 KB throws a RangeError", () => {
   fs.remove(p);
   return full === 256 * 1024 && said === "RangeError" || `${full} ${said}`;
 });
+await pause();
 
 // ---------------------------------------------------------------- the clock
 // A board that has just joined a network has its answer within some seconds, if it gets one.
@@ -1489,6 +1496,7 @@ function nextApp(path, log, hung, wanted, pass, fail, skips) {
   const t = lv.timer(50, () => {
     t.stop();
     reads("a backlight level set while an app starts stands", 55);
+    is("a script goes on behind a NUL", globalThis.behindNul, true);
     // Read only now, because a timer of the last app would have added a line by then.
     const said = (fs.read(log) || "").trim().split("\n");
     const took = started - Number(said.pop());
@@ -1532,7 +1540,7 @@ function finish(left) {
 function switchApps() {
   const hung = new Error().stack.includes("/app.js:") ? HUNG : null;
   const args = [NEXT_APP, EXIT_LOG, hung, levelAtStart, pass, fail, skips].map(a => JSON.stringify(a));
-  const source = `${summarize}\n${nextApp}\nnextApp(${args});\n`;
+  const source = `${summarize}\n${nextApp}\nnextApp(${args});\n// \0\nglobalThis.behindNul = true;\n`;
   if (!fs.available() || !fs.write(NEXT_APP, source) || fs.read(NEXT_APP) !== source) {
     check("what one app leaves the next", () => new Skip("no storage to put a second app on"));
     summarize(pass, fail, skips);
