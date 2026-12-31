@@ -16,6 +16,8 @@ node examples/focus/focus.test.mjs
 
 It keeps its files in `/focus` on the board: `settings.json`, `log.jsonl` (one JSON line per block) and `count.json`. Without storage it still runs, on defaults and without saving.
 
+It needs firmware that has `lv.box`, since its screens are grouped with `<box>`; on an older one it does not start. The other newer calls it uses (`sys.time()`, `fs.rename()`) it does without when they are not there.
+
 ## What it demonstrates
 
 - **State shared by several screens.** A module-level store with one pure reducer, `reduce()`, sits outside the components. The buttons, the timer and the serial hook all go through `dispatch()`, and `App` reads it with `useStore()`. `createStore()` and `useStore()` are the pattern in [`docs/ui-runtime.md`](../../docs/ui-runtime.md), copied as it stands there.
@@ -45,4 +47,3 @@ These are there because of a gap in the platform, not because they are good patt
 |---|---|---|
 | `__focus` itself | A built app cannot be inspected or driven over serial | [#55](https://github.com/fantomc0der/lvx-esp32/issues/55) |
 | One label per clock character | The fonts' digits differ in width, so a single label shifts as it ticks | [#76](https://github.com/fantomc0der/lvx-esp32/issues/76) |
-| `Box`, a container with five props turned off | A plain `obj` arrives with the theme's card styling | [#69](https://github.com/fantomc0der/lvx-esp32/issues/69) |

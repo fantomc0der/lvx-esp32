@@ -571,26 +571,16 @@ function mmss(ms) {
   return two((t / 60) | 0) + ":" + two(t % 60);
 }
 
-// A container that only groups: the theme gives a plain obj a card background,
-// a border, padding and a scrollbar, and all four have to be turned off.
-function Box(props) {
-  return (
-    <obj bg={BG} border={0} pad={0} radius={0} scroll={false} {...props}>
-      {props.children}
-    </obj>
-  );
-}
-
 function Nav({ screen }) {
   const step = ((S.h - 6) / SCREENS.length) | 0;
   return (
-    <Box w={NAV_W} h={S.h} align="top-left">
+    <box w={NAV_W} h={S.h} align="top-left">
       {SCREENS.map((name, i) => (
         <button key={name} ref={mark["nav_" + name]} w={NAV_W - 6} h={step - 4} align="top-left" x={3} y={5 + i * step}
                 bg={name === screen ? ACTIVE : RAISED} color={name === screen ? INK : DIM}
                 font={16} text={ICON[name]} onClick={() => dispatch("screen", name)} />
       ))}
-    </Box>
+    </box>
   );
 }
 
@@ -652,7 +642,7 @@ function TimerScreen({ s, left }) {
   const inSet = s.done ? ((s.done - 1) % GOAL) + 1 : 0;
 
   return (
-    <Box ref={mark.body} w={BODY_W} h={S.h} align="top-left" x={NAV_W}>
+    <box ref={mark.body} w={BODY_W} h={S.h} align="top-left" x={NAV_W}>
       {/* While nothing is running the ring is a dial: one turn is an hour, and
           dragging the knob sets the focus length in whole minutes. Starting a
           block takes the knob away, which also stops the arc answering touch,
@@ -666,7 +656,7 @@ function TimerScreen({ s, left }) {
         <Clock text={drawn.time} />
       </arc>
 
-      <Box w={COL_W} h={S.h - CORNER} align="top-right" x={-6}>
+      <box w={COL_W} h={S.h - CORNER} align="top-right" x={-6}>
         <led w={14} h={14} align="top-left" x={2} y={11}
              color={PHASE_COLOR[s.phase]} value brightness={s.running ? 255 : 80} />
         <label align="top-left" x={24} y={8} font={16} color={idle ? INK : PHASE_COLOR[s.phase]}
@@ -682,8 +672,8 @@ function TimerScreen({ s, left }) {
                 text={idle || s.waiting ? "Start" : s.running ? "Pause" : "Resume"}
                 onPress={onPress} onLongPress={onLongPress} onRelease={onRelease}
                 onClick={onClick} />
-      </Box>
-    </Box>
+      </box>
+    </box>
   );
 }
 
@@ -693,10 +683,10 @@ function Confirm({ count, onYes, onNo }) {
          radius={10} pad={12} flex="column" flexAlign={["center", "center"]} scroll={false}>
       <label w="100%" font={16} color={INK}
              text={"Clear " + count + (count === 1 ? " entry?" : " entries?")} />
-      <Box w="100%" h="content" bg={CARD} flex="row" flexAlign={["evenly", "center"]}>
+      <box w="100%" flex="row" flexAlign={["evenly", "center"]}>
         <button w={72} h={34} bg="#7A2E2E" color={INK} text="Clear" onClick={onYes} />
         <button w={72} h={34} bg={RAISED} color={INK} text="Keep" onClick={onNo} />
-      </Box>
+      </box>
     </obj>
   );
 }
@@ -724,7 +714,7 @@ function LogScreen({ s }) {
   // each carries a key: without one they are matched by position, and the list
   // would be torn down and rebuilt whenever the button beside it appeared.
   return (
-    <Box ref={mark.body} w={BODY_W} h={S.h} align="top-left" x={NAV_W}>
+    <box ref={mark.body} w={BODY_W} h={S.h} align="top-left" x={NAV_W}>
       <label align="top-left" x={8} y={6} font={20} color={INK} text="Log" />
       <label align="top-left" x={56} y={11} font={14} color={DIM}
              text={s.done + (s.done === 1 ? " block done" : " blocks done")} />
@@ -750,7 +740,7 @@ function LogScreen({ s }) {
         <label key="empty" align="top-left" x={8} y={44} w={BODY_W - CORNER - 16} font={14} color={DIM}
                text="No entries. Start a block on the timer screen and it is listed here when it ends." />
       )}
-    </Box>
+    </box>
   );
 }
 
@@ -773,7 +763,7 @@ function SettingsScreen({ s }) {
   const cfg = s.cfg;
   const RIGHT = 104;
   return (
-    <Box ref={mark.body} w={BODY_W} h={S.h} align="top-left" x={NAV_W}>
+    <box ref={mark.body} w={BODY_W} h={S.h} align="top-left" x={NAV_W}>
       <label align="top-left" x={8} y={6} font={14} color={DIM}
              text={caption("Focus", FOCUS_MIN, cfg.focusMs)} />
       <roller ref={mark.roller} w={84} h={94} align="top-left" x={8} y={26}
@@ -799,7 +789,7 @@ function SettingsScreen({ s }) {
       <slider ref={mark.slider} w={BODY_W - CORNER - 36} h={10} align="bottom-left" x={16} y={-12}
               range={[MIN_BRIGHTNESS, 100]} value={cfg.brightness}
               onChange={e => dispatch("set", { brightness: e.value }, true)} />
-    </Box>
+    </box>
   );
 }
 

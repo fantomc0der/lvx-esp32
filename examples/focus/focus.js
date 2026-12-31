@@ -574,20 +574,10 @@ function mmss(ms) {
   return two((t / 60) | 0) + ":" + two(t % 60);
 }
 
-// A container that only groups: the theme gives a plain obj a card background,
-// a border, padding and a scrollbar, and all four have to be turned off.
-function Box(props) {
-  return (
-    h("obj", Object.assign({}, {bg: BG, border: 0, pad: 0, radius: 0, scroll: false}, props),
-props.children)
-
-  );
-}
-
 function Nav({ screen }) {
   const step = ((S.h - 6) / SCREENS.length) | 0;
   return (
-    h(Box, {w: NAV_W, h: S.h, align: "top-left"},
+    h("box", {w: NAV_W, h: S.h, align: "top-left"},
 SCREENS.map((name, i) => (
         h("button", {key: name, ref: mark["nav_" + name], w: NAV_W - 6, h: step - 4, align: "top-left", x: 3, y: 5 + i * step,
 bg: name === screen ? ACTIVE : RAISED, color: name === screen ? INK : DIM,
@@ -655,7 +645,7 @@ function TimerScreen({ s, left }) {
   const inSet = s.done ? ((s.done - 1) % GOAL) + 1 : 0;
 
   return (
-    h(Box, {ref: mark.body, w: BODY_W, h: S.h, align: "top-left", x: NAV_W},
+    h("box", {ref: mark.body, w: BODY_W, h: S.h, align: "top-left", x: NAV_W},
 
 
 
@@ -669,7 +659,7 @@ onChange: e => dispatch("set", { focusMs: e.value * 60000 }, true)},
 h(Clock, {text: drawn.time}))
 ,
 
-h(Box, {w: COL_W, h: S.h - CORNER, align: "top-right", x: -6},
+h("box", {w: COL_W, h: S.h - CORNER, align: "top-right", x: -6},
 h("led", {w: 14, h: 14, align: "top-left", x: 2, y: 11,
 color: PHASE_COLOR[s.phase], value: true, brightness: s.running ? 255 : 80}),
 h("label", {align: "top-left", x: 24, y: 8, font: 16, color: idle ? INK : PHASE_COLOR[s.phase],
@@ -696,7 +686,7 @@ function Confirm({ count, onYes, onNo }) {
 radius: 10, pad: 12, flex: "column", flexAlign: ["center", "center"], scroll: false},
 h("label", {w: "100%", font: 16, color: INK,
 text: "Clear " + count + (count === 1 ? " entry?" : " entries?")}),
-h(Box, {w: "100%", h: "content", bg: CARD, flex: "row", flexAlign: ["evenly", "center"]},
+h("box", {w: "100%", flex: "row", flexAlign: ["evenly", "center"]},
 h("button", {w: 72, h: 34, bg: "#7A2E2E", color: INK, text: "Clear", onClick: onYes}),
 h("button", {w: 72, h: 34, bg: RAISED, color: INK, text: "Keep", onClick: onNo}))
 )
@@ -727,7 +717,7 @@ function LogScreen({ s }) {
   // each carries a key: without one they are matched by position, and the list
   // would be torn down and rebuilt whenever the button beside it appeared.
   return (
-    h(Box, {ref: mark.body, w: BODY_W, h: S.h, align: "top-left", x: NAV_W},
+    h("box", {ref: mark.body, w: BODY_W, h: S.h, align: "top-left", x: NAV_W},
 h("label", {align: "top-left", x: 8, y: 6, font: 20, color: INK, text: "Log"}),
 h("label", {align: "top-left", x: 56, y: 11, font: 14, color: DIM,
 text: s.done + (s.done === 1 ? " block done" : " blocks done")}),
@@ -776,7 +766,7 @@ function SettingsScreen({ s }) {
   const cfg = s.cfg;
   const RIGHT = 104;
   return (
-    h(Box, {ref: mark.body, w: BODY_W, h: S.h, align: "top-left", x: NAV_W},
+    h("box", {ref: mark.body, w: BODY_W, h: S.h, align: "top-left", x: NAV_W},
 h("label", {align: "top-left", x: 8, y: 6, font: 14, color: DIM,
 text: caption("Focus", FOCUS_MIN, cfg.focusMs)}),
 h("roller", {ref: mark.roller, w: 84, h: 94, align: "top-left", x: 8, y: 26,
@@ -847,15 +837,17 @@ console.log("focus: up, " + brief(store.get(), sys.uptime()));
 }
 const {h, Fragment, render, useState, useReducer, useEffect, useRef, useMemo, useCallback, useInterval} = (function () {
 const HOST_TAGS = ["obj", "button", "label", "slider", "switch", "arc", "list", "chart", "tabview", "textarea", "keyboard", "bar", "checkbox",
-"roller", "dropdown", "spinner", "led"]; const PARENT_MADE = { row: "list", tab: "tabview" }; const FIXED_ORDER = { tabview: true };
+"roller", "dropdown", "spinner", "led", "box"]; const PARENT_MADE = { row: "list", tab: "tabview" }; const FIXED_ORDER = { tabview: true };
 const TEXT_PROP = { label: true, button: true, row: true, checkbox: true }; const PLACEHOLDER = { label: true, checkbox: true }; const EVENTS = {
 onClick: "click", onChange: "change", onPress: "press", onPressing: "pressing", onLongPress: "longpress", onRelease: "release", onReady: "ready", onCancel: "cancel", };
 const CREATE_ONLY = { seriesColor: true, name: true }; const RESET = { hidden: false, scroll: true, clickable: true, knob: true, flex: "none",
 flexAlign: "start", password: false, oneLine: false, infinite: false, maxLength: 0, brightness: 255, range: [0, 100], rotation: 0,
-angles: [135, 45], points: 10, divs: [3, 5], duration: 1000, sweep: 200, x: 0, y: 0, align: "top-left", indicatorColor: "theme", knobColor: "theme", arcWidth: "theme" };
-const NEVER_FALSE = { flex: true, flexAlign: true, align: true, range: true, angles: true, divs: true, indicatorColor: true, knobColor: true }; const MADE_WITHOUT = {
-scroll: { button: true, row: true, slider: true, bar: true, switch: true, arc: true, spinner: true, checkbox: true, roller: true }, clickable: { label: true, spinner: true }, };
-const MADE_FLEX = { list: "column", tabview: "column", row: "row" }; const MADE_ALIGN = { keyboard: "bottom-mid" };
+angles: [135, 45], points: 10, divs: [3, 5], duration: 1000, sweep: 200, x: 0, y: 0, align: "top-left",
+indicatorColor: "theme", knobColor: "theme", arcWidth: "theme", trackColor: "theme", bg: "theme", opacity: "theme", gap: "theme", textAlign: "theme",
+longMode: "wrap", disabled: false }; const NEVER_FALSE = { flex: true, flexAlign: true, align: true, range: true, angles: true,
+divs: true, indicatorColor: true, knobColor: true, arcWidth: true, trackColor: true, bg: true, opacity: true, gap: true, textAlign: true, longMode: true }; const MADE_WITHOUT = {
+scroll: { button: true, row: true, slider: true, bar: true, switch: true, arc: true, spinner: true, checkbox: true, roller: true, box: true },
+clickable: { label: true, spinner: true, box: true }, }; const MADE_FLEX = { list: "column", tabview: "column", row: "row" }; const MADE_ALIGN = { keyboard: "bottom-mid" };
 const INPUT = { slider: true, switch: true, arc: true, checkbox: true, roller: true, dropdown: true, textarea: true, tabview: true };
 const NOT_A_PROP = { key: true, ref: true, children: true, defaultValue: true }; const AS_TEXT = { text: true, placeholder: true }; function h(type, props, ...kids) { const p = {};
 for (const k in props) p[k] = props[k]; if (kids.length) p.children = kids.length === 1 ? kids[0] : kids; return { type,
