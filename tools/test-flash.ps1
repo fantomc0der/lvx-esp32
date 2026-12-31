@@ -12,6 +12,8 @@ $Repo = Split-Path $PSScriptRoot
 $Temp = Join-Path ([IO.Path]::GetTempPath()) "test-flash-$PID"
 $Bin = Join-Path $Temp 'bin'
 $Seen = Join-Path $Temp 'seen.txt'
+$Second = Join-Path $Temp 'second.txt'
+$Fqbn = Join-Path $Temp 'fqbn.txt'
 $Board = 'waveshare-s3-touch-147'
 $PathBefore = $env:PATH
 $script:passed = 0
@@ -68,7 +70,13 @@ function Get-Told([string]$At, [string]$Compiles = 'yes') {
 try {
     Write-Text (Join-Path $Bin 'arduino-cli.ps1') @'
 $sketch = $args[-1]
+[IO.File]::WriteAllText((Join-Path $PSScriptRoot '../fqbn.txt'), "$args")
 $stamp = Join-Path $sketch '../../lvgl-js-bindings/src/build_stamp.h'
+$second = Join-Path $PSScriptRoot '../second.txt'
+if ((Test-Path $second) -and -not [IO.File]::ReadAllText($second)) {
+    [IO.File]::WriteAllText($second, 'it ran')
+    try { $null = & (Join-Path $sketch '../../../flash.ps1') -BuildOnly 6>&1 } catch { [IO.File]::WriteAllText($second, "$_") }
+}
 if ($args[0] -eq 'compile' -and (Test-Path $stamp)) { Copy-Item $stamp (Join-Path $PSScriptRoot '../seen.txt') }
 if ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'compiles.txt')) -eq 'yes') { exit 0 }
 exit 1
@@ -110,6 +118,13 @@ exit 1
         Write-Text "$at/firmware/$dir/a.cpp" 'a'
         Is "and not once it is taken back" (Get-Told $at) $head
     }
+    # flash.ps1 has the options of the board, which no source file says.
+    $flash = [IO.File]::ReadAllText("$at/flash.ps1")
+    Write-Text "$at/flash.ps1" $flash.Replace('PSRAM=opi', 'PSRAM=qspi')
+    Is 'a change to the FQBN in flash.ps1 is marked' (Get-Told $at) "$head-dirty"
+    Is 'and reaches the build' ([IO.File]::ReadAllText($Fqbn) -match 'PSRAM=qspi') True
+    Write-Text "$at/flash.ps1" $flash
+    Is 'and not once it is taken back' (Get-Told $at) $head
     $new = "$at/firmware/lvgl-js-bindings/src/new.cpp"
     Write-Text $new 'new'
     Is 'a file that git does not know is marked, since it is compiled' (Get-Told $at) "$head-dirty"
@@ -120,6 +135,14 @@ exit 1
     Is 'and says so' $script:threw 'Compile failed.'
     Write-Text "$at/firmware/lvgl-js-bindings/src/build_stamp.h" 'left by a build that was killed'
     Is 'one that was left behind is replaced' (Get-Told $at) "$head-dirty"
+
+    # The compiler starts a second run in the same folder. An empty second.txt asks it to.
+    Write-Text $Second ''
+    Is 'a build keeps its stamp when another is started in its folder' (Get-Told $at) "$head-dirty"
+    Is 'and is fine' $script:threw ''
+    Is 'and the other one says why it does not build' ([IO.File]::ReadAllText($Second) -match '^build_stamp\.h is in use') True
+    Remove-Item $Second
+    Is 'and builds once the first is done' (Get-Told $at) "$head-dirty"
 
     Is 'a copy without git builds, and says nothing' (Get-Told (New-Copy 'tarball')) 'none'
     Is 'and the build is fine there' $script:threw ''
