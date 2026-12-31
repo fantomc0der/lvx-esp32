@@ -256,6 +256,13 @@ const deep = lv.box(scr, { w: "100%", h: "100%", opacity: 0.9 });
 for (let i = 0, at = deep; i < 9; i++) at = lv.box(at, { w: "100%", h: "100%", bg: "#204060", opacity: 0.9 });
 lv.timer(300, () => deep.delete(), { once: true });
 
+// Round corners, rings and shadows larger than LVGL can draw. Without a limit it writes past
+// its memory for these, or runs out of it, and there is no SELFTEST line either.
+const huge = lv.box(scr, { w: 1844, h: 1844, radius: 922, bg: "#204060" });
+for (const tag of ["obj", "button", "slider", "switch", "arc", "spinner", "led"])
+  lv[tag](huge, { w: "100%", h: "100%", x: -200, y: -200, radius: 5000, border: tag === "obj" ? 9 : 0 });
+lv.timer(300, () => huge.delete(), { once: true });
+
 // ---------------------------------------------------------------- a plain box, and a label's text
 
 // What `make` gives, read off a box that is gone again afterwards.
@@ -277,6 +284,34 @@ check("gap is the room between children in a flex box", () => {
       const [a, b] = [0, 1].map(() => lv.box(box, { w: 20, h: 10 })).map(w => w.bounds());
       if (b.x - a.x !== dx || b.y - a.y !== dy) wrong.push(`${JSON.stringify(props)}: ${b.x - a.x},${b.y - a.y}`);
     });
+  return wrong.length === 0 || wrong.join("; ");
+});
+// Without that rule most of these hold the board for good, in the first call that asks for a size.
+check("a size in percent adds nothing to a box as large as its content", () => {
+  const wrong = [], sizes = ws => ws.map(w => w.bounds()).map(b => `${b.w}x${b.h}`).join(" ");
+  const both = (first, second) => box => [box, lv.box(box, first), lv.box(box, second)];
+  const cases = [
+    ["in a row", { flex: "row", gap: 6 }, both({ w: 40, h: 10 }, { w: "50%", h: 10 }), "46x10 40x10 23x10"],
+    ["in a column", { flex: "column" }, both({ w: 10, h: 40 }, { w: "100%", h: "50%" }), "10x40 10x40 10x20"],
+    ["across a row", { flex: "row", flexAlign: ["start", "center"] }, both({ w: 10, h: 40 }, { w: 2, h: "200%" }), "12x40 10x40 2x80"],
+    ["and nothing else", { flex: "row", gap: 6 }, both({ w: "50%", h: 10 }, { w: "50%", h: 10 }), "6x10 3x10 3x10"],
+    ["with a place, and no flex", {}, box => [box, lv.box(box, { w: "50%", h: "50%", x: 10, y: 7 })], "0x0 0x0"],
+    ["a field with a place", {}, box => [box, lv.textarea(box, { w: "50%", h: 40, pad: 0, border: 0, x: 10 })], "0x40 0x40"],
+    ["given later", { flex: "row" }, box => {
+      const all = both({ w: 40, h: 10 }, { w: 9, h: 10 })(box);
+      box.bounds();
+      all[2].set({ w: "50%" });
+      return all;
+    }, "40x10 40x10 20x10"],
+    ["when the box gives up its size", { flex: "row", w: 100 }, box => {
+      const all = both({ w: 40, h: 10 }, { w: "50%", h: 10 })(box);
+      box.bounds();
+      box.set({ w: "content" });
+      return all;
+    }, "40x10 40x10 20x10"],
+  ];
+  for (const [name, props, make, want] of cases)
+    inBox(props, box => { const got = sizes(make(box)); if (got !== want) wrong.push(`${name}: ${got}`); });
   return wrong.length === 0 || wrong.join("; ");
 });
 check("longMode decides whether a text wraps", () => {
