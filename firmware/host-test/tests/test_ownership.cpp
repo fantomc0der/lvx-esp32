@@ -3853,6 +3853,37 @@ void a_value_waits_for_its_tab() {
   host_settle();
 }
 
+// To QuickJS a template literal is a call of String.prototype.concat(), which an app can
+// replace, and to Node it is not. So only here and on the board can it show that the runtime
+// gives that nothing but the app's own object. The name calls .update() as it is converted.
+void a_tabs_name_goes_to_no_builtin() {
+  check("tab name: script evaluates", run_script((read_file(UI_RUNTIME_PATH) + R"JS(
+    globalThis.given = [];
+    globalThis.calls = 0;
+    const name = { toString() { if (!calls++) tree.update(UI.h("label", { text: "inner" })); return "a"; } };
+    const concat = String.prototype.concat;
+    const tree = UI.render(null);
+    const tabs = name => UI.h("tabview", null, UI.h("tab", { name }, UI.h("label", { text: "Symbol(s)" })));
+    String.prototype.concat = function (...parts) {
+      for (const part of parts) if (Object(part) === part) given.push(part === name);
+      return concat.apply(this, parts);
+    };
+    globalThis.replaced = `${{ toString: () => "x" }}` + given.splice(0).length;
+    tree.update(tabs(name));
+    String.prototype.concat = concat;
+    globalThis.show = () => tree.update(tabs(Symbol("s")));
+  )JS").c_str()));
+  check_js("tab name: a template literal is that call", "replaced", "x1");
+  check_js("tab name: it was converted", "calls > 0", "true");
+  check_js("tab name: nothing but the app's own object was passed on", "given.every(own => own)", "true");
+  check("tab name: and what it rendered stays", on_screen(&lv_label_class) && !on_screen(&lv_tabview_class));
+  jsvm_repl_line("show()");
+  const std::string tabs = on_screen(&lv_tabview_class) ? tabs_on(on_screen(&lv_tabview_class)) : "none";
+  check(("tab name: a Symbol is as String() writes it: " + tabs).c_str(), tabs == "[Symbol(s)]*");
+  jsvm_stop();
+  host_settle();
+}
+
 // The prop names a tab by its place, and is right once the tabs of the same render are
 // there, whatever came and went before that one.
 void a_controlled_tabview_is_on_its_prop() {
@@ -4068,6 +4099,7 @@ int main() {
   a_tabview_that_shrinks_under_a_swipe_ends_on_a_tab();
   a_tabviews_value_is_its_tab();
   a_value_waits_for_its_tab();
+  a_tabs_name_goes_to_no_builtin();
   a_controlled_tabview_is_on_its_prop();
 
   const int rc = report("test_ownership");

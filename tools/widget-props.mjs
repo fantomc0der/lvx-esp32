@@ -257,7 +257,7 @@ export function deriveJsxModel(uiSource, props, model) {
   const inputs = new Set(table("INPUT").map(([tag]) => model.classOfTag.get(tag)));
   const all = new Map([...props.all, ["defaultValue", inputs]]);
 
-  // owner.w.addTab(noText(props.name) ? "" : String(props.name)) — the prop a parent-made element
+  // owner.w.addTab(create.name) — the prop a parent-made element
   // hands its parent, on the element whose parent has that method.
   const made = new Map();
   const parentMade = table("PARENT_MADE");
