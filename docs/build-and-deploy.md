@@ -156,10 +156,10 @@ It is also the only functional test of the binding layer, and it cannot run in C
 .\tools\drive-check.ps1
 ```
 
-It pushes [`app/drive-check.js`](../app/drive-check.js), a screen of widgets that note what they hear, and then moves a finger over them with the [`touch` and `tree` commands](#a-finger-from-the-pc). LVGL raises the events as it does for a person's finger, so this covers what neither selftest can: a click, a long press, a press that slides off, a slider dragged to a value, a switch, a checkbox, a dropdown opened, chosen from and dismissed, a button that deletes itself under the finger, a tabview swiped and tapped, a list scrolled, a roller, a dial, and the firmware's corner button. After that it scrolls the launcher, taps Vitals, and drags the dot and the backlight slider there. It takes about @@SECS@@ on the board and ends with a count:
+It pushes [`app/drive-check.js`](../app/drive-check.js), a screen of widgets that note what they hear, and then moves a finger over them with the [`touch` and `tree` commands](#a-finger-from-the-pc). LVGL raises the events as it does for a person's finger, so this covers what neither selftest can: a click, a long press, a slider dragged to a value, a switch, a checkbox, a dropdown opened, chosen from and dismissed, a button that deletes itself under the finger, a tabview swiped and tapped, a list scrolled, a roller, a dial, and the firmware's corner button. After that it scrolls the launcher, taps Vitals, and drags the dot and the backlight slider there. It takes about 25 seconds and ends with a count:
 
 ```
-DRIVECHECK @@COUNT@@ passed, 0 failed
+DRIVECHECK 42 passed, 0 failed
 ```
 
 Run it after a change to the event code, to anything under [the press rules](runtime-architecture.md#a-press-that-a-script-ends), or to the commands themselves. It needs `/apps/vitals.js` on the card. It takes its own script off the card again, moves no pin, and leaves the board in the launcher. It says nothing about the touch panel: the points come from the PC, so the chip, its wiring and the mapping of its axes are as untested as before, and so is what a picture looks like.
@@ -248,14 +248,16 @@ The REPL shares the app's global scope, so `sys.heap()`, poking widgets held in 
 `tree` prints the widgets of the active screen, and then those of LVGL's top layer, where the firmware draws its corner button and its messages. Each one is a JSON object on a line of its own, parents before their children, between a first and a last line:
 
 ```
-[tree] begin 0 of 7 in /apps/counter.js
+[tree] begin 0 of 8 in /apps/counter.js
 {"depth":0,"kind":"screen","x":0,"y":0,"w":320,"h":172,"clickable":true,"scrollable":true}
-{"depth":1,"kind":"button","x":96,"y":60,"w":128,"h":44,"clickable":true,"text":"Count: 3"}
-{"depth":2,"kind":"label","part":true,"x":131,"y":74,"w":58,"h":16,"scrollable":true,"text":"Count: 3"}
-{"depth":1,"kind":"slider","x":60,"y":130,"w":200,"h":12,"clickable":true,"value":40}
-{"depth":0,"kind":"top","x":0,"y":0,"w":320,"h":172}
-...
-[tree] end 7 of 7
+{"depth":1,"kind":"button","x":96,"y":44,"w":128,"h":44,"clickable":true,"text":"Count: 3"}
+{"depth":2,"kind":"label","part":true,"x":130,"y":58,"w":60,"h":16,"scrollable":true,"text":"Count: 3"}
+{"depth":1,"kind":"slider","x":60,"y":120,"w":200,"h":12,"clickable":true,"value":40}
+{"depth":0,"kind":"top","x":0,"y":0,"w":320,"h":172,"scrollable":true}
+{"depth":1,"kind":"button","part":true,"x":283,"y":135,"w":34,"h":34,"clickable":true,"text":"\uf053"}
+{"depth":2,"kind":"label","part":true,"x":296,"y":144,"w":9,"h":16,"scrollable":true,"text":"\uf053"}
+{"depth":1,"kind":"label","part":true,"x":0,"y":0,"w":320,"h":28,"hidden":true,"scrollable":true,"text":"Text"}
+[tree] end 8 of 8
 ```
 
 A line has `depth`, `kind`, `x`, `y`, `w` and `h`, and of the others only those that say something:
@@ -274,7 +276,7 @@ A line has `depth`, `kind`, `x`, `y`, `w` and `h`, and of the others only those 
 | `value` | a number for a slider, a bar, an arc, a roller, a dropdown and a tabview, `true` or `false` for a switch, a checkbox and an LED |
 | `open` | whether a dropdown's list is open |
 
-All of it is ASCII, with everything else as `\u` escapes, so the encoding of the port does not matter. At most 500 widgets come at a time. If the last line says `end 500 of 1005`, then `tree 500` goes on from there. The tree can have changed in between.
+All of it is ASCII, with everything else as `\u` escapes, so the encoding of the port does not matter. At most 500 widgets come at a time. If the last line says `end 500 of 1005`, then `tree 500` goes on from there. The tree can have changed in between. There has to be a line for each widget between the first number and the last: the board's USB driver drops one now and then, if what reads the port is slow, so a program should count them and ask again. `drive.ps1` does.
 
 `tree` runs no script and changes nothing, so it works at any time, on the built-in screen as well. All it does early is a layout that is due, which would otherwise come with the next frame. Scripts have no such call: a script has the handles of its own widgets, and `.value()` and `.bounds()` on them.
 

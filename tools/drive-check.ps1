@@ -7,7 +7,7 @@
 # does for a person. Then it goes through the launcher to the Vitals app, which has to be
 # in /apps, and back by the firmware's corner button. It ends with
 #
-#   DRIVECHECK 40 passed, 0 failed
+#   DRIVECHECK 42 passed, 0 failed
 #
 # The exit code is 0 if none failed and 1 otherwise, or push.ps1's when the push failed.
 #
@@ -90,7 +90,8 @@ try {
     Assert-Board 'until it lifts' (-not (Find-Widget { $_.text -eq 'Tap me' -and $_.pressed })) 'pressed'
     $null = Ask 'take()'
     Touch "drag $(Center $button) $($button.x + 45) 120 200"
-    Assert-Equal 'one that slides off is no click' (Ask 'take()') 'button:press button:release'
+    # LVGL leaves a finger on the widget that it pressed, wherever it goes.
+    Assert-Equal 'one that slides off stays on the button' (Ask 'take()') 'button:press button:release button:click'
 
     # ---- widgets with a value
     $switch = Find-Widget { $_.kind -eq 'switch' }
@@ -203,10 +204,11 @@ try {
     Touch 'drag 280 100 60 100 200'
     $null = Wait-Widget { $_.kind -eq 'tabview' -and $_.value -eq 1 }
     Start-Sleep -Milliseconds 700
-    Touch 'drag 100 100 200 120 200'
-    Assert-Board 'its dot follows the finger' ([bool](Find-Widget { $_.kind -eq 'label' -and $_.text -eq 'x 200  y 120' })) 'another label'
+    # Down rather than across, which would swipe the tabs.
+    Touch 'drag 150 80 152 130 200'
+    Assert-Board 'its dot follows the finger' ([bool](Find-Widget { $_.kind -eq 'label' -and $_.text -eq 'x 152  y 130' })) 'another label'
     $dot = Find-Widget { $_.w -eq 10 -and $_.h -eq 10 -and $_.kind -eq 'obj' }
-    Assert-Board 'to where it lifts' ([Math]::Abs($dot.x + 5 - 200) -le 2 -and [Math]::Abs($dot.y + 5 - 120) -le 2) "$($dot.x) $($dot.y)"
+    Assert-Board 'to where it lifts' ([Math]::Abs($dot.x + 5 - 152) -le 2 -and [Math]::Abs($dot.y + 5 - 130) -le 2) "$($dot.x) $($dot.y)"
     $tab = Find-Widget { $_.kind -eq 'button' -and $_.part -and $_.text -eq 'System' }
     Touch "tap $(Center $tab)"
     Start-Sleep -Milliseconds 700

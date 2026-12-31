@@ -180,7 +180,7 @@ void the_tree() {
   check_has("tree: in a label that no script made", all, "{\"depth\":3,\"kind\":\"label\",\"part\":true,");
   check("tree: a hidden one", !widget("\"hidden\":true,\"scrollable\":true}").empty());
   check_has("tree: what lies beyond the edges", all, "\"clickable\":true,\"scrollable\":true,\"beyond\":[0,0,0,60]}");
-  check_has("tree: the top layer comes last", all, "{\"depth\":0,\"kind\":\"top\",");
+  check_has("tree: the top layer comes last", all, "{\"depth\":0,\"kind\":\"top\",\"x\":0,");
   check_has("tree: with the corner button", all, "{\"depth\":1,\"kind\":\"button\",\"part\":true,\"x\":283,\"y\":135,\"w\":34,\"h\":34,\"clickable\":true,\"text\":\"\\uf015\"}");
 
   repl("lv.screen().clean(); lv.label(lv.screen(), { text: 'x'.repeat(200) }); lv.label(lv.screen(), { text: '\u00B0'.repeat(201) }); 0");
@@ -199,6 +199,7 @@ void the_tree() {
   char *text = lv_label_get_text(lv_obj_get_child(lv_screen_active(), 0));
   const struct { const char *bytes, *want; } rows[] = {
     {"\xC2", "\\ufffd"}, {"\x80", "\\ufffd"}, {"\xE2\x82", "\\ufffd"}, {"\xF5", "\\ufffd"}, {"\xC2x", "\\ufffdx"},
+    {"\x80\x80", "\\ufffd\\ufffd"},
     {"\xED\xA0", "\\ufffd"},
   };
   for (const auto &row : rows) {
@@ -210,6 +211,8 @@ void the_tree() {
   repl("l.set({ text: 'long enough' }); 0");
   strcpy(lv_label_get_text(lv_obj_get_child(lv_screen_active(), 0)), "\xF4\x90\x80\x80");
   check_has("tree: a number past the last character", widget("label"), "\"text\":\"\\ufffd\"}");
+  strcpy(lv_label_get_text(lv_obj_get_child(lv_screen_active(), 0)), "\xF8\x90\x80\x80");
+  check_has("tree: a first byte that is none", widget("label"), "\"text\":\"\\ufffd\\ufffd\\ufffd\\ufffd\"}");
 }
 
 // Whatever is added to `lv` is in here without a change, but for what it is given.
@@ -282,6 +285,7 @@ void a_tree_of_many() {
   check_eq("many: and the rest", times(all, "\n{"), 5);
   check_has("many: which is all", all, "[tree] end 1005 of 1005\n");
   check_has("many: past the end is nothing", ask("tree 99999999999999999999"), "[tree] begin 1005 of 1005 in /apps/it.js\n[tree] end 1005 of 1005\n");
+  check_has("many: nor from the start again", ask("tree 4294967296"), "[tree] begin 1005 of 1005 in ");
   for (const char *bad : {"tree x", "tree 5x", "tree -1", "tree "}) check_has(std::string("many: refused, ") + bad, ask(bad), "[tree] refused: ");
 }
 
@@ -367,8 +371,29 @@ void the_gestures() {
   check_done("touch: and the next one is", "tap 50 25");
   check_text("touch: whole", repl("told()"), "b:press b:release b:click");
 
+  Person person;
+  answer("touch tap 50 25");
+  uint32_t watching = 0;
+  for (lv_indev_t *in = nullptr; (in = lv_indev_get_next(in));) watching += lv_indev_get_event_count(in);
+  for (int i = 0; i < 3; i++) answer("touch tap 50 25");
+  uint32_t after = 0;
+  for (lv_indev_t *in = nullptr; (in = lv_indev_get_next(in));) after += lv_indev_get_event_count(in);
+  check_eq("touch: more of them leave nothing on the devices", after, watching);
+
+  // A list that is pulled down past its top has nothing beyond that, rather than less.
+  repl("lv.screen().clean(); const l = lv.list(lv.screen(), { ...plain, x: 0, y: 0, w: 200, h: 100 }); for (let i = 0; i < 9; i++) l.add('r' + i); 0");
+  check_done("touch: a list at its top", "down 50 20");
+  check_done("touch: that is pulled", "move 50 60");
+  turn(5);
+  check_has("touch: past it", widget("\"text\":\"r0\""), "\"text\":\"r0\"");
+  check("touch: has moved", widget("\"text\":\"r0\"").find("\"y\":0,") == std::string::npos);
+  check_has("touch: and nothing is above", widget("\"kind\":\"list\""), "\"beyond\":[0,0,0,");
+  check_done("touch: until it lifts", "up");
+
   // Nothing is read in between.
-  check_eq("touch: at rest it costs nothing", lv_timer_get_paused(lv_indev_get_read_timer(lv_indev_get_next(nullptr))), true);
+  uint32_t resting = 0;
+  for (lv_indev_t *in = nullptr; (in = lv_indev_get_next(in));) resting += lv_timer_get_paused(lv_indev_get_read_timer(in));
+  check_eq("touch: at rest it costs nothing", resting, 1);
 }
 
 void what_is_refused() {
@@ -427,7 +452,9 @@ void whose_line_it_is() {
   host_serial_type("app-end\n");
   turn(3);
 
-  check_text("names: what starts like one is JavaScript", repl("globalThis.treetop = 'top', touched = 1, treetop"), "top");
+  repl("globalThis.treetop = 'top'; globalThis.touched = 'yes'");
+  check_text("names: what starts like one is JavaScript", repl("treetop"), "top");
+  check_text("names: or like the other", repl("touched"), "yes");
 
   // A script that is replaced under the finger.
   const struct { const char *name, *on; } rows[] = {{"the screen", "0"}, {"a button", "listen(lv.button(lv.screen(), { w: 320, h: 172 }), 'b')"}};
@@ -443,6 +470,11 @@ void whose_line_it_is() {
     check_text(name + ": it is not down", answer("touch up"), "[touch] refused up: the finger is not down");
     check_done(name + ": and works", "tap 5 5");
   }
+  boot("const b = lv.button(lv.screen(), { w: 200, h: 172 }); b.on('press', () => b.delete());");
+  check_done("replaced under a finger whose widget is gone: down", "down 5 5");
+  host_serial_type("reload\n");
+  turn(5);
+  check_done("replaced under a finger whose widget is gone: it works", "tap 5 5");
   boot(std::string(kListen) + "lv.button(lv.screen(), { w: 200, h: 172 }).on('press', () => sys.launch('/app.js'));");
   check_text("replaced by its own press", answer("touch tap 5 5"), "[touch] stopped tap 5 5: the script it was for is gone");
   boot(std::string(kListen) + "lv.button(lv.screen(), { w: 200, h: 172 }).on('click', () => sys.launch('/app.js'));");

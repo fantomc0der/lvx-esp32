@@ -52,6 +52,8 @@ function Open-Board([string]$Port) {
     $sp.RtsEnable = $false
     $sp.ReadTimeout = 1500
     $sp.WriteTimeout = 5000
+    # A tree is some 50 KB in a burst. The default of 4 KB makes the board wait for this end.
+    $sp.ReadBufferSize = 65536
     $sp.Open()
     $script:BoardPort = $sp
     $script:BoardHeard = ''
@@ -100,7 +102,8 @@ function Send-BoardLine([string]$Line) {
 #   Ok       whether it was carried out: false for a touch that was refused or stopped,
 #            for a refused `tree` and for JavaScript that threw
 #
-# `tree` alone goes on until it has the whole tree.
+# `tree` alone goes on until it has the whole tree. A part of which a line was lost on the
+# way is asked for again.
 function Invoke-Board([string]$Command, [double]$TimeoutSec = 10) {
     $Command = $Command.Trim()
     if (-not $Command) { Stop-Board 1 'There is no command in an empty line.' }
@@ -129,16 +132,35 @@ function Invoke-Board([string]$Command, [double]$TimeoutSec = 10) {
     }
 
     if ($Command -cmatch '^tree( |$)') {
-        Send-BoardLine $Command
+        # The board's USB driver drops a line now and then when this end is slow to read, so
+        # each part is counted, and asked for again if it is not whole.
+        $part = $Command
+        $lost = 0
+        $first = 0
+        $from = 0
+        Send-BoardLine $part
         while ($true) {
             $line = Read-BoardLine $clock $TimeoutSec $Command
             $said.Add($line)
+            if ($line -cmatch '\[tree\] begin (\d+) of \d+ in ') {
+                $first = $said.Count
+                $from = [int]$Matches[1]
+            }
             if ($line -cmatch '\[tree\] refused: .*') { return [pscustomobject]@{ Said = $said.ToArray(); Answer = $Matches[0]; Ok = $false } }
             if ($line -cmatch '^\[tree\] end (\d+) of (\d+)$') {
+                if (-not $first -or $said.Count - 1 - $first -ne [int]$Matches[1] - $from) {
+                    if (++$lost -eq 5) { Stop-Board 1 "LOST - lines of '$part' went missing on the way, five times." }
+                    if ($first) { $said.RemoveRange($first - 1, $said.Count - $first + 1) } else { $said.RemoveAt($said.Count - 1) }
+                    $first = 0
+                    Send-BoardLine $part
+                    continue
+                }
+                $first = 0
                 if ($Command -cne 'tree' -or [int]$Matches[1] -ge [int]$Matches[2]) {
                     return [pscustomobject]@{ Said = $said.ToArray(); Answer = $line; Ok = $true }
                 }
-                Send-BoardLine "tree $($Matches[1])"
+                $part = "tree $($Matches[1])"
+                Send-BoardLine $part
             }
         }
     }

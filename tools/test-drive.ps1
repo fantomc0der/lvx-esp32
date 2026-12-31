@@ -43,7 +43,7 @@ function Say([string]$Name) {
 }
 
 class FakeBoard {
-    [string]$NewLine; $Encoding; [bool]$DtrEnable; [bool]$RtsEnable; [int]$ReadTimeout; [int]$WriteTimeout = -1
+    [string]$NewLine; $Encoding; [bool]$DtrEnable; [bool]$RtsEnable; [int]$ReadTimeout; [int]$WriteTimeout = -1; [int]$ReadBufferSize
     [hashtable]$Answers               # what it says to a line, in place of what is healthy
     [scriptblock]$Healthy
     [bool]$Opened; [bool]$Closed
@@ -124,6 +124,7 @@ function Test-Drive([string]$Name, [string[]]$Commands, [hashtable]$Answers, [in
 }
 
 # ---- drive.ps1
+$W = "{`"depth`":0,`"kind`":`"label`"}`n"
 Test-Drive 'a tap' @('touch tap 5 6') @{} 0 '[touch] done tap 5 6'
 Test-Drive 'several commands, in order' @('touch tap 5 6', 'tree', '1+1') @{} 0 '[touch] done tap 5 6', '[tree] end 2 of 2', '[repl] <1+1>'
 Test-Drive 'spaces do not matter' @('touch  tap   5 6 ') @{} 0 '[touch] done tap 5 6' @('touch tap 5 6')
@@ -139,8 +140,15 @@ Test-Drive 'JavaScript that throws' @('nope') @{ nope = { Say error 'ReferenceEr
 Test-Drive 'no script to run it' @('1') @{ '1' = { Say noVm } } 3 'no VM running'
 Test-Drive 'a command with no answer' @('home', 'tree') @{ home = { } } 0 '[tree] end 2 of 2'
 Test-Drive 'a tree that is refused' @('tree x') @{ 'tree x' = { Say badTree } } 3 '[tree] refused: '
-Test-Drive 'a tree in parts' @('tree') @{ tree = { Say begin 0 3 /a.js; Say end 2 3 }; 'tree 2' = { Say begin 2 3 /a.js; Say end 3 3 } } 0 'end 2 of 3', 'end 3 of 3' @('tree', 'tree 2')
-Test-Drive 'one part of it' @('tree 1') @{ 'tree 1' = { Say begin 1 9 /a.js; Say end 4 9 } } 0 'end 4 of 9'
+Test-Drive 'a tree in parts' @('tree') @{ tree = { Say begin 0 3 /a.js; $W; $W; Say end 2 3 }; 'tree 2' = { Say begin 2 3 /a.js; $W; Say end 3 3 } } 0 'end 2 of 3', 'end 3 of 3' @('tree', 'tree 2')
+Test-Drive 'one part of it' @('tree 1') @{ 'tree 1' = { Say begin 1 4 /a.js; $W; $W; Say end 3 4 } } 0 'end 3 of 4'
+$script:tries = 0
+Test-Drive 'a line of the tree that was lost' @('tree') @{ tree = { Say begin 0 2 /a.js; $W; if ($script:tries++) { $W }; Say end 2 2 } } 0 'end 2 of 2' @('tree', 'tree')
+$script:tries = 0
+Test-Drive 'its first line that was lost' @('tree') @{ tree = { if ($script:tries++) { Say begin 0 1 /a.js }; $W; Say end 1 1 } } 0 'begin 0 of 1' @('tree', 'tree')
+$script:tries = 0
+Test-Drive 'one lost in a later part' @('tree') @{ tree = { Say begin 0 2 /a.js; $W; Say end 1 2 }; 'tree 1' = { Say begin 1 2 /a.js; if ($script:tries++) { $W }; Say end 2 2 } } 0 'end 1 of 2', 'end 2 of 2' @('tree', 'tree 1', 'tree 1')
+Test-Drive 'one that is lost each time' @('tree') @{ tree = { Say begin 0 2 /a.js; $W; Say end 2 2 } } 1 'LOST' @('tree', 'tree', 'tree', 'tree', 'tree')
 Test-Drive 'no answer' @('touch tap 5 6', 'tree') @{ 'touch tap 5 6' = { } } 6 'NO ANSWER', "'touch tap 5 6'" @('touch tap 5 6') 1
 Test-Drive 'a restart' @('touch tap 5 6') @{ 'touch tap 5 6' = { "ESP-ROM:esp32s3-20210327`n" } } 8 'RESTARTED'
 Test-Drive 'a board that restarted when the port opened' @('tree') @{ 'sys.uptime()' = { Say repl 1500 } } 0 'only just started'
