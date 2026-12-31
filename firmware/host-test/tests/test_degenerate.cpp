@@ -910,6 +910,9 @@ void a_dial_that_waits_may_be_changed() {
   {
     EndOfDial d(kRings[0], true, 20);
     drag_past(d);
+    jsvm_repl_line("a.set({ w: 0, h: 0, value: 50 })");
+    host_tick(300);
+    check_eq("dial: one without room is not turned", lv_arc_get_value(d.arc), 50);
     for (const char *props : {"{ w: 0, h: 0 }", "{ w: 130, h: 130, angles: [90, 90] }", "{ range: [7, 7], angles: [135, 45] }"}) {
       jsvm_repl_line((std::string("a.set(") + props + ")").c_str());
       host_tick(100);
