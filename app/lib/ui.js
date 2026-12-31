@@ -622,7 +622,7 @@ function guarded(v) {
   if (Array.isArray(v)) return Array.from(v, guarded);
   return Object.create(v, { [Symbol.toPrimitive]: { value: hint => {
     const to = hint === "string" ? String(v) : +v;
-    if (working.over) throw OVER;
+    if (working && working.over) throw OVER;   // a getter can keep this one and convert it later
     return to;
   } } });
 }
@@ -748,6 +748,7 @@ function moveRef(inst, ref) {
 // that `going` has, or one that the render before was in the middle of mounting. It would be
 // called with null for that one afterwards, so that is done now.
 function letGo(ref, root) {
+  if (!root.from && !going.length) return;   // as for most refs, which then cost no arrays
   const todo = making.slice(0, root.from).filter(inst => rootOf(inst) === root);
   for (let i = 0; i < going.length; i += 3) todo.push(going[i]);
   while (todo.length) {
@@ -1121,12 +1122,15 @@ function typeOf(vnode) { return isText(vnode) ? "label" : vnode.type; }
 // When this render has been gone over, what it took down or mounted last was still in the
 // owner until just now, and in the way of the render that did. That one's `value` was a
 // place among those too, and the text of a button is in the first label inside it, which
-// may have been one of them. An owner that has a text only gets here in that case.
+// may have been one of them. An owner that has a text only gets here in that case, so its
+// text is not written through untilOver(), which writes nothing once a render has been gone
+// over. It needs no guard() either, because textOf() has made a string of it.
 function putInOrder(owner) {
   if (FIXED_ORDER[owner.tag]) return showProp(owner);
   reorder(owner);
-  const text = owner === working ? null : textOf(owner.vnode);
-  if (text !== null) owner.w.set({ text });
+  const { vnode } = owner, text = owner === working ? null : textOf(vnode);
+  if (text === null || owner.gone || owner.vnode !== vnode) return;   // textOf() can render
+  owner.w.set({ text });
 }
 
 // Walk the widgets this container holds, in tree order, and give each the index
