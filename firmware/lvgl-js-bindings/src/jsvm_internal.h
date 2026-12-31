@@ -95,6 +95,11 @@ lv_obj_t *jsvm_arg_widget(JSContext *ctx, JSValueConst v, const lv_obj_class_t *
 constexpr lv_obj_flag_t kJsvmScriptFlag = LV_OBJ_FLAG_USER_1;
 constexpr lv_obj_flag_t kJsvmBoxFlag = LV_OBJ_FLAG_USER_2;
 
+// The drags that a widget's `keepDrag` keeps (set_keep_drag() in bindings_lv.cpp). LVGL's own
+// flags do not say: it changes a slider's as it goes, and some kinds are made without them.
+constexpr lv_obj_flag_t kJsvmKeepHorFlag = LV_OBJ_FLAG_USER_3;
+constexpr lv_obj_flag_t kJsvmKeepVerFlag = LV_OBJ_FLAG_USER_4;
+
 // Whether an LED is lit, which LVGL does not know (led_set() in bindings_lv.cpp).
 bool jsvm_led_is_on(lv_obj_t *led);
 

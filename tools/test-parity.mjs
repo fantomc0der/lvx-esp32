@@ -13,6 +13,9 @@
 // of history looked tidier, but CI checks out at depth 1 and a squash-merge
 // would orphan the commit, so the baseline has to be a file.
 //
+// A port may have changed since. What it has that the original never had is listed with it,
+// as `since`: a widget, a prop and its value. Those have to be there, and are not compared.
+//
 // What this does and does not prove. It proves the two build the same widgets
 // with the same props, given the same inputs and the same sequence of external
 // events. It cannot prove anything touch-driven, because a tap cannot be
@@ -29,15 +32,17 @@ const settle = () => new Promise(r => setImmediate(r));
 // prop that was applied to it. Property order is normalised so two apps that
 // set the same things in a different sequence still compare equal — the order
 // of `.set()` calls is not something a port has to preserve.
-function describe(node, path = "", out = []) {
+function describe(node, since, path = "", out = []) {
   let i = 0;
   for (const kid of node.kids) {
     const at = `${path}/${kid.tag}[${i++}]`;
-    const props = Object.keys(kid.props).sort()
+    const news = since.filter(([where, key, value]) => where === at && kid.props[key] === value).map(([, key]) => key);
+    out.news = (out.news ?? 0) + news.length;
+    const props = Object.keys(kid.props).filter(k => !news.includes(k)).sort()
       .map(k => `${k}=${JSON.stringify(kid.props[k])}`)
       .join(" ");
     out.push(`${at}  ${props}`);
-    describe(kid, at, out);
+    describe(kid, since, at, out);
   }
   return out;
 }
@@ -80,6 +85,7 @@ const apps = [
     name: "vitals",
     original: "tools/fixtures/vitals-imperative.js",
     ported: "app/apps/vitals.js",
+    since: [["/tabview[0]/tab[1]/obj[1]", "keepDrag", "both"]],
     // One readout cycle, a wifi scan that completes, then another readout.
     async drive(env) {
       env.tick(); await settle();
@@ -167,7 +173,7 @@ const apps = [
   },
 ];
 
-async function run(app, source, label) {
+async function run(app, source, label, since = []) {
   const env = makeLv();
   const fs = makeFs({ ...(app.files || {}) }, { ...(app.dirs || {}) });
   const wifi = makeWifi();
@@ -187,7 +193,9 @@ async function run(app, source, label) {
   await app.drive({ ...env, wifi });
 
   if (errors.length) throw new Error(`${app.name}: ${label} reported errors:\n  ${errors.join("\n  ")}`);
-  return { lines: describe(env.screen), stats: env.stats };
+  const lines = describe(env.screen, since);
+  if (lines.news !== since.length) throw new Error(`${app.name}: ${label} has ${lines.news} of the ${since.length} props in \`since\``);
+  return { lines, stats: env.stats };
 }
 
 // ---------------------------------------------------------------- compare
@@ -197,7 +205,7 @@ for (const app of apps) {
   let a, b;
   try {
     a = await run(app, readFileSync(app.original, "utf8"), "the imperative original");
-    b = await run(app, readFileSync(app.ported, "utf8"), "the JSX port");
+    b = await run(app, readFileSync(app.ported, "utf8"), "the JSX port", app.since);
   } catch (e) {
     console.error(`FAIL ${app.name}: ${e.message}`);
     failed++;

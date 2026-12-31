@@ -305,7 +305,7 @@ function Book() {
 }
 
 // Props that come and go. What they come to is read off places, sizes and a text, so the
-// ones that change none of those (scroll, clickable, knob, password, infinite, brightness, disabled,
+// ones that change none of those (scroll, clickable, keepDrag, knob, password, infinite, brightness, disabled,
 // opacity and the colors, and how an arc, a chart and a spinner are drawn) are not here.
 const GONE = { "left out": () => ({}), "null": k => ({ [k]: null }), "undefined": k => ({ [k]: undefined }),
                "false": k => ({ [k]: false }) };

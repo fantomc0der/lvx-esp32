@@ -2141,7 +2141,8 @@ void nothing_a_script_does_raises_change() {
       const values = { w: [90, 250, "50%"], h: [40, 100], pad: [3, 9], border: [1, 3],
                        options: [["x", "y", "z", "b"], ["b"], "x\ny"], range: [[50, 90], [0, 20], [0, 100]],
                        bg: ["#123456", "none", "theme"], textAlign: ["right", "theme"], opacity: [0.5, 0, "theme"],
-                       longMode: ["dots", "scroll", "circular", "clip", "wrap"] };
+                       longMode: ["dots", "scroll", "circular", "clip", "wrap"],
+                       keepDrag: ["both", "none", "horizontal", "vertical", "none"] };
       const any = [1, 0, 4, true, false, "a longer text", "", [1, 3]];
       for (const k of keys)
         for (const v of values[k] ?? any) step(`${k}: ${JSON.stringify(v)}`, () => w.set({ [k]: v }));
@@ -2690,6 +2691,264 @@ void a_box_that_scrolls_is_dragged_when_it_is_clickable() {
   draw_a_frame();
   drag_across(lv_obj_get_child(nth_child({0}), 2), 0, -8);
   check("box: a column of labels scrolls by a drag on one", lv_obj_get_scroll_y(nth_child({0})) > 0);
+  jsvm_stop();
+  host_settle();
+}
+
+// ---- which drags go on to what a widget is in ----------------------------------------
+
+void check_text(const std::string &name, const std::string &got, const std::string &want) {
+  if (got == want) ok(name.c_str());
+  else bad(name.c_str(), "wanted \"" + want + "\", got \"" + got + "\"");
+}
+
+// Puts a finger on the middle of obj, drags it there, and lifts it.
+void drag_and_wait(lv_obj_t *obj, int32_t dx, int32_t dy) {
+  lv_obj_update_layout(obj);
+  Finger::at = {(obj->coords.x1 + obj->coords.x2) / 2, (obj->coords.y1 + obj->coords.y2) / 2};
+  Finger::down = true;
+  host_tick(40);
+  for (int i = 0; i < 6; i++) { Finger::at.x += dx; Finger::at.y += dy; host_tick(20); }
+  lift();
+  host_tick(600);
+}
+
+// The directions that a box scrolls in when each is dragged on w, which is in it: "", "h",
+// "v" or "hv". The box is put back in between.
+std::string passes_on(lv_obj_t *box, lv_obj_t *w) {
+  std::string out;
+  for (bool across : {true, false}) {
+    lv_obj_scroll_to(box, 100, 100, LV_ANIM_OFF);
+    drag_and_wait(w, across ? -8 : 0, across ? 0 : -8);
+    const bool x = lv_obj_get_scroll_x(box) != 100, y = lv_obj_get_scroll_y(box) != 100;
+    if (across ? y : x) return "the wrong way";
+    if (x) out += "h";
+    if (y) out += "v";
+  }
+  return out;
+}
+
+// `passes` is what goes on without the prop, which is "What a drag scrolls" in
+// docs/binding-api.md. Each is given `clickable`, or a label, a spinner and a box would not
+// be what the finger is on.
+const struct { const char *tag, *props, *passes; } kPassing[] = {
+    {"obj", "", "hv"},      {"box", "", "hv"},      {"button", "", "hv"},   {"label", "text: 'x'", "hv"},
+    {"slider", "value: 50", "v"},                   {"slider", "value: 50, w: 30, h: 90", "h"},
+    {"switch", "", "hv"},   {"arc", "", ""},        {"list", "", "hv"},     {"chart", "", "hv"},
+    {"tabview", "", "hv"},  {"textarea", "", "hv"}, {"keyboard", "align: 'top-left'", "hv"},
+    {"bar", "", "hv"},      {"checkbox", "", "hv"}, {"roller", "options: ['a', 'b', 'c'], value: 1", "h"},
+    {"dropdown", "", "hv"}, {"spinner", "", ""},    {"led", "", "hv"},
+};
+
+std::string in_a_box(const char *tag, const std::string &props) {
+  return std::string(R"JS(
+    lv.screen().set({ pad: 0, scroll: false });
+    globalThis.heard = [];
+    globalThis.box = lv.obj(lv.screen(), { w: "100%", h: "100%", pad: 0, border: 0 });
+    lv.box(box, { w: 900, h: 600 });
+    globalThis.w = lv.)JS") + tag + "(box, { x: 150, y: 130, w: 160, h: 90, clickable: true, " + props + " });"
+    "for (const e of ['press', 'release', 'click']) w.on(e, () => heard.push(e));";
+}
+
+void a_widget_keeps_the_drags_it_is_told_to() {
+  std::string tags;
+  for (auto &k : kPassing) tags += std::string(k.tag) + " ";
+  for (auto &k : kHandled)
+    if (!strchr(k.tag, ' ')) check((std::string("keepDrag: a row for ") + k.tag).c_str(), tags.find(std::string(k.tag) + " ") != std::string::npos);
+  static const struct { const char *value, *kept; } kKeeps[] = {
+      {"none", ""}, {"horizontal", "h"}, {"vertical", "v"}, {"both", "hv"}, {"none", ""}, {"nowhere", ""}};
+  for (auto &k : kPassing) {
+    const std::string name = std::string("keepDrag: ") + k.tag + " { " + k.props + " }";
+    check((name + ", script evaluates").c_str(), run_script(in_a_box(k.tag, k.props).c_str()));
+    Finger finger;
+    draw_a_frame();
+    lv_obj_t *box = nth_child({0}), *w = nth_child({0, 1});
+    check_text(name + ", without it", passes_on(box, w), k.passes);
+    for (auto &keep : kKeeps) {
+      jsvm_repl_line((std::string("w.set({ keepDrag: '") + keep.value + "' })").c_str());
+      std::string want;
+      for (const char *c = k.passes; *c; c++) if (!strchr(keep.kept, *c)) want += *c;
+      check_text(name + ", " + keep.value, passes_on(box, w), want);
+      // LVGL sets a slider's flags whenever a finger lifts, so the second touch counts too.
+      check_text(name + ", " + keep.value + ", again", passes_on(box, w), want);
+    }
+    jsvm_stop();
+    host_settle();
+  }
+}
+
+// LVGL sets the flags of a slider itself, for its shape and for a finger on it.
+void a_slider_keeps_what_it_is_told_to_whatever_lvgl_does() {
+  static const struct { const char *js, *passes; } kSteps[] = {
+      {"w.set({ keepDrag: 'both' })", ""},
+      {"w.set({ w: 30, h: 90 })", ""},
+      {"w.set({ keepDrag: 'none' })", "h"},
+      {"w.set({ keepDrag: 'vertical' })", "h"},
+      {"w.set({ w: 160, h: 30 })", ""},
+      {"w.set({ keepDrag: 'horizontal' })", "v"},
+      {"w.set({ disabled: true }).set({ disabled: false })", "v"},
+      {"w.set({ keepDrag: 'both', w: 159 }).set({ keepDrag: 'none' })", "v"},
+  };
+  check("keepDrag: script evaluates for a slider", run_script(in_a_box("slider", "h: 30, value: 50").c_str()));
+  Finger finger;
+  draw_a_frame();
+  lv_obj_t *box = nth_child({0}), *w = nth_child({0, 1});
+  for (auto &s : kSteps) {
+    jsvm_repl_line(s.js);
+    check_text(std::string("keepDrag: a slider after ") + s.js, passes_on(box, w), s.passes);
+  }
+
+  // In the middle of a drag, which keeps the other direction too for as long as it lasts, and
+  // when the script ends that.
+  for (const char *js : {"w.set({ keepDrag: 'none' })", "w.set({ keepDrag: 'vertical' })", "w.set({ keepDrag: 'vertical', clickable: false }).set({ clickable: true })"}) {
+    const std::string name = std::string("keepDrag: a slider under a finger, ") + js;
+    jsvm_repl_line("w.set({ keepDrag: 'none' })");
+    lv_obj_scroll_to(box, 100, 100, LV_ANIM_OFF);
+    lv_obj_update_layout(w);
+    Finger::at = {(w->coords.x1 + w->coords.x2) / 2, (w->coords.y1 + w->coords.y2) / 2};
+    Finger::down = true;
+    host_tick(40);
+    for (int i = 0; i < 3; i++) { Finger::at.x += 8; host_tick(20); }
+    check((name + ", it is dragged").c_str(), lv_slider_is_dragged(w));
+    jsvm_repl_line(js);
+    for (int i = 0; i < 6; i++) { Finger::at.y -= 12; host_tick(20); }
+    lift();
+    host_tick(600);
+    check_eq((name + ", nothing around it scrolls").c_str(), lv_obj_get_scroll_y(box), 100);
+    check_text(name + ", and what goes on afterwards", passes_on(box, w), strstr(js, "vertical") ? "" : "v");
+  }
+  jsvm_stop();
+  host_settle();
+}
+
+// The prop is about the drags that come through a widget, from what is in it as well, and
+// not about its own scrolling.
+void a_kept_drag_goes_no_further_than_the_widget() {
+  static const struct { const char *name, *props, *inside; int child; int32_t dy; const char *wants; } kCases[] = {
+      // `wants` is whether the box around w moves, whether w scrolls, and what w hears.
+      {"on it", "", "", -1, -8, "moves press,release"},
+      {"on it, kept", "keepDrag: 'vertical'", "", -1, -8, "stays press,release,click"},
+      {"on it, the other direction kept", "keepDrag: 'horizontal'", "", -1, -8, "moves press,release"},
+      {"on a button in it", "", "lv.button(w, { w: 100, h: 60 })", 0, -8, "moves "},
+      {"on a button in it, kept", "keepDrag: 'vertical'", "lv.button(w, { w: 100, h: 60 })", 0, -8, "stays "},
+      {"on a button in one that is not clickable, kept", "keepDrag: 'vertical', clickable: false", "lv.button(w, { w: 100, h: 60 })", 0, -8, "stays "},
+      {"on one that is not clickable, kept", "keepDrag: 'vertical', clickable: false", "", -1, -8, "moves "},
+      {"on one that scrolls", "scroll: true", "lv.box(w, { w: 9, h: 400 })", -1, -8, "stays, scrolls press,release"},
+      {"on one that scrolls, kept", "scroll: true, keepDrag: 'vertical'", "lv.box(w, { w: 9, h: 400 })", -1, -8, "stays, scrolls press,release"},
+      {"past the end of one that scrolls", "scroll: true", "lv.box(w, { w: 9, h: 400 })", -1, 8, "moves press,release"},
+      {"past the end of one that scrolls, kept", "scroll: true, keepDrag: 'vertical'", "lv.box(w, { w: 9, h: 400 })", -1, 8, "stays press,release"},
+  };
+  for (auto &c : kCases) {
+    const std::string name = std::string("keepDrag: a drag ") + c.name;
+    check((name + ", script evaluates").c_str(), run_script((in_a_box("box", c.props) + c.inside).c_str()));
+    Finger finger;
+    draw_a_frame();
+    lv_obj_t *box = nth_child({0}), *w = nth_child({0, 1});
+    lv_obj_scroll_to(box, 100, 100, LV_ANIM_OFF);
+    drag_and_wait(c.child < 0 ? w : lv_obj_get_child(w, c.child), 0, c.dy);
+    const std::string got = std::string(lv_obj_get_scroll_y(box) == 100 ? "stays" : "moves") + (lv_obj_get_scroll_y(w) ? ", scrolls " : " ");
+    check_js(name.c_str(), (std::string("'") + got + "' + heard.join()").c_str(), c.wants);
+    jsvm_stop();
+    host_settle();
+  }
+
+  // It decides about a drag when that begins to scroll something, and not again.
+  check("keepDrag: script evaluates for a drag under way", run_script(in_a_box("box", "").c_str()));
+  Finger finger;
+  draw_a_frame();
+  lv_obj_t *box = nth_child({0}), *w = nth_child({0, 1});
+  for (int given : {0, 3}) {  // after so many steps of 8 pixels, of which 10 begin a scroll
+    jsvm_repl_line("w.set({ keepDrag: 'none' })");
+    lv_obj_scroll_to(box, 100, 100, LV_ANIM_OFF);
+    lv_obj_update_layout(w);
+    Finger::at = {w->coords.x1 + 50, w->coords.y1 + 80};
+    Finger::down = true;
+    host_tick(40);
+    int32_t then = 100;
+    for (int i = 0; i < 6; i++) {
+      if (i == given) {
+        then = lv_obj_get_scroll_y(box);
+        jsvm_repl_line("w.set({ keepDrag: 'both' })");
+      }
+      Finger::at.y -= 8;
+      host_tick(20);
+    }
+    if (given) check("keepDrag: given while it scrolls, the scroll goes on", then > 100 && lv_obj_get_scroll_y(box) > then);
+    else check_eq("keepDrag: given once the finger is down, it is kept", lv_obj_get_scroll_y(box), 100);
+    lift();
+    host_tick(600);
+  }
+  jsvm_stop();
+  host_settle();
+}
+
+// The pages of a tabview are swiped by a drag that comes out of them.
+void a_drag_that_is_kept_does_not_swipe_the_tabs() {
+  static const struct { const char *js; int tab; bool around; } kCases[] = {
+      {"0", 2, false},
+      {"w.set({ keepDrag: 'horizontal' })", 1, false},
+      {"w.set({ keepDrag: 'both' })", 1, false},
+      {"w.set({ keepDrag: 'vertical' })", 2, false},
+      {"page.set({ keepDrag: 'horizontal' })", 1, false},
+      {"tabs.set({ keepDrag: 'horizontal' })", 2, false},
+      // Past the last page, which LVGL has go on to what is around the tabview.
+      {"tabs.value(2)", 2, true},
+      {"tabs.value(2).set({ keepDrag: 'horizontal' })", 2, false},
+  };
+  for (auto &c : kCases) {
+    const std::string name = std::string("keepDrag: a swipe, ") + c.js;
+    check((name + ", script evaluates").c_str(), run_script((std::string(R"JS(
+      lv.screen().set({ pad: 0, scroll: false });
+      const box = lv.obj(lv.screen(), { w: "100%", h: "100%", pad: 0, border: 0 });
+      lv.box(box, { w: 900, h: 10 });
+      globalThis.heard = [];
+      const tabs = lv.tabview(box, { w: 300, h: 160, bar: 30 }).on("change", w => heard.push(w.value()));
+      const pages = ["a", "b", "c"].map(name => tabs.addTab(name).set({ pad: 0, scroll: false })), page = pages[1];
+      const w = lv.obj(page, { w: 200, h: 90 });
+      lv.obj(pages[2], { w: 200, h: 90 });
+      tabs.value(1);
+    )JS") + c.js).c_str()));
+    Finger finger;
+    draw_a_frame();
+    lv_obj_t *box = nth_child({0}), *tabs = nth_child({0, 1});
+    lv_obj_t *page = lv_obj_get_child(lv_tabview_get_content(tabs), static_cast<int32_t>(lv_tabview_get_tab_active(tabs)));
+    drag_and_wait(lv_obj_get_child(page, 0), -12, 0);
+    check_eq((name + ", the tab").c_str(), static_cast<int>(lv_tabview_get_tab_active(tabs)), c.tab);
+    check_eq((name + ", what is around it moves").c_str(), lv_obj_get_scroll_x(box) > 0, c.around);
+    check_js((name + ", the changes").c_str(), "heard.join()", c.tab == 2 && !strstr(c.js, "value(2)") ? "2" : "");
+    jsvm_stop();
+    host_settle();
+  }
+}
+
+// Its list is a child of the screen, and what the list does not scroll goes on to that.
+void an_open_list_keeps_the_drags_of_its_dropdown() {
+  for (const char *keep : {"none", "vertical"}) {
+    const std::string name = std::string("keepDrag: an open list, ") + keep;
+    check((name + ", script evaluates").c_str(), run_script((std::string(R"JS(
+      lv.screen().set({ pad: 0, scroll: true });
+      lv.box(lv.screen(), { w: 10, h: 600 });
+      lv.dropdown(lv.screen(), { x: 50, y: 10, w: 100, options: ["a", "b"], keepDrag: ")JS") + keep + "\" });").c_str()));
+    Finger finger;
+    draw_a_frame();
+    lv_obj_t *dd = on_screen(&lv_dropdown_class);
+    finger.tap_middle(dd, 50);
+    check((name + ", it is open").c_str(), lv_dropdown_is_open(dd));
+    drag_and_wait(lv_dropdown_get_list(dd), 0, -8);
+    check_eq((name + ", the screen scrolls").c_str(), lv_obj_get_scroll_y(lv_screen_active()) > 0, strcmp(keep, "none") == 0);
+    jsvm_stop();
+    host_settle();
+  }
+}
+
+// It is in nothing, and the next script has the same one.
+void the_screen_has_no_drag_to_keep() {
+  run_script("");
+  const lv_obj_flag_t flags = lv_screen_active()->flags;
+  for (const char *keep : {"both", "none"}) {
+    jsvm_repl_line((std::string("lv.screen().set({ keepDrag: '") + keep + "' })").c_str());
+    check((std::string("keepDrag: the screen stays as it is, ") + keep).c_str(), lv_screen_active()->flags == flags);
+  }
   jsvm_stop();
   host_settle();
 }
@@ -4043,6 +4302,12 @@ int main() {
   a_disabled_widget_stands_in_the_way();
   a_touch_goes_through_a_box();
   a_box_that_scrolls_is_dragged_when_it_is_clickable();
+  a_widget_keeps_the_drags_it_is_told_to();
+  a_slider_keeps_what_it_is_told_to_whatever_lvgl_does();
+  a_kept_drag_goes_no_further_than_the_widget();
+  a_drag_that_is_kept_does_not_swipe_the_tabs();
+  an_open_list_keeps_the_drags_of_its_dropdown();
+  the_screen_has_no_drag_to_keep();
   a_disabled_field_can_be_scrolled();
   a_scroll_ends_with_its_press();
   only_the_press_ends();

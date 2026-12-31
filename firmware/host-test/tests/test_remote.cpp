@@ -315,6 +315,10 @@ void every_kind() {
     {"empty textarea", "w.textarea.set({ value: '', placeholder: 'name' })", "textarea", "\"text\":\"\"}"},
     {"password", "w.textarea.set({ password: true, value: 'se\u00B0ret' })", "textarea", ",\"password\":6}"},
     {"box", "0", "box", "\"h\":40}"},
+    {"box that keeps drags", "w.box.set({ keepDrag: 'both' })", "box", "\"h\":40,\"keepDrag\":\"both\"}"},
+    {"box that keeps those across", "w.box.set({ keepDrag: 'horizontal' })", "box", "\"h\":40,\"keepDrag\":\"horizontal\"}"},
+    {"box that keeps those up and down", "w.box.set({ keepDrag: 'vertical' })", "box", "\"h\":40,\"keepDrag\":\"vertical\"}"},
+    {"box that keeps none", "w.box.set({ keepDrag: 'none' })", "box", "\"h\":40}"},
   };
   for (const auto &row : rows) {
     repl(std::string(row.set) + "; 0");

@@ -226,6 +226,8 @@ static __attribute__((noinline)) void print_widget(lv_obj_t *obj, uint32_t depth
     const int32_t right = LV_MAX(0, lv_obj_get_scroll_right(obj)), bottom = LV_MAX(0, lv_obj_get_scroll_bottom(obj));
     if (left || top || right || bottom) line.numbers("beyond", {left, top, right, bottom});
   }
+  const bool across = lv_obj_has_flag(obj, kJsvmKeepHorFlag), down = lv_obj_has_flag(obj, kJsvmKeepVerFlag);
+  if (across || down) line.word("keepDrag", across && down ? "both" : across ? "horizontal" : "vertical");
 
   const Text text = text_of(obj);
   if (text.s && !line.text("text", text.s, text.len)) line.flag("cut", true);

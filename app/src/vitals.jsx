@@ -87,7 +87,8 @@ function TouchTab() {
       <obj ref={box}
            // The coordinate readout above it is one 14px line; the box takes the rest.
            w="100%" h={TAB_H - 22} align="bottom-mid" y={-2}
-           bg="#11202B" border={1} borderColor={CYAN} scroll={false} clickable
+           // A drag across it moves the dot, and is not to swipe the tabs.
+           bg="#11202B" border={1} borderColor={CYAN} scroll={false} clickable keepDrag="both"
            onPress={follow} onPressing={follow}>
         <obj ref={dot} w={10} h={10} radius={5} bg="#FFC107" border={0} hidden />
       </obj>

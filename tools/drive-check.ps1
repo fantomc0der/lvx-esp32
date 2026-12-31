@@ -263,6 +263,36 @@ try {
     $heard = Ask 'take()'
     Assert-Board 'and is no click' ($heard -cnotmatch 'click') $heard
 
+    # ---- a widget that keeps a drag from what it is in
+    $tab = Find-Widget { $_.kind -eq 'button' -and $_.part -and $_.text -eq 'Drag' }
+    Touch "tap $(Center $tab)"
+    Assert-Equal 'a tap goes to the tab with pads' (Find-Widget { $_.kind -eq 'tabview' }).value 5
+    Start-Sleep -Milliseconds 700
+    $null = Ask 'take()'
+    $kept, $free = Get-BoardTree | Where-Object { $_.kind -eq 'obj' -and $_.w -eq 150 }
+    Assert-Equal 'the tree says which pad keeps a drag' "$($kept.keepDrag), $($free.keepDrag)" 'both, '
+    $y = $kept.y + 30
+    Touch "drag $($kept.x + 20) $y $($kept.x + 140) $y 200"
+    Start-Sleep -Milliseconds 700
+    Assert-Equal 'a drag across that pad stays on the tab' (Find-Widget { $_.kind -eq 'tabview' }).value 5
+    Assert-Equal 'and is all the pad''s own' (Ask 'take()') 'kept:press kept:release kept:click'
+    $upright, $beside = Get-BoardTree | Where-Object { $_.kind -eq 'obj' -and $_.w -eq 120 }
+    $x = $upright.x + 60
+    Touch "drag $x $($upright.y + 55) $x $($upright.y - 25) 200"
+    Start-Sleep -Milliseconds 700
+    Assert-Equal 'one up a pad that keeps those does not scroll what it is in' (Find-Widget { $_.kind -eq 'obj' -and $_.w -eq 120 }).y $upright.y
+    $x = $beside.x + 60
+    Touch "drag $x $($beside.y + 55) $x $($beside.y - 25) 200"
+    Start-Sleep -Milliseconds 1200
+    $moved = Find-Widget { $_.kind -eq 'obj' -and $_.w -eq 120 }
+    Assert-Board 'one up the pad beside it does' ($moved.y -le $upright.y - 40) "$($moved.y) $($upright.y)"
+    $null = Ask 'take(); column.clean(); listen(lv.obj(column, { ...pad, w: 240, keepDrag: "vertical" }), "upright", ...TOUCH); 0'
+    $upright = Find-Widget { $_.kind -eq 'obj' -and $_.w -eq 240 }
+    $y = $upright.y + 30
+    Touch "drag $($upright.x + 20) $y $($upright.x + 220) $y 200"
+    Start-Sleep -Milliseconds 700
+    Assert-Equal 'and one across a pad that keeps only the others swipes the tabs' (Find-Widget { $_.kind -eq 'tabview' }).value 4
+
     # ---- what the board refuses
     Assert-Equal 'a tap off the screen is refused' (Invoke-Board "touch tap $($size[0]) 5").Answer "[touch] refused tap $($size[0]) 5: that is not on the screen"
 
@@ -288,11 +318,15 @@ try {
     Touch 'drag 280 100 60 100 200'
     $null = Wait-Widget { $_.kind -eq 'tabview' -and $_.value -eq 1 }
     Start-Sleep -Milliseconds 700
-    # Down rather than across, which would swipe the tabs.
     Touch 'drag 150 80 152 130 200'
     Assert-Board 'its dot follows the finger' ([bool](Find-Widget { $_.kind -eq 'label' -and $_.text -eq 'x 152  y 130' })) 'another label'
     $dot = Find-Widget { $_.w -eq 10 -and $_.h -eq 10 -and $_.kind -eq 'obj' }
     Assert-Board 'to where it lifts' ([Math]::Abs($dot.x + 5 - 152) -le 2 -and [Math]::Abs($dot.y + 5 - 130) -le 2) "$($dot.x) $($dot.y)"
+    Touch 'drag 60 100 260 100 300'
+    Start-Sleep -Milliseconds 700
+    Assert-Equal 'a drag across its box stays on the tab' (Find-Widget { $_.kind -eq 'tabview' }).value 1
+    $dot = Find-Widget { $_.w -eq 10 -and $_.h -eq 10 -and $_.kind -eq 'obj' }
+    Assert-Board 'and the dot goes along' ([Math]::Abs($dot.x + 5 - 260) -le 2 -and [Math]::Abs($dot.y + 5 - 100) -le 2) "$($dot.x) $($dot.y)"
     $tab = Find-Widget { $_.kind -eq 'button' -and $_.part -and $_.text -eq 'System' }
     Touch "tap $(Center $tab)"
     Start-Sleep -Milliseconds 700

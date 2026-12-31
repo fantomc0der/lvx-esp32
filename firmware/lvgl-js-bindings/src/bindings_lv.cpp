@@ -62,6 +62,13 @@ static const struct { const char *name; lv_label_long_mode_t code; } kLongModes[
     {"clip", LV_LABEL_LONG_MODE_CLIP},
 };
 
+static const struct { const char *name; lv_dir_t code; } kKeptDrags[] = {
+    {"none", LV_DIR_NONE},
+    {"horizontal", LV_DIR_HOR},
+    {"vertical", LV_DIR_VER},
+    {"both", LV_DIR_ALL},
+};
+
 // Only sizes compiled into the firmware are reachable; anything else is
 // ignored so a script degrades rather than throwing. Add a size by enabling
 // LV_FONT_MONTSERRAT_<n> in lv_conf.h and adding a case here.
@@ -460,6 +467,7 @@ struct Props {
   Prop<Pair> range;
   Prop<WidgetValue> value;
   Prop<bool> scroll, hidden, clickable, fixed_digits;
+  Prop<const lv_dir_t *> keep_drag;
   Prop<bool> disabled;  // what a person operates
   Prop<const lv_label_long_mode_t *> long_mode;  // label
   Prop<const int32_t *> flex;
@@ -510,6 +518,7 @@ static bool read_props(JSContext *ctx, JSValueConst props, const lv_obj_class_t 
   in.number("border", &p->border);
   in.color("borderColor", &p->border_color);
   in.flag("clickable", &p->clickable);
+  in.word("keepDrag", kKeptDrags, &p->keep_drag);
   in.theme_word("textAlign", kTextAligns, &p->text_align);
   in.theme_number("gap", &p->gap);
   in.theme_fraction("opacity", &p->opacity);
@@ -876,16 +885,46 @@ static void before_lvgl_cb(lv_event_t *e) {
   hide_finger();
 }
 
-// A drag takes a slider's scroll chaining off, and only LVGL's own handling of a finger
-// puts it back.
-static void slider_chain_scroll(lv_obj_t *slider) {
-  lv_obj_add_flag(slider, lv_obj_get_width(slider) >= lv_obj_get_height(slider) ? LV_OBJ_FLAG_SCROLL_CHAIN_VER
-                                                                                : LV_OBJ_FLAG_SCROLL_CHAIN_HOR);
+// LVGL looks for what a drag scrolls from the widget under the finger upwards, and goes on
+// past a widget only with its flag for that direction. These are the flags that each kind has
+// without a `keepDrag`: a slider, an arc and a roller keep the drags that move them.
+static uint32_t drags_passed_on(lv_obj_t *obj) {
+  if (lv_obj_has_class(obj, &lv_arc_class)) return 0;  // a spinner too
+  if (lv_obj_check_type(obj, &lv_roller_class)) return LV_OBJ_FLAG_SCROLL_CHAIN_HOR;
+  if (!lv_obj_check_type(obj, &lv_slider_class)) return LV_OBJ_FLAG_SCROLL_CHAIN;
+  // A drag has moved it along one direction, and it keeps both until the finger lifts.
+  if (lv_slider_is_dragged(obj)) return obj->flags & LV_OBJ_FLAG_SCROLL_CHAIN;
+  return lv_obj_get_width(obj) >= lv_obj_get_height(obj) ? LV_OBJ_FLAG_SCROLL_CHAIN_VER : LV_OBJ_FLAG_SCROLL_CHAIN_HOR;
+}
+
+// Sets those flags, less what the widget's `keepDrag` keeps.
+static void hold_drags(lv_obj_t *obj) {
+  const uint32_t passed = drags_passed_on(obj);
+  const auto hold = [obj, passed](lv_obj_flag_t chain, lv_obj_flag_t kept) {
+    lv_obj_set_flag(obj, chain, (passed & chain) && !lv_obj_has_flag(obj, kept));
+  };
+  hold(LV_OBJ_FLAG_SCROLL_CHAIN_HOR, kJsvmKeepHorFlag);
+  hold(LV_OBJ_FLAG_SCROLL_CHAIN_VER, kJsvmKeepVerFlag);
+}
+
+static void set_keep_drag(lv_obj_t *obj, lv_dir_t dirs) {
+  if (!lv_obj_get_parent(obj)) return;  // the screen, which is in nothing and outlives the script
+  const auto keep = [dirs](lv_obj_t *w) {
+    lv_obj_set_flag(w, kJsvmKeepHorFlag, dirs & LV_DIR_HOR);
+    lv_obj_set_flag(w, kJsvmKeepVerFlag, dirs & LV_DIR_VER);
+    hold_drags(w);
+  };
+  keep(obj);
+  if (lv_obj_check_type(obj, &lv_dropdown_class)) keep(lv_dropdown_get_list(obj));  // which is on the screen
 }
 
 static void after_lvgl_cb(lv_event_t *e) {
   const lv_event_code_t code = lv_event_get_code(e);
   lv_obj_t *obj = static_cast<lv_obj_t *>(lv_event_get_current_target(e));
+  // LVGL has set the flags of a slider for its new size, or for the finger that has left it.
+  if (lv_obj_check_type(obj, &lv_slider_class) &&
+      (code == LV_EVENT_SIZE_CHANGED || code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST))
+    hold_drags(obj);
   if (!divides_in(obj, code)) return;
   if (lv_obj_check_type(obj, &lv_chart_class)) {
     lv_chart_t *chart = reinterpret_cast<lv_chart_t *>(obj);
@@ -902,7 +941,6 @@ static void after_lvgl_cb(lv_event_t *e) {
   if (g_hidden_finger) {
     g_hidden_finger->type = LV_INDEV_TYPE_POINTER;
     g_hidden_finger = nullptr;
-    if (code != LV_EVENT_PRESSING && lv_obj_check_type(obj, &lv_slider_class)) slider_chain_scroll(obj);
   }
   if (code == LV_EVENT_PRESSING && lv_obj_check_type(obj, &lv_arc_class)) arc_after_lvgl(obj);  // may delete obj
 }
@@ -1434,10 +1472,7 @@ static void end_press(lv_indev_t *in) {
   lv_obj_send_event(obj, LV_EVENT_PRESS_LOST, in);
   g_muted = nullptr;
   if (roller) roller_select(obj, value);
-  if (slider) {
-    lv_slider_set_value(obj, value, LV_ANIM_OFF);
-    slider_chain_scroll(obj);
-  }
+  if (slider) lv_slider_set_value(obj, value, LV_ANIM_OFF);
   // Which a chart forgets only on a release, and raises "change" for a different one.
   if (lv_obj_check_type(obj, &lv_chart_class)) reinterpret_cast<lv_chart_t *>(obj)->pressed_point_id = LV_CHART_POINT_NONE;
 
@@ -1705,6 +1740,7 @@ static void apply_props(lv_obj_t *obj, const Props &p) {
   if (p.radius.given) lv_obj_set_style_radius(obj, p.radius.v, 0);
   if (p.scroll.given) lv_obj_set_flag(obj, LV_OBJ_FLAG_SCROLLABLE, p.scroll.v);
   if (p.hidden.given) lv_obj_set_flag(obj, LV_OBJ_FLAG_HIDDEN, p.hidden.v);
+  if (p.keep_drag.v) set_keep_drag(obj, *p.keep_drag.v);
 
   // flex: children lay themselves out, so the parent adapts to any resolution
   // instead of the script hardcoding each child's position.
