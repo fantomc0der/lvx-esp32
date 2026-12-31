@@ -11,11 +11,49 @@
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <vector>
 
-bool jsvm_write_file(fs::FS &fs, const char *path, const char *data, size_t len, bool append) {
+// Puts a text in the place of an old one, where both fit into the first sector of the file.
+// Emptying the file first and filling it again is seven sectors for FatFs: the directory
+// entry, both copies of the FAT, the text, both copies again and the entry again. This is
+// two, the text and the entry, and none for the text that is there already. On the flash
+// partition each of them is erased and written again, which takes about 40 ms.
+//
+// The text and what covers the rest of the old one go into the sector in one piece. So when
+// the power goes before the entry has the new size, spaces are behind the new text and never
+// the end of the old one.
+//
+// False means that nothing was changed, because the file is not there, is larger or cannot
+// be read. Otherwise *ok says whether the text is in it.
+static bool write_in_place(const char *full, const char *data, size_t len, size_t sector, bool *ok) {
+  const int fd = open(full, O_RDWR);
+  if (fd < 0) return false;
+  struct stat st;
+  const size_t old = fstat(fd, &st) == 0 ? st.st_size : SIZE_MAX;
+  const size_t all = std::max(old, len);
+  char *buf = all <= sector ? static_cast<char *>(malloc(all)) : nullptr;
+  if (!buf || pread(fd, buf, old, 0) != static_cast<ssize_t>(old)) {
+    free(buf);
+    close(fd);
+    return false;
+  }
+  bool done = old == len && memcmp(buf, data, len) == 0;
+  if (!done) {
+    memcpy(buf, data, len);
+    memset(buf + len, ' ', all - len);
+    done = write(fd, buf, all) == static_cast<ssize_t>(all) && (all == len || ftruncate(fd, len) == 0);
+  }
+  free(buf);
+  const bool closed = close(fd) == 0;
+  *ok = closed && done;
+  return true;
+}
+
+bool jsvm_write_file(fs::FS &fs, const char *path, const char *data, size_t len, bool append, size_t sector) {
   const char *mount = fs.mountpoint();
   if (!mount) return false;
   const size_t mount_len = strlen(mount);
@@ -24,6 +62,11 @@ bool jsvm_write_file(fs::FS &fs, const char *path, const char *data, size_t len,
   if (!full) return false;
   memcpy(full, mount, mount_len);
   strcpy(full + mount_len, path);
+  bool ok = false;
+  if (!append && len && write_in_place(full, data, len, sector, &ok)) {
+    free(full);
+    return ok;
+  }
   const int fd = open(full, O_WRONLY | O_CREAT | (append ? O_APPEND : O_TRUNC), 0666);
   free(full);
   if (fd < 0) return false;
@@ -72,7 +115,7 @@ bool jsvm_replace_file(fs::FS &fs, const char *path, const char *data, size_t le
   // needs it, and otherwise it stays until that is.
   const bool stale = fs.exists(over.c_str());
   if (there && stale) fs.remove(over.c_str());
-  if (!jsvm_write_file(fs, temp.c_str(), data, len, false) || !fs.rename(temp.c_str(), there ? over.c_str() : path)) {
+  if (!jsvm_write_file(fs, temp.c_str(), data, len, false, kJsvmCardSector) || !fs.rename(temp.c_str(), there ? over.c_str() : path)) {
     fs.remove(temp.c_str());
     return false;
   }

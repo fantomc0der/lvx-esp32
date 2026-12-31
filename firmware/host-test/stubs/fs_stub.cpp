@@ -3,6 +3,7 @@
 #include "FS.h"
 
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -172,13 +173,14 @@ void FS::host_clear() {
   capacity_ = SIZE_MAX;
   fail_close_ = false;
   fail_remove_ = false;
+  fail_stat_ = false;
   fail_rename_ = 0;
   read_limit_ = SIZE_MAX;
   changes_left_ = SIZE_MAX;
   unmounted_ = false;
 }
 
-// ---------------------------------------------------------------- open(), write(), close()
+// ---------------------------------------------------------------- open() and what takes its result
 
 static std::vector<FS *> &mounted() {
   static std::vector<FS *> list;
@@ -200,21 +202,44 @@ int FS::host_open(const std::string &path, int flags) {
   if (((flags & O_TRUNC) || !files_.count(p)) && !may_change()) return -1;
   if (flags & O_TRUNC) files_[p].clear();
   files_[p];
-  handles_.push_back({p, true});
+  handles_.push_back({p, true, 0, (flags & O_APPEND) != 0});
   return handles_.size() - 1;
 }
 
-// Takes at most 4 KB at a time and says so, which write() may do. Every file is written
-// from its end on, since both ways of opening one here start there.
+size_t FS::host_open_files() const {
+  return std::count_if(handles_.begin(), handles_.end(), [](const Handle &h) { return h.open; });
+}
+
+long FS::host_read(int fd, void *data, size_t len, size_t at) {
+  const std::vector<uint8_t> &file = files_[handles_[fd].path];
+  const size_t n = std::min({len, file.size() - std::min(at, file.size()), std::exchange(read_limit_, SIZE_MAX)});
+  if (n) memcpy(data, file.data() + at, n);
+  return n;
+}
+
+// Only ever shorter here.
+int FS::host_truncate(int fd, size_t len) {
+  std::vector<uint8_t> &file = files_[handles_[fd].path];
+  if (len > file.size() || !may_change()) return -1;
+  file.resize(len);
+  return 0;
+}
+
+// Takes at most 4 KB at a time and says so, which write() may do.
 long FS::host_write(int fd, const void *data, size_t len) {
   if (!handles_[fd].open) return -1;
   size_t used = 0;
   for (const auto &kv : files_) used += kv.second.size();
-  const size_t n = std::min({len, size_t{4096}, capacity_ - std::min(used, capacity_)});
+  Handle &h = handles_[fd];
+  std::vector<uint8_t> &file = files_[h.path];
+  const size_t at = h.append ? file.size() : h.at;
+  // What is written over needs no room.
+  const size_t room = file.size() - at + capacity_ - std::min(used, capacity_);
+  const size_t n = std::min({len, size_t{4096}, room});
   if ((n == 0 && len != 0) || !may_change()) return -1;
-  const uint8_t *bytes = static_cast<const uint8_t *>(data);
-  std::vector<uint8_t> &file = files_[handles_[fd].path];
-  file.insert(file.end(), bytes, bytes + n);
+  if (at + n > file.size()) file.resize(at + n);
+  if (n) memcpy(file.data() + at, data, n);
+  h.at = at + n;
   return n;
 }
 
@@ -240,6 +265,9 @@ extern "C" {
 int __real_open(const char *path, int flags, ...);
 ssize_t __real_write(int fd, const void *data, size_t len);
 int __real_close(int fd);
+ssize_t __real_pread(int fd, void *data, size_t len, off_t at);
+int __real_fstat(int fd, struct stat *st);
+int __real_ftruncate(int fd, off_t len);
 
 int __wrap_open(const char *path, int flags, ...) {
   const std::vector<fs::FS *> &list = fs::mounted();
@@ -265,5 +293,24 @@ ssize_t __wrap_write(int fd, const void *data, size_t len) {
 int __wrap_close(int fd) {
   fs::FS *stub = stub_of(fd);
   return stub ? stub->host_close((fd - kFirstFd) % kFdsEach) : __real_close(fd);
+}
+
+ssize_t __wrap_pread(int fd, void *data, size_t len, off_t at) {
+  fs::FS *stub = stub_of(fd);
+  return stub ? stub->host_read((fd - kFirstFd) % kFdsEach, data, len, at) : __real_pread(fd, data, len, at);
+}
+
+int __wrap_fstat(int fd, struct stat *st) {
+  fs::FS *stub = stub_of(fd);
+  if (!stub) return __real_fstat(fd, st);
+  *st = {};
+  st->st_mode = S_IFREG;
+  st->st_size = stub->host_size((fd - kFirstFd) % kFdsEach);
+  return st->st_size < 0 ? -1 : 0;
+}
+
+int __wrap_ftruncate(int fd, off_t len) {
+  fs::FS *stub = stub_of(fd);
+  return stub ? stub->host_truncate((fd - kFirstFd) % kFdsEach, len) : __real_ftruncate(fd, len);
 }
 }
