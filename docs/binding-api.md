@@ -174,7 +174,7 @@ Firmware older than this ignores the prop, and the text jitters there.
 const numbers = lv.textWidth("00:00", { font: 20, fixedDigits: true });
 ```
 
-Other props are ignored, and so is a `font` that is not one of the five sizes. A missing text throws a `TypeError`, and so does a second argument that is no object. The time it takes grows with the text. Firmware older than this has no `lv.textWidth`, so calling it throws a `TypeError` there.
+Other props are ignored, and so is a `font` that is not one of the five sizes. A missing text throws a `TypeError`, and so does a second argument that is no object. 1,000 characters take about 2 ms on this board, and more take longer in proportion. Firmware older than this has no `lv.textWidth`, so calling it throws a `TypeError` there.
 
 ### A row with columns
 
@@ -206,7 +206,7 @@ addRow("11:11", "A long name for some work", "1:15");
 - **To change a column, keep its label** and `.set()` that. The row's own `text` goes to the first label inside it, whoever made that, so with columns it changes the first one.
 - **An icon in front of a text** needs no columns: `list.add(lv.symbol.wifi + "  Network")`.
 
-To turn a row with a caption into one with columns, `.clean()` it first. A `text` that is set on a row without a label makes a caption, like the one `add(text)` makes. `.clean()`, `.delete()` and `.index()` work on the columns of a row as on the children of any widget. Each label takes [memory for widgets](#how-many-widgets-fit), so a list of rows with three columns holds far fewer rows than one with captions. On firmware older than this, `list.add()` makes an empty caption, which leaves the columns too little room; `list.add("").clean()` is a row without one on any firmware.
+To turn a row with a caption into one with columns, `.clean()` it first. A `text` that is set on a row without a label makes a caption, like the one `add(text)` makes. `.clean()`, `.delete()` and `.index()` work on the columns of a row as on the children of any widget. Each label takes [memory for widgets](#how-many-widgets-fit), so there is room for fewer rows: one like those above takes about 1,000 bytes of it on this board, and one with a caption 450. On firmware older than this, `list.add()` makes an empty caption, which leaves the columns too little room; `list.add("").clean()` is a row without one on any firmware.
 
 ### Opacity
 
