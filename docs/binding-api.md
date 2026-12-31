@@ -710,7 +710,7 @@ Credentials are write-only by design: a script can set them but no API hands the
 ## sys
 
 - `sys.heap()` → `{ internal, psram, internalLargest, psramLargest, internalMin, psramMin }`, in bytes, for the two memories of the chip: the 8 MB of PSRAM, where a script and all it makes live, and the internal RAM that Wi-Fi and the display need. `internal` and `psram` are what is free now. The two `Largest` are the longest piece in one, which is what a single string or buffer has to fit into: far below the free total means that the memory is in fragments. The two `Min` are the least that was ever free since the board started, whichever app that was, so they only fall; they show how close it came to running out. All of them count everything on the board, so they move with Wi-Fi, with a request that is under way and with garbage the engine has not collected, and none of them is a way to [look for a leak](#looking-for-a-leak)
-- `sys.gc()` → collects the script's garbage, and returns `{ bytes, objects, blocks }` of what is left: [what they count](#looking-for-a-leak). It may be called anywhere, a handler or a timer included, and frees nothing that anything still refers to. An app has no need of it, because the engine collects by itself, and everything stands still while it runs: GCTIME
+- `sys.gc()` → collects the script's garbage, and returns `{ bytes, objects, blocks }` of what is left: [what they count](#looking-for-a-leak). It may be called anywhere, a handler or a timer included, and frees nothing that anything still refers to. Everything stands still while it runs, which was 5 ms for an app with next to nothing in it and 130 ms for one with 10,000 objects more, so keep it out of what runs often. The engine collects by itself as an app goes on, and an app needs this call only if it drops large strings along with things that refer to each other: the engine does not count large pieces when it decides whether to collect, and 80 such strings of 100 KB used up the PSRAM and ended in `InternalError: out of memory`
 - `sys.battery()` → volts, or `null` when the ADC is unavailable (GPIO12 is ADC2, which the WiFi driver arbitrates; also `null`-prone while the radio is busy)
 - `sys.uptime()` → milliseconds since boot, as a whole number that only goes up. It does not wrap: it is a 64-bit count underneath, exact as a JavaScript number for longer than any board will last. This is the clock to measure with, because nothing sets it while the app runs. Store when something ends and work out what is left each time, rather than counting timer ticks, since a late tick then costs a late repaint and not lost time: `const endAt = sys.uptime() + length`, then `endAt - sys.uptime()`. It restarts from zero at every reboot, so a value saved to storage means nothing to the next boot
 - `sys.fps()` → panel flushes over the last 1 s window (host-measured)
@@ -725,7 +725,7 @@ Credentials are write-only by design: a script can set them but no API hands the
 
 ### Looking for a leak
 
-Free memory cannot tell a leak from garbage. QuickJS frees most things the moment nothing refers to them, but things that refer to each other, as a timer's handle and the function that stops it do, wait for a collection, and the engine makes one only when its heap has grown by half. So `sys.heap().psram` falls and rises by tens of kilobytes in an app that leaks nothing. Compare two calls of `sys.gc()` instead, with the thing that you suspect done many times in between:
+Free memory cannot tell a leak from garbage. QuickJS frees most things the moment nothing refers to them, but things that refer to each other, as a timer's handle and the function that stops it do, wait for a collection, and the engine makes one only now and then, when enough new things have been made. So `sys.heap().psram` falls and rises by tens of kilobytes in an app that leaks nothing. Compare two calls of `sys.gc()` instead, with the thing that you suspect done many times in between:
 
 ```js
 function leakCheck(change, rounds = 20) {
@@ -750,10 +750,10 @@ What the three do and do not count:
 | | Counts | Leaves out |
 |---|---|---|
 | `objects` | Every object, array, function and handle there is, the engine's own included | Strings and numbers |
-| `bytes` | What those take, with their strings and the app's code, as the engine works it out | What is inside a `Map`, a `Set` or a promise, unless it is an object |
+| `bytes` | What those take, with their strings and the app's code, as the engine works it out | What is inside a `Map`, a `Set` or a promise, unless it is an object, and a string that only a variable of the running function holds |
 | `blocks` | Every piece of memory that the engine holds, with nothing left out | How large they are |
 
-All three are the script's own. A widget is LVGL's, so one that is never deleted shows only through the handlers it was given. What Wi-Fi, a request or a file has open is in neither, and that is what `sys.heap()` is for.
+All three are the script's own. A widget is LVGL's, so one that is never deleted shows only through the handlers it was given. What Wi-Fi, a request or a file has open is in none of them, and that is what `sys.heap()` is for.
 
 ### What time it is
 

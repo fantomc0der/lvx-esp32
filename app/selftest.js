@@ -993,10 +993,12 @@ check("sys.gc() frees cycles, and counts what is kept", () => {
   for (let i = 0; i < 2; i++) { cycles(); "x".repeat(2); before = sys.gc(); }
   cycles();
   const dropped = sys.gc();
-  const kept = cycles(), text = "x".repeat(50000), after = sys.gc();
+  const kept = cycles();
+  kept[0].text = "x".repeat(50000);
+  const after = sys.gc();
   // The result in `dropped` is another object that is held, and an array.
-  return dropped.objects === before.objects && after.objects === before.objects + 202 && kept.length === 200 &&
-    after.bytes - dropped.bytes > 50000 + 200 * 16 && text.length === 50000 && after.blocks > dropped.blocks + 200 ||
+  return dropped.objects === before.objects && after.objects === before.objects + 202 &&
+    after.bytes - dropped.bytes > 50000 + 200 * 16 && after.blocks > dropped.blocks + 200 ||
     JSON.stringify([before, dropped, after]);
 });
 let collected;
