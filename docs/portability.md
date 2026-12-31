@@ -106,6 +106,6 @@ One rule about that struct: everything in it is borrowed. `jsvm_app_begin()` cop
 
 So a whole board sketch is: bring LVGL up however the hardware requires, implement three hooks, fill in that struct, and call two functions. This board's is 193 lines, and roughly 70 of them are the display stack.
 
-The supervisor is opt-in. A product that wants its own boot rules, no corner button, or a different serial protocol skips `jsvm_app_begin()` entirely and drives `jsvm_start()`, `jsvm_stop()` and `jsvm_pump()` itself, turning the panel on with `jsvm_set_backlight()`, since nothing else will; that is the interface the supervisor is written against, with no privileged access.
+The supervisor is opt-in. A product that wants its own boot rules, no corner button, or a different serial protocol skips `jsvm_app_begin()` entirely and drives `jsvm_start()`, `jsvm_stop()` and `jsvm_pump()` itself, turning the panel on with `jsvm_set_backlight()`, since nothing else will, and replacing a script that hung once `jsvm_script_ended()` says so; that is the interface the supervisor is written against, with no privileged access.
 
 Worth knowing why it exists at all, since it reads like premature generality: it was in the sketch first. A port attempt to a different board copied those 388 lines, both copies then acquired separate bugs, and the port was abandoned partly because of the divergence. Policy that gets copied per board is policy that drifts, so it lives on the library side of the seam.

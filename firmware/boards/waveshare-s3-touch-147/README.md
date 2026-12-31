@@ -10,7 +10,7 @@ Two docs cover the layers above: [`docs/binding-api.md`](../../../docs/binding-a
 
 1. `/app.js` on the microSD card (SD_MMC 4-bit)
 2. `/app.js` on the 9.9 MB FATFS flash partition (formatted automatically on first use)
-3. a built-in fallback screen that says "no app.js found" — also shown when the loaded script throws at boot
+3. a built-in fallback screen that says "app.js did not start", also shown when `/app.js` throws or [hangs](../../../docs/binding-api.md#a-call-has-5-seconds)
 
 Both filesystems are mounted once in `setup()` and handed to the supervisor, which is what gives scripts a real `fs` API. The tradeoff: swapping cards needs a reset.
 

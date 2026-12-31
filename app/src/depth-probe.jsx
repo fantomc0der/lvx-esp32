@@ -113,45 +113,49 @@ function plainDepth() {
   return n;
 }
 
-// A yes at `lo` and a no at `hi` close in on the deepest yes.
-function search(lo, hi, fits) {
+// A yes at `lo` and a no at `hi` close in on the deepest yes. A frame before each try,
+// because a call into a script has 5 seconds, and one try takes a part of one.
+async function search(fits) {
+  let lo = 3, hi = DEEPEST;
   while (hi - lo > 1) {
     const mid = (lo + hi) >> 1;
-    if (fits(mid)) lo = mid; else hi = mid;
+    await frame();
+    if (await fits(mid)) lo = mid; else hi = mid;
   }
   return lo;
 }
 
-// Apps mount while their file is being evaluated, so that is where these run.
-const found = {};
+// Calls fn `calls` deeper in the stack, of which this and fn are two.
+const under = (calls, fn) => calls > 2 ? under(calls - 1, fn) : fn();
+
 if (!globalThis.depthProbeOnly) {
-  console.log("plain calls while the file is evaluated: " + plainDepth());
-  for (const shape in SHAPES) for (const bottom in BOTTOMS)
-    found[shape + " " + bottom] = [search(3, DEEPEST, d => mountProbe(shape, bottom, "mount", d))];
-  searchUpdates();
+  const inFile = plainDepth();
+  console.log("plain calls while the file is evaluated: " + inFile);
+  run(inFile);
 }
 
-async function searchUpdates() {
+async function run(inFile) {
   await frame();
-  console.log("plain calls after a promise: " + plainDepth());
+  const afterPromise = plainDepth();
+  console.log("plain calls after a promise: " + afterPromise);
   await new Promise(done => {
     const t = lv.timer(10, () => { t.stop(); console.log("plain calls in a timer: " + plainDepth()); done(); });
   });
 
   let pass = 0, fail = 0, least = DEEPEST;
   for (const shape in SHAPES) for (const bottom in BOTTOMS) {
-    const row = found[shape + " " + bottom];
+    // Apps mount while their file is being evaluated, with a little less stack than here.
+    const row = [await search(depth =>
+      under(afterPromise - inFile, () => mountProbe(shape, bottom, "mount", depth)))];
     for (const op of ["update", "fill"]) {
       // One that does not mount first cannot be updated, and counts as too deep.
-      let lo = 3, hi = DEEPEST;
-      while (hi - lo > 1) {
-        const mid = (lo + hi) >> 1;
-        let fits = mountProbe(shape, bottom, op, mid);
+      row.push(await search(async depth => {
+        if (!mountProbe(shape, bottom, op, depth)) return false;
         await frame();
-        if (fits) { depthProbe.step(); await frame(); fits = !failed; }
-        if (fits) lo = mid; else hi = mid;
-      }
-      row.push(lo);
+        depthProbe.step();
+        await frame();
+        return !failed;
+      }));
     }
     const ok = Math.min(...row) >= PROMISED;
     if (ok) pass++; else fail++;

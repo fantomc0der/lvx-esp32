@@ -50,7 +50,8 @@ class JsvmScriptCall {
 void jsvm_report_exception();
 
 // Calls fn and reports (never propagates) an exception, so a broken script
-// handler cannot unwind into C. Does nothing for a script that was ended. BORROWS fn: JS_Call does not retain it, so the
+// handler cannot unwind into C. Does nothing for a script that was ended.
+// BORROWS fn: JS_Call does not retain it, so the
 // caller must hold a reference for the whole call. Never pass a value that the
 // callback itself could free — dup it first. That is the rule the trampolines
 // exist to honour.

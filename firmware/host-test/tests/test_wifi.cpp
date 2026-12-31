@@ -102,6 +102,34 @@ void an_exit_handler_that_uses_the_radio() {
   check_eq("exit: nothing of them is leaked", host_heap_live_bytes(), base);
 }
 
+// Both hand script their answer from a timer of their own, and script can already run
+// while they make it.
+void an_answer_that_hangs() {
+  struct { const char *name, *body, *want; } const kCases[] = {
+      {"a scan's callback", "wifi.scan(() => { console.log('hung=yes'); while (true) {} });", "yes"},
+      {"a setter that sees the answer to a fetch",
+       "Object.defineProperty(Object.prototype, 'status', { set() { console.log('hung=yes'); while (true) {} } });\n"
+       "fetch('http://a/').then(() => console.log('hung=settled'));", "yes"},
+      {"what a fetch is followed by", "fetch('http://a/').then(() => { console.log('hung=yes'); while (true) {} });", "yes"},
+  };
+  for (const auto &c : kCases) {
+    const std::string name = std::string("hangs: ") + c.name;
+    const size_t base = host_heap_live_bytes();
+    const size_t mark = host_serial_mark();
+    check((name + ": evaluates").c_str(), run_script((std::string("wifi.save('net', 'secret');\n") + c.body).c_str()));
+    host_run_tasks();
+    host_clock_run(100);
+    host_tick(600);
+    host_clock_run(0);
+    check_printed(name.c_str(), mark, "hung", c.want);
+    check((name + ": ends the script").c_str(), jsvm_script_ended());
+    host_tick(600);
+    check((name + ": and nothing more is heard").c_str(), !host_serial_contains_since(mark, "hung=settled"));
+    finish();
+    check_eq((name + ": nothing is leaked").c_str(), host_heap_live_bytes(), base);
+  }
+}
+
 // test_reentrancy does this for the other modules. A function added to this one has
 // to be named here, which is the moment to give it a case if it converts anything.
 void every_function_is_known() {
@@ -153,6 +181,7 @@ int main() {
   a_url_that_throws_or_disconnects();
   saving_is_all_or_nothing();
   an_exit_handler_that_uses_the_radio();
+  an_answer_that_hangs();
   every_function_is_known();
 
   host_lvgl_end();

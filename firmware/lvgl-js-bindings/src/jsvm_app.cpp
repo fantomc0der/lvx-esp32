@@ -265,16 +265,30 @@ static bool startScript(const char *src, const char *name) {
   return jsvm_start(src, name);
 }
 
-static void runBuiltIn() {
+static void runApp(const char *path);
+
+// What comes after a script that failed: the launcher, or the built-in screen if that
+// is what failed.
+static void runInsteadOf(const char *path) {
+  // All that can have been asked for by now is the launcher, with the button. That
+  // comes anyway, or is what failed.
+  g_next_app[0] = '\0';
+  if (strcmp(path, g_cfg.launcher) != 0) {
+    Serial.println("[app] falling back to the launcher");
+    runApp(g_cfg.launcher);
+    return;
+  }
+  jsvm_stop();
   Serial.println("[app] no launcher, using the built-in screen");
   startScript(kFallbackScript, "built-in fallback");
   g_current_app[0] = '\0';
+  updateCornerButton();
 }
 
-// Starts an app. A missing or throwing app falls back to the launcher, and
-// a broken launcher falls back to the built-in screen. Recursion is bounded at
-// one level: the retry always targets the launcher, which takes the built-in
-// branch if it fails.
+// Starts an app. A missing or throwing app, or one that hangs, falls back to the
+// launcher, and a broken launcher falls back to the built-in screen. Recursion is
+// bounded at one level: the retry always targets the launcher, which takes the
+// built-in branch if it fails.
 static void runApp(const char *path) {
   jsvm_stop();
 
@@ -287,43 +301,24 @@ static void runApp(const char *path) {
   } else {
     Serial.printf("[app] %s not found\n", path);
   }
-
-  if (ok) {
-    strncpy(g_current_app, path, sizeof(g_current_app) - 1);
-    g_current_app[sizeof(g_current_app) - 1] = '\0';
-  } else {
+  if (!ok) {
     if (jsvm_script_ended()) showEnded(path);
-    // All that can be asked for while a script evaluates is the launcher, with the
-    // button. That comes now, or is what failed.
-    g_next_app[0] = '\0';
-    jsvm_stop();
-    if (strcmp(path, g_cfg.launcher) != 0) {
-      Serial.println("[app] falling back to the launcher");
-      runApp(g_cfg.launcher);
-      return;
-    }
-    runBuiltIn();
+    runInsteadOf(path);
+    return;
   }
 
+  strncpy(g_current_app, path, sizeof(g_current_app) - 1);
+  g_current_app[sizeof(g_current_app) - 1] = '\0';
   updateCornerButton();
 }
 
 // Replaces the running script after the core has ended it. Not by itself: a loop that
 // ran once will run again, and on a launcher that would leave no way to anywhere else.
-// What a person asked for while it hung comes first, except for that launcher.
+// Another app that somebody asked for while it hung comes first.
 static void leaveEnded() {
   showEnded(g_current_app[0] ? g_current_app : "the built-in screen");
-  const bool was_launcher = strcmp(g_current_app, g_cfg.launcher) == 0;
   if (g_next_app[0] && strcmp(g_next_app, g_cfg.launcher) != 0) return;
-  g_next_app[0] = '\0';
-  if (was_launcher) {
-    jsvm_stop();
-    runBuiltIn();
-    updateCornerButton();
-  } else {
-    Serial.println("[app] falling back to the launcher");
-    runApp(g_cfg.launcher);
-  }
+  runInsteadOf(g_current_app);
 }
 
 // ---------------------------------------------------------------- serial
