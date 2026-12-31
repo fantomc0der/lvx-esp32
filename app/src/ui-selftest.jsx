@@ -712,16 +712,28 @@ async function run() {
   // A prop that calls .update() as the C layer converts it, for a widget that is there and
   // for one that is being made.
   const converted = [];
-  for (const made of [false, true]) for (const how of ["value", "range"]) {
+  for (const made of [false, true]) for (const how of ["value", "range", "entry"]) {
     let calls = 0;
     const w = { current: null };
     const at = (value, more) => <slider ref={w} value={value} {...more} />;
     const v = { valueOf() { if (!calls++) quitting.tree.update(at(3)); return 60; } };
     quitting.tree = render(made ? null : at(1), hall);
-    quitting.tree.update(how === "value" ? at(v) : at(60, { range: [v, 90] }));
+    quitting.tree.update(how === "value" ? at(v) : at(60, { range: how === "range" ? [v, 90] : { 0: v, 1: 90 } }));
     converted.push(calls > 0 && w.current !== null && w.current.value() === 3 && count(hall) === 1 || `${how}, ${made ? "made" : "patched"}`);
     render(null, hall);
   }
+  // An object that is read by its entries, and that a getter of it keeps for later.
+  let source = null;
+  const later = [], range = { 0: 5, get 1() { source = this; return 9; }, valueOf: () => 7 };
+  const Later = () => {
+    if (later.length) return null;
+    quitting.tree.update(null);
+    try { later.push(source === range, +source); } catch (e) { later.push(typeof e); }
+    return null;
+  };
+  quitting.tree = render(<slider range={range} value={8} />, hall);
+  quitting.tree.update(<Later />);
+  render(null, hall);
   const objects = {};
   const word = { toString: () => "two" }, n = { valueOf: () => 1 };
   const keepIn = name => w => { if (w) objects[name] = w; };
@@ -763,6 +775,8 @@ async function run() {
     moved.every(m => m === true) || moved.join());
   check("a prop whose conversion calls .update() is not written over what that rendered", () =>
     converted.every(c => c === true) || converted.join());
+  check("an object that a prop was read from is a number to a body that has called .update()", () =>
+    later.join() === "true,7" || later.join());
   check("an object for a prop is what it is converted to", () => objectsAre === "5,6,1,two" || objectsAre);
   check("useReducer reduces at once and renders within a frame", () =>
     beforeFrame === "2 1" && counted === 6 || `${beforeFrame} ${counted}`);
