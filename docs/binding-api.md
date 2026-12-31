@@ -709,7 +709,7 @@ What happens then:
 
 A line typed over serial has 5 seconds too, but only the line is stopped and the app goes on. The error is then `the line did not return for 5000 ms and was stopped`.
 
-**The time is looked at after every 10,000 calls or turns of a loop**, and after as many steps of a regular expression, which is every few milliseconds in ordinary code. It is not looked at inside a native function, such as `JSON.parse()`, `fs.write()` or `.set()`, so one that is slow is finished first, and a loop that does little but call slow ones can go on past the 5 seconds until its 10,000 are full. A call that returns by itself is never held against the app, however long it took.
+**The time is looked at after every 10,000 calls or turns of a loop**, and after as many steps of a regular expression, which is some 25 ms of a plain loop. It is not looked at inside a native function, such as `JSON.parse()`, `fs.write()` or `.set()`, so one that is slow is finished first, and a loop that does little but call slow ones can go on past the 5 seconds until its 10,000 are full. A call that returns by itself is never held against the app, however long it took.
 
 A long-press of BOOT is noticed while a script is busy, also if the button is up again by the time the call returns. It does not cut the call short, which may be in the middle of a save. The launcher opens once it is over.
 

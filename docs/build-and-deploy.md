@@ -102,10 +102,10 @@ Note that the stored copy always ends with exactly one more newline than the fil
 .\push.ps1 app\selftest.js -Dest /app.js -Until 'SELFTEST \d+ passed'
 ```
 
-It takes about 12 seconds on the board, after about 35 to send it. It exercises the binding surface and prints a `PASS`/`FAIL` line per check, or `SKIP` and why for one that the board's state rules out, ending with a count:
+It takes about 15 seconds on the board, after about 35 to send it. It exercises the binding surface and prints a `PASS`/`FAIL` line per check, or `SKIP` and why for one that the board's state rules out, ending with a count:
 
 ```
-SELFTEST 189 passed, 0 failed, 1 skipped
+SELFTEST 191 passed, 0 failed, 1 skipped
 ```
 
 Anything other than `0 failed` means the bindings regressed. One check needs Wi-Fi to be connected and one needs it not to be, so one is always skipped; run it connected after a change to `fetch()`. It covers widget construction, props, values, chaining, misuse rejection, `sys.*`, `fs.*`, timers, promise resolution, and the `.delete()`/`.index()` pair the component runtime is built on, plus regression checks for two use-after-free bugs that were found on hardware (a timer callback stopping its own timer, and a widget handle used after its container was cleaned). The last checks are what one app leaves the next, and what its [exit handlers](binding-api.md#when-the-app-is-left) did, so the script finishes by launching a second one it writes to `/selftest-next.js`, which makes those checks and has already deleted its own file. That one then hangs on purpose, for [the firmware to end it](binding-api.md#a-call-has-5-seconds) and go back to `/app.js`, which is the selftest again. This time it finds what the second one noted, checks how long that took and prints the `SELFTEST` line. So a red bar at the top of the screen near the end belongs to the test. Deployed under another path the script skips that part. Touch-driven behaviour is not covered, since a tap cannot be synthesized, and neither is any answer from a network. Run it after any change to the binding library, then re-deploy `app.js`.

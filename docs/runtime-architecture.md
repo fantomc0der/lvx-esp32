@@ -148,10 +148,11 @@ There is one task, so script that does not return takes the display, the touch p
 | Anything else in one (`weather.js`, showing a forecast that has arrived) | 0.67 s |
 | Parsing 235 KB of JSON, nearly the most that `fs.read()` returns | 0.85 s |
 | Building that text | 1.9 s |
+| Making labels until [LVGL's memory is full](#a-script-that-uses-up-lvgls-memory) | 2.3 s |
 | An empty loop of 1,000,000 turns | 2.4 s |
-| The top level of `app/selftest.js`, some 170 checks | 3.1 s |
+| The top level of `app/selftest.js`, some 180 checks | 3.5 s |
 
-So 5 seconds are seven times what any shipped app needs, and 1.6 times the selftest, which is the tightest. Checks added there that take long belong in its timers. `app/ui-selftest.js` and `app/depth-probe.js` search for longer than that, so they pause for a frame between the steps.
+So 5 seconds are seven times what any shipped app needs, and 1.4 times the selftest, which is the tightest. Checks added there that take long belong in its timers. `app/ui-selftest.js` and `app/depth-probe.js` search for longer than that, so they pause for a frame between the steps.
 
 **What is over then.** The whole script, except for a line over serial. It was cut off at an arbitrary point, no `finally` ran, and what looped once will loop again: letting a timer go on would give a panel that freezes for 5 seconds at a time. So the destructor of the outermost `JsvmScriptCall` sets `jsvm_script_ended()` and drops a pending launch, `allowed()` is false from then on, and nothing of the script is called again. An LVGL pass that is under way goes on, with every trampoline returning at once. Nothing is torn down there, because LVGL, and possibly the engine, is still on the stack. The exit handlers are the exception. They run as part of the `jsvm_stop()` that follows, since what a person had not saved yet is worth 2 more seconds, and state that a call left half-way is no different from what a handler that threw leaves. If they hang, their own time ends them. A script that was ended while it evaluated is a script that failed to evaluate: `jsvm_start()` returns false, and the handlers are dropped.
 
