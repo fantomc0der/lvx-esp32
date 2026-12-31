@@ -2642,6 +2642,74 @@ void a_touch_goes_through_a_box() {
   }
 }
 
+// LVGL looks for what to scroll from the widget under the finger upwards, and a box that
+// is not clickable is never that widget. So a drag on its labels goes to what is behind.
+void a_box_that_scrolls_is_dragged_when_it_is_clickable() {
+  static const struct { const char *props; int child; bool scrolls; const char *heard; } kDrags[] = {
+      // The children are a label and a button. -1 is below both, on the box itself.
+      {"scroll: true", 0, false, "behind"},  {"scroll: true, clickable: true", 0, true, "box"},
+      {"scroll: true", -1, false, "behind"}, {"scroll: true, clickable: true", -1, true, "box"},
+      {"scroll: true", 1, true, "button"},   {"scroll: true, clickable: true", 1, true, "button"},
+      {"clickable: true", 0, false, "box"},  {"", 1, false, "button"},
+  };
+  for (auto &d : kDrags) {
+    const std::string name = std::string("box: { ") + d.props + " } dragged on " +
+                             (d.child < 0 ? "itself" : d.child ? "a button" : "a label");
+    check((name + ", script evaluates").c_str(), run_script((std::string(R"JS(
+      globalThis.heard = [];
+      const behind = lv.obj(lv.screen(), { w: 300, h: 160, pad: 0, scroll: false }).on("press", () => heard.push("behind"));
+      const b = lv.box(behind, { w: 200, h: 100, )JS") + d.props + R"JS( }).on("press", () => heard.push("box"));
+      lv.label(b, { text: "one", w: 100, h: 30 });
+      lv.button(b, { y: 30, w: 100, h: 30 }).on("press", () => heard.push("button"));
+      lv.label(b, { text: "last", y: 200 });
+    )JS").c_str()));
+    Finger finger;
+    draw_a_frame();
+    lv_obj_t *box = nth_child({0, 0});
+    lv_obj_t *on = d.child < 0 ? nullptr : lv_obj_get_child(box, d.child);
+    Finger::at = {box->coords.x1 + 50, on ? on->coords.y1 + 15 : box->coords.y1 + 80};
+    Finger::down = true;
+    host_tick(40);
+    for (int i = 0; i < 6; i++) { Finger::at.y -= 8; host_tick(20); }
+    lift();
+    host_tick(600);
+    check_eq((name + ", scrolls").c_str(), lv_obj_get_scroll_y(box) > 0, d.scrolls);
+    check_js((name + ", who has the press").c_str(), "heard.join()", d.heard);
+    jsvm_stop();
+    host_settle();
+  }
+
+  // The example under "A box and a card" in docs/binding-api.md.
+  check("box: a column of labels, script evaluates", run_script(R"JS(
+    const lines = lv.box(lv.screen(), { w: "100%", h: 100, flex: "column", gap: 4, scroll: true, clickable: true });
+    for (let i = 1; i <= 20; i++) lv.label(lines, { text: "Line " + i });
+  )JS"));
+  Finger finger;
+  draw_a_frame();
+  drag_across(lv_obj_get_child(nth_child({0}), 2), 0, -8);
+  check("box: a column of labels scrolls by a drag on one", lv_obj_get_scroll_y(nth_child({0})) > 0);
+  jsvm_stop();
+  host_settle();
+}
+
+// LVGL scrolls the text of a field that is disabled, and the field hears nothing of it.
+void a_disabled_field_can_be_scrolled() {
+  check("disabled field: script evaluates", run_script(R"JS(
+    globalThis.heard = [];
+    globalThis.t = lv.textarea(lv.screen(), { w: 200, h: 80, disabled: true, value: "1\n2\n3\n4\n5\n6\n7\n8\n9\n10" });
+    for (const e of ["press", "pressing", "longpress", "release", "click", "change"]) t.on(e, () => heard.push(e));
+  )JS"));
+  Finger finger;
+  draw_a_frame();
+  lv_obj_t *t = on_screen(&lv_textarea_class);
+  lv_obj_scroll_to_y(t, 0, LV_ANIM_OFF);
+  drag_across(t, 0, -8);
+  check("disabled field: a drag scrolls its text", lv_obj_get_scroll_y(t) > 0);
+  check_js("disabled field: and is not heard", "heard.join()", "");
+  jsvm_stop();
+  host_settle();
+}
+
 // Taken off every kind of widget in the middle of a touch, from every handler of its own
 // that the touch runs and from outside.
 void a_press_ends_when_the_widget_stops_taking_them() {
@@ -3972,6 +4040,8 @@ int main() {
   a_disabled_field_is_not_typed_into();
   a_disabled_widget_stands_in_the_way();
   a_touch_goes_through_a_box();
+  a_box_that_scrolls_is_dragged_when_it_is_clickable();
+  a_disabled_field_can_be_scrolled();
   a_scroll_ends_with_its_press();
   only_the_press_ends();
   a_prop_of_the_runtime_ends_a_press();

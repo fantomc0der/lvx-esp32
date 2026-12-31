@@ -1025,6 +1025,12 @@ void a_part_is_drawn_in_its_color() {
     for (const char *color : {"'#ff8800'", "'ff8800'", "0xff8800"}) {
       set(color);
       check((name + ", " + color).c_str(), pixels_of(0xff8800) > 200);
+      const lv_part_t its = strcmp(c.key, "indicatorColor") == 0 ? LV_PART_INDICATOR
+                            : strcmp(c.key, "knobColor") == 0    ? LV_PART_KNOB : LV_PART_MAIN;
+      for (const lv_part_t part : {LV_PART_MAIN, LV_PART_INDICATOR, LV_PART_KNOB})
+        check_eq((name + ", which part has it").c_str(),
+                 rgb_of(lv_obj_get_style_bg_color(on_screen(0), part)) == 0xff8800 ||
+                     rgb_of(lv_obj_get_style_arc_color(on_screen(0), part)) == 0xff8800, part == its);
       set("'theme'");
       check((name + ", and the theme's again").c_str(), g_panel == plain);
     }
@@ -1240,6 +1246,17 @@ void a_label_does_what_its_long_mode_says() {
   check_text("longMode: 'dots' without one wraps", tall(", longMode: 'dots'").c_str(), tall("").c_str());
   check_text("longMode: a name that is none is ignored", tall(", longMode: 'none'").c_str(), tall("").c_str());
 
+  static const struct { const char *name; lv_label_long_mode_t mode; } kModes[] = {
+      {"wrap", LV_LABEL_LONG_MODE_WRAP}, {"dots", LV_LABEL_LONG_MODE_DOTS}, {"scroll", LV_LABEL_LONG_MODE_SCROLL},
+      {"circular", LV_LABEL_LONG_MODE_SCROLL_CIRCULAR}, {"clip", LV_LABEL_LONG_MODE_CLIP},
+  };
+  for (auto &m : kModes) {
+    run_script((std::string("lv.label(lv.screen(), { ") + kText + ", longMode: '" + m.name + "' })").c_str());
+    check_eq((std::string("longMode: '") + m.name + "' is LVGL's mode of that name").c_str(), lv_label_get_long_mode(on_screen(0)), m.mode);
+    jsvm_stop();
+    host_settle();
+  }
+
   // A new text is cut in its turn, and one that fits is shown whole.
   run_script((std::string("globalThis.w = lv.label(lv.screen(), { ") + kText + ", h: 16, longMode: 'dots' })").c_str());
   lv_obj_t *w = on_screen(0);
@@ -1269,8 +1286,6 @@ void a_label_does_what_its_long_mode_says() {
         lv_refr_now(nullptr);
         moved = moved || g_panel != first;
       }
-      check_eq((std::string("longMode: '") + mode + "' is LVGL's mode of that name").c_str(), lv_label_get_long_mode(on_screen(0)),
-               strcmp(mode, "scroll") == 0 ? LV_LABEL_LONG_MODE_SCROLL : LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
       check((std::string("longMode: '") + mode + (wide ? "' moves a text that is too wide" : "' leaves one that fits")).c_str(), moved == wide);
       jsvm_stop();
       host_settle();
@@ -1294,8 +1309,11 @@ void a_box_is_plain() {
   check("box: and nothing around it, however large",
         draw("lv.label(lv.box(lv.screen(), { w: 200, h: 100 }), { text: 'x' })") == bare);
   check("box: unlike an obj", draw("lv.label(lv.obj(lv.screen()), { text: 'x' })") != bare);
-  check("box: a border has the color it is given",
-        draw("lv.box(lv.screen(), { w: 50, h: 50, border: 2, borderColor: '#ff8800' })") != draw(""));
+  const auto orange = [](const Panel &p) { return std::count(p.begin(), p.end(), lv_color_to_u16(lv_color_hex(0xff8800))); };
+  check_eq("box: a border has the color it is given",
+           orange(draw("lv.box(lv.screen(), { w: 50, h: 50, border: 2, borderColor: '#ff8800' })")), 50 * 50 - 46 * 46);
+  check_eq("box: and a background, all over it",
+           orange(draw("lv.box(lv.screen(), { w: 50, h: 50, bg: '#ff8800' })")), 50 * 50);
   check("box: bg \"theme\" is none, as it was made",
         draw("lv.label(lv.box(lv.screen(), { w: 200, h: 100, bg: 1 }).set({ bg: 'theme' }), { text: 'x' })") == bare);
   check("box: bg \"none\" is none too",
@@ -1345,6 +1363,13 @@ void an_obj_can_be_made_as_plain() {
 // There is nothing behind the screen but the display's own color.
 void a_screen_with_no_background_is_white() {
   lv_display_set_flush_cb(lv_display_get_default(), flush_to_panel);
+  run_script("");
+  lv_obj_invalidate(lv_screen_active());
+  lv_refr_now(nullptr);
+  const uint16_t dark = g_panel[0];
+  jsvm_stop();
+  host_settle();
+  check("screen: the theme's is not white", dark != 0xffff);
   for (const char *props : {"{ bg: 'none' }", "{ opacity: 0 }"}) {
     run_script((std::string("lv.screen().set(") + props + ")").c_str());
     lv_obj_invalidate(lv_screen_active());
@@ -1354,13 +1379,40 @@ void a_screen_with_no_background_is_white() {
     host_settle();
     run_script("");
     lv_refr_now(nullptr);
-    check((std::string("screen: and the next script has the theme's, after ") + props).c_str(), g_panel[0] != 0xffff);
+    check_eq((std::string("screen: and the next script has the theme's, after ") + props).c_str(), g_panel[0], dark);
     jsvm_stop();
     host_settle();
   }
 }
 
-// A script goes on setting what a person cannot change, and all of it is grayer.
+// A disabled widget is drawn halfway to one gray, 0x616161, on each kind that can be. The
+// green box in it does not show in a roller and a textarea, so that one check is empty there.
+void a_disabled_widget_is_grayer() {
+  lv_display_set_flush_cb(lv_display_get_default(), flush_to_panel);
+  static const char *const kGray[] = {
+      "lv.button(s, P)", "lv.list(s, { w: 200, h: 100 }).add('row').set(P)", "lv.slider(s, P)", "lv.switch(s, P)",
+      "lv.arc(s, P)", "lv.checkbox(s, P)", "lv.roller(s, P)", "lv.dropdown(s, P)", "lv.textarea(s, P)",
+  };
+  for (const char *make : kGray) {
+    std::string js = make;
+    js.replace(js.find("P)"), 1, "{ x: 60, y: 20, w: 120, h: 100, radius: 0, border: 0, bg: '#ff0000' }");
+    run_script(("const s = lv.screen(); s.set({ bg: 0 }); globalThis.w = " + js + "; lv.box(w, { w: 12, h: 12, bg: '#00ff00' })").c_str());
+    lv_obj_invalidate(lv_screen_active());
+    lv_refr_now(nullptr);
+    const int red = pixels_of(0xff0000), green = pixels_of(0x00ff00);
+    check((std::string("disabled: there is something to see of ") + make).c_str(), red > 200);
+    jsvm_repl_line("w.set({ disabled: true })");
+    host_tick(400);
+    lv_refr_now(nullptr);
+    check_eq((std::string("disabled: all of it is grayer, ") + make).c_str(), pixels_of(0xb03030), red);
+    check_eq((std::string("disabled: and none as it was, ") + make).c_str(), pixels_of(0xff0000), 0);
+    check_eq((std::string("disabled: with what is in it, ") + make).c_str(), pixels_of(0x30b030), green);
+    jsvm_stop();
+    host_settle();
+  }
+}
+
+// A script goes on setting what a person cannot change.
 void a_disabled_widget_is_the_scripts_to_set() {
   static const struct { const char *make, *value; } kSet[] = {
       {"lv.slider(s, { value: 3, disabled: true })", "40"}, {"lv.arc(s, { value: 3, disabled: true })", "40"},
@@ -3039,6 +3091,7 @@ int main() {
   a_card_is_as_the_docs_say();
   an_obj_can_be_made_as_plain();
   a_screen_with_no_background_is_white();
+  a_disabled_widget_is_grayer();
   a_disabled_widget_is_the_scripts_to_set();
   every_maker_starts_as_the_table_says();
   every_maker_has_the_size_the_table_says();

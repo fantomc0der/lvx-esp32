@@ -92,9 +92,16 @@ lv.label(row, { text: "Volume" });
 lv.slider(row, { w: 150, value: 40 });
 ```
 
-Every prop works on a box as it does on an obj, so `bg`, `radius` or `border` give it that one part of a card, `clickable: true` makes it one thing to tap, and `scroll: true` lets a drag scroll what does not fit. A percentage inside a box needs a size to be a part of, so give the box a `w` for children with `w: "50%"`.
+Every prop works on a box as it does on an obj, so `bg`, `radius` or `border` give it that one part of a card, and `clickable: true` makes it one thing to tap. A percentage inside a box needs a size to be a part of, so give the box a `w` for children with `w: "50%"`.
 
 **`bg` takes two words beside a color.** `"none"` is no background, on any widget: what is behind shows through, while the border, the text and the children stay. `"theme"` takes back both a color and a `"none"`, which on a box is none and on an obj the card's. A screen with `bg: "none"` is white, since there is nothing behind it.
+
+**A box that a drag scrolls needs `scroll: true` and `clickable: true`**, and a size that is too small for what is in it. With `scroll: true` alone it scrolls only for a drag that starts on something in it that can be touched, such as a button, while one that starts on a label or on the box itself goes to what is behind the box:
+
+```js
+const lines = lv.box(lv.screen(), { w: "100%", h: 100, flex: "column", gap: 4, scroll: true, clickable: true });
+for (let i = 1; i <= 20; i++) lv.label(lines, { text: "Line " + i });
+```
 
 On firmware older than these, `lv.box` is not there, so calling it throws a `TypeError`, and `bg: "none"` and `bg: "theme"` are black.
 
@@ -134,7 +141,7 @@ It is for what a person operates: a button, a row of a list, a slider, a switch,
 - **A touch stops there.** What is behind a disabled widget does not get it, unlike one with `clickable: false`.
 - **A finger that is on it when it is disabled** [is let go of](#touch-and-scrolling).
 - **An open dropdown closes**, without a `"cancel"`, since a script did it.
-- **A disabled textarea takes nothing from a keyboard** that has it as its [target](#widget-methods). The keyboard still raises its own events, and its tick key and the one to leave still raise `"ready"` and `"cancel"` on the field too. A tap on the field may still show its cursor.
+- **A disabled textarea takes nothing from a keyboard** that has it as its [target](#widget-methods). The keyboard still raises its own events, and its tick key and the one to leave still raise `"ready"` and `"cancel"` on the field too. A tap on the field may still show its cursor, and a drag still scrolls a text that does not fit, which the field raises no event for.
 
 ### How wide a range can be
 
