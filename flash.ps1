@@ -30,6 +30,8 @@ $Libs = @(
     Join-Path $Firmware 'quickjs-ng'        # the JS engine
     Join-Path $Firmware 'lvgl-js-bindings'  # the LVGL bindings
 ) | ForEach-Object { '--library', $_ }
+$Sources = @("firmware/boards/$Board", 'firmware/quickjs-ng', 'firmware/lvgl-js-bindings')
+$Stamp = Join-Path $Firmware 'lvgl-js-bindings/src/build_stamp.h'
 $Fqbn   = 'esp32:esp32:esp32s3:' + (@(
     'PSRAM=opi'                          # ESP32-S3R8 = OCTAL psram. Wrong value -> boot loop.
     'FlashSize=16M'
@@ -66,6 +68,40 @@ No serial port found. Check, in order:
     throw "Multiple ports found ($($ports -join ', ')). Pick one with -Port COMx."
 }
 
+# Which source a build is of: the short hash of the commit, with -dirty after it when
+# what gets compiled is not what that commit holds, untracked files included. Files
+# that are not compiled do not count, so an edited app leaves the firmware clean. Empty
+# without git, in a copy that is not a git checkout, and in one that sits somewhere
+# inside another repository, whose commit would say nothing about it.
+function Get-BuildCommit {
+    # Windows PowerShell makes an error of every line that git writes to stderr.
+    $ErrorActionPreference = 'Continue'
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) { return '' }
+    if (& git -C $PSScriptRoot rev-parse --show-prefix 2>$null) { return '' }
+    $commit = & git -C $PSScriptRoot rev-parse --short=7 --verify HEAD 2>$null
+    if ($LASTEXITCODE -ne 0) { return '' }
+    $changed = & git -C $PSScriptRoot status --porcelain --untracked-files=all -- $Sources 2>$null
+    if ($LASTEXITCODE -ne 0) { return '' }
+    if ($changed) { return "$commit-dirty" }
+    return "$commit"
+}
+
+# What build_info.cpp gets to know about this build. The header is there only while the
+# build runs, or a later one by other means would pass off this commit as its own.
+# arduino-cli compiles a file again when it is newer than its object, or when something it
+# included is newer or gone. So build_info.cpp is made new here, since an object from a
+# build without the header does not have it on its list, and after this build it is
+# compiled again because the header is gone. No other file is: a define on the command
+# line would be a new build of everything.
+function Write-BuildStamp([string]$Commit) {
+    $time = [DateTime]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [Globalization.CultureInfo]::InvariantCulture)
+    $lines = @('// Written by flash.ps1 for one build, and removed after it.')
+    if ($Commit) { $lines += "#define JSVM_BUILD_COMMIT `"$Commit`"" }
+    $lines += "#define JSVM_BUILD_TIME `"$time`"", ''
+    [IO.File]::WriteAllText($Stamp, ($lines -join "`n"))
+    [IO.File]::SetLastWriteTimeUtc((Join-Path $Firmware 'lvgl-js-bindings/src/build_info.cpp'), [DateTime]::UtcNow)
+}
+
 $cli = Get-Cli
 Write-Host "arduino-cli : $cli"
 Write-Host "board       : $Board"
@@ -80,8 +116,16 @@ if ($Monitor) {
 }
 
 Write-Host '--- compiling ---'
-& $cli compile @Libs -b $Fqbn $SketchPath
-if ($LASTEXITCODE -ne 0) { throw 'Compile failed.' }
+$commit = Get-BuildCommit
+Write-Host "commit      : $(if ($commit) { $commit } else { 'unknown' })"
+try {
+    Write-BuildStamp $commit
+    & $cli compile @Libs -b $Fqbn $SketchPath
+    $compiled = $LASTEXITCODE -eq 0
+} finally {
+    if (Test-Path $Stamp) { Remove-Item $Stamp }
+}
+if (-not $compiled) { throw 'Compile failed.' }
 Write-Host "compile OK`n"
 
 if ($BuildOnly) { Write-Host 'BuildOnly set - not uploading.'; return }

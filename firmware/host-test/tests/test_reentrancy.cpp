@@ -31,9 +31,16 @@ const ACTIONS = [
   { name: "deletes the parent", run: () => box.delete(), end: "gone" },
   { name: "cleans the parent", run: () => box.clean(), end: "gone", needsWidget: true },
   { name: "cleans the screen", run: () => lv.screen().clean(), end: "gone" },
-  { name: "launches an app", run: () => { sys.launch(NEXT); }, end: "ok" },
+  { name: "launches an app", run: () => { sys.launch(NEXT); }, end: "ok", launches: true },
+  { name: "collects garbage", run: () => { litter(); sys.gc(); }, end: "ok" },
   { name: "throws", run: () => { throw new Error("hostile"); }, end: "threw" },
 ];
+// Something for a collection to find: cycles, one of them through a timer's handle.
+const litter = () => {
+  for (let i = 0; i < 5; i++) { const o = {}; o.o = [o]; }
+  const t = lv.timer(50, () => t);
+  t.stop();
+};
 const hit = () => { if (!acted) { acted = true; act.run(); } };
 
 // An object whose conversion to a string or a number runs hit().
@@ -98,7 +105,7 @@ const state = () => JSON.stringify([w.bounds(), w.value(), inspect(w)]);
 // `runs` is false for a value that must not be converted, and "fails" for one that
 // cannot be, where the script runs from Error.prepareStackTrace().
 function add(name, runs, action, prepare, call, verify) {
-  cases.push({ name: `${name}, ${action.name}`, launches: runs && action.end === "ok", run() {
+  cases.push({ name: `${name}, ${action.name}`, launches: runs && action.launches, run() {
     prepare();
     act = action;
     acted = false;
@@ -205,7 +212,7 @@ for (const [name, call, good] of FUNCTIONS) {
   for (const action of ACTIONS) {
     const plain = { ...action, end: action.end === "gone" ? "ok" : action.end };
     add(name, true, plain, () => build("obj"), () => call(hostile(good)), () => "");
-    cases[cases.length - 1].launches = name === "sys.launch" ? action.end !== "threw" : action.end === "ok";
+    cases[cases.length - 1].launches = name === "sys.launch" ? action.end !== "threw" : action.launches;
   }
 }
 
@@ -214,7 +221,7 @@ for (const [name, call, good] of FUNCTIONS) {
 const CONVERTS_NOTHING = {
   widget: ["clean", "delete", "bounds", "target"],
   lv: ["screen", "size", "symbol", ...KINDS],
-  sys: ["heap", "battery", "uptime", "fps", "backlight", "info", "onExit", "unpin", "pinned"],
+  sys: ["heap", "gc", "battery", "uptime", "fps", "backlight", "info", "onExit", "unpin", "pinned"],
   fs: ["available"],
   timer: ["stop", "restart"],
 };
@@ -235,7 +242,7 @@ globalThis.step = i => {
   const c = cases[i];
   console.log(`case=${c.name}`);
   const problem = c.run();
-  console.log(`launches=${c.launches && !problem.startsWith("the script")}`);
+  console.log(`launches=${!!c.launches && !problem.startsWith("the script")}`);
   console.log(`problem=${problem}`);
 };
 console.log(`keys=${keyCount}`);
@@ -408,6 +415,46 @@ void an_exit_handler_that_is_not_plain() {
   check_eq("reentrancy: exit handlers leak nothing", host_heap_live_bytes(), base);
 }
 
+// sys.gc() where script runs because the layer called it. The layer then goes on to use
+// what it holds, some of which only it still refers to: the function and the handle of a
+// timer nobody kept, a handler of a widget that is gone, an exit handler off the list.
+void a_collection_from_a_callback() {
+  const size_t base = host_heap_live_bytes();
+  const size_t mark = host_serial_mark();
+  check("reentrancy: gc script evaluates", run_script(R"JS(
+    const said = [];
+    const collect = (what, held) => { for (let i = 0; i < 50; i++) { const o = {}; o.o = o; } sys.gc(); said.push(what + held.n); };
+    const make = what => { const held = { n: 1, self: null }; held.self = held; return () => collect(what, held); };
+    lv.timer(20, make("once"), { once: true });
+    lv.timer(20, make("again"));
+    { const f = make("stopped"), t = lv.timer(20, () => { t.stop(); f(); }); }
+    { const f = make("restarted"); let n = 0; const t = lv.timer(20, () => { f(); if (!n++) t.restart(); }, { once: true }); }
+    const b = lv.button(lv.screen(), { text: "b" });
+    const first = make("first"), last = make("last");
+    b.on("click", w => { w.delete(); first(); });
+    b.on("click", last);
+    lv.screen().on("click", make("screen"));
+    Promise.resolve().then(make("job"));
+    [2, 1].sort((x, y) => { sys.gc(); return x - y; });
+    JSON.parse("[1,[2]]", (k, v) => { sys.gc(); return v; });
+    sys.onExit(() => console.log("exit=" + said));
+    sys.onExit(make("leaving"));
+    globalThis.report = () => console.log("got=" + said.splice(0).sort());
+  )JS"));
+  host_tick(25);
+  lv_obj_send_event(lv_obj_get_child(lv_screen_active(), 0), LV_EVENT_CLICKED, nullptr);
+  lv_obj_send_event(lv_screen_active(), LV_EVENT_CLICKED, nullptr);
+  jsvm_repl_line("report()");
+  check_printed("reentrancy: a collection in a callback", mark, "got", "again1,first1,job1,once1,restarted1,screen1,stopped1");
+  host_tick(20);
+  jsvm_repl_line("report()");
+  check_printed("reentrancy: and what was to go on goes on", mark, "got", "again1,restarted1");
+  jsvm_stop();
+  check_printed("reentrancy: a collection in an exit handler", mark, "exit", "leaving1");
+  host_settle();
+  check_eq("reentrancy: collections leak nothing", host_heap_live_bytes(), base);
+}
+
 // The path is converted before the text is, and the file opened after both.
 void a_file_removed_while_it_is_written() {
   expect_output("reentrancy: fs.write whose text removes the file", R"JS(
@@ -461,6 +508,7 @@ int main() {
   a_set_inside_a_set();
   a_timer_period_that_runs_script();
   an_exit_handler_that_is_not_plain();
+  a_collection_from_a_callback();
   a_file_removed_while_it_is_written();
   a_setter_on_the_prototype();
   text_read_twice();

@@ -596,6 +596,8 @@ void jsvm_app_begin(const JsvmAppConfig &cfg) {
   g_cfg = cfg;
   if (!g_cfg.launcher) g_cfg.launcher = "/app.js";
 
+  jsvm_print_build();
+
   jsvm_set_filesystem(g_cfg.sd, g_cfg.flash);
   Serial.printf("[app] storage: sd %s, flash %s\n", g_cfg.sd ? "ok" : "none",
                 g_cfg.flash ? "ok" : "none");

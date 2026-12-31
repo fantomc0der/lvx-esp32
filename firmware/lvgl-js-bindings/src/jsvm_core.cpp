@@ -793,6 +793,13 @@ void jsvm_set_backlight(uint8_t percent) {
 
 uint8_t jsvm_backlight() { return g_backlight; }
 
+void jsvm_print_build() {
+  const char *commit = jsvm_build_commit(), *time = jsvm_build_time();
+  Serial.printf("[app] firmware %s, built %s, LVGL %d.%d.%d, QuickJS %s\n", commit ? commit : "unknown",
+                time ? time : "unknown", LVGL_VERSION_MAJOR, LVGL_VERSION_MINOR, LVGL_VERSION_PATCH,
+                JS_GetVersion());
+}
+
 bool jsvm_start(const char *src, const char *filename) {
   if (g_rt) jsvm_stop();
 
