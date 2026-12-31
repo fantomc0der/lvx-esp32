@@ -18,7 +18,7 @@ It keeps its files in `/focus` on the board: `settings.json`, `log.jsonl` (one J
 
 ## What it demonstrates
 
-- **State shared by several screens.** A module-level store with one pure reducer, `reduce()`, sits outside the components. The buttons, the timer and the serial hook all go through `dispatch()`, and `App` subscribes to the store with one effect.
+- **State shared by several screens.** A module-level store with one pure reducer, `reduce()`, sits outside the components. The buttons, the timer and the serial hook all go through `dispatch()`, and `App` reads it with `useStore()`. `createStore()` and `useStore()` are the pattern in [`docs/ui-runtime.md`](../../docs/ui-runtime.md), copied as it stands there.
 - **Timekeeping.** A running block stores the `sys.uptime()` value it ends at, and every repaint works out what is left. Nothing counts ticks, so a late timer costs a late repaint and never a wrong time.
 - **Input widgets.** `roller`, `dropdown`, `checkbox`, `switch`, `slider`, and an `arc` that is a dial while idle and, with its `knob` taken away, the progress ring while a block runs, beside the display-only `bar` and `led`.
 - **Storage that can fail.** Settings are validated field by field, and a missing card, a refused write or a damaged log costs only what was damaged. A changed setting is written once the changes have stopped for 600 ms, with a one-shot timer that each change restarts, or on the way out if the app is left inside that wait (`sys.onExit()`).
@@ -43,7 +43,6 @@ These are there because of a gap in the platform, not because they are good patt
 
 | In the source | Why | Issue |
 |---|---|---|
-| A hand-written store and reducer | There is no shipped store or `useReducer` | [#68](https://github.com/fantomc0der/lvx-esp32/issues/68) |
 | `__focus` itself | A built app cannot be inspected or driven over serial | [#55](https://github.com/fantomc0der/lvx-esp32/issues/55) |
 | One label per clock character | The fonts' digits differ in width, so a single label shifts as it ticks | [#76](https://github.com/fantomc0der/lvx-esp32/issues/76) |
 | The log is rewritten from memory at twice its cap | Nothing can trim a file or report its size | [#64](https://github.com/fantomc0der/lvx-esp32/issues/64) |

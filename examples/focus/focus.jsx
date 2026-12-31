@@ -5,8 +5,9 @@
 //
 // Three peer screens (timer, log, settings) share one block in progress, so the
 // countdown keeps running whichever of them is showing. That is why the state
-// lives outside the components: a module-level store with one reducer, which
-// the buttons and the serial REPL both go through.
+// lives outside the components: a module-level store with one reducer (the
+// pattern in docs/ui-runtime.md), which the buttons and the serial REPL both
+// go through.
 //
 //   __focus.dump()            a snapshot of the state, for JSON.stringify
 //   __focus.do(action, arg)   start, pause, resume, toggle, abandon,
@@ -121,7 +122,7 @@ function ensureDir() {
 }
 
 function writeSettings() {
-  stored = toFile(state.cfg, stored);
+  stored = toFile(store.get().cfg, stored);
   let ok = false;
   try {
     if (fs.available()) {
@@ -198,7 +199,7 @@ function pulse() {
     }
     pulseTimer.stop();
     pulseTimer = null;
-    light(state);
+    light(store.get());
     console.log("focus: pulse over, backlight " + sys.backlight());
   };
   pulseTimer = lv.timer(PULSE_MS, beat);
@@ -286,8 +287,9 @@ function readLog() {
 }
 
 function rewriteLog() {
-  const ok = fs.write(LOG, state.log.map(e => JSON.stringify(e) + "\n").join(""));
-  if (ok) logLines = state.log.length;
+  const log = store.get().log;
+  const ok = fs.write(LOG, log.map(e => JSON.stringify(e) + "\n").join(""));
+  if (ok) logLines = log.length;
   return ok;
 }
 
@@ -302,7 +304,7 @@ function persistEntry(e) {
         ok = fs.append(LOG, JSON.stringify(e) + "\n");
         if (ok) logLines++;
       }
-      fs.write(COUNT, JSON.stringify({ seq: state.seq, done: state.done }));
+      fs.write(COUNT, JSON.stringify({ seq: store.get().seq, done: store.get().done }));
     }
   } catch (err) {
     console.log("focus: writing " + LOG + " threw (" + err + ")");
@@ -329,7 +331,7 @@ const bootLog = readLog();
 // While a block runs, `endAt` (in sys.uptime() milliseconds) is the truth and
 // `left` is stale; while it is paused or idle, `left` is the truth. Nothing
 // counts ticks, so a late timer costs a late repaint and never a wrong time.
-let state = {
+const START = {
   screen: "timer",
   phase: "idle",
   running: false,
@@ -344,8 +346,6 @@ let state = {
   log: bootLog.log,
   cfg: boot,
 };
-
-let listener = null;
 
 const leftAt = (s, now) => (s.running ? Math.max(0, s.endAt - now) : s.left);
 
@@ -431,24 +431,52 @@ const brief = (s, now) =>
   s.phase + (s.waiting ? "/waiting" : s.phase !== "idle" && !s.running ? "/paused" : "") +
   " left=" + leftAt(s, now) + " done=" + s.done + " screen=" + s.screen;
 
+// createStore() and useStore() are the ones in docs/ui-runtime.md.
+function createStore(reduce, state) {
+  const listeners = new Set();
+  return {
+    get: () => state,
+    dispatch(action) {
+      const next = reduce(state, action);
+      if (Object.is(next, state)) return;
+      state = next;
+      for (const hear of [...listeners]) hear(state);
+    },
+    subscribe(hear) {
+      listeners.add(hear);
+      return () => { listeners.delete(hear); };
+    },
+  };
+}
+
+function useStore(store) {
+  const [state, setState] = useState(store.get());
+  useEffect(() => {
+    setState(store.get());            // it may have changed since the render
+    return store.subscribe(setState);
+  }, [store]);
+  return state;
+}
+
+const store = createStore((s, [type, arg, now]) => reduce(s, type, arg, now), START);
+
 // `quiet` is for the brightness slider, which would otherwise print a line for
 // every step of a drag; the settings write that follows reports where it ended.
 function dispatch(type, arg, quiet) {
   const now = sys.uptime();
-  const prev = state;
-  const next = reduce(prev, type, arg, now);
+  const prev = store.get();
+  store.dispatch([type, arg, now]);
+  const next = store.get();
   if (next === prev) {
     if (!quiet) console.log("focus: " + type + " ignored, still " + brief(prev, now));
     return false;
   }
-  state = next;
   if (!quiet) console.log("focus: " + type + " " + brief(prev, now) + " -> " + brief(next, now));
   if (type === "expire") pulse();
   light(next);
   if (next.cfg !== prev.cfg) saveSoon();
   if (next.seq !== prev.seq) persistEntry(next.log[next.log.length - 1]);
   if (type === "clearLog") removeLog();
-  if (listener) listener(next);
   return true;
 }
 
@@ -466,7 +494,7 @@ for (const name of ["body", "ring", "d0", "d1", "d2", "d3", "d4", "bar", "button
 
 globalThis.__focus = {
   dump() {
-    const now = sys.uptime();
+    const now = sys.uptime(), state = store.get();
     return {
       screen: state.screen,
       phase: state.phase,
@@ -495,7 +523,7 @@ globalThis.__focus = {
     return this.dump();
   },
   log() {
-    return state.log.map(e => ({ ...e }));
+    return store.get().log.map(e => ({ ...e }));
   },
   // bounds() is each widget's content area in screen coordinates, so a button
   // reports the box inside its padding rather than its outline.
@@ -569,7 +597,7 @@ function TimerScreen({ s, left }) {
   useEffect(() => {
     const t = lv.timer(HOLD_MS, () => {
       const p = press.current;
-      if (state.phase !== "idle") p.held = dispatch("abandon");
+      if (store.get().phase !== "idle") p.held = dispatch("abandon");
       setArming(false);
     }, { once: true });
     t.stop();
@@ -737,19 +765,13 @@ function SettingsScreen({ s }) {
 }
 
 function App() {
-  const [s, setS] = useState(() => state);
+  const s = useStore(store);
   // Holds the second last drawn. Writing the same second again is a no-op, so
   // the tree is rendered once a second however often the timer below fires.
   const [, setBeat] = useState(0);
 
-  useEffect(() => {
-    listener = setS;
-    setS(state);
-    return () => { listener = null; };
-  }, []);
-
   useInterval(() => {
-    const left = state.endAt - sys.uptime();
+    const left = store.get().endAt - sys.uptime();
     if (left <= 0) dispatch("expire");
     else setBeat(Math.ceil(left / 1000));
   }, s.running ? TICK_MS : null);
@@ -768,15 +790,15 @@ function App() {
 }
 
 lv.screen().set({ bg: BG });
-light(state);
+light(store.get());
 if (bootLog.repair) {
   try {
     ensureDir();
-    console.log("focus: log file rewritten with " + state.log.length + " entries: " + rewriteLog());
+    console.log("focus: log file rewritten with " + store.get().log.length + " entries: " + rewriteLog());
   } catch (e) {
     console.log("focus: rewriting " + LOG + " threw (" + e + ")");
   }
 }
 render(<App />);
 
-console.log("focus: up, " + brief(state, sys.uptime()));
+console.log("focus: up, " + brief(store.get(), sys.uptime()));
