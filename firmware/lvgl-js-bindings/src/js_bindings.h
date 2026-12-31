@@ -191,8 +191,9 @@ uint8_t jsvm_backlight();
 // ---- build identity ---------------------------------------------------------
 
 // Which source this firmware was built from: the short hash of the git commit, with
-// "-dirty" after it when what was compiled is not what that commit holds. And when it
-// was built, in UTC: "2026-12-30T21:06:05Z". Either is null when the build did not say.
+// "-dirty" after it when the source, flash.ps1 included, is not what that commit holds.
+// And when it was built, in UTC: "2026-12-30T21:06:05Z". Either is null when the build did
+// not say.
 //
 // flash.ps1 says it, and a build by other means does not: see build_info.cpp.
 const char *jsvm_build_commit();
