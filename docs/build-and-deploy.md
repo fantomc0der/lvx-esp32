@@ -73,7 +73,7 @@ The board runs the pushed file on the one task that also reads serial, so it ans
 
 A push that was stopped, with Ctrl+C or because the board was busy for too long, can leave the board discarding what it is sent until it has heard nothing for 2 seconds. If the `app-begin` of the next push is discarded that way, `push.ps1` sends it again once the board takes input, within the time that `-TimeoutSec` allows.
 
-A push that was killed, or whose cable was pulled while the board has other power, says nothing to the board. The board then goes on taking what it is sent as lines of the file. The next push gets past that at once, because `app-begin` starts over inside an upload too, and `push.ps1` sends a line break before it in case the last line was cut short. With no next push, the board ends the upload when it has heard nothing for 30 seconds, says `[app] no app-end, accepting input again`, and takes commands. The running script is not disturbed by any of this, and the file on the card stays as it was: an upload is held in memory and nothing is written before `app-end`. `push.ps1` stops sending as soon as the board says that the upload is over, prints what the board said, and ends with exit code 5: when the board gave up on it (out of memory, or over the 256 KB cap), and when it is the push that paused for those 30 seconds (a click in a console window holds the script up until a key is pressed). The rest of the file would otherwise run in the REPL.
+A push that was killed, or whose cable was pulled while the board has other power, says nothing to the board. The board then goes on taking what it is sent as lines of the file. The next push gets past that at once, because `app-begin` starts over inside an upload too, and `push.ps1` sends a line break before it in case the last line was cut short. With no next push, the board ends the upload when it has heard nothing for 30 seconds, says `[app] no app-end, accepting input again`, and takes commands. The running script is not disturbed by any of this, and the file on the card stays as it was: an upload is held in memory and nothing is written before `app-end`. What an interruption after that leaves is under [When an upload is cut off](#when-an-upload-is-cut-off). `push.ps1` stops sending as soon as the board says that the upload is over, prints what the board said, and ends with exit code 5: when the board gave up on it (out of memory, or over the 256 KB cap), and when it is the push that paused for those 30 seconds (a click in a console window holds the script up until a key is pressed). The rest of the file would otherwise run in the REPL.
 
 `push.ps1` also refuses, before it opens the port, a file with a character that the board reads differently from Node. `node --check` accepts each of them, and the checksum matches, since the copy is what was sent. The message has the path, the line and the column of the first one:
 
@@ -81,9 +81,9 @@ A push that was killed, or whose cable was pulled while the board has other powe
 |---|---|
 | A CR with no LF after it | The upload drops every CR, so the next line joins this one. After a `//` comment it becomes part of the comment |
 | U+2028, U+2029 | QuickJS takes one that ends a `//` comment as part of the comment, so no semicolon goes in there: `return // c`, a U+2028 and then `7` returns 7, where Node returns `undefined` |
-| NUL | The script ends there. In a string that is a syntax error, and in a comment the rest of the file is left out with no error at all |
+| NUL | Mostly what Node makes of it, in a string, a template, a regular expression or a comment. But QuickJS looks past some comments for the next word, and that look ends at a NUL: `async /* NUL */ function f() {}` is a syntax error. And firmware built before the board passed on the length of a script ends it at the first NUL. In a string that is a syntax error, and in a comment the rest of the file is left out with no error at all |
 
-In a string, write the escape instead (`\u2028`). Other control characters reach the script as they are. A line that is exactly `app-end` or `app-begin`, or starts with `app-begin` and a space, is refused as well, because the board takes it as a command even inside a comment or a template literal. Indenting it is enough.
+In a string, write the escape instead (`\u2028`). Other control characters reach the script as they are. Nothing looks at a file that is copied onto the card by hand. A line that is exactly `app-end` or `app-begin`, or starts with `app-begin` and a space, is refused as well, because the board takes it as a command even inside a comment or a template literal. Indenting it is enough.
 
 | Option | What it does |
 |---|---|
@@ -112,6 +112,24 @@ A change to `push.ps1` has a test that needs no board, [`tools/test-push.ps1`](.
 
 Note that the stored copy always ends with exactly one more newline than the file on disk: the protocol writes `line + "\n"` for every line, including the last. That is expected and is what the checksum accounts for.
 
+### When an upload is cut off
+
+The board does not write an upload over the old file. It writes the text beside it, as `/app.js.upload-over` for `/app.js`, then removes the old file and gives the new one its name. The filesystem renames nothing over a file that is there, so for a moment neither has that name. That moment is why the temporary name says whether there was an old file: `.upload-over` if there was, and `.upload-new` if the file is a new one. The launcher lists neither, since they do not end in `.js`. Before it starts the first script, the board looks for both, on the card and in flash, in the folder of the launcher, in `/apps` and in the folder of the pinned app:
+
+| The power goes | What is there then | What the next start does |
+|---|---|---|
+| before `app-end`, or before anything is written | the old file | nothing |
+| while the text is written | the old file, and a part of the new one or all of it as `.upload-over` | removes `.upload-over`, and runs the old file |
+| after the old file was removed, before the new one has its name | the whole new file as `.upload-over`, and nothing under the name itself | gives it its name, and runs it |
+| after that | the new file | nothing |
+| at any time before a file that is new has its name | a part of it or all of it as `.upload-new` | removes that |
+
+It says what it does: `[app] an upload to /app.js was cut off, putting the new file in place`, or `removing what came of it`, with ` FAILED` behind it if that did not work. In any other folder nothing is looked for. There a file can be left under its temporary name, for `rm` to remove or `fs.rename()` to put in place.
+
+An error is handled in the same way. If the text cannot be written, because the card is full for example, the part that was is removed at once, the board says `write to /app.js FAILED`, and the old file is as it was. If the old file cannot be removed, it stays. Only if the last step fails, the rename, is there no file under the name until the next start. So a filesystem needs room for the old file and the new one at the same time. An upload to the path of a folder fails.
+
+What this cannot help with is a power cut in the middle of one of these steps. FAT has no journal, and a rename writes the new name before it takes away the old one, so for an instant both lead to the same data.
+
 ## Checking the binding layer
 
 [`app/selftest.js`](../app/selftest.js) is a script you deploy exactly like `app.js`, and `-Until` waits for its result:
@@ -123,7 +141,7 @@ Note that the stored copy always ends with exactly one more newline than the fil
 It takes about 16 seconds on the board, after about 35 to send it. It exercises the binding surface and prints a `PASS`/`FAIL` line per check, or `SKIP` and why for one that the board's state rules out, ending with a count:
 
 ```
-SELFTEST 214 passed, 0 failed, 1 skipped
+SELFTEST 215 passed, 0 failed, 1 skipped
 ```
 
 Anything other than `0 failed` means the bindings regressed. Two checks need Wi-Fi to be connected, one of them with a time server in reach, and one needs it not to be, so at least one is always skipped; run it connected after a change to `fetch()`. It covers widget construction, props, values, chaining, misuse rejection, `sys.*`, `fs.*`, timers, promise resolution, and the `.delete()`/`.index()` pair the component runtime is built on, plus regression checks for two use-after-free bugs that were found on hardware (a timer callback stopping its own timer, and a widget handle used after its container was cleaned). The last checks are what one app leaves the next, and what its [exit handlers](binding-api.md#when-the-app-is-left) did, so the script finishes by launching a second one it writes to `/selftest-next.js`, which makes those checks and has already deleted its own file. That one then hangs on purpose, for [the firmware to end it](binding-api.md#a-call-has-5-seconds) and go back to `/app.js`, which is the selftest again. This time it finds what the second one noted, checks how long that took and prints the `SELFTEST` line. So a red bar at the top of the screen near the end belongs to the test. Deployed under another path the script skips that part. Touch-driven behaviour is not covered, since a tap cannot be synthesized, and of what a network answers only the time is. Run it after any change to the binding library, then re-deploy `app.js`.
@@ -187,7 +205,7 @@ While the firmware runs, the serial port accepts one line at a time:
 | `unpin` | back to booting the launcher |
 | `ls [dir]` | list a directory, default `/` |
 | `rm <path>` | delete a file |
-| `app-begin [path]` … `app-end` | receive a script and write it, then run it. With no path it replaces whatever is running, which is the usual edit loop; give a path to add a new app, e.g. `app-begin /apps/clock.js`. The whole transfer is capped at 256 KB, but the transfer buffer is internal RAM, so a large upload fails on allocation long before that. Either one, a line over the 4 KB cap, or input arriving faster than it is read aborts the upload rather than writing a truncated script, and the board then ignores input until the sender pauses for 50 ms after `app-end`, or for 2 seconds without one, so the rest of the file does not run in the REPL. Anything sent straight after that `app-end` with no pause is ignored too. An upload that hears nothing for 30 seconds ends by itself and writes nothing, so what is sent after that is a command again. `app-begin` inside an upload starts over, with the path it gives |
+| `app-begin [path]` … `app-end` | receive a script and write it, then run it. With no path it replaces whatever is running, which is the usual edit loop; give a path to add a new app, e.g. `app-begin /apps/clock.js`. The whole transfer is capped at 256 KB, and is held in PSRAM until `app-end`. Going over that, running out of memory, a line over the 4 KB cap, or input arriving faster than it is read aborts the upload rather than writing a truncated script, and the board then ignores input until the sender pauses for 50 ms after `app-end`, or for 2 seconds without one, so the rest of the file does not run in the REPL. Anything sent straight after that `app-end` with no pause is ignored too. An upload that hears nothing for 30 seconds ends by itself and writes nothing, so what is sent after that is a command again. `app-begin` inside an upload starts over, with the path it gives |
 | anything else | evaluated as JavaScript in the running app; result or exception prints back |
 
 Paths are on the SD card, or on the flash partition with a `flash:` prefix.

@@ -852,7 +852,7 @@ void jsvm_print_build() {
                 JS_GetVersion());
 }
 
-bool jsvm_start(const char *src, const char *filename) {
+bool jsvm_start(const char *src, size_t len, const char *filename) {
   if (g_rt) jsvm_stop();
 
   grow_lvgl_heap();
@@ -915,7 +915,7 @@ bool jsvm_start(const char *src, const char *filename) {
   bool ok;
   {
     JsvmScriptCall call;
-    JSValue r = JS_Eval(jsvm_ctx, src, strlen(src), filename, JS_EVAL_TYPE_GLOBAL);
+    JSValue r = JS_Eval(jsvm_ctx, src, len, filename, JS_EVAL_TYPE_GLOBAL);
     ok = !JS_IsException(r);
     if (!ok) jsvm_report_exception();
     JS_FreeValue(jsvm_ctx, r);

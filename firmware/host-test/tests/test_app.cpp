@@ -1,7 +1,7 @@
-// test_app.cpp — the supervisor, when a script hangs.
+// test_app.cpp — the supervisor: what it starts, what it does when a script hangs, and
+// what it makes of its serial port.
 //
-// The rest of it (uploads, listing, removing) has no cases here. What is typed goes
-// through its serial protocol, and turn() is loop() in the sketch.
+// What is typed goes through its serial protocol, and turn() is loop() in the sketch.
 
 #include "host_test.h"
 
@@ -13,9 +13,12 @@
 
 using namespace host_test;
 
+// AddressSanitizer's own count. Its header is not in every GCC package.
+extern "C" size_t __sanitizer_get_current_allocated_bytes();
+
 namespace {
 
-fs::FS g_sd;
+fs::FS g_sd, g_flash;
 constexpr int kButton = 0;
 
 const char kEnded[] = "[js] ERROR: the script did not return for 5000 ms and was ended\n";
@@ -23,7 +26,24 @@ const char kLauncher[] = "console.log('up=launcher');";
 const char kHangs[] = "while (true) {}";
 const char kHangsLater[] = "console.log('up=it'); lv.timer(20, () => { while (true) {} });";
 
-void put(const char *path, const char *text) { g_sd.open(path, FILE_WRITE).print(text); }
+void put(const std::string &path, const std::string &text, fs::FS &fs = g_sd) {
+  fs.open(path.c_str(), FILE_WRITE).write(reinterpret_cast<const uint8_t *>(text.data()), text.size());
+}
+
+std::string read(const char *path, fs::FS &fs = g_sd) {
+  File f = fs.open(path);
+  std::string text(f.size(), '\0');
+  f.read(reinterpret_cast<uint8_t *>(&text[0]), text.size());
+  return text;
+}
+
+// The names in a directory, each with a space behind it.
+std::string names(const char *dir, fs::FS &fs = g_sd) {
+  std::string all;
+  File d = fs.open(dir);
+  for (File e = d.openNextFile(); e; e = d.openNextFile()) all += std::string(e.name()) + " ";
+  return all;
+}
 
 void turn(int passes = 1) {
   while (passes--) {
@@ -47,22 +67,30 @@ int times(size_t mark, const std::string &what) {
   return n;
 }
 
-// Starts the board with these files on its card.
-size_t boot(const char *launcher, const char *app, bool pinned = false) {
+// Starts the board with what is on its card and in its flash.
+size_t start(fs::FS *sd = &g_sd) {
   jsvm_stop();
   lv_obj_clean(lv_layer_top());
-  g_sd.host_clear();
-  if (launcher) put("/app.js", launcher);
-  if (app) put("/apps/it.js", app);
-  jsvm_set_pinned_app(pinned ? "/apps/it.js" : nullptr);
+  for (fs::FS *f : {&g_sd, &g_flash}) f->host_cut_after(SIZE_MAX);
   JsvmAppConfig cfg;
-  cfg.sd = &g_sd;
+  cfg.sd = sd;
+  cfg.flash = &g_flash;
   cfg.home_button_pin = kButton;
   const size_t mark = host_serial_mark();
   host_clock_run(100);
   jsvm_app_begin(cfg);
   host_clock_run(0);
   return mark;
+}
+
+// With these files on its card and nothing in its flash.
+size_t boot(const char *launcher, const char *app, bool pinned = false) {
+  g_sd.host_clear();
+  g_flash.host_clear();
+  if (launcher) put("/app.js", launcher);
+  if (app) put("/apps/it.js", app);
+  jsvm_set_pinned_app(pinned ? "/apps/it.js" : nullptr);
+  return start();
 }
 
 lv_obj_t *notice() { return lv_obj_get_child(lv_layer_top(), 1); }
@@ -83,10 +111,18 @@ void check_text(const std::string &name, const std::string &got, const std::stri
 
 std::string current() { return jsvm_app_current() ? jsvm_app_current() : "built-in"; }
 
-void type(const std::string &text) { host_serial_type(text.c_str()); }
+void type(const std::string &text) { host_serial_type(text); }
 
-std::string upload(const char *path, const char *text) {
-  return std::string("app-begin ") + path + "\n" + text + "\napp-end\n";
+// In pieces that the port has room for, as push.ps1 does.
+void send(const std::string &text) {
+  for (size_t at = 0; at < text.size(); at += 4000) {
+    type(text.substr(at, 4000));
+    turn();
+  }
+}
+
+std::string upload(const std::string &path, const std::string &text) {
+  return "app-begin " + path + "\n" + text + "\napp-end\n";
 }
 
 void an_app_that_hangs() {
@@ -302,6 +338,291 @@ void an_upload_that_does_not_fit() {
   turn();
   check_eq("upload: one that does not fit is said to have failed", times(mark, "[app] write to /apps/it.js FAILED\n"), 1);
   check_text("upload: and is not run", current(), "/app.js");
+  check_text("upload: nothing of it stays", names("/apps"), "");
+
+  mark = boot(kLauncher, nullptr);
+  g_sd.host_set_capacity(2 * strlen(kLauncher));
+  send(upload("/app.js", kLauncher));  // a line break too long
+  check_eq("upload: one that has no room beside the old file has failed too", times(mark, "[app] write to /app.js FAILED\n"), 1);
+  check_text("upload: the old file is as it was", read("/app.js"), kLauncher);
+  check_text("upload: and alone", names("/"), "app.js ");
+}
+
+// The script behind comments of at least so many bytes.
+std::string longer(const std::string &script, size_t bytes) {
+  std::string text;
+  while (text.size() < bytes) text += "// 0123456789012345678901234567890123456789\n";
+  return text + script;
+}
+
+// The power goes after every number of changes that an upload makes to the card, one after
+// the other. Then the board starts again.
+void an_upload_that_is_cut_off() {
+  const std::string script = longer("console.log('up=new');", 6000);  // two pieces to write
+  const std::string stored = script + "\n";
+
+  std::string left, ran;
+  for (size_t changes = 0; changes < 7; changes++) {
+    size_t mark = boot(kLauncher, "", false);
+    g_sd.host_cut_after(changes);
+    send(upload("/app.js", script));
+    if (times(mark, "[app] wrote ") != (changes >= 5)) bad("cut: it is said to be stored when it is", std::to_string(changes));
+    const std::string text = read("/app.js");
+    left += text == kLauncher ? "old " : text == stored ? "new " : text.empty() ? "none " : "part ";
+    mark = start();
+    ran += times(mark, "up=launcher\n") ? "old " : times(mark, "up=new\n") ? "new " : "none ";
+    if (names("/") != "app.js apps " || (read("/app.js") != kLauncher && read("/app.js") != stored))
+      bad("cut: one whole launcher is all there is", std::to_string(changes) + ": " + names("/"));
+    const int finished = times(mark, "[app] an upload to /app.js was cut off, putting the new file in place\n");
+    const int removed = times(mark, "[app] an upload to /app.js was cut off, removing what came of it\n");
+    if (finished != (changes == 4) || removed != (changes >= 1 && changes <= 3)) bad("cut: what is done about it is said", std::to_string(changes));
+  }
+  // The temporary file made, both pieces written, the old one removed, the new one renamed.
+  check_text("cut: the launcher is the old one or the new one, or away for a moment", left, "old old old old none new new ");
+  check_text("cut: and the next start has one of them", ran, "old old old old new new new ");
+
+  std::string apps, listed;
+  for (size_t changes = 0; changes < 6; changes++) {
+    boot(kLauncher, nullptr);
+    put("/apps/other.js", "");
+    g_sd.host_cut_after(changes);
+    send(upload("/apps/it.js", script));
+    const std::string during = names("/apps");
+    listed += during.find("it.js ") == std::string::npos ? "no " : "yes ";
+    start();
+    const std::string all = names("/apps");
+    apps += all == "other.js " ? "no " : all == "it.js other.js " && read("/apps/it.js") == stored ? "yes " : all;
+  }
+  check_text("cut: a new app is not listed before it is whole", listed, "no no no no yes yes ");
+  check_text("cut: and what was there of it goes", apps, "no no no no yes yes ");
+}
+
+void an_upload_that_meets_an_error() {
+  size_t mark = boot(kLauncher, nullptr);
+  g_sd.host_fail_close();
+  send(upload("/app.js", "console.log('up=new');"));
+  check_eq("error: a file that cannot be closed is not stored", times(mark, "[app] write to /app.js FAILED\n"), 1);
+  check_text("error: and leaves the old one", read("/app.js"), kLauncher);
+  check_text("error: alone", names("/"), "app.js ");
+
+  mark = boot(kLauncher, nullptr);
+  g_sd.host_fail_remove();
+  send(upload("/app.js", "console.log('up=new');"));
+  check_eq("error: nor is one whose old file does not go", times(mark, "[app] write to /app.js FAILED\n"), 1);
+  check_text("error: which stays", read("/app.js"), kLauncher);
+  mark = start();
+  check_eq("error: and runs the next time", times(mark, "up=launcher\n"), 1);
+  check_text("error: with the new one removed", names("/"), "app.js ");
+
+  mark = boot(kLauncher, nullptr);
+  g_sd.host_fail_rename();
+  send(upload("/app.js", "console.log('up=new');"));
+  check_eq("error: nor one that does not get its name", times(mark, "[app] write to /app.js FAILED\n"), 1);
+  check_text("error: the launcher that runs goes on", current(), "/app.js");
+  g_sd.host_fail_rename();
+  mark = start();
+  check_eq("error: a start that cannot give it that either says so",
+           times(mark, "[app] an upload to /app.js was cut off, putting the new file in place FAILED\n"), 1);
+  check_text("error: and still has a screen", current(), "built-in");
+  mark = start();
+  check_eq("error: the start after that has the new one", times(mark, "up=new\n"), 1);
+  check_text("error: under its name", names("/"), "app.js ");
+
+  mark = boot(kLauncher, nullptr);
+  g_sd.mkdir("/apps");
+  send(upload("/apps", "x"));
+  check_eq("error: a directory is not replaced", times(mark, "[app] write to /apps FAILED\n"), 1);
+  File apps = g_sd.open("/apps");
+  check("error: and stays one", apps.isDirectory());
+  check_text("error: with nothing beside it", names("/"), "app.js apps ");
+
+  mark = boot(kLauncher, nullptr);
+  String::host_longest = strlen("app-begin /app.js");
+  send(upload("/app.js", "1;"));
+  String::host_longest = SIZE_MAX;
+  check_eq("error: without memory for the temporary name nothing is written", times(mark, "[app] write to /app.js FAILED\n"), 1);
+  check_text("error: and never under the name itself", read("/app.js"), kLauncher);
+}
+
+// Where the start of the board looks for what an upload left, and what it leaves alone.
+void what_a_start_finishes() {
+  boot(kLauncher, nullptr);
+  for (fs::FS *f : {&g_sd, &g_flash}) {
+    f->mkdir("/apps");
+    put("/apps/it.js.upload-over", "console.log('up=it');", *f);
+    put("/own/pinned.js.upload-over", "console.log('up=pinned');", *f);
+    put("/apps/x.js.upload-new", "x", *f);
+    put("/.upload-over", "x", *f);
+    put("/film.upload", "x", *f);
+    put("/focus/log.upload-new", "x", *f);
+    f->mkdir("/apps/d.upload-new");
+  }
+  jsvm_set_pinned_app("flash:/own/pinned.js");
+  size_t mark = start();
+  check_eq("start: a pinned app is finished in time to run", times(mark, "up=pinned\n"), 1);
+  for (fs::FS *f : {&g_sd, &g_flash}) {
+    const char *where = f == &g_sd ? "start, card: " : "start, flash: ";
+    check_text(std::string(where) + "the apps", names("/apps", *f), "d.upload-new it.js ");
+    check_text(std::string(where) + "the pinned app", names("/own", *f), "pinned.js ");
+    check_text(std::string(where) + "a file elsewhere is nobody's business", names("/focus", *f), "log.upload-new ");
+    check_text(std::string(where) + "the root", names("/", *f), f == &g_sd ? "app.js apps film.upload focus own " : "apps film.upload focus own ");
+  }
+
+  // The serial command takes this for a path.
+  boot(kLauncher, nullptr);
+  type("pin nowhere\n");
+  turn();
+  mark = start();
+  check_eq("start: a pin with no folder in it leaves the launcher", times(mark, "up=launcher\n"), 1);
+  jsvm_set_pinned_app(nullptr);
+}
+
+// The engine gets the whole of a file, and reads a NUL in it as Node does, but for a few
+// comments.
+void a_script_with_a_nul_in_it() {
+  const std::string nul(1, '\0');
+  const struct { const char *name; std::string text; const char *want; } rows[] = {
+    {"string", "console.log('up=' + 'a" + nul + "b'.length);", "up=3\n"},
+    {"template", "console.log('up=' + `a" + nul + "b`.length);", "up=3\n"},
+    {"line comment", "// a" + nul + "b\nconsole.log('up=on');", "up=on\n"},
+    {"block comment", "/* a" + nul + "b */ console.log('up=on');", "up=on\n"},
+    {"regular expression", "console.log('up=' + /a" + nul + "b/.source.length);", "up=3\n"},
+    {"name", "let a" + nul + "b = 1;", "SyntaxError"},
+    {"space", "let a" + nul + " = 1;", "SyntaxError"},
+    {"end", "console.log('up=on');" + nul, "SyntaxError"},
+    // What Node takes and the engine does not: it looks past a comment for the next word,
+    // and that look ends at a NUL.
+    {"comment before a word it looks for", "async /* " + nul + " */ function f() {} console.log('up=on');", "SyntaxError"},
+  };
+  for (const auto &row : rows) {
+    boot(kLauncher, nullptr);
+    put("/apps/it.js", row.text);
+    const size_t mark = host_serial_mark();
+    jsvm_app_request("/apps/it.js");
+    turn();
+    check((std::string("nul: from the card, ") + row.name).c_str(), times(mark, row.want) == 1);
+    const size_t sent = host_serial_mark();
+    send(upload("flash:/it.js", row.text));
+    check((std::string("nul: uploaded, ") + row.name).c_str(), times(sent, row.want) == 1);
+    check_text(std::string("nul: and stored, ") + row.name, read("/it.js", g_flash), row.text + "\n");
+  }
+}
+
+void the_protocol_of_an_upload() {
+  size_t mark = boot(kLauncher, nullptr);
+  send("app-begin /apps/one.js\nconsole.log('up=one');\napp-begin /apps/two.js\nconsole.log('up=two');\napp-end\n");
+  check_text("protocol: app-begin inside an upload starts it over", read("/apps/two.js"), "console.log('up=two');\n");
+  check_text("protocol: and leaves nothing of the first", names("/apps"), "two.js ");
+  send("app-begin\nconsole.log('up=again');\napp-end\n");
+  check_text("protocol: without a path it replaces what runs", read("/apps/two.js"), "console.log('up=again');\n");
+  check_eq("protocol: which then runs", times(mark, "up=again\n"), 1);
+
+  const char kAgain[] = "[app] no app-end, accepting input again\n";
+  mark = boot(kLauncher, nullptr);
+  send("app-begin /apps/it.js\n1;\n2");
+  turn(2990);
+  check_eq("protocol: an upload waits for its sender", times(mark, kAgain), 0);
+  send("+3\n");
+  turn(2990);
+  check_eq("protocol: for as long after each thing it hears", times(mark, kAgain), 0);
+  turn(20);
+  check_eq("protocol: and ends by itself after 30 s", times(mark, kAgain), 1);
+  check_text("protocol: with nothing written", names("/apps"), "");
+  send("'line'\n");
+  check_eq("protocol: what comes then is a command", times(mark, "[repl] line\n"), 1);
+
+  const struct { const char *name; std::string text; const char *why; } rows[] = {
+    {"a line that is too long", std::string(4090, 'x') + std::string(10, 'y') + "\n", "a line was too long or memory ran out"},
+    {"more than 256 KB", longer("", 256 * 1024 + 100), "exceeds 256 KB cap"},
+    {"more than there is memory for", longer("", 1100), "out of memory"},
+  };
+  for (const auto &row : rows) {
+    const std::string name = std::string("protocol: ") + row.name;
+    mark = boot(kLauncher, nullptr);
+    String::host_longest = strcmp(row.why, "out of memory") == 0 ? 1000 : SIZE_MAX;
+    send("app-begin /app.js\n" + row.text);
+    String::host_longest = SIZE_MAX;
+    check_eq((name + " ends the upload").c_str(), times(mark, std::string("[app] upload aborted: ") + row.why + "; "), 1);
+    send("'rest'\n");
+    turn(190);
+    check_eq((name + ", and the rest is not run").c_str(), times(mark, "[repl] "), 0);
+    turn(20);
+    check_eq((name + ", for 2 s").c_str(), times(mark, kAgain), 1);
+    send("'line'\n");
+    check_eq((name + ", and then a line is").c_str(), times(mark, "[repl] line\n"), 1);
+    check_text(name + ", with the old file as it was", read("/app.js"), kLauncher);
+  }
+
+  mark = boot(kLauncher, nullptr);
+  send("app-begin /app.js\n");
+  type(std::string(kJsvmSerialRxBytes - 1, 'x'));
+  turn();
+  check_eq("protocol: a full buffer ends the upload", times(mark, "[app] upload aborted: serial input arrived faster than it could be read; "), 1);
+  send("\napp-end\n'at once'\n");
+  turn(6);
+  send("'line'\n");
+  check_eq("protocol: after app-end a pause of 50 ms is enough", times(mark, "[repl] line\n"), 1);
+  check_eq("protocol: and what came before it is gone", times(mark, "[repl] "), 1);
+}
+
+// On the board that memory is what the radio and TLS live from, or the scripts.
+void an_upload_gives_its_memory_back() {
+  const std::string text = longer("", 200 * 1024);
+  const struct { const char *name; std::string rest; int turns; } rows[] = {
+    {"that cannot be written", "app-end\n", 1},
+    {"that is aborted", std::string(4100, 'x') + "\n", 1},
+    {"that is left", "", 3010},
+  };
+  boot(kLauncher, nullptr);
+  send("app-begin /app.js\n" + text + "app-end\n");  // what the harness keeps of one
+  boot(kLauncher, nullptr);
+  g_sd.host_set_capacity(strlen(kLauncher));
+  for (const auto &row : rows) {
+    turn(300);
+    const size_t before = __sanitizer_get_current_allocated_bytes();
+    send("app-begin /app.js\n" + text);
+    const size_t held = __sanitizer_get_current_allocated_bytes();
+    send(row.rest);
+    turn(row.turns);
+    const size_t after = __sanitizer_get_current_allocated_bytes();
+    check((std::string("memory: an upload is held, ") + row.name).c_str(), held > before + text.size());
+    check((std::string("memory: and given back, ") + row.name).c_str(), after < before + 50 * 1024);
+  }
+}
+
+void the_card_and_the_flash() {
+  const char kFlash[] = "console.log('up=flash');";
+  size_t mark = boot(kLauncher, nullptr);
+  put("/app.js", kFlash, g_flash);
+  put("/apps/it.js", "console.log('up=it');", g_flash);
+  mark = start();
+  check_eq("storage: the card's launcher comes first", times(mark, "up=launcher\n"), 1);
+  jsvm_app_request("/apps/it.js");
+  turn();
+  check_eq("storage: what the card lacks comes from flash", times(mark, "up=it\n"), 1);
+  jsvm_app_request("flash:/app.js");
+  turn();
+  check_eq("storage: and what is asked for from there", times(mark, "up=flash\n"), 1);
+  mark = start(nullptr);
+  check_eq("storage: without a card the launcher is flash's", times(mark, "up=flash\n"), 1);
+  send(upload("/app.js", "console.log('up=sent');"));
+  check_eq("storage: which is where an upload goes then", times(mark, "up=sent\n"), 1);
+  check_text("storage: whole", read("/app.js", g_flash), "console.log('up=sent');\n");
+  check_text("storage: with the card's as it was", read("/app.js"), kLauncher);
+
+  boot(kLauncher, "1");
+  put("/x.js", "x", g_flash);
+  mark = host_serial_mark();
+  send("ls\nls /apps\nls flash:/\nls /app.js\n");
+  check_text("storage: ls", host_serial_since(mark),
+             "  app.js                             27\n  apps                                0  <dir>\n"
+             "  it.js                               1\n  x.js                                1\n"
+             "[fs] /app.js is not a directory\n");
+  mark = host_serial_mark();
+  send("rm /apps/it.js\nrm flash:/x.js\nrm /apps/it.js\n");
+  check_text("storage: rm", host_serial_since(mark),
+             "[fs] rm /apps/it.js ok\n[fs] rm flash:/x.js ok\n[fs] rm /apps/it.js FAILED\n");
+  check_text("storage: and they are gone", names("/apps") + names("/", g_flash), "");
 }
 
 }  // namespace
@@ -310,6 +631,13 @@ int main() {
   host_lvgl_begin();
 
   an_upload_that_does_not_fit();
+  an_upload_that_is_cut_off();
+  an_upload_that_meets_an_error();
+  what_a_start_finishes();
+  a_script_with_a_nul_in_it();
+  the_protocol_of_an_upload();
+  an_upload_gives_its_memory_back();
+  the_card_and_the_flash();
   an_app_that_hangs();
   a_board_that_boots_into_it();
   the_button();
