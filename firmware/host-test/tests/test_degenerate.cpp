@@ -1020,6 +1020,8 @@ void a_dial_turns_at_lvgls_mark_for_no_value() {
       {"dragged to and fro, as the last of a range that goes down", "range: [N(-32668), N(-32768)], value: N(-32768)",
        {{405, 300}, {270, 600}, {405, 300}, {440, 300}}},
       {"dragged over it in the middle", "range: [N(-32771), N(-32765)], value: N(-32771)", {{135, 100}, {405, 600}, {135, 600}}},
+      // More values than degrees: the first look brings it to the one that LVGL has for its angle.
+      {"brought there by the first look", "range: [N(-32771), N(-31771)], value: N(-32767)", {{270, 100}}},
       {"held there in the middle", "range: [N(-32771), N(-32765)], value: N(-32771)", {{135, 100}, {270, 600}, {315, 600}}},
   };
   for (const auto &p : kPaths) {
