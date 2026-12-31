@@ -549,6 +549,14 @@ void finger_at(int32_t angle, int32_t r, uint32_t ms) {
   hold(kDialX + (r * lv_trigo_cos(angle) >> LV_TRIGO_SHIFT), kDialY + (r * lv_trigo_sin(angle) >> LV_TRIGO_SHIFT), ms);
 }
 
+// Leaves the finger there until LVGL has looked at it so many times, whenever that is.
+void look_at(int32_t x, int32_t y, int times) {
+  jsvm_repl_line("globalThis.looks = 0; a.on('pressing', () => looks++)");
+  g_at = {x, y};
+  g_down = true;
+  while (js_value("looks < " + std::to_string(times)) == "true") host_tick(5);
+}
+
 // Straight left is 45 degrees of 270 from the start.
 void a_dial_turns_from_anywhere_but_its_middle() {
   // `hole` is how far from the middle a finger still turns nothing.
@@ -695,48 +703,293 @@ void a_dials_values_go_clockwise() {
   }
 }
 
-// It waits at the end while the finger is in the gap. Once that is on the other side it goes
-// to the other end, and with no gap it does so at once.
-void a_dial_goes_round_to_the_other_end() {
-  static const struct { const char *props; int32_t from, end, on, until; } kCases[] = {
-      {"value: 80", -9, 45, 90, 160},
-      {"value: 80, angles: [0, 360], rotation: 270", 198, 268, 268, 300},
-  };
-  for (const auto &c : kCases) {
-    const std::string name = std::string("dial: { ") + c.props + " }";
-    lv_obj_t *arc = make_dial(130, c.props);
-    int32_t angle = c.from;
-    for (; angle <= c.end; angle += 5) finger_at(angle, 59, 60);
-    finger_at(c.end, 59, 100);
-    check((name + " is at its end").c_str(), lv_arc_get_value(arc) >= 99);
-    finger_at(c.on, 59, 500);
-    check((name + " waits there").c_str(), lv_arc_get_value(arc) >= 99);
-    for (; angle <= c.until; angle += 5) finger_at(angle, 59, 60);
-    finger_at(c.until, 59, 800);
-    check((name + " goes to the other end").c_str(), lv_arc_get_value(arc) < 20);
-    lift();
-    end_dial();
-  }
-}
+// The rings that a finger is dragged past the ends of. `from` is the angle at which the ring
+// begins and `turn` how much of the circle it has, and `down` says that the values go down.
+struct Ring { const char *props; int32_t from, turn; bool down; };
+const Ring kRings[] = {
+    {"range: [0, 100]", 135, 270, false},
+    {"range: [100, 0]", 135, 270, true},
+    {"angles: [0, 360], rotation: 270, range: [0, 100]", 270, 360, false},
+    {"angles: [0, 360], rotation: 270, range: [100, 0]", 270, 360, true},
+    {"angles: [0, 350], rotation: 270, range: [0, 100]", 270, 350, false},
+    {"angles: [300, 200], range: [0, 100]", 300, 260, false},
+    {"angles: [0, 360], rotation: 270, range: [0, 5]", 270, 360, false},
+};
 
-// LVGL looks at the finger at most every 16 ms and lets the arc turn 11 degrees in that
-// time. At either end it does not save up what is too little for the next value.
-void a_dial_with_few_values_stays_at_its_ends() {
-  static const struct { const char *range, *angles; int32_t last; bool turns; } kCases[] = {
-      {"[0, 5]", "[135, 45]", 5, false}, {"[0, 5]", "[0, 360]", 5, false},
-      {"[0, 20]", "[135, 45]", 20, true}, {"[0, 20]", "[0, 360]", 20, true},
-  };
-  for (const auto &c : kCases) {
-    for (const int32_t from : {0, c.last}) {
-      lv_obj_t *arc = make_dial(130, std::string("range: ") + c.range + ", angles: " + c.angles + ", value: " + std::to_string(from));
-      // At 250 degrees both are well away from either end.
-      finger_at(250, 59, 16);
-      for (int i = 0; i < 100; i++) host_tick(16);
-      check_eq((std::string("dial: range: ") + c.range + ", angles: " + c.angles + ", leaves " + std::to_string(from)).c_str(),
-               lv_arc_get_value(arc) != from, c.turns);
+// Such a dial with its knob at one end, or `short_of` hundredths of the range short of it. From
+// there `at(n)` puts the finger n degrees short of the end, or past it for less than 0.
+struct EndOfDial {
+  const Ring &ring;
+  bool last;  // the end that the ring runs to clockwise, or the one it begins at
+  lv_obj_t *arc;
+  std::string name;
+
+  EndOfDial(const Ring &r, bool l, int32_t short_of) : ring(r), last(l) {
+    const bool most = last != r.down;
+    const int32_t top = strstr(r.props, "5]") ? 5 : 100, by = short_of * top / 100;
+    arc = make_dial(130, std::string(r.props) + ", value: " + std::to_string(most ? top - by : by), "const p = s;",
+                    "globalThis.seen = [a.value()]; a.on('change', () => seen.push(a.value()));");
+    name = std::string("dial: { ") + r.props + " }, " + (last ? "last" : "first") + " end";
+  }
+  void at(int32_t short_of, uint32_t ms = 16, int32_t r = 59) {
+    finger_at(last ? ring.from + ring.turn - short_of : ring.from + short_of, r, ms);
+  }
+  // From 0 at this end to 100 at the other.
+  int32_t away() const {
+    const int32_t v = (lv_arc_get_value(arc) - lv_arc_get_min_value(arc)) * 100 / (lv_arc_get_max_value(arc) - lv_arc_get_min_value(arc));
+    return last != ring.down ? 100 - v : v;
+  }
+  void check_at_end(const char *what) const { check_eq((name + ", " + what).c_str(), away(), 0); }
+};
+
+// A finger that is dragged on past an end leaves the dial there, however far it goes, and
+// turns it again once it has come back over that end.
+void a_dial_waits_at_the_end_it_was_dragged_past() {
+  for (const Ring &ring : kRings) {
+    for (const bool last : {false, true}) {
+      EndOfDial d(ring, last, 20);
+      int32_t at = ring.turn / 5, farthest = 0;
+      const auto go_to = [&](int32_t to) {
+        while (at != to) {
+          at += to > at ? LV_MIN(5, to - at) : LV_MAX(-5, to - at);
+          d.at(at);
+        }
+      };
+      d.at(at, 100);
+      go_to(-40);
+      d.at(at, 200);
+      d.check_at_end("is there when the finger is past it");
+      for (const int32_t to : {-180, -330, -250, -700, -1100}) {
+        go_to(to);
+        d.at(at, 300);
+        farthest = LV_MAX(farthest, d.away());
+      }
+      check_eq((d.name + ", stays there for three turns more").c_str(), farthest, 0);
+      const char *order = (last != ring.down) ? "seen.every((v, i) => !i || v > seen[i - 1])" : "seen.every((v, i) => !i || v < seen[i - 1])";
+      check_js_is(d.name + ", and went nowhere else", order, "true");
+      // Back over the end is back, however often it went round.
+      jsvm_repl_line("heard.length = 0");
+      go_to(-1085);
+      d.at(at, 200);
+      d.check_at_end("is still there with the finger just short of coming back");
+      go_to(-1080 + ring.turn / 2);
+      d.at(at, 800);
+      check((d.name + ", follows the finger once it is back").c_str(), LV_ABS(d.away() - 50) <= 10);
+      check_heard(d.name + ", which is heard", "change");
       lift();
       end_dial();
     }
+  }
+}
+
+// Where a press begins decides as little as it can: only a finger that takes hold of the
+// knob counts as being at that end, on whichever side of it.
+void a_dial_knows_which_end_a_finger_takes_hold_of() {
+  for (const Ring &ring : kRings) {
+    for (const bool last : {false, true}) {
+      EndOfDial d(ring, last, 0);
+      d.at(-5, 500);
+      d.check_at_end("a finger a little past the knob leaves it there");
+      check_js_is(d.name + ", and raises nothing", "seen.length", "1");
+      for (int32_t at = -5; at <= ring.turn / 2; at += 5) d.at(at);
+      d.at(ring.turn / 2, 800);
+      check((d.name + ", and takes it back over the ring").c_str(), LV_ABS(d.away() - 50) <= 10);
+      lift();
+      end_dial();
+    }
+  }
+  // Farther off it is a place like any other, for a knob at an end too.
+  for (const bool last : {false, true}) {
+    EndOfDial d(kRings[2], last, 0);
+    d.at(-36, 800);
+    check((d.name + ", a finger beyond the knob brings it there").c_str(), LV_ABS(d.away() - 90) <= 1);
+    lift();
+    end_dial();
+    // One beside the end is as good as at it.
+    EndOfDial near(kRings[2], last, 2);
+    near.at(-4, 0);
+    look_at(g_at.x, g_at.y, 1);
+    check_eq((near.name + ", the first look turns nothing").c_str(), near.away(), 2);
+    near.at(-4, 800);
+    near.check_at_end("a finger that takes hold of a knob beside it brings it there");
+    check_js_is(near.name + ", by way of nowhere else", "Math.max(...seen) - Math.min(...seen)", "2");
+    lift();
+    end_dial();
+    // And with the knob elsewhere the ring has only one side there.
+    EndOfDial mid(kRings[2], last, 40);
+    mid.at(-3, 800);
+    check((mid.name + ", a finger just beyond it is on that side").c_str(), mid.away() >= 97);
+    lift();
+    end_dial();
+    // One that comes down in the gap has not come from the ring, and turns it from either side.
+    for (const int32_t from : {-45, -10}) {
+      EndOfDial gap(kRings[0], last, 40);
+      for (int32_t at = from; at >= -135; at -= 5) gap.at(at);
+      gap.at(-135, 800);
+      check((gap.name + ", a finger from the gap turns it from the other side").c_str(), LV_ABS(gap.away() - 83) <= 1);
+      // From there on it has been on the ring, so going back over that end is going past it.
+      for (int32_t at = -135; at <= 45; at += 5) gap.at(at);
+      gap.at(45, 200);
+      check_eq((gap.name + ", and going back from there it waits").c_str(), gap.away(), 100);
+      lift();
+      end_dial();
+    }
+  }
+}
+
+// On a tiny one a finger is always close to the knob, and turns it all the same.
+void a_tiny_dial_turns_to_the_finger() {
+  for (const int32_t angle : {0, 90, 180}) {
+    for (const char *value : {"0", "100"}) {
+      lv_obj_t *arc = make_dial(20, std::string("arcWidth: 4, angles: [0, 360], rotation: 270, value: ") + value);
+      finger_at(angle, 12, 800);
+      check_eq((std::string("dial: 20 wide, from ") + value + ", touched at " + std::to_string(angle)).c_str(),
+               LV_ABS(lv_arc_get_value(arc) - (angle + 90) * 100 / 360) <= 2, true);
+      lift();
+      end_dial();
+    }
+  }
+}
+
+// Across the middle is no way past an end.
+void a_dial_follows_a_finger_through_the_middle() {
+  for (const bool in_steps : {false, true}) {
+    for (const bool held : {false, true}) {
+      EndOfDial d(kRings[2], true, 20);
+      const std::string name = d.name + (held ? ", past it" : ", not past it") + (in_steps ? ", through the middle in steps" : ", over the middle at once");
+      d.at(60, 100);
+      if (held) {
+        for (int32_t at = 55; at >= -90; at -= 5) d.at(at);
+        d.check_at_end("waits there");
+      }
+      // Along a line that has the middle 6 pixels to its side, where the ring begins.
+      const int32_t dir = held ? 1 : -1;
+      if (in_steps)
+        for (int32_t x = 60; x >= -60; x -= 4) hold(kDialX + dir * x, kDialY - 6, 16);
+      finger_at(held ? 150 : 0, 59, 800);
+      check_eq(name.c_str(), lv_arc_get_value(d.arc), held ? 67 : 25);
+      lift();
+      end_dial();
+    }
+  }
+}
+
+// What may happen to a dial while its finger is past an end.
+void a_dial_that_waits_may_be_changed() {
+  const auto drag_past = [](EndOfDial &d) {
+    d.at(54, 100);
+    for (int32_t at = 50; at >= -90; at -= 5) d.at(at);
+    d.at(-90, 100);
+  };
+  {
+    EndOfDial d(kRings[0], true, 20);
+    drag_past(d);
+    jsvm_repl_line("a.value(10); seen.length = 0");
+    check_eq("dial: a script may set one that waits", lv_arc_get_value(d.arc), 10);
+    d.at(-90, 60);
+    const int32_t on_its_way = lv_arc_get_value(d.arc);
+    check("dial: and the finger turns it back no faster than ever", on_its_way > 10 && on_its_way < 40);
+    d.at(-90, 600);
+    d.check_at_end("which goes all the way");
+    check_js_is("dial: with a change for each step", "seen.length > 5 && seen.at(-1)", "100");
+    jsvm_repl_line("a.set({ range: [0, 5], value: 1 })");
+    host_tick(600);
+    d.check_at_end("however few there are");
+    lift();
+    end_dial();
+  }
+  {
+    EndOfDial d(kRings[0], true, 20);
+    drag_past(d);
+    jsvm_repl_line("a.value(10); a.on('change', () => a.delete())");
+    host_tick(300);
+    check("dial: a handler may delete one that waits", arc_in(lv_screen_active()) == nullptr);
+    lift();
+    end_dial();
+  }
+  {
+    EndOfDial d(kRings[0], true, 20);
+    drag_past(d);
+    jsvm_repl_line("a.set({ w: 0, h: 0, value: 50 })");
+    host_tick(300);
+    check_eq("dial: one without room is not turned", lv_arc_get_value(d.arc), 50);
+    for (const char *props : {"{ w: 0, h: 0 }", "{ w: 130, h: 130, angles: [90, 90] }", "{ range: [7, 7], angles: [135, 45] }"}) {
+      jsvm_repl_line((std::string("a.set(") + props + ")").c_str());
+      host_tick(100);
+      for (int32_t at = -90; at <= 90; at += 15) d.at(at);
+      ok((std::string("dial: one that waits may be given ") + props).c_str());
+    }
+    lift();
+    end_dial();
+  }
+  // The next press begins anew.
+  EndOfDial d(kRings[2], true, 20);
+  drag_past(d);
+  lift();
+  check_heard("dial: a drag past an end is one like any other", "press,change,click");
+  d.at(-90, 800);
+  check_eq("dial: and the next touch there brings it there", lv_arc_get_value(d.arc), 25);
+  lift();
+  end_dial();
+}
+
+// Every number of steps, at the soonest that LVGL looks. The time that a finger rests at an
+// end is worth one step to it, and no more.
+void a_dial_of_any_range_leaves_its_ends() {
+  for (const char *angles : {"[135, 45]", "[0, 360]", "[180, 200]"}) {
+    std::string stuck;
+    for (int32_t last = 1; last <= 30; last++) {
+      for (const int32_t from : {0, last}) {
+        lv_obj_t *arc = make_dial(130, "range: [0, " + std::to_string(last) + "], angles: " + angles + ", value: " + std::to_string(from));
+        const int32_t start = atoi(angles + 1), turn = strcmp(angles, "[0, 360]") == 0 ? 360 : strcmp(angles, "[180, 200]") == 0 ? 20 : 270;
+        // To where the next value is, if that is more than the finger is out by.
+        const int32_t step = LV_MIN((turn + last / 2) / last, 270);  // all the way round is where it was
+        finger_at(from ? start + turn - step : start + step, 76, 16);
+        for (int i = 0; i < 40; i++) host_tick(16);
+        if (step >= 4 && LV_ABS(lv_arc_get_value(arc) - from) != 1) stuck += " " + std::to_string(last) + " from " + std::to_string(from);
+        lift();
+        end_dial();
+      }
+    }
+    check_same(std::string("dial: angles: ") + angles + ", ranges that do not leave an end", stuck, "");
+  }
+
+  lv_obj_t *arc = make_dial(130, "range: [0, 5], value: 0", "const p = s;",
+                            "globalThis.seen = []; a.on('change', () => seen.push(a.value()));");
+  for (int32_t angle = 135; angle <= 405; angle += 3) finger_at(angle, 59, 16);
+  check_eq("dial: [0, 5] is dragged from end to end", lv_arc_get_value(arc), 5);
+  check_js_is("dial: one value at a time", "seen", "1,2,3,4,5");
+  lift();
+  end_dial();
+
+  // Each step takes 38 ms, which is half of the way to the next value. LVGL looks every 20 here.
+  arc = make_dial(130, "range: [0, 5], value: 0");
+  finger_at(40, 59, 140);
+  check("dial: [0, 5] takes its time for each step", lv_arc_get_value(arc) == 2 || lv_arc_get_value(arc) == 3);
+  host_tick(160);
+  check_eq("dial: and gets to the end", lv_arc_get_value(arc), 5);
+  lift();
+  end_dial();
+
+  // The first step off an end can leave the arc without a range.
+  arc = make_dial(130, "range: [0, 5], value: 0", "const p = s;", "a.on('change', () => a.set({ range: [0, 0] }));");
+  finger_at(0, 59, 500);
+  check_eq("dial: a handler may take its range away", lv_arc_get_value(arc), 0);
+  lift();
+  end_dial();
+
+  // A finger that has rested at the end for long has no more to spend than one that has not.
+  for (const char *range : {"[0, 5]", "[0, 100]"}) {
+    int32_t after[2];
+    for (const bool rested : {false, true}) {
+      arc = make_dial(130, std::string("value: 0, range: ") + range);
+      finger_at(135, 59, rested ? 3000 : 100);
+      look_at(kDialX + 59, kDialY, 3);
+      after[rested] = lv_arc_get_value(arc);
+      lift();
+      end_dial();
+    }
+    check_eq((std::string("dial: range: ") + range + ", a finger that rested at the end goes no faster").c_str(), after[1], after[0]);
   }
 
   // Whole degrees are all there is between two values.
@@ -1028,8 +1281,12 @@ int main() {
   a_dial_turns_towards_the_finger();
   a_dial_scrolls_nothing();
   a_dials_values_go_clockwise();
-  a_dial_goes_round_to_the_other_end();
-  a_dial_with_few_values_stays_at_its_ends();
+  a_dial_waits_at_the_end_it_was_dragged_past();
+  a_dial_knows_which_end_a_finger_takes_hold_of();
+  a_tiny_dial_turns_to_the_finger();
+  a_dial_follows_a_finger_through_the_middle();
+  a_dial_that_waits_may_be_changed();
+  a_dial_of_any_range_leaves_its_ends();
   a_dials_ring_and_knob_are_as_large_as_the_docs_say();
   lvgl_can_cut_every_corner_that_is_left();
   what_is_too_large_is_drawn_less_round_or_not_at_all();
