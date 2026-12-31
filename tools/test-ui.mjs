@@ -4207,10 +4207,369 @@ it("a function ref that takes down what its widget is in, as that widget goes, r
   eq([dump(), alive(stats), errors], ["arc\n", 1, []]);
 }));
 
-// Trees at random, whose bodies, effects, cleanups and function refs call .update() with
-// another such tree, or .unmount(), each once. After every step the screen has to show what
-// a new mount of the last tree that was asked for does, with the same effects up and the
-// same refs held. A seed is all there is to a case, so one that fails can be run again.
+// What a function ref hears that goes from a widget of the tree to another in an .update()
+// from inside a render. `from` is where the first widget is and what makes that call. The
+// outer render is on top of kids(false), and `inner` is what the call renders.
+const REF_MOVES = {
+  "a widget that goes, by the cleanup of what is around it": ({ h, useEffect }, ref, by) => {
+    const Goes = () => { useEffect(() => by, []); return h("label", { ref }); };
+    return go => go ? null : h("obj", null, h(Goes));
+  },
+  "a widget that goes, by the cleanup of a sibling before it": ({ h, useEffect }, ref, by) => {
+    const Goes = () => { useEffect(() => by, []); return null; };
+    return go => go ? null : h("obj", null, h(Goes), h("label", { ref }));
+  },
+  "a widget that goes, by the ref of a sibling before it": ({ h }, ref, by) =>
+    go => go ? null : h("obj", null, h("arc", { ref: w => { if (!w) by(); } }), h("label", { ref })),
+  "a widget that is being mounted, by the body of what is inside": ({ h }, ref, by) => {
+    const Kid = () => { by(); return null; };
+    return go => go ? h("obj", null, h("label", { ref }, h("obj", null, h(Kid)))) : null;
+  },
+  "a widget in a component that is being mounted, by the body of a sibling after it": ({ h }, ref, by) => {
+    const Kid = () => { by(); return null; };
+    const New = () => [h("label", { ref }), h(Kid)];
+    return go => go ? h(New) : null;
+  },
+  "a widget that is being mounted, by a prop of what is inside": ({ h }, ref, by) =>
+    go => go ? h("label", { ref }, h("arc", { pad: { valueOf() { by(); return 1; } } })) : null,
+};
+
+for (const [what, make] of Object.entries(REF_MOVES)) for (const elsewhere of [false, true]) {
+  if (elsewhere && what.includes("being mounted")) continue;   // that render goes on, and so does its ref
+  it(`a function ref that goes from ${what}, to one of ${elsewhere ? "a render() elsewhere" : "an .update()"} hears of the last one first`, () => reporting(async errors => {
+    const { ui, lv, stats } = fresh();
+    const { h, render } = ui;
+    const main = lv.obj(lv.screen()), side = lv.obj(lv.screen()), heard = [];
+    let calls = 0, kept = null;
+    const ref = w => { heard.push(w ? w.tag : null); kept = w; };
+    const inner = h("slider", { ref });
+    const kids = make(ui, ref, () => { if (!calls++) { if (elsewhere) render(inner, side); else tree.update(inner); } });
+    const tree = render(kids(false), main);
+    tree.update(kids(true));
+    eq([calls, heard], [1, ["label", null, "slider"]]);
+    eq([kept.index(), alive(stats), errors], [0, 3, []], "and has the widget that is up");
+  }));
+}
+
+for (const [last, left] of [["update", 'label "b"\n'], ["unmount", ""]]) {
+  it(`of two cleanups that both call the handle, the last, an .${last}(), has the last word`, () => reporting(async errors => {
+    const { ui, dump, stats } = fresh();
+    const { h, render, useEffect } = ui;
+    const Goes = ({ by }) => { useEffect(() => by, []); return h("label", null, "goes"); };
+    const acts = [() => tree.update(h("label", null, "a")), () => tree[last](h("label", null, "b"))];
+    const tree = render(h("obj", null, acts.map(by => h(Goes, { by }))));
+    tree.update(null);
+    eq([dump(), alive(stats), errors], [left, left ? 1 : 0, []]);
+    tree.update(h("arc"));
+    eq(dump(), "arc\n", "and the next .update()");
+  }));
+}
+
+it("an .update() of a tree inside a widget that goes, from a cleanup of the tree around it, mounts nothing", () => reporting(async errors => {
+  const { ui, dump, timers } = fresh();
+  const { log, Part } = logged(ui);
+  const { h, render, useEffect } = ui;
+  const pane = { current: null };
+  let inside;
+  const Goes = () => { useEffect(() => () => inside.update(h(Part, { name: "late" })), []); return null; };
+  const tree = render(h("obj", { ref: pane }, h(Goes)));
+  inside = render(h(Part, { name: "in" }), pane.current);
+  tree.update(null);
+  eq([log, dump(), timers.size, errors], [["up in", "down in 0"], "", 0, []]);
+}));
+
+it("a cleanup that updates another tree still cannot render() in place of its own, which is on its way out", () => reporting(async errors => {
+  const { ui, lv, dump, timers } = fresh();
+  const { log, Part } = logged(ui);
+  const { h, render, useEffect } = ui;
+  const main = lv.obj(lv.screen()), side = lv.obj(lv.screen());
+  const other = render(null, side);
+  const Goes = () => { useEffect(() => () => { other.update(h("arc")); render(h(Part, { name: "late" }), main); }, []); return null; };
+  render(h(Goes), main);
+  render(h(Part, { name: "next" }), main);
+  eq([log, timers.size, dump()], [["up next"], 1, 'obj\n  obj\n    label "next0"\nobj\n  arc\n']);
+  eq([errors.length, errors[0].includes("render() cannot replace a tree")], [1, true]);
+  render(null, main);
+  eq([log[1], timers.size], ["down next 0", 0], "and the new one is the one there");
+}));
+
+it("a function ref goes to one of two that hold it on the way out only once, and to a tree inside one", () => reporting(async errors => {
+  // The outer render mounts a tree of its own around the call, and another tree in a widget of it.
+  const { ui, dump } = fresh();
+  const { h, render } = ui;
+  const heard = [], ref = w => heard.push(w ? w.tag : null);
+  let calls = 0, box = null;
+  const Inside = () => { render(h("bar", { ref }), box); return null; };
+  const Acts = () => { if (!calls++) tree.update(h("arc", { ref })); return null; };
+  const tree = render(null);
+  tree.update(h("obj", { ref: w => { box = w; } }, h(Inside), h(Acts)));
+  eq([heard, dump(), errors], [["bar", null, "arc"], "arc\n", []]);
+}));
+
+it("two widgets of one new component can share a function ref, whatever tree is updated on the way", () => reporting(async errors => {
+  const { ui, lv } = fresh();
+  const { h, render } = ui;
+  const heard = [], ref = w => heard.push(w ? w.tag : null);
+  const main = lv.obj(lv.screen()), side = lv.obj(lv.screen());
+  const other = render(null, side);
+  const Acts = () => { other.update(h("bar", { ref })); return null; };
+  const New = () => [h("label", { ref }), h(Acts), h("arc", { ref })];
+  const tree = render(null, main);
+  tree.update(h(New));
+  eq([heard, errors], [["label", "bar", "arc"], []], "none of them is on its way out");
+}));
+
+it("nor is one that a state write mounts, after an .update() from inside a render", async () => {
+  const { ui } = fresh();
+  const { h, render, useState } = ui;
+  const heard = [], ref = w => heard.push(w ? w.tag : null);
+  let calls = 0, open;
+  const New = () => [h("label", { ref }), h("arc", { ref })];
+  const App = ({ act }) => {
+    const [on, set] = useState(false);
+    open = set;
+    if (act && !calls++) tree.update(h("obj", { key: "app" }, h(App)));
+    return on ? h(New) : null;
+  };
+  const tree = render(null);
+  tree.update(h("obj", { key: "app" }, h(App, { act: true })));
+  open(true);
+  await settle();
+  eq([calls, heard], [1, ["label", "arc"]]);
+});
+
+it("a function ref that updates the tree as it is let go has the last word", () => reporting(async errors => {
+  const { ui, dump } = fresh();
+  const { h, render, useEffect } = ui;
+  const heard = [];
+  let calls = 0;
+  const ref = w => { heard.push(w ? w.tag : null); if (!w && !calls++) tree.update(h("bar", { ref })); };
+  const Goes = () => { useEffect(() => () => tree.update(h("arc", { ref })), []); return h("label", { ref }); };
+  const tree = render(h(Goes));
+  tree.update(null);
+  eq([heard, dump(), errors], [["label", null, "bar"], "bar\n", []]);
+}));
+
+it("what a render that threw was mounting is forgotten", () => reporting(async errors => {
+  for (const bad of ["a component", "a widget"]) {
+    const { ui, lv } = fresh();
+    const { h, render } = ui;
+    const heard = [], ref = w => heard.push(w ? w.tag : null);
+    const main = lv.obj(lv.screen()), side = lv.obj(lv.screen());
+    const Bad = () => { throw new Error("nope"); };
+    const other = render(null, side), tree = render(null, main);
+    const Tries = () => { try { other.update(bad === "a widget" ? h("nothing") : h(Bad)); } catch { /* as it should */ } return null; };
+    let calls = 0;
+    const Again = ({ n }) => { if (n === 1 && !calls++) tree.update(at(2)); return null; };
+    const at = n => [h("label", { ref }, h(Tries)), n === 2 && h("arc", { key: "arc", ref }), h(Again, { n })];
+    tree.update(at(0));
+    tree.update(at(1));
+    eq([heard, errors], [["label", "arc"], []], bad);
+  }
+}));
+
+it("cleanups that unmount another tree run one after another, however many there are", () => reporting(async errors => {
+  const { ui, lv, stats } = fresh();
+  const { h, render, useEffect } = ui;
+  const log = [];
+  const Row = ({ n }) => {
+    useEffect(() => {
+      const own = render(h("arc"), lv.obj(lv.screen()));
+      return () => { log.push("from " + n); own.unmount(); log.push("to " + n); };
+    }, []);
+    return h("label");
+  };
+  const tree = render(h("obj", null, [0, 1, 2].map(n => h(Row, { n }))), lv.obj(lv.screen()));
+  tree.unmount();
+  eq([log.join(), errors], ["from 0,to 0,from 1,to 1,from 2,to 2", []]);
+}));
+
+it("and so do cleanups that update another tree", () => reporting(async errors => {
+  const { ui, lv, dump } = fresh();
+  const { h, render, useEffect } = ui;
+  const side = lv.obj(lv.screen());
+  const status = render(h("label", null, "none"), side);
+  const Row = ({ n }) => { useEffect(() => () => status.update(h("label", null, "gone " + n)), []); return h("label"); };
+  const tree = render(h("obj", null, Array.from({ length: 30 }, (_, n) => h(Row, { n }))), lv.obj(lv.screen()));
+  tree.unmount();
+  eq([dump(side), errors], ['label "gone 29"\n', []]);
+}));
+
+it("a <row> outside a <list>, a <tab> outside a <tabview> and a tag there is not are named", () => {
+  const { ui, screen } = fresh();
+  const { h, render } = ui;
+  for (const [el, want] of [
+    [h("row", { text: "x" }), "<row> must be a direct child of <list>"],
+    [h("obj", null, h("tab", { name: "x" })), "<tab> must be a direct child of <tabview>"],
+    [h("list", null, h("nothing")), "unknown element <nothing>"],
+  ]) {
+    let caught = "";
+    try { render(el); } catch (e) { caught = e.message; }
+    eq([caught, screen.kids.length], [want, 0]);
+  }
+});
+
+it("options that are no list leave a picker the ones it has", () => {
+  const { ui, screen } = fresh();
+  const { h, render } = ui;
+  const tree = render(h("dropdown", { options: ["a", "b"] }));
+  for (const options of [5, {}, Symbol("s")]) {
+    tree.update(h("dropdown", { options }));
+    eq(screen.kids[0].rows, ["a", "b"], String(options));
+  }
+});
+
+// Props that call the app as they are converted: by which part of the runtime or of the C
+// layer, each as the props of a <tag> with `v` in them. `v` stands for 1, or for "1".
+const CONVERTED = {
+  "a number": ["obj", v => ({ w: v })],
+  "a word": ["obj", v => ({ align: v })],
+  "an end of a range": ["bar", v => ({ range: [0, v] })],
+  "an option": ["dropdown", v => ({ options: ["a", v] })],
+  "options that are no array": ["dropdown", v => ({ options: { length: 2, 0: "a", 1: v } })],
+  "a text": ["label", v => ({ text: v })],
+  "a placeholder": ["textarea", v => ({ placeholder: v })],
+  "the value of a slider": ["slider", v => ({ value: v })],
+  "the value of a field": ["textarea", v => ({ value: v })],
+  "the value of a field with a new limit": ["textarea", v => ({ value: v, maxLength: 9 })],
+  "the value of a bar": ["bar", v => ({ value: v })],
+};
+
+const LAST_CALLS = {
+  "an .update()": [(tree, at) => tree.update(at("inner", 3)), "inner"],
+  "an .update() that leaves the widget out": [tree => tree.update(null), null],
+  "an .unmount()": [tree => tree.unmount(), null],
+};
+
+for (const [what, [tag, props]] of Object.entries(CONVERTED)) for (const [how, [act, left]] of Object.entries(LAST_CALLS)) for (const mounts of [false, true]) for (const deep of [false, true]) {
+  it(`${what} whose conversion makes ${how}, as its widget is ${mounts ? "made" : "patched"}${deep ? " further down" : ""}, writes nothing after it`, () => reporting(async errors => {
+    const { ui, screen, stats } = fresh();
+    const { h, render } = ui;
+    const refs = { outer: { current: null }, inner: { current: null }, first: { current: null } }, heard = [], shared = { current: null };
+    let calls = 0;
+    const v = { valueOf() { if (!calls++) act(tree, at); return 1; }, toString() { return String(this.valueOf()); } };
+    const wrap = el => deep ? h("obj", null, h(Pass, null, h("obj", null, el))) : el;
+    const at = (name, n, more) => wrap([
+      h("label", { key: name, ref: refs[name] }, name),
+      h(tag, { key: "it", ref: shared, pad: n, x: n, radius: n, onClick: () => heard.push(name), ...more }),
+    ]);
+    const tree = render(mounts ? wrap(null) : at("first", 1));
+    tree.update(at("outer", 2, props(v)));
+    ok(calls, "it was reached");
+    const all = [], walk = w => { all.push(w); w.kids.forEach(walk); };
+    walk(screen);
+    const widgets = all.filter(w => w.tag === tag && w.props.pad !== undefined);
+    if (left) {
+      const [w] = widgets;
+      eq([widgets.length, w.props.pad, w.props.x, w.props.radius, w.props.w, w.props.align], [1, 3, 3, 3, undefined, undefined], "props");
+      w.handlers.click[0](w, 0, 0);
+      eq([heard, shared.current.id, refs.inner.current.props.text], [["inner"], w.id, "inner"], "the handler and the refs");
+    } else {
+      eq([widgets.length, shared.current], [0, null], "nothing is left");
+    }
+    eq([refs.outer.current, refs.first.current], [null, null], "refs of the renders before");
+    tree.update(at("first", 1));
+    eq(shared.current.props.pad, 1, "the next .update()");
+    tree.unmount();
+    eq([alive(stats), errors], [0, []], "widgets left and errors");
+  }));
+}
+
+for (const mounts of [false, true]) it(`the name of a <tab> whose conversion calls .update(), as the tab ${mounts ? "is new" : "is matched"}, writes nothing after it`, () => reporting(async errors => {
+  const { ui, dump, stats } = fresh();
+  const { h, render } = ui;
+  let calls = 0;
+  const name = { toString() { if (++calls === 1) tree.update(tabs("inner")); return "outer"; } };
+  const tabs = (...names) => h("tabview", null, names.map(name => h("tab", { name }, h("label", null, "in it"))));
+  const tree = render(mounts ? tabs() : tabs("first"));
+  tree.update(mounts ? tabs(name) : tabs(name, "more"));
+  ok(calls, "it was reached");
+  eq([dump(), alive(stats), errors], ['tabview\n  tab name="inner"\n    label "in it"\n', 3, []]);
+}));
+
+it("the name of a <tab> whose conversion updates the tabview that is there leaves it up", () => reporting(async errors => {
+  const { ui, screen } = fresh();
+  const { h, render } = ui;
+  let calls = 0;
+  const name = { toString() { if (++calls === 1) tree.update(tabs("first", "second", "next")); return "second"; } };
+  const tabs = (...names) => h("tabview", null, names.map(name => h("tab", { name })));
+  const tree = render(tabs("first", "second"));
+  const w = screen.kids[0];
+  tree.update(tabs("other", name));   // which a tabview that stays could not be given
+  eq([screen.kids.length, screen.kids[0] === w, w.kids.map(k => k.props.name), errors], [1, true, ["first", "second", "next"], []]);
+}));
+
+it("an exception from a conversion that has called .update() goes to the caller of the render", () => reporting(async errors => {
+  for (const mounts of [false, true]) {
+    const { ui, screen } = fresh();
+    const { h, render } = ui;
+    let calls = 0;
+    const pad = { valueOf() { if (!calls++) tree.update(h("obj", { pad: 3 })); throw new TypeError("mine"); } };
+    const tree = render(mounts ? null : h("obj", { pad: 1 }));
+    let caught = "";
+    try { tree.update(h("obj", { pad })); } catch (e) { caught = e.message; }
+    eq([caught, screen.kids.map(w => w.props.pad), errors], ["mine", [3], []]);
+  }
+}));
+
+it("a prop that another tree is updated by is written as ever", () => reporting(async errors => {
+  const { ui, lv, screen } = fresh();
+  const { h, render } = ui;
+  const side = lv.obj(lv.screen());
+  const other = render(h("obj", { pad: 1 }), side);
+  const pad = { valueOf() { other.update(h("obj", { pad: 2 })); return 7; } };
+  const main = lv.obj(lv.screen());
+  const tree = render(h("obj", { pad: 1 }), main);
+  tree.update(h("obj", { pad }));
+  render(h("arc", { pad }), lv.obj(lv.screen()));
+  eq([screen.kids.map(p => p.kids[0].props.pad), errors], [[2, 7, 7], []]);
+}));
+
+it("an object reaches the board as what it is converted to", () => {
+  const { ui, screen, flow } = fresh();
+  const { h, render } = ui;
+  const word = s => ({ toString: () => s }), number = n => ({ valueOf: () => n });
+  const all = [
+    h("obj", { align: word("center"), flex: new String("column"), pad: new Number(4), w: number(9) }),
+    h("bar", { range: new Int32Array([5, 9]), value: number(7) }),
+    h("bar", { range: [number(5), number(9)], value: 1 }),
+    h("dropdown", { options: { length: 2, 0: "a", 1: word("b") }, value: number(1) }),
+    h("dropdown", { options: ["a", word("b"), null], value: 1 }),
+    h("switch", { value: {} }),
+  ];
+  const tree = render(null);
+  for (const how of ["made", "patched"]) {
+    if (how === "patched") { tree.update(all.map(v => h(v.type))); }
+    tree.update(all);
+    const [obj, typed, pair, like, list, on] = screen.kids;
+    eq([obj.props.align, flow(obj), obj.props.pad, obj.props.w], ["center", "column", 4, 9], how);
+    eq([typed.value(), pair.value()], [7, 5], how + ": ranges");
+    eq([like.rows, like.value(), list.rows, on.value()], [["a", "b"], 1, ["a", "b", ""], true], how + ": the rest");
+  }
+});
+
+for (const [then, left] of [["update", 3], ["unmount", null]]) it(`an input that is put back to a value whose conversion calls .${then}() is not written after it`, () => reporting(async errors => {
+  const { ui, screen, change } = fresh();
+  const { h, render } = ui;
+  let armed = false;
+  const value = { valueOf() { if (armed) { armed = false; tree[then](h("slider", { value: 3 })); } return 1; } };
+  const tree = render(h("slider", { value }));
+  const w = screen.kids[0], written = [], write = w.value;
+  w.value = (...v) => { if (v.length) written.push(...v); return write(...v); };
+  armed = true;
+  change(w, 50);
+  eq([left && w.value(), written, errors], [left, [], []]);
+  if (!left) return;
+  tree.update(h("slider", { value }));
+  change(w, 50);
+  eq([w.value(), written], [1, [1]], "and is, when it calls nothing");
+}));
+
+// Trees at random, whose bodies, effects, cleanups, function refs and props call .update()
+// with another such tree, or .unmount(), each once. After every step the screen has to show
+// what a new mount of the last tree that was asked for does, with the same effects up and the
+// same refs held, and no function ref that an .update() gave to a widget may be called with
+// null once that has returned. A seed is all there is to a case, so one that fails can be run again.
 function randomly(seed) {
   let at = seed;
   return n => {
@@ -4223,7 +4582,7 @@ function randomly(seed) {
 
 // A list of specs, `depth` levels of them. `refs` is the refs that are still to give away,
 // and `acts` how many calls can come to be inside each other.
-function randomKids(pick, depth, acts, refs = [0, 1, 2, 3]) {
+function randomKids(pick, depth, acts, refs = [0, 1, 2, 3, 4, 5]) {
   const kinds = depth ? ["label", "obj", "One", "Two", "Fragment", "button", "tabview"] : ["label", "obj"];
   const keys = pick(3) ? ["k0", "k1", "k2", "k3"] : [];   // half stay in, for a sibling to have too
   return Array.from({ length: pick(4) }, () => {
@@ -4238,7 +4597,7 @@ function randomKids(pick, depth, acts, refs = [0, 1, 2, 3]) {
       s.value = pick(s.kids.length || 1);
     } else if (s.kind !== "label" && depth && (s.kind !== "button" || pick(2))) s.kids = randomKids(pick, depth - 1, acts, refs);
     if (refs.length && !pick(3)) s.ref = refs.splice(pick(refs.length), 1)[0];
-    const whens = s.kind === "One" || s.kind === "Two" ? ["body", "again", "effect", "cleanup"] : s.kind === "Fragment" ? [] : ["set", "cleared"];
+    const whens = s.kind === "One" || s.kind === "Two" ? ["body", "again", "effect", "cleanup"] : s.kind === "Fragment" ? [] : ["set", "cleared", "prop"];
     if (acts && whens.length && !pick(4))
       s.act = { when: whens[pick(whens.length)], next: pick(5) ? randomKids(pick, 2, acts - 1) : null };
     return s;
@@ -4248,13 +4607,15 @@ function randomKids(pick, depth, acts, refs = [0, 1, 2, 3]) {
 function randomWorld(acts) {
   const env = fresh(), { h, Fragment, render, useState, useEffect } = env.ui;
   const up = {}, held = [0, 1, 2, 3].map(() => ({ current: null })), again = new Set(), done = new Set();
-  let tree, last, quitting = 0, calls = 0;
+  let tree, last, quitting = 0, calls = 0, quiet = false, late = 0, serial = 0;
+  const shared = [4, 5].map(() => { let by = 0; return w => { if (w) by = serial; else if (quiet && by === serial) late++; }; });
   const reach = ({ act }, when) => {
     if (!acts || !act || act.when !== when || done.has(act)) return;
     done.add(act);
     calls++;
-    if (act.next) { if (!quitting) last = act.next; tree.update(act.next.map(el)); return; }
+    if (act.next) { if (!quitting) last = act.next; quiet = false; serial++; tree.update(act.next.map(el)); quiet = !quitting; return; }
     last = [];
+    quiet = false;
     quitting++;
     tree.unmount();
     quitting--;
@@ -4279,7 +4640,8 @@ function randomWorld(acts) {
     if (kind === "One" || kind === "Two") return h(types[kind], { key, s });
     if (kind === "Fragment") return h(Fragment, { key }, s.kids.map(el));
     if (s.act && !refs.has(s)) refs.set(s, w => reach(s, w ? "set" : "cleared"));
-    const props = { key, ref: s.act ? refs.get(s) : held[s.ref], hidden: s.hidden || undefined };
+    const props = { key, ref: s.act ? refs.get(s) : held[s.ref] || shared[s.ref - 4], hidden: s.hidden || undefined };
+    if (acts && s.act && s.act.when === "prop") props.pad = { valueOf: () => { reach(s, "prop"); return 0; } };
     if (kind === "label" || kind === "button" && !s.kids.length) return h(kind, props, name);
     if (kind === "tab") props.name = name;
     if (kind === "tabview") props.value = s.value;
@@ -4290,9 +4652,9 @@ function randomWorld(acts) {
                       w.kids.filter(k => !(w.tag === "button" && k.tag === "label" && !k.props.text)).map(shape)];
   return {
     ...env, again,
-    calls: () => calls, last: () => last,
-    show(specs) { last = specs; if (tree) tree.update(specs.map(el)); else tree = render(specs.map(el)); },
-    quit() { acts = false; tree.unmount(); },
+    calls: () => calls, last: () => last, late: () => late,
+    show(specs) { last = specs; quiet = false; serial++; if (tree) tree.update(specs.map(el)); else tree = render(specs.map(el)); },
+    quit() { acts = quiet = false; tree.unmount(); },
     state: () => JSON.stringify([shape(env.screen), Object.entries(up).filter(([, n]) => n).sort(), held.map(r => r.current && shape(r.current))]),
   };
 }
@@ -4309,7 +4671,7 @@ it("whatever calls .update() or .unmount() in a random tree, the last call has t
       await settle();
       const want = randomWorld(false);
       want.show(world.last());
-      eq(world.state(), want.state(), `seed ${seed}, step ${step}`);
+      eq([world.state(), world.late()], [want.state(), 0], `seed ${seed}, step ${step}`);
       const others = errors.splice(0).filter(e => !/^\[ui\] \S.* has more than one <\w+> with the key "k\d"$/.test(e) || !++twins);
       eq(others, [], `errors with seed ${seed}, step ${step}`);
     }
@@ -4828,6 +5190,158 @@ it("the debounced save in the docs saves once, and when the component or the app
     eq(fs.exists("/settings.json"), !wait, `${how} left after ${wait}`);
     if (!wait) eq(fs.read("/settings.json"), '{"level":30}');
   }
+});
+
+it("useReducer gives the state and a dispatch that stays the same, and renders once per change", async () => {
+  const { ui, dump, patches } = fresh();
+  const { h, render, useReducer } = ui;
+  const seen = [], given = [];
+  const reduce = (n, by) => { given.push([n, by]); return n + by; };
+  let renders = 0;
+  function App() {
+    const [n, add] = useReducer(reduce, 5);
+    seen.push(add);
+    renders++;
+    return h("label", null, "n " + n);
+  }
+  render(h(App));
+  eq(dump(), 'label "n 5"\n');
+  seen[0](1);
+  seen[0](2);
+  eq([given, renders], [[[5, 1], [6, 2]], 1], "each action goes on from the last, before any render");
+  await settle();
+  eq([dump(), renders, seen[1] === seen[0]], ['label "n 8"\n', 2, true]);
+  patches.length = 0;
+  seen[0](0);
+  await settle();
+  eq([renders, patches], [2, []], "the same state again renders nothing");
+});
+
+it("useReducer makes its first state with init, once, and takes a state that is a function for one", async () => {
+  const { ui } = fresh();
+  const { h, render, useReducer } = ui;
+  const inits = [], states = [];
+  let go;
+  const f = () => { throw new Error("called"); }, g = () => { throw new Error("called"); };
+  function App() {
+    const [a, dispatch] = useReducer((s, x) => s + x, 2, n => { inits.push(n); return n * 10; });
+    const [fn, set] = useReducer((_, next) => next, f);
+    go = () => { dispatch(1); set(g); };
+    states.push([a, fn === f, fn === g]);
+    return null;
+  }
+  render(h(App));
+  go();
+  await settle();
+  eq([inits, states], [[2], [[20, true, false], [21, false, true]]]);
+});
+
+it("useReducer runs the reducer of the last render, and not that of one that was gone over", async () => {
+  const { ui, dump } = fresh();
+  const { h, render, useReducer } = ui;
+  let add, calls = 0;
+  function App({ step, act }) {
+    if (act && !calls++) tree.update(h(App, { step: 100 }));
+    const [n, dispatch] = useReducer(s => s + step, 0);
+    add = dispatch;
+    return h("label", null, String(n));
+  }
+  const tree = render(h(App, { step: 1 }));
+  add();
+  await settle();
+  tree.update(h(App, { step: 10, act: true }));
+  add();
+  await settle();
+  eq(dump(), 'label "101"\n');
+});
+
+it("a reducer that throws does so in dispatch, and the state stays", async () => {
+  const { ui, dump } = fresh();
+  const { h, render, useReducer } = ui;
+  let act;
+  function App() {
+    const [n, dispatch] = useReducer((s, a) => { if (a === "bad") throw new Error("no such action"); return s + 1; }, 0);
+    act = dispatch;
+    return h("label", null, String(n));
+  }
+  render(h(App));
+  let caught = "";
+  try { act("bad"); } catch (e) { caught = e.message; }
+  await settle();
+  eq([caught, dump()], ["no such action", 'label "0"\n']);
+  act("good");
+  await settle();
+  eq(dump(), 'label "1"\n');
+});
+
+it("a dispatch that never settles is stopped like any state", () => reporting(async errors => {
+  const { ui, dump } = fresh();
+  const { h, render, useReducer, useEffect } = ui;
+  function Loop() {
+    const [n, next] = useReducer(s => s + 1, 0);
+    useEffect(() => { next(); });
+    return h("label", null, "up");
+  }
+  render(h(Loop));
+  await settle();
+  eq([dump(), errors], ['label "up"\n', ["[ui] runaway render: <Loop> stopped after 50 renders in a row, its state set by <Loop>"]]);
+}));
+
+// The example in the docs, with what it is given to run on.
+function docExample(heading, names, env, more = {}) {
+  const doc = readFileSync("docs/ui-runtime.md", "utf8");
+  const [, jsx] = doc.slice(doc.indexOf(heading)).match(/```jsx\r?\n([^]*?)```/);
+  const scope = { ...env.ui, lv: env.lv, ...more };
+  return new Function(...Object.keys(scope), transformJsx(jsx) + `\nreturn { ${names} };`)(...Object.values(scope));
+}
+
+it("the store in the docs is shared by its screens, and by what is no component", async () => {
+  const env = fresh(), { ui, screen, fire, advance, timers } = env;
+  const { h, render, useEffect } = ui;
+  const { createStore, useStore, timer, reduce, App } = docExample("### State that several screens share", "createStore, useStore, timer, reduce, App", env);
+  const texts = () => { const out = [], walk = w => { if (w.tag === "label" && !w.synthetic) out.push(w.props.text); w.kids.forEach(walk); }; walk(screen); return out; };
+  const button = () => { let found; const walk = w => { if (w.tag === "button") found = w; w.kids.forEach(walk); }; walk(screen); return found; };
+  const start = timer.get();
+  const tree = render(h(App));
+  await advance(0);
+  const setup = texts();
+  fire(button(), "click");
+  await settle();
+  eq(timer.get().running, true, "a button drives it");
+  ok(JSON.stringify(texts()) !== JSON.stringify(setup), "and shows the other screen");
+  await advance(3000);
+  eq(timer.get().left, start.left - 3, "one tick a second, whichever screen is up");
+  ok(texts().join().includes(String(start.left - 3)), "on the screen too: " + texts());
+  timer.dispatch({ type: "stop" });
+  await settle();
+  eq(texts(), setup, "and so does what is no component");
+  tree.unmount();
+  timer.dispatch({ type: "start" });
+  eq([timers.size, timer.get().running], [0, true], "without a component it is only a value");
+  eq(reduce({ running: true, left: 1 }, { type: "tick" }), { running: false, left: start.left }, "the end");
+  timer.dispatch({ type: "nothing it knows" });
+
+  // What the hook has to get right, on a store of its own.
+  const store = createStore((s, a) => a, "first");
+  let renders = 0;
+  const Shows = () => { renders++; return h("label", null, useStore(store)); };
+  const Early = () => { useEffect(() => { store.dispatch("early"); }, []); return null; };
+  const two = render([h(Early), h(Shows)]);
+  await settle();
+  eq(texts(), ["early"], "a change between the render and the effect of the hook is seen");
+  renders = 0;
+  store.dispatch("early");
+  await settle();
+  eq(renders, 0, "the same state again renders nothing");
+  const heard = [], off = store.subscribe(s => { heard.push(s); off(); });
+  store.subscribe(s => heard.push("then " + s));
+  store.dispatch("later");
+  store.dispatch("last");
+  eq(heard, ["later", "then later", "then last"], "one that leaves as it is told keeps no other from hearing");
+  two.unmount();
+  store.dispatch("after");
+  await settle();
+  eq(texts(), [], "and nothing is left of it");
 });
 
 it("the built tasks app renders, reorders and persists", async () => {
