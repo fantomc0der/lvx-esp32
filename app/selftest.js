@@ -835,6 +835,57 @@ check("fs.list returns an array or null", () => {
 
 check("relative paths are rejected", () => threw(() => fs.read("nope.txt")));
 
+// The table under "What each call gives back" in docs/binding-api.md. Most of it is up to
+// the filesystem and not to the bindings, so only the board can show it.
+check("fs calls give back what the docs say", () => {
+  if (!fs.available()) return new Skip("no storage");
+  const d = "/selftest-dir", wrong = [];
+  const is = (what, got, want) => { if (got !== want) wrong.push(`${what}: ${got}`); };
+  const wipe = () => ["/f", "/sub", ""].map(n => fs.remove(d + n)).join();
+  wipe();
+  is("mkdir under a missing directory", fs.mkdir(d + "/sub"), false);
+  is("write under a missing directory", fs.write(d + "/f", "x"), false);
+  is("append under a missing directory", fs.append(d + "/f", "x"), false);
+  is("mkdir", fs.mkdir(d), true);
+  is("mkdir of one that is there", fs.mkdir(d), true);
+  is("mkdir in it", fs.mkdir(d + "/sub"), true);
+  is("append to a missing file", fs.append(d + "/f", "one") && fs.read(d + "/f"), "one");
+  is("write over a file", fs.write(d + "/f", "") && fs.read(d + "/f"), "");
+  is("mkdir of a file", fs.mkdir(d + "/f"), false);
+  is("write to a directory", fs.write(d, "x"), false);
+  is("read of a directory", fs.read(d), null);
+  is("exists of a directory", fs.exists(d), true);
+  is("isDir of a file", fs.isDir(d + "/f"), false);
+  is("isDir of nothing", fs.isDir(d + "/no"), false);
+  is("list of a file", fs.list(d + "/f"), null);
+  is("list", fs.list(d).sort().join(), "f,sub");
+  is("remove of a full directory", fs.remove(d), false);
+  is("remove of a missing file", fs.remove(d + "/no"), false);
+  is("remove, the empty directories included", wipe(), "true,true,true");
+  is("exists afterwards", fs.exists(d), false);
+  return wrong.length === 0 || wrong.join("; ");
+});
+
+check("fs.read of a file over 256 KB throws a RangeError", () => {
+  if (!fs.available()) return new Skip("no storage");
+  const p = "/selftest-big.txt", part = "0123456789abcdef".repeat(4096);
+  let said = "";
+  fs.remove(p);
+  for (let i = 0; i < 4; i++) fs.append(p, part);
+  const full = (fs.read(p) || "").length;
+  fs.append(p, "x");
+  try { fs.read(p); } catch (e) { said = e.name; }
+  fs.remove(p);
+  return full === 256 * 1024 && said === "RangeError" || `${full} ${said}`;
+});
+
+// ---------------------------------------------------------------- the clock
+// docs/binding-api.md says that Date starts in 1970 and is in UTC, under "What time it is".
+check("nothing sets the clock behind Date", () => {
+  const d = new Date();
+  return d.getFullYear() === 1970 && d.getTimezoneOffset() === 0 || String(d);
+});
+
 // ---------------------------------------------------------------- network
 check("wifi.status has the expected shape", () => {
   const s = wifi.status();
