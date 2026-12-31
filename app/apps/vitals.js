@@ -263,10 +263,10 @@ for (const k of vnode.kids) if (!working.over) inst.kids.push(mount(k, inst.w, i
 function make(inst, create) { const { tag, owner } = inst, holder = PARENT_MADE[tag]; if (holder && owner.tag !== holder)
 throw new Error("<" + tag + "> must be a direct child of <" + holder + ">"); if (!holder && HOST_TAGS.indexOf(tag) < 0) throw new Error("unknown element <" + tag + ">");
 untilOver(() => { if (!holder) { inst.w = lv[tag](inst.box, guard(create)); inst.gone = false; return; } if (tag === "row") {
-inst.w = "text" in create ? owner.w.add(create.text) : owner.w.add(); delete create.text; } else { const name = tabName(create); if (working.over) return;
-inst.w = owner.w.addTab(name); delete create.name; } inst.gone = false; if (Object.keys(create).length) inst.w.set(guard(create)); }); } const OVER = {}; function guard(props) {
-const all = { __proto__: null, ...props }; for (const k in all) all[k] = guarded(all[k]); return all; } function guarded(v) { if (Object(v) !== v) return v; const sent = to => {
-if (working && working.over) throw OVER; return to; }; return new Proxy({}, { get: (_, k) => k === Symbol.toPrimitive ?
+inst.w = "text" in create ? owner.w.add(create.text) : owner.w.add(); delete create.text; } else { create.name = tabName(create); if (working.over) return;
+inst.w = owner.w.addTab(create.name); delete create.name; } inst.gone = false; if (Object.keys(create).length) inst.w.set(guard(create)); }); } const OVER = {};
+function guard(props) { const all = { __proto__: null, ...props }; for (const k in all) all[k] = guarded(all[k]); return all; } function guarded(v) { if (Object(v) !== v) return v;
+const sent = to => { if (working && working.over) throw OVER; return to; }; return new Proxy({}, { get: (_, k) => k === Symbol.toPrimitive ?
 hint => sent(hint === "string" ? String(v) : +v) : sent(guarded(v[k])) }); } function untilOver(write) { if (working.over) return; try { write(); } catch (e) {
 if (e !== OVER) throw e; } } function renderComponent(inst) { const outer = acting; joinRound(inst); if (!inst.mounted) inst.depth = outer.depth + (outer.mounted ? 1 : 0);
 acting = inst; try { const prevInst = current, prevHook = hookAt; current = inst; hookAt = 0; let out; try { out = inst.fn(inst.vnode.props); } finally { current = prevInst;

@@ -601,9 +601,9 @@ function make(inst, create) {
       inst.w = "text" in create ? owner.w.add(create.text) : owner.w.add();
       delete create.text;
     } else {
-      const name = tabName(create);
+      create.name = tabName(create);
       if (working.over) return;
-      inst.w = owner.w.addTab(name);
+      inst.w = owner.w.addTab(create.name);
       delete create.name;
     }
     inst.gone = false;
