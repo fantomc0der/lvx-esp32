@@ -26,7 +26,9 @@ const char kLauncher[] = "console.log('up=launcher');";
 const char kHangs[] = "while (true) {}";
 const char kHangsLater[] = "console.log('up=it'); lv.timer(20, () => { while (true) {} });";
 
+// Makes the folders too.
 void put(const std::string &path, const std::string &text, fs::FS &fs = g_sd) {
+  for (size_t at = path.find('/', 1); at != std::string::npos; at = path.find('/', at + 1)) fs.mkdir(path.substr(0, at).c_str());
   fs.open(path.c_str(), FILE_WRITE).write(reinterpret_cast<const uint8_t *>(text.data()), text.size());
 }
 
@@ -362,11 +364,11 @@ void an_upload_that_is_cut_off() {
   const std::string stored = script + "\n";
 
   std::string left, ran;
-  for (size_t changes = 0; changes < 7; changes++) {
+  for (size_t changes = 0; changes < 8; changes++) {
     size_t mark = boot(kLauncher, "", false);
     g_sd.host_cut_after(changes);
     send(upload("/app.js", script));
-    if (times(mark, "[app] wrote ") != (changes >= 5)) bad("cut: it is said to be stored when it is", std::to_string(changes));
+    if (times(mark, "[app] wrote ") != (changes >= 6)) bad("cut: it is said to be stored when it is", std::to_string(changes));
     const std::string text = read("/app.js");
     left += text == kLauncher ? "old " : text == stored ? "new " : text.empty() ? "none " : "part ";
     mark = start();
@@ -375,11 +377,12 @@ void an_upload_that_is_cut_off() {
       bad("cut: one whole launcher is all there is", std::to_string(changes) + ": " + names("/"));
     const int finished = times(mark, "[app] an upload to /app.js was cut off, putting the new file in place\n");
     const int removed = times(mark, "[app] an upload to /app.js was cut off, removing what came of it\n");
-    if (finished != (changes == 4) || removed != (changes >= 1 && changes <= 3)) bad("cut: what is done about it is said", std::to_string(changes));
+    if (finished != (changes == 5) || removed != (changes >= 1 && changes <= 4)) bad("cut: what is done about it is said", std::to_string(changes));
   }
-  // The temporary file made, both pieces written, the old one removed, the new one renamed.
-  check_text("cut: the launcher is the old one or the new one, or away for a moment", left, "old old old old none new new ");
-  check_text("cut: and the next start has one of them", ran, "old old old old new new new ");
+  // The temporary file made, both pieces written, that said to be whole by its name, the old
+  // one removed, the new one renamed.
+  check_text("cut: the launcher is the old one or the new one, or away for a moment", left, "old old old old old none new new ");
+  check_text("cut: and the next start has one of them", ran, "old old old old old new new new ");
 
   std::string apps, listed;
   for (size_t changes = 0; changes < 6; changes++) {
@@ -417,6 +420,13 @@ void an_upload_that_meets_an_error() {
   mark = boot(kLauncher, nullptr);
   g_sd.host_fail_rename();
   send(upload("/app.js", "console.log('up=new');"));
+  check_eq("error: nor one that cannot be said to be whole", times(mark, "[app] write to /app.js FAILED\n"), 1);
+  check_text("error: which leaves the old one", read("/app.js"), kLauncher);
+  check_text("error: alone too", names("/"), "app.js ");
+
+  mark = boot(kLauncher, nullptr);
+  g_sd.host_fail_rename(2);
+  send(upload("/app.js", "console.log('up=new');"));
   check_eq("error: nor one that does not get its name", times(mark, "[app] write to /app.js FAILED\n"), 1);
   check_text("error: the launcher that runs goes on", current(), "/app.js");
   g_sd.host_fail_rename();
@@ -427,6 +437,37 @@ void an_upload_that_meets_an_error() {
   mark = start();
   check_eq("error: the start after that has the new one", times(mark, "up=new\n"), 1);
   check_text("error: under its name", names("/"), "app.js ");
+
+  // A part of a file that could not even be removed is still never taken for a whole one,
+  // whatever becomes of the old file.
+  mark = boot(kLauncher, "console.log('up=old');");
+  g_sd.host_fail_close();
+  g_sd.host_fail_remove();
+  send(upload("/apps/it.js", "console.log('up=new');"));
+  check_eq("error: two at once are a failure like one", times(mark, "[app] write to /apps/it.js FAILED\n"), 1);
+  check_text("error: with the old file as it was", read("/apps/it.js"), "console.log('up=old');");
+  send("rm /apps/it.js\n");
+  start();
+  check_text("error: and no part of the new one in its place later", names("/apps"), "");
+
+  // What such an error left is in the way of the next upload, but no longer than that.
+  for (const bool there : {true, false}) {
+    const std::string name = there ? "left: beside the old file, " : "left: in place of the old file, ";
+    boot(kLauncher, there ? "1;" : nullptr);
+    put("/apps/it.js.upload-over", "console.log('up=left');");
+    g_sd.host_cut_after(there ? 3 : 2);  // that one removed, if it may be, and the new one written
+    send(upload("/apps/it.js", "console.log('up=new');"));
+    mark = start();
+    jsvm_app_request("/apps/it.js");
+    turn();
+    check_text(name + "it is given up only for a file that is whole", read("/apps/it.js"), there ? "1;" : "console.log('up=left');");
+    put("/apps/it.js.upload-over", "console.log('up=left');");
+    if (!there) g_sd.remove("/apps/it.js");
+    mark = host_serial_mark();
+    send(upload("/apps/it.js", "console.log('up=new');"));
+    check_eq((name + "the next upload is stored").c_str(), times(mark, "up=new\n"), 1);
+    check_text(name + "and alone", names("/apps"), "it.js ");
+  }
 
   mark = boot(kLauncher, nullptr);
   g_sd.mkdir("/apps");
@@ -468,12 +509,72 @@ void what_a_start_finishes() {
     check_text(std::string(where) + "the root", names("/", *f), f == &g_sd ? "app.js apps film.upload focus own " : "apps film.upload focus own ");
   }
 
-  // The serial command takes this for a path.
   boot(kLauncher, nullptr);
-  type("pin nowhere\n");
-  turn();
+  jsvm_set_pinned_app("nowhere");
   mark = start();
   check_eq("start: a pin with no folder in it leaves the launcher", times(mark, "up=launcher\n"), 1);
+  jsvm_set_pinned_app(nullptr);
+}
+
+// The names of those files are nobody else's.
+void a_name_that_is_the_firmwares() {
+  size_t mark = boot(kLauncher, nullptr);
+  send(upload("/x.upload-new", "1;"));
+  check_eq("names: an upload cannot have one", times(mark, "[app] write to /x.upload-new FAILED\n"), 1);
+  check_eq("names: which is said", times(mark, "[fs] names ending in .upload-new and .upload-over are the firmware's\n"), 1);
+  check_text("names: and leaves nothing", names("/"), "app.js ");
+  mark = host_serial_mark();
+  send(upload("/a/x.js.upload-over/it.js", "1;"));
+  check_eq("names: nor can a folder that it would make", times(mark, "[fs] names ending in .upload-new and .upload-over are the firmware's\n"), 1);
+  check_text("names: which is not made", names("/a"), "");
+}
+
+// A part of a script can be a script as well.
+void a_script_that_is_read_short() {
+  const char kWhole[] = "console.log('up=half');\nconsole.log('up=whole');";
+  const char kShort[] = "[app] /apps/it.js: only 23 of its 48 bytes could be read\n";
+  size_t mark = boot(kLauncher, kWhole);
+  g_sd.host_cut_read(23);
+  jsvm_app_request("/apps/it.js");
+  turn();
+  check_eq("short: nothing of it runs", times(mark, "up=half\n"), 0);
+  check_eq("short: which is said", times(mark, kShort), 1);
+  check_eq("short: and not that it is not there", times(mark, "[app] /apps/it.js not found\n"), 0);
+  check_text("short: the launcher takes its place", current(), "/app.js");
+  jsvm_app_request("/apps/it.js");
+  turn();
+  check_eq("short: a read that gets all of it runs it", times(mark, "up=whole\n"), 1);
+
+  mark = host_serial_mark();
+  jsvm_app_request("/apps/none.js");
+  turn();
+  check_eq("short: as is said of one that is not", times(mark, "[app] /apps/none.js not found\n"), 1);
+
+  put("/apps/it.js", "console.log('up=flash');", g_flash);
+  g_sd.host_cut_read(0);
+  jsvm_app_request("/apps/it.js");
+  turn();
+  check_eq("short: the one in flash comes next, as for a file that the card lacks", times(mark, "up=flash\n"), 1);
+
+  boot(kWhole, nullptr);
+  g_sd.host_cut_read(23);
+  mark = start();
+  check_text("short: a launcher gives way to the built-in screen", current(), "built-in");
+  check_eq("short: and does not run in part either", times(mark, "up=half\n"), 0);
+}
+
+void what_pin_takes() {
+  const char kRefused[] = "[app] pin refused: the path must be absolute, e.g. /apps/clock.js\n";
+  const struct { const char *path; bool taken; } rows[] = {
+    {"/apps/it.js", true}, {"flash:/apps/it.js", true}, {"apps/it.js", false}, {" /apps/it.js", false}, {"flash:it.js", false},
+  };
+  for (const auto &row : rows) {
+    const size_t mark = boot(kLauncher, "1;");
+    send(std::string("pin ") + row.path + "\n");
+    const std::string name = std::string("pin: \"") + row.path + "\"";
+    check_text(name, jsvm_pinned_app() ? jsvm_pinned_app() : "", row.taken ? row.path : "");
+    check_eq((name + (row.taken ? ", with no complaint" : ", with the reason")).c_str(), times(mark, kRefused), row.taken ? 0 : 1);
+  }
   jsvm_set_pinned_app(nullptr);
 }
 
@@ -634,6 +735,9 @@ int main() {
   an_upload_that_is_cut_off();
   an_upload_that_meets_an_error();
   what_a_start_finishes();
+  a_name_that_is_the_firmwares();
+  a_script_that_is_read_short();
+  what_pin_takes();
   a_script_with_a_nul_in_it();
   the_protocol_of_an_upload();
   an_upload_gives_its_memory_back();

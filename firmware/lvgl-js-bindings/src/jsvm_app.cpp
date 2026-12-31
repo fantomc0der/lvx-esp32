@@ -66,10 +66,11 @@ static const size_t kMaxScript = 256 * 1024;
 // does not count. nullptr on any miss —
 // silently for a file that simply isn't there, since the caller tries more than
 // one filesystem, but with a line of its own for a file that is there and
-// cannot be loaded.
-static char *readAll(fs::FS &fs, const char *path, size_t *len) {
+// cannot be loaded, and *there set.
+static char *readAll(fs::FS &fs, const char *path, size_t *len, bool *there) {
   File f = fs.open(path, FILE_READ);
   if (!f || f.isDirectory()) return nullptr;
+  *there = true;
   const size_t n = f.size();
   if (n > kMaxScript) {
     Serial.printf("[app] %s is %u bytes, past the %u byte script limit\n", path, (unsigned)n,
@@ -86,20 +87,26 @@ static char *readAll(fs::FS &fs, const char *path, size_t *len) {
   }
   const size_t got = f.read(reinterpret_cast<uint8_t *>(buf), n);
   f.close();
-  buf[got] = '\0';
-  *len = got;
+  // A part of a script can be a script too, and would run as if it were all of it.
+  if (got != n) {
+    Serial.printf("[app] %s: only %u of its %u bytes could be read\n", path, (unsigned)got, (unsigned)n);
+    heap_caps_free(buf);
+    return nullptr;
+  }
+  buf[n] = '\0';
+  *len = n;
   return buf;
 }
 
 // "flash:/x" reads the flash filesystem explicitly. Any other path prefers the
 // card and falls back to flash, so the same script paths work whether or not a
 // card is fitted.
-static char *loadScript(const char *path, size_t *len) {
+static char *loadScript(const char *path, size_t *len, bool *there) {
   if (strncmp(path, "flash:", 6) == 0) {
-    return g_cfg.flash ? readAll(*g_cfg.flash, path + 6, len) : nullptr;
+    return g_cfg.flash ? readAll(*g_cfg.flash, path + 6, len, there) : nullptr;
   }
-  char *src = g_cfg.sd ? readAll(*g_cfg.sd, path, len) : nullptr;
-  if (!src && g_cfg.flash) src = readAll(*g_cfg.flash, path, len);
+  char *src = g_cfg.sd ? readAll(*g_cfg.sd, path, len, there) : nullptr;
+  if (!src && g_cfg.flash) src = readAll(*g_cfg.flash, path, len, there);
   return src;
 }
 
@@ -316,13 +323,14 @@ static void runApp(const char *path) {
   jsvm_stop();
 
   size_t len = 0;
-  char *src = loadScript(path, &len);
+  bool there = false;
+  char *src = loadScript(path, &len, &there);
   bool ok = false;
   if (src) {
     Serial.printf("[app] running %s\n", path);
     ok = startScript(src, len, path);
     heap_caps_free(src);
-  } else {
+  } else if (!there) {
     Serial.printf("[app] %s not found\n", path);
   }
   if (!ok) {
@@ -348,12 +356,19 @@ static void leaveEnded() {
 
 // ---------------------------------------------------------------- serial
 
+static bool isFirmwares(const char *path) {
+  if (!jsvm_is_upload_name(path)) return false;
+  Serial.println("[fs] names ending in .upload-new and .upload-over are the firmware's");
+  return true;
+}
+
 static bool writeScript(const char *path, const String &text) {
   const char *p;
   fs::FS *dest = resolveFs(path, &p);
   if (!dest) return false;
 
   if (!*p) return false;  // "flash:" with nothing after it leaves p empty
+  if (isFirmwares(p)) return false;
 
   // Writing a file creates no directories, so uploading /apps/x.js to a freshly
   // formatted card would report only "write FAILED", which reads as a broken card
@@ -364,7 +379,9 @@ static bool writeScript(const char *path, const String &text) {
   for (const char *slash = strchr(p + 1, '/'); slash; slash = strchr(slash + 1, '/')) {
     String dir(p);
     dir.remove(slash - p);
-    if (!dest->exists(dir.c_str()) && !dest->mkdir(dir.c_str())) {
+    if (dest->exists(dir.c_str())) continue;
+    if (isFirmwares(dir.c_str())) return false;
+    if (!dest->mkdir(dir.c_str())) {
       // Say which level failed. Otherwise this lands as the same undifferentiated
       // "write FAILED" the walk exists to eliminate.
       Serial.printf("[fs] mkdir %s FAILED\n", dir.c_str());
@@ -558,6 +575,9 @@ static void pollSerialRepl() {
       const String target = (line.length() > 4) ? line.substring(4) : String(g_current_app);
       if (target.isEmpty() || target == g_cfg.launcher) {
         Serial.println("[app] pin <path>, or run the app you want pinned first");
+      } else if (!target.startsWith("/") && !target.startsWith("flash:/")) {
+        // As sys.pin() does.
+        Serial.println("[app] pin refused: the path must be absolute, e.g. /apps/clock.js");
       } else if (!jsvm_set_pinned_app(target.c_str())) {
         Serial.println("[app] pin FAILED (NVS unavailable)");
       }
