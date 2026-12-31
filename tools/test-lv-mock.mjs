@@ -279,7 +279,8 @@ it("a getter that deletes the widget makes set() throw", () => {
 // that runs `by` as it is converted, and what a Symbol there does: throw or nothing.
 const conversions = () => {
   const { lv } = makeLv(), out = [];
-  const inside = { pair: v => [0, v], options: v => ["a", v] };
+  const inside = { pair: v => [0, v], options: v => ["a", v],
+                   flex_align: v => ({ 0: "end", get 1() { return `${v}`; } }) };   // an entry is not converted
   for (const [kind, props] of Object.entries(READS)) for (const [key, how] of Object.entries(props)) {
     for (const tag of Object.keys(lv).filter(t => t === kind || (!kind && !["screen", "size", "textWidth", "timer", "symbol"].includes(t)))) {
       if (key === "value" && !["slider", "bar", "arc", "roller", "dropdown", "tabview", "textarea"].includes(tag)) continue;
@@ -340,6 +341,28 @@ it("an object is what it is converted to, and a Symbol that the board does not c
   eq(lv.switch(screen, { value: s }).value(), true, "a boolean");
 });
 
+it("a flexAlign that is no string is read by its entries 0 and 1, in that order, and they are not converted", () => {
+  const { lv, screen, flow } = makeLv();
+  const read = [], w = lv.obj(screen);
+  const at = { get 0() { read.push(0); return "end"; }, get 1() { read.push(1); return "center"; }, get 2() { read.push(2); return "start"; },
+               get length() { read.push("length"); return 3; }, toString() { read.push("toString"); return "start"; } };
+  w.set({ flexAlign: at });
+  eq([read, w.props.flexAlign, flow(w)], [[0, 1], ["end", "center"], "row"]);
+  const no = { toString() { throw new Error("converted"); } };
+  w.set({ flexAlign: [no, Symbol("s")] });
+  eq(w.set({ flexAlign: "between" }).props.flexAlign, "between", "a string");
+});
+
+it("a prop that is not in the props is looked for in what they inherit from", () => {
+  const { lv, screen } = makeLv();
+  const props = Object.create(Object.defineProperty({}, "pad", { get() { return this.more; } }), { more: { value: 4 } });
+  eq(lv.obj(screen, props).props.pad, 4, "made");
+  eq(lv.obj(screen).set(props).props.pad, 4, "and set");
+  const turned = Object.create(Object.defineProperty({}, "rotation", { value: 90 }));
+  eq([lv.arc(screen, turned).props.rotation, "rotation" in lv.obj(screen, turned).props], [90, false], "one of an arc's");
+  eq(lv.obj(screen, Object.assign(Object.create(null), { w: 5 })).props, { w: 5 }, "or nowhere");
+});
+
 it("a range that is a number, a boolean or a Symbol is from 0 to 0, and so are the angles", () => {
   const { lv, screen } = makeLv();
   for (const range of [50, true, Symbol("s")]) {
@@ -389,8 +412,8 @@ it("the props that are converted are the ones in the C, each read the same way",
     if (line.startsWith("  if (cls ==")) tags = [...line.matchAll(/&lv_(\w+)_class/g)].map(([, tag]) => tag);
     else if (line.startsWith("  in.") || line === "  }") tags = [""];
     const read = line.match(/\bin\.(\w+)\("(\w+)"/);
-    // Those never run script: an object is true, no color, or a list of words that are strings.
-    if (read && !["flag", "color", "theme_color", "theme_fill", "flex_align"].includes(read[1])) for (const tag of tags) (found[tag] ??= {})[read[2]] = read[1];
+    // Those never run script: an object is true, or no color.
+    if (read && !["flag", "color", "theme_color", "theme_fill"].includes(read[1])) for (const tag of tags) (found[tag] ??= {})[read[2]] = read[1];
   }
   const sorted = o => Object.keys(o).sort().map(k => [k, typeof o[k] === "object" ? sorted(o[k]) : o[k]]);
   eq(sorted(READS), sorted(found));

@@ -507,6 +507,8 @@ const valuesOf = k => k === "flex" ? ["row", "column", "none"] : k === "flexAlig
   ({ boolean: [true, false], number: [2, 9], object: [[2, 9], [0, 40]] })[typeof RESET[k]];
 
 it("a prop that goes is back to what that kind of widget is made with, however it goes", () => {
+  // For a pair that this kind does not take the mock has the object that was sent.
+  const shown = (w, k) => Object(w.props[k]) === w.props[k] ? [w.props[k][0], w.props[k][1]] : w.props[k];
   for (const k in RESET) for (const tag of ALL_TAGS) {
     const made = k === "flex" ? MADE_FLEX[tag] ?? "none" : k === "align" ? MADE_ALIGN[tag] ?? "top-left" : MADE_WITHOUT[k]?.includes(tag) ? false : RESET[k];
     for (const [first, none] of Object.entries(GONE)) {
@@ -515,9 +517,9 @@ it("a prop that goes is back to what that kind of widget is made with, however i
       for (const value of valuesOf(k)) for (const [how, gone] of Object.entries(GONE)) {
         const name = `${k} on ${tag}, mounted ${first}, ${value}, then ${how}`;
         update({ [k]: value });
-        eq(w.props[k], value, `${name}: given`);
+        eq(shown(w, k), value, `${name}: given`);
         update(gone(k));
-        eq([w.props[k], patches.length], [made, 1], name);
+        eq([shown(w, k), patches.length], [made, 1], name);
         for (const [again, still] of Object.entries(GONE)) {
           update(still(k));
           eq(patches, [], `${name}, then ${again}`);
@@ -4502,6 +4504,15 @@ const CONVERTED = {
   "an end of a range that is no array": ["bar", v => ({ range: { 0: 0, 1: v } })],
   "a getter of a range that is no array": ["bar", v => ({ range: { 0: 0, get 1() { return +v; } } })],
   "a getter of a range that is an array": ["bar", v => ({ range: Object.defineProperty([0, 0], 1, { get: () => +v }) })],
+  "a getter of a flexAlign that is no array": ["obj", v => ({ flexAlign: { 0: "end", get 1() { return String(v); } } })],
+  "a getter of a flexAlign that is an array": ["obj", v => ({ flexAlign: Object.defineProperty(["end", ""], 0, { get: () => String(v) }) })],
+  "an array for a number": ["obj", v => ({ w: [v] })],
+  "a function for a number": ["obj", v => ({ w: Object.assign(() => {}, { valueOf: () => +v }) })],
+  "a function for a word": ["obj", v => ({ align: Object.assign(() => {}, { toString: () => String(v) }) })],
+  "a function for a range": ["bar", v => ({ range: Object.assign(() => {}, { 0: 0, 1: v }) })],
+  "a function for an end of a range": ["bar", v => ({ range: [0, Object.assign(() => {}, { valueOf: () => +v })] })],
+  "a function for an option": ["dropdown", v => ({ options: ["a", Object.assign(() => {}, { toString: () => String(v) })] })],
+  "a function for the value of a slider": ["slider", v => ({ value: Object.assign(() => {}, { valueOf: () => +v }) })],
   "an option": ["dropdown", v => ({ options: ["a", v] })],
   "options that are no array": ["dropdown", v => ({ options: { length: 2, 0: "a", 1: v } })],
   "a text": ["label", v => ({ text: v })],
@@ -4562,6 +4573,20 @@ for (const mounts of [false, true]) it(`the name of a <tab> whose conversion cal
   tree.update(mounts ? tabs(name) : tabs(name, "more"));
   ok(calls, "it was reached");
   eq([dump(), alive(stats), errors], ['tabview\n  tab name="inner"\n    label "in it"\n', 3, []]);
+}));
+
+for (const how of ["update", "unmount"]) for (const [what, tag, el] of [
+  ["the name of a <tab>", "tabview", (h, v) => h("tab", { name: v })],
+  ["a prop of a <tab>", "tabview", (h, v) => h("tab", { name: "a", pad: v })],
+  ["a prop of a <row>", "list", (h, v) => h("row", { text: "a", pad: v })],
+]) it(`${what} whose conversion takes the <${tag}> down with .${how}() writes nothing after it`, () => reporting(async errors => {
+  const { ui, screen } = fresh();
+  const { h, render } = ui;
+  let calls = 0;
+  const v = { valueOf() { calls++; tree[how](null); return 1; }, toString() { return String(this.valueOf()); } };
+  const tree = render(h(tag));
+  tree.update(h(tag, null, el(h, v)));
+  eq([calls, screen.kids.length, errors], [1, 0, []]);
 }));
 
 it("the name of a <tab> whose conversion updates the tabview that is there leaves it up", () => reporting(async errors => {
@@ -4626,7 +4651,7 @@ it("an object reaches the board as what it is converted to", () => {
   }
 });
 
-// The mock keeps an object that the board does not convert, and a getter gets the one that is sent.
+// The mock keeps an object that the board does not convert, and a getter gets the app's own.
 it("an object that a prop was sent as can be converted once the render is done", () => {
   const { ui, screen } = fresh();
   const { h, render } = ui;
@@ -4641,6 +4666,8 @@ it("an object that a prop was sent as can be converted once the render is done",
 const KEPT = {
   "an end of a range": ["bar", keep => ({ range: { 0: 5, get 1() { keep(this); return 9; }, valueOf: () => 7 } })],
   "an end of angles": ["arc", keep => ({ angles: { get 0() { keep(this); return 5; }, 1: 9, valueOf: () => 7 } })],
+  "a place of a flexAlign": ["obj", keep => ({ flexAlign: { 0: "end", get 1() { keep(this); return "center"; }, valueOf: () => 7 } })],
+  "an entry of a function": ["bar", keep => ({ range: Object.assign(() => {}, { 0: { get valueOf() { keep(this); return () => 7; } }, 1: 9 }) })],
   "the length of options": ["dropdown", keep => ({ options: { get length() { keep(this); }, valueOf: () => 7 } })],
   "the valueOf of an end": ["bar", keep => ({ range: [0, { get valueOf() { keep(this); return () => 7; } }] })],
   "an end that is an object in one": ["bar", keep => ({ range: { 0: 0, 1: { get valueOf() { keep(this); return () => 7; } } } })],
@@ -4700,15 +4727,71 @@ it("an object that a prop was read from is a number to a cleanup, an effect, a h
   eq([got, calls, errors], [{ effect: [7, 7], handler: [7, 7], timer: [7, 7], cleanup: [7, 7] }, 1, []]);
 }));
 
-it("an object that a prop was read from can be a prop again", () => {
-  const { ui, screen } = fresh();
-  const { h, render } = ui;
-  let kept;
-  const range = { 0: 5, get 1() { kept = this; return 9; }, valueOf: () => 7 };
-  const tree = render(h("bar", { range }));
-  tree.update(h("bar", { range: kept, value: kept, pad: kept }));
-  eq([screen.kids[0].value(), screen.kids[0].props.pad], [7, 7]);
-});
+// What an app can put on a prototype that the engine looks in while the C layer reads props,
+// each called with the object it was looked up for. Every one keeps the first entry of that,
+// and `props` are those of a <tag> that it is reached from.
+const is7 = () => ({ valueOf: () => 7, toString: () => "7" });
+const PATCHES = {};
+for (const [name, proto] of [["Array", Array.prototype], ["Object", Object.prototype]]) {
+  for (const key of [Symbol.toPrimitive, "valueOf", ...name === "Array" ? ["toString", "join"] : []])
+    PATCHES[`${String(key)} of ${name}.prototype, for a number`] = [proto, key, "obj", () => ({ pad: [is7()] })];
+  for (const [prop, tag] of [["range", "bar"], ["angles", "arc"], ["divs", "chart"], ["flexAlign", "obj"]])
+    PATCHES[`a getter of 1 on ${name}.prototype, for a short ${prop}`] = [proto, 1, tag, () => ({ [prop]: [is7()] })];
+}
+for (const [what, range] of [["an array", () => [is7(), 9]], ["an object", () => ({ 0: is7(), 1: 9 })]])
+  PATCHES[`a getter of a prop on Object.prototype, beside a range that is ${what}`] = [Object.prototype, "pad", "bar", () => ({ range: range() })];
+
+// Runs `fn` with proto[key] replaced by what tells `keep` of an entry and then does as before.
+function patched([proto, key], keep, fn) {
+  const was = Object.getOwnPropertyDescriptor(proto, key);
+  const saw = o => {
+    const from = o !== null && typeof o === "object" && (Array.isArray(o) ? o : o.range);
+    if (from && typeof from[0] === "object") keep(from[0], o);
+  };
+  const method = function (...args) {
+    saw(this);
+    if (was) return was.value.apply(this, args);
+    return args[0] === "number" ? 7 : "7";
+  };
+  const own = value => ({ value, writable: true, enumerable: true, configurable: true });
+  const accessor = { get() { saw(this); }, set(v) { Object.defineProperty(this, key, own(v)); } };
+  Object.defineProperty(proto, key, { configurable: true, ...key === 1 || key === "pad" ? accessor : { writable: true, value: method } });
+  try {
+    return fn();
+  } finally {
+    if (was) Object.defineProperty(proto, key, was); else delete proto[key];
+  }
+}
+
+for (const [what, patch] of Object.entries(PATCHES)) for (const mounts of [true, false]) for (const how of ["update", "unmount"]) {
+  it(`${what}, gets nothing that is no number after an .${how}(), as its widget is ${mounts ? "made" : "patched"}`, () => reporting(async errors => {
+    const { ui, lv } = fresh();
+    const { h, render } = ui;
+    const [, , tag, props] = patch, given = props(), kept = new Set(), got = [];
+    const tree = render(mounts ? null : h(tag), lv.obj(lv.screen()));
+    const el = h(tag, given);
+    patched(patch, entry => kept.add(entry), () => tree.update(el));
+    tree.update(h(() => { tree[how](null); for (const entry of kept) got.push(+entry, +entry); return null; }));
+    const reached = patch[1] === "pad" ? 0 : 2;   // the props that are sent inherit from nothing
+    eq([got, errors], [Array(reached).fill(7), []]);
+  }));
+}
+
+it("an Object.keys() or a String() that the app has replaced is not given what a prop is sent as", () => reporting(async errors => {
+  const { lv } = makeLv(), seen = [], got = [];
+  const watched = (name, fn) => (...args) => { for (const a of args) if (a !== null && typeof a === "object") seen.push([name, a]); return fn(...args); };
+  const own = Object.assign(watched("Object", Object), { is: Object.is, keys: watched("keys", Object.keys) });
+  const load = new Function("lv", "console", "Object", "String", readFileSync("app/lib/ui.js", "utf8") + "\n;return UI;");
+  const { h, render } = load(lv, console, own, watched("String", String));
+  const tree = render([h("list", null, h("row", { text: "a", pad: is7() })), h("tabview", null, h("tab", { name: is7(), pad: is7() }))]);
+  eq(["keys", "String"].filter(name => !seen.some(([n]) => n === name)), [], "not called");
+  tree.update(h(() => {
+    tree.update(null);
+    for (const [name, a] of seen) for (const v of name === "keys" ? Object.values(a) : [a]) got.push(+v);
+    return null;
+  }));
+  eq([got.length > 5, got.filter(n => n !== 7), errors], [true, [], []]);
+}));
 
 // A button gets its text again when what was in the way of it is gone, and that text may be
 // an object, which is converted for it once more.

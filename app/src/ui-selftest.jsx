@@ -712,13 +712,13 @@ async function run() {
   // A prop that calls .update() as the C layer converts it, for a widget that is there and
   // for one that is being made.
   const converted = [];
-  for (const made of [false, true]) for (const how of ["value", "range", "entry"]) {
+  for (const made of [false, true]) for (const how of ["value", "function", "range", "entry"]) {
     let calls = 0;
     const w = { current: null };
     const at = (value, more) => <slider ref={w} value={value} {...more} />;
     const v = { valueOf() { if (!calls++) quitting.tree.update(at(3)); return 60; } };
     quitting.tree = render(made ? null : at(1), hall);
-    quitting.tree.update(how === "value" ? at(v) : at(60, { range: how === "range" ? [v, 90] : { 0: v, 1: 90 } }));
+    quitting.tree.update(how === "value" ? at(v) : how === "function" ? at(Object.assign(() => {}, v)) : at(60, { range: how === "range" ? [v, 90] : { 0: v, 1: 90 } }));
     converted.push(calls > 0 && w.current !== null && w.current.value() === 3 && count(hall) === 1 || `${how}, ${made ? "made" : "patched"}`);
     render(null, hall);
   }
@@ -734,6 +734,22 @@ async function run() {
   quitting.tree = render(<slider range={range} value={8} />, hall);
   quitting.tree.update(<Later />);
   render(null, hall);
+  // A getter that the app has put on a prototype, where the C layer comes to it from an array
+  // that is too short and from props without that one. It keeps the first end of the range.
+  const taken = {}, end = { valueOf: () => 5 };
+  for (const [key, proto] of [[1, Array.prototype], ["pad", Object.prototype]]) {
+    const kept = taken[key] = [];
+    Object.defineProperty(proto, key, {
+      configurable: true,
+      get() {
+        const range = Array.isArray(this) ? this : this.range;
+        if (range && typeof range[0] === "object") kept.push(range[0] === end);
+      },
+      set(value) { Object.defineProperty(this, key, { value, writable: true, enumerable: true, configurable: true }); },
+    });
+    try { render(<slider range={[end]} value={3} />, hall); } finally { delete proto[key]; }
+    render(null, hall);
+  }
   const objects = {};
   const word = { toString: () => "two" }, n = { valueOf: () => 1 };
   const keepIn = name => w => { if (w) objects[name] = w; };
@@ -777,6 +793,8 @@ async function run() {
     converted.every(c => c === true) || converted.join());
   check("an object that a prop was read from is a number to a body that has called .update()", () =>
     later.join() === "true,7" || later.join());
+  check("a getter on a prototype is not given what a prop is sent as", () =>
+    taken[1].length > 0 && taken[1].every(own => own) && taken.pad.length === 0 || JSON.stringify(taken));
   check("an object for a prop is what it is converted to", () => objectsAre === "5,6,1,two" || objectsAre);
   check("useReducer reduces at once and renders within a frame", () =>
     beforeFrame === "2 1" && counted === 6 || `${beforeFrame} ${counted}`);
