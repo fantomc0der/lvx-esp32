@@ -455,6 +455,10 @@ Every other prop stays as it was last given. For those, pass a value both ways: 
 
 **`seriesColor` is read once.** It is set when the chart's series is created, so changing it later does nothing. The runtime knows this and does not waste a `.set()` discovering it.
 
+### How many widgets a tree can have
+
+A tag is one widget, or a button or row and its label, and all of them share [the memory that is there for widgets](binding-api.md#how-many-widgets-fit). A tree with too many throws `RangeError: out of memory for widgets` from the tag that no longer fits: some 350 rows or 760 labels in all, on this board. That is [a throw while mounting](#when-a-render-throws) like any other. On a first render nothing stays on the screen. On a later one the rows that did fit stay, and keep the memory, until a render that has fewer of them. It gets slow long before that, so render a page of a long list and not all of it.
+
 ### How deep a tree can nest
 
 **Keep a tree within 30 levels.** A level is an element inside another, whether it is a component, a widget or a fragment: `<App>` returning `<obj><Row /></obj>` with a `<label>` in `Row` is four. The apps in this repo use three to seven.
@@ -472,6 +476,8 @@ The bound is the C stack, which the JavaScript engine recurses on, and mounting 
 Part of the gain is the runtime using fewer calls per level, which on the old stack took the shallowest of these from 10 to 14, and the rest is the stack. A render that a state write causes always starts from the promise queue, whatever handler or timer wrote the state, so it has the figures above. A `render()` or `.update()` that you call yourself starts as deep as you call it from. From an event handler that includes the LVGL frames that raised the event, which has not been measured, and each call of your own on the way costs a third to a half of a level.
 
 [`app/depth-probe.js`](../app/depth-probe.js) does the measuring, and fails if any of the trees no longer gets to 30 ([how to run it](build-and-deploy.md#checking-the-component-runtime)). [`test_depth`](host-test.md#what-is-covered) checks the same trees in CI, against the board's figure for plain calls. A board whose sketch gives the task another stack gets another depth, so run the probe on it.
+
+Widgets alone have [a limit of their own](binding-api.md#how-many-widgets-fit), 49 inside one another, which a tree of this depth stays under.
 
 ## Testing without a board
 
@@ -498,6 +504,8 @@ The same fake runs a whole app: evaluate its built file with `lv`, `sys`, `fs` a
 - **Backlight.** `sys.backlight()` reads what the app last set, and starts at the board's level. `sys.nextApp()`, which only the fake has, puts it back as a switch to another app does, so run the next app with the same `sys` after it.
 - **Leaving.** `sys.nextApp()` first runs what the app gave `sys.onExit()`, in the board's order, and with it the effect cleanups. An exception in one reaches the test, after the others have run. The timers and widgets of the old app stay in its own `makeLv()`, so make a new one for the next. The 2 second limit is not there: a handler that never returns hangs the test.
 - **Storage.** `makeFs(files, dirs)` is an in-memory `fs` that, like the board's, will not write into a directory nobody made and returns `false` for removing a file that is not there. `fs.fail("write")` makes a call return what the board returns for a refusal, `fs.fail("read", { path, error })` makes it throw for one path, and `fs.unmount()` is a board with no storage at all. A read over 256 KB throws, as on the board.
+
+The fake never runs out of [room for widgets](binding-api.md#how-many-widgets-fit) or of levels to nest them in. Both limits come from the board's memory and from what LVGL takes of it, which the fake has no model of, so an app that shows as much as it is given wants a try on the board with a long list.
 
 This does not replace [`app/selftest.js`](../app/selftest.js), which is still the only thing that tests the binding layer, and still needs the panel.
 
