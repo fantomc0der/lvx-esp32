@@ -229,6 +229,9 @@ const LOG_CAP = 30;
 // nothing can trim one, so once it reaches twice the cap it is written out
 // again from the entries in memory.
 let logLines = 0;
+// A log that is there and could not be read this time may be read the next time.
+// So until the app starts again it is only added to, never rewritten or removed.
+let logUnread = false;
 
 // A count taken from a file has to be one that adding 1 to still changes: past
 // 2^53 it does not, and every later entry would share a number and never be
@@ -251,7 +254,11 @@ function readLog() {
   let raw = null;
   try {
     raw = fs.read(LOG);
-    if (raw === null && fs.exists(LOG)) throw new Error("it exists but cannot be read");
+    // A card with an error gives null for a file it could not read to the end.
+    if (raw === null && fs.exists(LOG)) {
+      logUnread = true;
+      console.log("focus: " + LOG + " could not be read this time, and is left as it is");
+    }
   } catch (e) {
     // Past the read cap a file can never be read again, and appending to it
     // would only make it longer.
@@ -323,7 +330,7 @@ function persistEntry(e) {
   try {
     if (fs.available()) {
       ensureDir();
-      if (logLines >= LOG_CAP * 2) {
+      if (logLines >= LOG_CAP * 2 && !logUnread) {
         ok = rewriteLog();
       } else {
         ok = fs.append(LOG, JSON.stringify(e) + "\n");
@@ -345,7 +352,7 @@ function removeLog() {
   } catch (err) {
     console.log("focus: removing " + LOG + " threw (" + err + ")");
   }
-  if (ok) logLines = 0;
+  if (ok) { logLines = 0; logUnread = false; }
   console.log("focus: log " + (ok ? "file removed" : "file not removed"));
 }
 

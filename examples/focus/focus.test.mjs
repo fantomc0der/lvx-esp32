@@ -477,6 +477,20 @@ it("a log too large to read is removed, and the app starts empty", async () => {
   eq(b.errors, [], "errors");
 });
 
+it("a log that could not be read this time is left alone, and only added to", async () => {
+  const old = entry(1) + entry(2);
+  const b = await boot({ files: { [LOG]: old }, storage: fs => fs.fail("read", { path: LOG }) });
+  eq(b.hook.dump().logLength, 0, "no rows, since nothing was read");
+  eq(b.fs.files[LOG], old, "the file is as it was");
+  ok(b.lines.some(l => l.includes("could not be read this time")), "and it says so");
+  ok(!b.lines.some(l => l.includes("rewritten")), "nothing is repaired");
+  b.hook.do("set", { focusMs: 2000, breakMs: 1000 });
+  await b.block(2000, 1000);
+  eq(b.hook.dump().blocks, 1, "a block completed");
+  ok(b.fs.files[LOG].startsWith(old) && b.fs.files[LOG].length > old.length, "and its entry came behind what was there");
+  eq(b.errors, [], "errors");
+});
+
 it("a count past 2^53 in storage does not stop numbering", async () => {
   const b = await boot({ files: {
     [COUNT]: '{"seq":9007199254740992,"done":9007199254740992}',
