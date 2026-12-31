@@ -28,11 +28,9 @@
 //                          rate. Free here, and a backstop for a binding added
 //                          later that forgets to validate its handle.
 //
-//   LV_ASSERT_HANDLER      The board's handler spins in a `while(1);`, which is
-//                          right for a panel you can power-cycle and wrong for
-//                          a CI job, where it would hang until the runner times
-//                          out with no diagnostic. The host aborts instead, so
-//                          the assert prints and ASan's exit path still runs.
+//   LV_ASSERT_HANDLER      The board's handler restarts the board, which there is
+//                          none of here. The host aborts instead, so the assert
+//                          prints and ASan's exit path still runs.
 //
 // The log level is deliberately NOT overridden: the board's LV_LOG_LEVEL_WARN
 // is what a host run should see too, and LVGL's warnings reach stderr already.
@@ -47,8 +45,13 @@
 // whole reason this target exists. Undef first: the board's copy has already
 // defined it, and redefining without undef is a warning that becomes an error
 // under -Werror.
+//
+// Except for test_lvgl_memory, which is about the heap of the board running out. It gets
+// that heap, sizes and all, and what the board does when an allocation in it fails.
+#ifndef HOST_LVGL_HEAP
 #undef LV_USE_STDLIB_MALLOC
 #define LV_USE_STDLIB_MALLOC LV_STDLIB_CLIB
+#endif
 
 // Only read under LV_STDLIB_BUILTIN, so with CLIB above this bounds nothing. Kept
 // at the board's value so the two files do not appear to disagree.
@@ -71,14 +74,21 @@
 // therefore a clear report at the first LVGL entry point rather than wherever the
 // freed memory is next touched; on a type mismatch that is still live memory, the
 // assert itself fires and names the problem.
+//
+// test_lvgl_memory goes without. The check looks for the object among all there are, and
+// that suite makes thousands.
+#ifndef HOST_LVGL_HEAP
 #undef LV_USE_ASSERT_OBJ
 #define LV_USE_ASSERT_OBJ 1
+#endif
 
 // LVGL's own asserts stay on (the board enables ASSERT_NULL and ASSERT_MALLOC),
-// and on the host an assert should end the process with a diagnostic rather than
-// spin, so tests fail loudly instead of hanging a CI job.
+// and on the host an assert should end the process with a diagnostic, so tests fail
+// loudly.
+#ifndef HOST_LVGL_HEAP
 #undef LV_ASSERT_HANDLER
 #define LV_ASSERT_HANDLER host_lv_assert_fail(__FILE__, __LINE__);
+#endif
 
 #ifndef __ASSEMBLY__
 #ifdef __cplusplus

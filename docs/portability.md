@@ -19,7 +19,7 @@ Answering "would this run on anything other than this board?" The short answer i
 | `board_pins.h` | 78 | **100%**. This board's pinout, rewritten entirely for any other board. Two numbers flow from it into buffer sizing and touch clamping: 172 × 320 native, used as 320 × 172 landscape, and the column offset of 34 that centres 172 px in the controller's 240-px RAM. |
 | `jd9853_panel.h` | 124 | **100%**. The JD9853 register blob. A panel whose controller Arduino_GFX supports directly needs no blob at all. |
 | `axs5106l_touch.{h,cpp}` | 126 | **Mostly**. The I2C protocol is AXS5106L-specific and the axis transform is this panel's measured orientation. The structure is reusable for another touch chip (CST816, GT911, FT6x36…): pulse both reset candidates, poll over I2C instead of trusting INT, then transform. Replace the protocol, keep the shape, and re-measure the axis mapping as in [touch.md](hardware/touch.md) rather than deriving it from the display's rotation. |
-| `lv_conf.h` | 1532 | **~1%**. Generic LVGL 9 config; only the enabled font sizes were chosen for this panel. |
+| `lv_conf.h` | 1539 | **~1%**. Generic LVGL 9 config; only the enabled font sizes and the size of LVGL's heap were chosen for this board. |
 
 ## Hard requirements
 
@@ -31,7 +31,7 @@ This excludes the **ESP32-C3 and C6** (no PSRAM at all) as written. It includes 
 
 **Flash: 4 MB realistically, 8–16 MB comfortably.** The engine alone is ~429 KB, plus LVGL, plus the Arduino core and WiFi stack. This project's firmware is 1.97 MB, 65% of its 3 MB app partition. The default 4 MB partition scheme gives roughly 1.2 MB of app space, which is not enough, so a custom partition scheme is part of any port.
 
-**LVGL 9.x and the Arduino ESP32 core.** The bindings call LVGL 9 APIs directly (`lv_obj_remove_flag`, `lv_chart_set_axis_range`, and other names that changed from v8), `WiFi.*` for `wifi.scan()`, `ESP.get*` and `getCpuFrequencyMhz()` for `sys.info()`, `esp_heap_caps.h` for the allocator, and `esp_timer.h` for the clock behind `sys.uptime()`. That set is the entire platform surface.
+**LVGL 9.x and the Arduino ESP32 core.** The bindings call LVGL 9 APIs directly (`lv_obj_remove_flag`, `lv_chart_set_axis_range`, and other names that changed from v8), `WiFi.*` for `wifi.scan()`, `ESP.get*` and `getCpuFrequencyMhz()` for `sys.info()`, `esp_heap_caps.h` for the allocator, `esp_timer.h` for the clock behind `sys.uptime()`, and `esp_system.h` and `esp_attr.h` for the restart when LVGL fails. That set is the entire platform surface.
 
 ## What is *not* a requirement
 
@@ -45,7 +45,14 @@ The one thing that genuinely does not scale is text: fonts are fixed-size bitmap
 
 **Fonts.** The sizes scripts can select are whichever montserrat fonts `lv_conf.h` compiles in, plus the switch in `font_by_size()`. On this board that is five: 14, 16 and 20 unconditionally, and 28 and 40 guarded by `#if LV_FONT_MONTSERRAT_28` / `_40`, so a board sketch whose `lv_conf.h` omits them silently loses those two rather than failing to build. Different sizes are an `lv_conf.h` edit and a few lines.
 
-**One LVGL setting.** `lv_conf.h` has to define `LV_LED_BRIGHT_MIN` as 0. LVGL draws no LED dimmer than that, and its default of 80 out of 255 would leave [an LED that is off](binding-api.md#an-leds-value-and-brightness) visibly lit. Without it the binding layer does not compile, and the error says what to add.
+**One LVGL setting is needed.** `lv_conf.h` has to define `LV_LED_BRIGHT_MIN` as 0. LVGL draws no LED dimmer than that, and its default of 80 out of 255 would leave [an LED that is off](binding-api.md#an-leds-value-and-brightness) visibly lit. Without it the binding layer does not compile, and the error says what to add.
+
+**Two more decide what an app can do before it stops.** Nothing fails without them, and a port should copy both from this board's `lv_conf.h`:
+
+- `LV_MEM_POOL_EXPAND_SIZE` is how much PSRAM the binding layer adds to LVGL's own heap, 256 KB here. LVGL's default is 0, which leaves the heap at `LV_MEM_SIZE`. The layer [keeps half of the heap free](runtime-architecture.md#a-script-that-uses-up-lvgls-memory) whatever its size, so with 48 KB in all a script gets its `RangeError` after 24. A larger one lets an app make more widgets than LVGL can keep up with: [adding each one takes longer than the last](binding-api.md#how-many-widgets-fit).
+- `LV_ASSERT_HANDLER` is `jsvm_lvgl_failed();` here, with its declaration beside it, which [restarts the board without the script](runtime-architecture.md#when-lvgl-fails-all-the-same) when LVGL has no way on. LVGL's default is an endless loop.
+
+A board that sets `LV_USE_STDLIB_MALLOC` to another allocator than LVGL's own compiles, and has no limit on how much a script makes: the layer cannot tell what is left there.
 
 ## Porting scenarios
 

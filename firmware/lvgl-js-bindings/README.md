@@ -42,7 +42,7 @@ The invariant that keeps them separable: a binding module never stores a `JSValu
 
 LVGL 9.x, the ESP32 Arduino core, PSRAM (the JS heap lives there), and the `quickjs-ng` library that ships alongside this one in [`../quickjs-ng/`](../quickjs-ng/README.md). Budget roughly 430 KB of flash for the engine and ~80 KB of PSRAM at rest.
 
-Your sketch needs a `build_opt.h` containing `-D_GNU_SOURCE` and `-DNDEBUG` for the engine, and a task stack large enough for the interpreter's recursion (`SET_LOOP_TASK_STACK_SIZE(kJsvmTaskStackBytes)`, 48 KB of internal RAM).
+Your sketch needs a `build_opt.h` containing `-D_GNU_SOURCE` and `-DNDEBUG` for the engine, and a task stack large enough for the interpreter's recursion (`SET_LOOP_TASK_STACK_SIZE(kJsvmTaskStackBytes)`, 48 KB of internal RAM). Two settings in your `lv_conf.h` decide how many widgets a script can make and what happens when LVGL fails: see [`portability.md`](../../docs/portability.md#what-is-not-a-requirement).
 
 ## Using it
 

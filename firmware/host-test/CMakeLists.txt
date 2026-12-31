@@ -6,7 +6,8 @@
 # suite under tests/, all built with -fsanitize=address,undefined.
 #
 # Scope: the suites run with JSVM_WITH_WIFI=0 except test_wifi, which links a second
-# build of the layer with the module in it. WiFi.h, HTTPClient.h and
+# build of the layer with the module in it, and test_lvgl_memory links a third that uses
+# LVGL's own heap. WiFi.h, HTTPClient.h and
 # NetworkClientSecure.h are stubbed only as far as fetch() and wifi.save() need to be
 # called, since nothing about a network can be tested here. sys and fs are compiled
 # in, because their stubs are small and real. So is wifi_retry.h, the module's retry
@@ -74,11 +75,20 @@ FetchContent_Declare(
   GIT_SHALLOW TRUE
 )
 FetchContent_MakeAvailable(lvgl)
+# LVGL again, with the board's own heap in place of malloc(): see HOST_LVGL_HEAP in
+# lv_conf.h.
+get_target_property(LVGL_SOURCES lvgl SOURCES)
+list(FILTER LVGL_SOURCES INCLUDE REGEX "\\.(c|cpp)$")  # not the assembly for other CPUs
+add_library(lvgl_heap STATIC ${LVGL_SOURCES})
+target_include_directories(lvgl_heap SYSTEM PUBLIC ${lvgl_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_definitions(lvgl_heap PUBLIC HOST_LVGL_HEAP LV_CONF_INCLUDE_SIMPLE)
 # LVGL's roller shifts a negative number whenever it draws between two rows. GCC
 # defines what that does, on the ESP32 too, and stopping at it would keep every
 # test from drawing a roller that moves.
 set_source_files_properties(${lvgl_SOURCE_DIR}/src/widgets/roller/lv_roller.c
   TARGET_DIRECTORY lvgl PROPERTIES COMPILE_OPTIONS -fno-sanitize=shift)
+set_source_files_properties(${lvgl_SOURCE_DIR}/src/widgets/roller/lv_roller.c
+  PROPERTIES COMPILE_OPTIONS -fno-sanitize=shift)
 
 # ---- quickjs-ng -------------------------------------------------------------
 # The vendored copy, unmodified, so the host runs the same engine as the board.
@@ -112,7 +122,9 @@ set(HOST_BINDINGS_SOURCES
 )
 add_library(host_bindings STATIC ${HOST_BINDINGS_SOURCES})
 add_library(host_bindings_wifi STATIC ${HOST_BINDINGS_SOURCES} ${BINDINGS_DIR}/bindings_wifi.cpp)
+add_library(host_bindings_heap STATIC ${HOST_BINDINGS_SOURCES})
 target_compile_definitions(host_bindings PUBLIC JSVM_WITH_WIFI=0)
+target_compile_definitions(host_bindings_heap PUBLIC JSVM_WITH_WIFI=0)
 target_compile_definitions(host_bindings_wifi PUBLIC JSVM_WITH_WIFI=1)
 # -Wall -Wextra, so "third-party built quietly, ours not" is actually true rather
 # than everything being built with Ubuntu's bare defaults.
@@ -125,7 +137,7 @@ target_compile_definitions(host_bindings_wifi PUBLIC JSVM_WITH_WIFI=1)
 #
 # Not -Werror either: the binding layer targets a 32-bit machine, so a host warning
 # about width is information rather than grounds to fail a build.
-foreach(lib host_bindings host_bindings_wifi)
+foreach(lib host_bindings host_bindings_wifi host_bindings_heap)
   target_compile_options(${lib} PRIVATE -Wall -Wextra -Wno-unused-parameter)
   # Not part of -fsanitize=undefined, and scripts hand the layer doubles: a NaN or an
   # out-of-range number cast to an int without a check gives whatever the CPU does,
@@ -136,7 +148,11 @@ foreach(lib host_bindings host_bindings_wifi)
     ${CMAKE_CURRENT_SOURCE_DIR}/stubs
     ${BINDINGS_DIR}
   )
-  target_link_libraries(${lib} PUBLIC host_quickjs lvgl)
+  if(lib STREQUAL host_bindings_heap)
+    target_link_libraries(${lib} PUBLIC host_quickjs lvgl_heap)
+  else()
+    target_link_libraries(${lib} PUBLIC host_quickjs lvgl)
+  endif()
   target_compile_definitions(${lib} PUBLIC JSVM_WITH_SYS=1 JSVM_WITH_FS=1)
 endforeach()
 
@@ -146,13 +162,15 @@ enable_testing()
 # One binary per suite: a crash under ASan takes the process down, so separate
 # binaries mean one failing suite still lets the others report.
 foreach(suite test_ownership test_props test_reentrancy test_reuse test_reload test_exit test_runaway test_app
-        test_modules test_wifi test_wifi_retry test_depth test_degenerate)
+        test_modules test_wifi test_wifi_retry test_depth test_degenerate test_lvgl_memory)
   add_executable(${suite} tests/${suite}.cpp)
   if(suite STREQUAL test_app)
     target_sources(${suite} PRIVATE ${BINDINGS_DIR}/jsvm_app.cpp)
   endif()
   if(suite STREQUAL test_wifi)
     target_link_libraries(${suite} PRIVATE host_bindings_wifi)
+  elseif(suite STREQUAL test_lvgl_memory)
+    target_link_libraries(${suite} PRIVATE host_bindings_heap)
   else()
     target_link_libraries(${suite} PRIVATE host_bindings)
   endif()

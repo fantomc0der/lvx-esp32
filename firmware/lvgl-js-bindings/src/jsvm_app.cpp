@@ -241,11 +241,16 @@ static void createNotice() {
   lv_obj_add_flag(g_notice, LV_OBJ_FLAG_HIDDEN);
 }
 
-static void showEnded(const char *path) {
-  lv_label_set_text_fmt(g_notice, "%s was ended: it did not return for %u s", path,
-                        (unsigned)(kJsvmCallBudgetMs / 1000));
+static void showNotice(const char *path, const char *why) {
+  lv_label_set_text_fmt(g_notice, "%s %s", path[0] ? path : "the built-in screen", why);
   lv_obj_remove_flag(g_notice, LV_OBJ_FLAG_HIDDEN);
   g_notice_since = millis();
+}
+
+static void showEnded(const char *path) {
+  char why[48];
+  snprintf(why, sizeof(why), "was ended: it did not return for %u s", (unsigned)(kJsvmCallBudgetMs / 1000));
+  showNotice(path, why);
 }
 
 static void updateNotice() {
@@ -267,19 +272,28 @@ static bool startScript(const char *src, const char *name) {
 
 static void runApp(const char *path);
 
+static const char kHung[] = "a call did not return";
+
 // What comes after a script that failed: the launcher, or the built-in screen if that
-// is what failed.
-static void runInsteadOf(const char *path) {
+// is what failed. `failure` says how, or is null if it did not start for a reason that
+// serial has already. The same rule after a restart as without one, and it never leads
+// back to the script that failed.
+static void runInsteadOf(const char *path, const char *failure) {
   // All that can have been asked for by now is the launcher, with the button. That
   // comes anyway, or is what failed.
   g_next_app[0] = '\0';
-  if (strcmp(path, g_cfg.launcher) != 0) {
-    Serial.println("[app] falling back to the launcher");
+  const bool launcher = strcmp(path, g_cfg.launcher) != 0;
+  if (failure) {
+    Serial.printf("[app] %s while %s ran, %s\n", failure, path[0] ? path : "the built-in screen",
+                  launcher ? "opening the launcher" : "using the built-in screen");
+  }
+  if (launcher) {
+    if (!failure) Serial.println("[app] falling back to the launcher");
     runApp(g_cfg.launcher);
     return;
   }
   jsvm_stop();
-  Serial.println("[app] no launcher, using the built-in screen");
+  if (!failure) Serial.println("[app] no launcher, using the built-in screen");
   startScript(kFallbackScript, "built-in fallback");
   g_current_app[0] = '\0';
   updateCornerButton();
@@ -302,8 +316,9 @@ static void runApp(const char *path) {
     Serial.printf("[app] %s not found\n", path);
   }
   if (!ok) {
-    if (jsvm_script_ended()) showEnded(path);
-    runInsteadOf(path);
+    const bool ended = jsvm_script_ended();
+    if (ended) showEnded(path);
+    runInsteadOf(path, ended ? kHung : nullptr);
     return;
   }
 
@@ -316,9 +331,9 @@ static void runApp(const char *path) {
 // ran once will run again, and on a launcher that would leave no way to anywhere else.
 // Another app that somebody asked for while it hung comes first.
 static void leaveEnded() {
-  showEnded(g_current_app[0] ? g_current_app : "the built-in screen");
+  showEnded(g_current_app);
   if (g_next_app[0] && strcmp(g_next_app, g_cfg.launcher) != 0) return;
-  runInsteadOf(g_current_app);
+  runInsteadOf(g_current_app, kHung);
 }
 
 // ---------------------------------------------------------------- serial
@@ -608,7 +623,15 @@ void jsvm_app_begin(const JsvmAppConfig &cfg) {
   // appliance behaviour but never the board.
   const char *pinned = pinnedApp();
   if (pinned) Serial.printf("[app] %s is pinned — skipping the launcher\n", pinned);
-  runApp(pinned ? pinned : g_cfg.launcher);
+
+  // Not the one that LVGL failed under, or the board would restart for ever. After the
+  // launcher not the pinned app either, since those two could take turns.
+  const char *failed = jsvm_failed_script();
+  if (failed) showNotice(failed, "took the display down, and the board restarted");
+  if (failed && (strcmp(failed, g_cfg.launcher) == 0 || (pinned && strcmp(failed, pinned) == 0)))
+    runInsteadOf(failed, "LVGL failed");
+  else
+    runApp(pinned ? pinned : g_cfg.launcher);
 
   Serial.println("[app] ready — serial is a JS REPL; 'reload' restarts the app, 'home' opens the launcher");
 }

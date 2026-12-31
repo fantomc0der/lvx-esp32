@@ -485,10 +485,10 @@ static bool has_room(lv_obj_t *obj) {
   return LV_MIN(in_w, in_h) >= 2 && lv_arc_get_min_value(obj) != lv_arc_get_max_value(obj);  // a radius of 1
 }
 
-// LVGL keeps 4 bytes a point in its own heap, the LV_MEM_SIZE of a board's lv_conf.h, and
-// halts when a chart does not fit in it. On a 32-bit chip a large enough count also makes
-// that size come round to next to nothing. Points past one for each pixel across only
-// share columns, so this is more than a small panel can show, for 4 KB of what may be 48.
+// LVGL keeps 4 bytes a point in its own heap, and restarts the board when a chart does not
+// fit in it. On a 32-bit chip a large enough count also makes that size come round to next to
+// nothing. Points past one for each pixel across only share columns, so this is more than a
+// small panel can show, for 4 KB that jsvm_lvgl_room() always leaves.
 static constexpr int32_t kMaxChartPoints = 1024;
 
 // LVGL works out how high a chart's point is by multiplying how far its value is into the
@@ -901,6 +901,17 @@ static int32_t row_to_keep(const char *old, uint32_t selected, const char *now) 
   return row;
 }
 
+// How long the options of a roller are in its label, where an infinite one repeats them.
+static size_t roller_options_length(lv_obj_t *obj) {
+  const char *own = lv_label_get_text(lv_obj_get_child(obj, 0));
+  const char *repeat = option_row(own, lv_roller_get_option_count(obj));
+  return repeat ? repeat - own - 1 : strlen(own);
+}
+
+static bool roller_is_infinite(lv_obj_t *obj) {
+  return lv_label_get_text(lv_obj_get_child(obj, 0))[roller_options_length(obj)] != '\0';
+}
+
 // Replaces a roller's options, its mode or both, and then selects a row. LVGL takes
 // the two together and selects the first row, so what was not given is what the roller
 // has. It has both in the text of its label, where an infinite one repeats its options.
@@ -908,9 +919,8 @@ static int32_t row_to_keep(const char *old, uint32_t selected, const char *now) 
 static void roller_set_options(lv_obj_t *obj, const char *options, const Prop<bool> &infinite,
                                const Prop<WidgetValue> &value) {
   char *own = lv_label_get_text(lv_obj_get_child(obj, 0));
-  const char *repeat = option_row(own, lv_roller_get_option_count(obj));
-  const size_t length = repeat ? repeat - own - 1 : strlen(own);
-  const bool was_infinite = repeat != nullptr;
+  const size_t length = roller_options_length(obj);
+  const bool was_infinite = roller_is_infinite(obj);
   const bool now_infinite = infinite.given ? infinite.v : was_infinite;
   const bool same = !options || (strlen(options) == length && memcmp(options, own, length) == 0);
   if (same && now_infinite == was_infinite) return;
@@ -1136,6 +1146,37 @@ static void apply_props(lv_obj_t *obj, const Props &p) {
     end_presses(obj, p.hidden, p.clickable, p.knob, p.scroll);
 }
 
+// ---------------------------------------------------------------- what the props cost
+
+static size_t length_of(const JsvmText &text) { return text.c_str() ? strlen(text.c_str()) : 0; }
+
+// LVGL has a password as it is, and twice as bullets of three bytes each, one of them for
+// its label, with the old text and the new there at once.
+static constexpr size_t kPasswordCopies = 8;
+// An infinite roller has up to 15 copies of its options, put together in one piece of memory
+// and then copied to its label.
+static constexpr size_t kInfiniteCopies = 32;
+
+// The most that LVGL allocates for the texts in these props, of a widget of class cls. obj is
+// null while there is none. The rest of the props take a few bytes each, but for a chart's
+// points, which are held to kMaxChartPoints.
+static size_t bytes_for(const Props &p, const lv_obj_class_t *cls, lv_obj_t *obj) {
+  size_t bytes = length_of(p.text.v) + length_of(p.placeholder.v);
+  if (cls == &lv_textarea_class) {
+    const bool password = p.password.given ? p.password.v : obj && lv_textarea_get_password_mode(obj);
+    const size_t length = p.value.given ? length_of(p.value.v.text)
+                          : p.password.given && obj ? strlen(lv_textarea_get_text(obj)) : 0;
+    bytes += (password ? kPasswordCopies : 1) * length;
+  }
+  if (cls == &lv_dropdown_class && p.options.given) bytes += strlen(p.options.v.s);
+  if (cls == &lv_roller_class && (p.options.given || p.infinite.given)) {
+    const bool infinite = p.infinite.given ? p.infinite.v : obj && roller_is_infinite(obj);
+    const size_t length = p.options.given ? strlen(p.options.v.s) : obj ? roller_options_length(obj) : 0;
+    bytes += (infinite ? kInfiniteCopies : 1) * length;
+  }
+  return bytes;
+}
+
 // ---------------------------------------------------------------- widget methods
 
 // A method that converts an argument does it before it looks the widget up, since
@@ -1150,7 +1191,7 @@ static JSValue js_widget_set(JSContext *ctx, JSValueConst this_val, int argc, JS
     Props p;
     if (!read_props(ctx, argv[0], cls, &p)) return JS_EXCEPTION;
     lv_obj_t *obj = jsvm_arg_widget(ctx, this_val, cls);
-    if (!obj) return JS_EXCEPTION;
+    if (!obj || !jsvm_lvgl_room(ctx, JsvmLvglUse::kChange, bytes_for(p, cls, obj))) return JS_EXCEPTION;
     apply_props(obj, p);
   }
   return JS_DupValue(ctx, this_val);
@@ -1187,7 +1228,7 @@ static JSValue js_widget_on(JSContext *ctx, JSValueConst this_val, int argc, JSV
     return JS_ThrowTypeError(ctx, "unknown event (click/change/press/pressing/longpress/release/ready/cancel)");
 
   lv_obj_t *obj = jsvm_arg_widget(ctx, this_val);
-  if (!obj) return JS_EXCEPTION;
+  if (!obj || !jsvm_lvgl_room(ctx, JsvmLvglUse::kChange)) return JS_EXCEPTION;
   // The core takes ownership of the callback from here.
   if (!jsvm_bind_event(ctx, obj, code, argv[1], this_val))
     return JS_ThrowOutOfMemory(ctx);
@@ -1202,6 +1243,8 @@ static JSValue js_widget_value(JSContext *ctx, JSValueConst this_val, int argc, 
   lv_obj_t *obj = jsvm_arg_widget(ctx, this_val, cls);
   if (!obj) return JS_EXCEPTION;
   if (argc >= 1) {
+    if (cls == &lv_textarea_class && !jsvm_lvgl_room(ctx, JsvmLvglUse::kChange, kPasswordCopies * length_of(v.text)))
+      return JS_EXCEPTION;
     widget_set_value(obj, v);
     return JS_DupValue(ctx, this_val);
   }
@@ -1235,6 +1278,7 @@ static JSValue js_widget_add(JSContext *ctx, JSValueConst this_val, int argc, JS
   if (!obj) return JS_EXCEPTION;
   if (!lv_obj_check_type(obj, &lv_list_class))
     return JS_ThrowTypeError(ctx, "add() only works on lv.list widgets");
+  if (!jsvm_nesting_ok(ctx, obj) || !jsvm_lvgl_room(ctx, JsvmLvglUse::kMake, length_of(text))) return JS_EXCEPTION;
   lv_obj_t *btn = lv_list_add_button(obj, nullptr, argc >= 1 ? text.c_str() : "");
   return jsvm_wrap_widget(ctx, btn);
 }
@@ -1248,6 +1292,7 @@ static JSValue js_widget_add_tab(JSContext *ctx, JSValueConst this_val, int argc
   if (!lv_obj_check_type(obj, &lv_tabview_class))
     return JS_ThrowTypeError(ctx, "addTab() only works on lv.tabview widgets");
   if (argc < 1) return JS_ThrowTypeError(ctx, "addTab(name) needs a name");
+  if (!jsvm_nesting_ok(ctx, obj, 2) || !jsvm_lvgl_room(ctx, JsvmLvglUse::kMake, length_of(name))) return JS_EXCEPTION;
   lv_obj_t *tab = lv_tabview_add_tab(obj, name.c_str());
   if (const uintptr_t waiting = reinterpret_cast<uintptr_t>(lv_obj_get_user_data(obj)))
     tabview_select(obj, static_cast<int32_t>(waiting - 1));
@@ -1494,6 +1539,8 @@ static JSValue js_lv_make(JSContext *ctx, JSValueConst, int argc, JSValueConst *
   if (!parent) return JS_EXCEPTION;
   if (const char *kind = made_of_parts(parent))
     return JS_ThrowTypeError(ctx, "an lv.%s cannot have other widgets inside it", kind);
+  if (!jsvm_nesting_ok(ctx, parent) || !jsvm_lvgl_room(ctx, JsvmLvglUse::kMake, bytes_for(p, cls, nullptr)))
+    return JS_EXCEPTION;
   lv_obj_t *obj = create(parent);
   if (!obj) return JS_ThrowInternalError(ctx, "widget create failed");
   if (magic == W_TEXTAREA) {
