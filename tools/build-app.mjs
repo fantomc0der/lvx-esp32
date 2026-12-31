@@ -56,8 +56,8 @@ if (!cap) throw new Error(`kJsvmMaxSerialLine not found in ${HEADER}`);
 const MAX_LINE_BYTES = Number(cap[1]);
 
 // What the runtime hands back; the bundle destructures exactly these.
-const EXPORTS = ["h", "Fragment", "render", "useState", "useEffect", "useRef",
-                 "useMemo", "useCallback", "useInterval"];
+const EXPORTS = ["h", "Fragment", "render", "useState", "useReducer", "useEffect",
+                 "useRef", "useMemo", "useCallback", "useInterval"];
 
 // ---------------------------------------------------------------- packing
 

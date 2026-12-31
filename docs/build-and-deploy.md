@@ -124,7 +124,7 @@ node tools/build-app.mjs ui-selftest
 It takes about a minute on the board. Most of that comes after the `eval ok` line, in two checks that run the stack out at every position and print nothing until they are done. Like the binding selftest it ends in a second script, `/ui-selftest-next.js`, which sees whether leaving the first ran its effect cleanups:
 
 ```
-UISELFTEST 66 passed, 0 failed
+UISELFTEST 70 passed, 0 failed
 ```
 
 Unlike the binding selftest, most of this ground *is* covered without hardware — [`tools/test-ui.mjs`](../tools/test-ui.mjs) runs the reconciler against a fake `lv` in CI, and covers more cases than this does, since a mock can count widget creations and inspect the props of each `.set()`. What only the board can show is that the bookkeeping matches LVGL: that `lv_obj_move_to_index` really reorders, that a deleted widget really invalidates its handle, and that a render deferred into a promise microtask really lands within a frame. Run it after changing [`app/lib/ui.js`](../app/lib/ui.js), then put the launcher back with `.\push.ps1 app\app.js`.
