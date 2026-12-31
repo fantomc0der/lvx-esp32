@@ -808,8 +808,8 @@ Credentials are write-only by design: a script can set them but no API hands the
 
 ## sys
 
-- `sys.heap()` → `{ internal, psram, internalLargest, psramLargest, internalMin, psramMin }`, in bytes, for the two memories of the chip: the 8 MB of PSRAM, where a script and all it makes live, and the internal RAM that Wi-Fi and the display need. `internal` and `psram` are what is free now. The two `Largest` are the longest piece in one, which is what a single string or buffer has to fit into: far below the free total means that the memory is in fragments. The two `Min` are the least that was ever free since the board started, whichever app that was, so they only fall; they show how close it came to running out. All of them count everything on the board, so they move with Wi-Fi, with a request that is under way and with garbage the engine has not collected, and none of them is a way to [look for a leak](#looking-for-a-leak)
-- `sys.gc()` → collects the script's garbage, and returns `{ bytes, objects, blocks }` of what is left: [what they count](#looking-for-a-leak). It may be called anywhere, a handler or a timer included, and frees nothing that anything still refers to. Everything stands still while it runs, which was 5 ms for an app with next to nothing in it and 130 ms for one with 10,000 objects more, so keep it out of what runs often. The engine collects by itself as an app goes on, and an app needs this call only if it drops large strings along with things that refer to each other: the engine does not count large pieces when it decides whether to collect, and 80 such strings of 100 KB used up the PSRAM and ended in `InternalError: out of memory`
+- `sys.heap()` → `{ internal, psram, internalLargest, psramLargest, internalMin, psramMin }`, in bytes, for the two memories of the chip: the 8 MB of PSRAM, where a script and all it makes live, and the internal RAM that Wi-Fi and the display need. `internal` and `psram` are what is free now. The two `Largest` are the longest piece in one, which is what a single string or buffer has to fit into: far below the free total means that the memory is in fragments. The two `Min` are the least that was ever free since the board started, whichever app that was, so they only fall; they show how close it came to running out. All of them count everything on the board, so they move with Wi-Fi, with a request that is under way and with garbage the engine has not collected, and none of them is a way to [look for a leak](#looking-for-a-leak). A call goes over every piece of memory there is to find the two `Largest`: it took 0.2 ms in a small app and 4 ms with 6,000 buffers of about 1 KB, so once a second is nothing, and a loop is no place for it
+- `sys.gc()` → collects the script's garbage, and returns `{ bytes, objects, blocks }` of what is left: [what they count](#looking-for-a-leak). It may be called anywhere, a handler or a timer included, and frees nothing that anything still refers to. Everything stands still while it runs, which was 5 ms for an app with next to nothing in it and 130 ms for one with 10,000 objects more, so keep it out of what runs often. An app does not need this call to have room: [the engine collects by itself](#when-the-engine-collects)
 - `sys.battery()` → volts, or `null` when the ADC is unavailable (GPIO12 is ADC2, which the WiFi driver arbitrates; also `null`-prone while the radio is busy)
 - `sys.uptime()` → milliseconds since boot, as a whole number that only goes up. It does not wrap: it is a 64-bit count underneath, exact as a JavaScript number for longer than any board will last. This is the clock to measure with, because nothing sets it while the app runs. Store when something ends and work out what is left each time, rather than counting timer ticks, since a late tick then costs a late repaint and not lost time: `const endAt = sys.uptime() + length`, then `endAt - sys.uptime()`. It restarts from zero at every reboot, so a value saved to storage means nothing to the next boot
 - `sys.fps()` → panel flushes over the last 1 s window (host-measured)
@@ -824,7 +824,7 @@ Credentials are write-only by design: a script can set them but no API hands the
 
 ### Looking for a leak
 
-Free memory cannot tell a leak from garbage. QuickJS frees most things the moment nothing refers to them, but things that refer to each other, as a timer's handle and the function that stops it do, wait for a collection, and the engine makes one only now and then, when enough new things have been made. So `sys.heap().psram` falls and rises by tens of kilobytes in an app that leaks nothing. Compare two calls of `sys.gc()` instead, with the thing that you suspect done many times in between:
+Free memory cannot tell a leak from garbage. QuickJS frees most things the moment nothing refers to them, but things that refer to each other, as a timer's handle and the function that stops it do, wait for a collection, and [the engine makes one only now and then](#when-the-engine-collects). So `sys.heap().psram` falls and rises by tens of kilobytes in an app that leaks nothing, and by megabytes in one that goes through large texts. Compare two calls of `sys.gc()` instead, with the thing that you suspect done many times in between:
 
 ```js
 function leakCheck(change, rounds = 20) {
@@ -853,6 +853,15 @@ What the three do and do not count:
 | `blocks` | Every piece of memory that the engine holds, with nothing left out | How large they are |
 
 All three are the script's own. A widget is LVGL's, so one that is never deleted shows only through the handlers it was given. Read `sys.info().lvglFree` before and after for those: it falls by what the widgets left behind take. What Wi-Fi, a request or a file has open is in none of them, and that is what `sys.heap()` is for.
+
+### When the engine collects
+
+The engine looks whether to collect each time a script makes an object, an array or a function, and does so in either of two cases:
+
+- The small pieces of memory in use, up to 512 bytes each, have grown by half since the last collection.
+- Half of the PSRAM that was free after the last collection is used up, by whatever it was. Texts, buffers and long arrays count here.
+
+So once garbage has half of the room, the next object that is made gets it back. Pieces of one size, each dropped with an object of its own, do not run out of memory as long as one of them fits in what the app leaves free, in one piece. What can still fail is a single text or buffer that needs more than half of the room while garbage has the rest, or one that a script makes after it dropped much and before it made any object. That throws `InternalError: out of memory` as ever, and the engine collects as it makes the error, so a script that catches it can try again.
 
 ### What time it is
 

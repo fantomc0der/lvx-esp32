@@ -109,6 +109,12 @@ void large_garbage_is_collected_in_time() {
     console.log("got=" + [out(big), out(big)]);
   )JS", "got=InternalError: out of memory,fits");
 
+  says("large: and a buffer that did not fit", R"JS(
+    const big = () => { new ArrayBuffer(50 * text.length); };
+    void ring(35);
+    console.log("got=" + [out(big), out(big)]);
+  )JS", "got=InternalError: out of memory,fits");
+
   // A collection stops everything for a while, so there is none before half is used, and
   // the half is of what the last one left.
   const std::string kWatched = kPieces + R"JS(
