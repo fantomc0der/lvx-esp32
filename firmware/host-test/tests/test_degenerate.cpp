@@ -15,6 +15,8 @@
 #include <lvgl_private.h>
 
 #include <algorithm>
+#include <fstream>
+#include <iterator>
 #include <vector>
 
 #include "host_test.h"
@@ -132,6 +134,24 @@ const State kStates[] = {
     {nullptr, "", "flex: 'row-wrap', gap: 1e9, w: 60, h: 'content'"},
     {nullptr, "", "opacity: 0"}, {nullptr, "", "opacity: 1e300, w: 0"}, {nullptr, "", "opacity: 0.01, bg: 'none'"},
     {nullptr, "", "textAlign: 'right', w: 1, h: 1"}, {nullptr, "", "disabled: true, w: 0, h: 0"},
+    // Round corners larger than LVGL can cut: 922 is the first radius that it writes past its
+    // buffer for. Not every one from there on is bad, so these are picked. The range
+    // fills a bar, which LVGL otherwise draws in a buffer as large as the filled part.
+    {nullptr, "", "w: 1844, h: 1844, range: [0, 1], radius: 32767, border: 0, bg: '#204060'"}, {nullptr, "", "w: 1844, h: 1844, range: [0, 1], radius: 922, border: 9"},
+    {nullptr, "", "w: 1844, h: 1844, range: [0, 1]"}, {nullptr, "", "w: 3000, h: 3000, range: [0, 1], radius: 2147483647, border: 9, bg: '#204060'"},
+    {nullptr, "w: 1844, h: 1844", "w: '100%', h: '100%', range: [0, 1], radius: 1000, bg: '#204060'"},
+    {nullptr, "", "w: 'content', h: 'content', pad: 922, range: [0, 1], radius: 1000, bg: '#204060'"},
+    {nullptr, "", "border: -922, radius: 4"}, {nullptr, "", "border: -1844"}, {nullptr, "", "pad: -922"},
+    {"bar", "", "w: 1844, h: 1844, value: 3"},
+    // Each waits for the other: a size in percent, and a box as large as its content.
+    {nullptr, "w: 'content', h: 'content'", "w: '50%', h: '50%', x: 10, y: 7"},
+    {nullptr, "w: 'content', h: 'content', flex: 'row', gap: 5", "w: '50%', h: '100%', x: 3"},
+    {nullptr, "w: 'content', h: 'content', flex: 'column', gap: 5", "w: '100%', h: '50%', y: 3"},
+    {nullptr, "w: 'content', h: 'content', flex: 'row-wrap', flexAlign: ['center', 'end']", "w: '100%', h: '200%'"},
+    {nullptr, "w: 'content', h: 'content', flex: 'column-wrap', flexAlign: ['end', 'center']", "w: '200%', h: '100%'"},
+    {nullptr, "w: 'content', flex: 'row'", "w: '100%', h: 'content', flex: 'row', gap: 9"},
+    {nullptr, "w: 'content', h: 'content', flex: 'column'", "w: 'content', h: 'content', flex: 'row', gap: 9"},
+    {"tabview", "", "flex: 'row', w: 'content', h: 'content'"}, {"tabview", "", "flex: 'column', w: 'content', h: 'content'"},
     {"label", "", "longMode: 'dots', w: 1, h: 1"}, {"label", "", "longMode: 'dots', w: 0, h: 0"},
     {"label", "", "longMode: 'dots', h: 16, w: 40, text: ''"}, {"label", "", "longMode: 'dots', h: 16, w: 5, text: 'abcd'"},
     {"label", "", "longMode: 'scroll', w: 0, h: 0"}, {"label", "", "longMode: 'scroll', w: 1, pad: 9"},
@@ -165,7 +185,7 @@ const State kStates[] = {
     {"arc", "", "arcWidth: 2147483647"}, {"arc", "", "arcWidth: -2147483648"}, {"arc", "", "arcWidth: Infinity, angles: [0, 360]"},
     {"arc", "", "arcWidth: 1e9, w: 22, h: 22, pad: 10"}, {"arc", "", "arcWidth: 1e9, w: 0, h: 0"},
     {"arc", "", "arcWidth: 0, w: 22, h: 22, pad: 10"}, {"arc", "", "arcWidth: 0, w: 0, h: 0"},
-    {"arc", "", "arcWidth: 1e9, w: 1200, h: 1200"}, {"arc", "", "arcWidth: 1e9, range: [5, 5], knob: false"},
+    {"arc", "", "arcWidth: 1e9, w: 3000, h: 3000"}, {"arc", "", "arcWidth: 1e9, w: 1842, h: 1842"}, {"arc", "", "arcWidth: 1e9, range: [5, 5], knob: false"},
     {"chart", "", "range: [5, 5]"}, {"chart", "", "range: [10, 0]"}, {"chart", "", "points: 0"}, {"chart", "", "points: 1"},
     {"chart", "", "points: 2"}, {"chart", "", "points: -1"}, {"chart", "", "points: 1, w: 0"},
     {"chart", "", "points: 2147483647"}, {"chart", "", "points: 2147483647, w: 60, h: 60, pad: 31"},
@@ -182,7 +202,7 @@ const State kStates[] = {
     {"dropdown", "", "options: []"}, {"dropdown", "", "options: [], w: 0, h: 0"},
     {"spinner", "", "duration: 0"}, {"spinner", "", "sweep: 0"}, {"spinner", "", "duration: 0, sweep: 0, w: 0, h: 0"},
     {"spinner", "", "sweep: 360"}, {"spinner", "", "arcWidth: 1e9, w: 0, h: 0"}, {"spinner", "", "arcWidth: 0"},
-    {"spinner", "", "arcWidth: 1e9, w: 22, h: 22, pad: 10"}, {"spinner", "", "arcWidth: 1e9, w: 1200, h: 1200, sweep: 360"},
+    {"spinner", "", "arcWidth: 1e9, w: 22, h: 22, pad: 10"}, {"spinner", "", "arcWidth: 1e9, w: 3000, h: 3000, sweep: 360"},
     {"textarea", "", "oneLine: true, w: 0"}, {"textarea", "", "maxLength: 1, password: true, w: 0, h: 0"},
     {"led", "", "brightness: 0, w: 0"},
 };
@@ -820,6 +840,175 @@ void a_dials_ring_and_knob_are_as_large_as_the_docs_say() {
   end_dial();
 }
 
+// ---- round corners that are larger than LVGL can cut ----------------------------------
+
+uint16_t pixel(int32_t x, int32_t y) { return g_panel[y * kPanelW + x]; }
+
+// The largest that the layer lets through, and all below it, made by LVGL itself. ASan and
+// UBSan say if one is not right.
+void lvgl_can_cut_every_corner_that_is_left() {
+  for (int32_t radius = 1; radius <= 921; radius++) {
+    const lv_area_t area = {0, 0, 2 * radius - 1, 2 * radius - 1};
+    lv_draw_sw_mask_radius_param_t mask;
+    lv_draw_sw_mask_radius_init(&mask, &area, radius, false);
+    lv_draw_sw_mask_free_param(&mask);
+  }
+  ok("corners: LVGL makes a mask for every radius up to 921");
+}
+
+void what_is_too_large_is_drawn_less_round_or_not_at_all() {
+  const uint16_t red = lv_color_to_u16(lv_color_hex(0xff0000));
+  // At `x`, `y` for a shape that has its corner at 0, 0. A round corner with the radius r
+  // starts 0.293 r from there on the diagonal, so 269 for 921: past the panel's height of 172,
+  // and what is larger is moved up and left by 200.
+  static const struct { const char *name, *make; int32_t x, y; bool drawn; } kCases[] = {
+      {"a fill of 1844 is cut at 921, outside", "lv.box(s, { x: -200, y: -200, w: 1844, h: 1844, radius: 922, bg: '#ff0000' })", 68, 68, false},
+      {"a fill of 1844 is cut at 921, inside", "lv.box(s, { x: -200, y: -200, w: 1844, h: 1844, radius: 922, bg: '#ff0000' })", 71, 71, true},
+      {"a fill of 3000 is cut at 921, outside", "lv.box(s, { x: -200, y: -200, w: 3000, h: 3000, radius: 9999, bg: '#ff0000' })", 68, 68, false},
+      {"a fill of 3000 is cut at 921, inside", "lv.box(s, { x: -200, y: -200, w: 3000, h: 3000, radius: 9999, bg: '#ff0000' })", 71, 71, true},
+      {"a border of 3000 is there", "lv.box(s, { x: -200, y: -200, w: 3000, h: 3000, radius: 9999, border: 9, borderColor: '#ff0000' })", 73, 73, true},
+      {"and hollow", "lv.box(s, { x: -200, y: -200, w: 3000, h: 3000, radius: 9999, border: 9, borderColor: '#ff0000' })", 90, 90, false},
+      {"a bar of 3000 is filled", "lv.bar(s, { x: -200, y: -200, w: 3000, h: 3000, value: 100, indicatorColor: '#ff0000' })", 100, 100, true},
+      {"an arc of 1842 is drawn", "lv.arc(s, { x: -200, y: -200, w: 1842, h: 1842, pad: 0, angles: [0, 360], value: 100, indicatorColor: '#ff0000', arcWidth: 20, knob: false })", 77, 77, true},
+      {"an arc of 1844 is not", "lv.arc(s, { x: -200, y: -200, w: 1844, h: 1844, pad: 0, angles: [0, 360], value: 100, indicatorColor: '#ff0000', arcWidth: 20, knob: false })", 77, 77, false},
+      {"nor is it when it is no whole ring", "lv.arc(s, { x: -200, y: -200, w: 1844, h: 1844, pad: 0, value: 100, indicatorColor: '#ff0000', arcWidth: 20, knob: false })", 77, 77, false},
+  };
+  for (const auto &c : kCases) {
+    // What comes after it has to be drawn, whether it was or not.
+    run_script((std::string("const s = lv.screen(); s.set({ pad: 0, scroll: false, bg: '#000000' }); ") + c.make +
+                "; lv.box(s, { x: 300, y: 2, w: 8, h: 8, bg: '#ff0000' });").c_str());
+    draw_a_frame();
+    check_eq((std::string("corners: ") + c.name).c_str(), pixel(c.x, c.y) == red, c.drawn);
+    check((std::string("corners: what follows is drawn, ") + c.name).c_str(), pixel(304, 6) == red);
+    jsvm_stop();
+    host_settle();
+  }
+}
+
+// LVGL draws nothing for a border that is less than 0 wide, whatever its corners are, so the
+// layer does not have it try.
+void a_border_below_zero_draws_nothing() {
+  for (const char *props : {"border: -1", "border: -12, radius: 4", "border: -12, radius: 99", "border: -922", "border: -2147483648"}) {
+    run_script("const s = lv.screen(), w = lv.box(s, { x: 100, y: 60, w: 40, h: 40, bg: '#204060', borderColor: '#ff0000' });");
+    jsvm_repl_line((std::string("w.set({ border: 0 }); w.set({ ") + (strstr(props, "radius") ? strstr(props, "radius") : "") + " })").c_str());
+    draw_a_frame();
+    const Panel without = g_panel;
+    jsvm_repl_line((std::string("w.set({ ") + props + " })").c_str());
+    draw_a_frame();
+    check((std::string("corners: nothing is drawn for ") + props).c_str(), g_panel == without);
+    jsvm_stop();
+    host_settle();
+  }
+}
+
+// An LED glows a little outside of its own area, until its shadow would be too dear.
+void a_large_led_has_no_shadow() {
+  for (const int32_t size : {40, 172, 200, 230, 600}) {
+    run_script("const s = lv.screen(); s.set({ pad: 0, scroll: false, bg: '#000000' });");
+    draw_a_frame();
+    const Panel behind = g_panel;
+    jsvm_repl_line(("lv.led(s, { x: 20, y: " + std::to_string(86 - size / 2) + ", w: " + std::to_string(size) + ", h: " + std::to_string(size) + ", color: '#ff0000' })").c_str());
+    draw_a_frame();
+    check_eq(("corners: an LED of " + std::to_string(size) + " has a glow around it").c_str(), pixel(17, 86) != behind[86 * kPanelW + 17], size <= 200);
+    check(("corners: and is drawn itself, " + std::to_string(size)).c_str(), pixel(20 + size / 4, 86) != behind[86 * kPanelW + 20 + size / 4]);
+    jsvm_stop();
+    host_settle();
+  }
+}
+
+// ---- a part of a box that is as large as what is in it --------------------------------
+
+// `make` leaves the widgets in an array, whose sizes are compared. LVGL alone never comes
+// back from most of these, or overflows, which UBSan stops.
+const struct { const char *name, *make, *want; } kShares[] = {
+    {"in a row", "const b = lv.box(s, { flex: 'row', gap: 6 }); [b, lv.box(b, { w: 40, h: 10 }), lv.box(b, { w: '50%', h: 10 })]", "46x10 40x10 23x10"},
+    {"in a column", "const b = lv.box(s, { flex: 'column', gap: 6 }); [b, lv.box(b, { w: 10, h: 40 }), lv.box(b, { w: 10, h: '50%' })]", "10x46 10x40 10x23"},
+    {"across a row", "const b = lv.box(s, { flex: 'row' }); [b, lv.box(b, { w: 10, h: 40 }), lv.box(b, { w: 10, h: '100%' })]", "20x40 10x40 10x40"},
+    {"across a column", "const b = lv.box(s, { flex: 'column' }); [b, lv.box(b, { w: 40, h: 10 }), lv.box(b, { w: '100%', h: 2 })]", "40x12 40x10 40x2"},
+    {"twice as wide, at the end of a column", "const b = lv.box(s, { flex: 'column', flexAlign: ['start', 'end'] }); [b, lv.box(b, { w: 40, h: 10 }), lv.box(b, { w: '200%', h: 2 })]", "40x12 40x10 80x2"},
+    {"twice as high, in the middle of a row", "const b = lv.box(s, { flex: 'row', flexAlign: ['start', 'center'] }); [b, lv.box(b, { w: 10, h: 40 }), lv.box(b, { w: 2, h: '200%' })]", "12x40 10x40 2x80"},
+    {"with nothing else there", "const b = lv.box(s, { flex: 'row', gap: 6 }); [b, lv.box(b, { w: '50%', h: 10 }), lv.box(b, { w: '50%', h: 10 })]", "6x10 3x10 3x10"},
+    {"with padding", "const b = lv.box(s, { flex: 'row', pad: 5, border: 1 }); [b, lv.box(b, { w: 40, h: 10 }), lv.box(b, { w: '100%', h: 10 })]", "40x10 40x10 40x10"},
+    {"in a box without a layout", "const b = lv.box(s); [b, lv.box(b, { w: 40, h: 20 }), lv.box(b, { w: '50%', h: '50%' })]", "40x20 40x20 20x10"},
+    {"with a place and nothing else there", "const b = lv.box(s); [b, lv.box(b, { w: '50%', h: '50%', x: 10, y: 7 })]", "0x0 0x0"},
+    {"in rows that wrap", "const b = lv.box(s, { w: 50, flex: 'row-wrap', gap: 4 }); [b, lv.box(b, { w: 24, h: 10 }), lv.box(b, { w: 24, h: 12 }), lv.box(b, { w: 5, h: '50%' })]", "50x26 24x10 24x12 5x13"},
+    {"in a row that does not wrap", "const b = lv.box(s, { w: 50, flex: 'row' }); [b, lv.box(b, { w: 30, h: 10 }), lv.box(b, { w: 30, h: 12 }), lv.box(b, { w: 5, h: '50%' })]", "50x12 30x10 30x12 5x6"},
+    {"in rows that could wrap", "const b = lv.box(s, { flex: 'row-wrap' }); [b, lv.box(b, { w: 30, h: 10 }), lv.box(b, { w: 30, h: 12 }), lv.box(b, { w: 5, h: '50%' })]", "65x12 30x10 30x12 5x6"},
+    {"in a list row that was wider", "const b = lv.list(s).add('row').set({ w: 200, h: 20, pad: 0, border: 0 }), c = lv.box(b, { w: 40, h: 10 }), d = lv.box(b, { w: '0%', h: 10 }); b.bounds(); b.set({ w: 'content', gap: 0 }); [b, c, d]", "40x20 40x10 0x10"},
+    {"in columns that wrap", "const b = lv.box(s, { h: 50, flex: 'column-wrap', gap: 2 }); [b, lv.box(b, { w: 10, h: 30 }), lv.box(b, { w: 12, h: 30 }), lv.box(b, { w: '50%', h: 5 })]", "24x50 10x30 12x30 12x5"},
+    {"one in another", "const b = lv.box(s, { flex: 'row' }), c = lv.box(b, { flex: 'column' }); [b, c, lv.box(c, { w: 30, h: 10 }), lv.box(c, { w: '100%', h: 4 }), lv.box(b, { w: '50%', h: '100%' })]", "30x14 30x14 30x10 30x4 15x14"},
+    {"hidden", "const b = lv.box(s, { flex: 'row', gap: 6 }); [b, lv.box(b, { w: 40, h: 10 }), lv.box(b, { w: '50%', h: 10, hidden: true })]", "40x10 40x10 20x10"},
+    {"given later", "const b = lv.box(s, { flex: 'row' }), c = lv.box(b, { w: 40, h: 10 }), d = lv.box(b, { w: 9, h: 10 }); b.bounds(); d.set({ w: '50%' }); [b, c, d]", "40x10 40x10 20x10"},
+    {"taken back later", "const b = lv.box(s, { flex: 'row' }), c = lv.box(b, { w: 40, h: 10 }), d = lv.box(b, { w: '50%', h: 10 }); b.bounds(); d.set({ w: 9 }); [b, c, d]", "49x10 40x10 9x10"},
+    {"when the box gives up its size", "const b = lv.box(s, { flex: 'row', w: 100 }), c = lv.box(b, { w: 40, h: 10 }), d = lv.box(b, { w: '50%', h: 10 }); b.bounds(); b.set({ w: 'content' }); [b, c, d]", "40x10 40x10 20x10"},
+    {"when the box becomes a row", "const b = lv.box(s), c = lv.box(b, { w: 40, h: 10 }), d = lv.box(b, { w: '50%', h: 10 }); b.bounds(); b.set({ flex: 'row' }); [b, c, d]", "40x10 40x10 20x10"},
+    {"taken back later, for no size at all", "const b = lv.box(s), c = lv.box(b, { w: '50%', h: '50%', x: 10, y: 7 }); b.bounds(); c.set({ w: 0, h: 0 }); [b, c]", "10x7 0x0"},
+    {"in a box with a size", "const b = lv.box(s, { flex: 'row', w: 100 }); [b, lv.box(b, { w: '50%', h: 10 }), lv.box(b, { w: '25%', h: 10 })]", "100x10 50x10 25x10"},
+    {"in columns that could wrap, of what is higher when it is narrower", "const b = lv.box(s, { flex: 'column-wrap' }), l = lv.label(b, { text: 'some words that wrap to lines' }), c = lv.checkbox(b); lv.tabview(b); lv.label(b); b.bounds(); c.set({ h: '99%' }); b.bounds(); l.set({ w: '50%', border: 1 }); [b, l]", "105x114 50x96"},
+    {"in a field that has a place", "const b = lv.box(s), t = lv.textarea(b, { w: 40, h: 40, x: 10 }); b.bounds(); t.set({ w: '50%' }); [b, t]", "0x40 -20x20"},
+    {"in a tabview with a place, which is in percent by itself", "const b = lv.box(s); [b, lv.tabview(b, { x: 10, y: 15 })]", "0x0 0x0"},
+    {"in a field of a box", "const b = lv.box(s); [b, lv.textarea(b, { w: '50%', h: 40, x: 10 })]", "0x40 -20x20"},
+};
+
+void a_share_adds_nothing_to_a_box_as_large_as_its_content() {
+  for (const auto &c : kShares) {
+    printf("RUN  shares: %s\n", c.name);
+    fflush(stdout);
+    run_script("const s = lv.screen(); s.set({ pad: 0 });");
+    jsvm_repl_line((std::string("globalThis.all = (() => { ") + std::string(c.make).insert(std::string(c.make).rfind("; [") + 2, "return ") + " })()").c_str());
+    check_js_is(std::string("shares: ") + c.name, "all.map(w => w.bounds()).map(b => b.w + 'x' + b.h).join(' ')", c.want);
+    draw_a_frame();
+    jsvm_stop();
+    host_settle();
+  }
+}
+
+// The runtime sets the size of one widget and leaves the other alone.
+void the_component_runtime_can_change_either_side() {
+  std::ifstream file(UI_RUNTIME_PATH);
+  const std::string ui{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+  run_script((ui + R"JS(
+    let part, whole;
+    const tree = (w, share) => UI.h("box", { flex: "row", gap: 4, w, ref: b => { if (b) whole = b; } },
+      UI.h("box", { w: 40, h: 10 }), UI.h("box", { w: share, h: 10, ref: b => { if (b) part = b; } }));
+    globalThis.root = UI.render(tree(100, 20));
+    globalThis.to = (w, share) => { root.update(tree(w, share)); return whole.bounds().w + " " + part.bounds().w; };
+  )JS").c_str());
+  check_js_is("shares: the runtime gives a part", "to(100, '50%')", "100 50");
+  check_js_is("shares: the runtime takes the box's size", "to('content', '50%')", "44 22");
+  check_js_is("shares: the runtime leaves the size out", "to(undefined, '100%')", "44 44");
+  check_js_is("shares: the runtime takes the part back", "to(undefined, 20)", "64 20");
+  check_js_is("shares: and gives both at once", "to('content', '25%')", "44 11");
+  jsvm_stop();
+  host_settle();
+}
+
+// LVGL calls its software renderer by another name when Arm-2D copies for it. A board without
+// one has to be told, once, that nothing holds the radius there.
+void the_renderer_is_found_by_its_name() {
+  static const struct { const char *unit; bool found; } kUnits[] = {{"SW_ARM2D", true}, {"GPU", false}};
+  for (const auto &u : kUnits) {
+    const std::string name = std::string("corners: a draw unit called ") + u.unit;
+    host_lvgl_end();
+    host_lvgl_begin();
+    lv_draw_unit_t *unit = LV_GLOBAL_DEFAULT()->draw_info.unit_head;
+    check((name + " is the only one").c_str(), strcmp(unit->name, "SW") == 0 && !unit->next);
+    unit->name = u.unit;
+    const auto evaluate = unit->evaluate_cb;
+    const size_t mark = host_serial_mark();
+    for (int i = 0; i < 2; i++) {
+      run_script("");
+      jsvm_stop();
+      host_settle();
+    }
+    check_eq((name + " is asked before it draws").c_str(), unit->evaluate_cb != evaluate, u.found);
+    const std::string said = host_serial_since(mark), line = "no draw unit called SW";
+    const size_t at = said.find(line);
+    check_eq((name + " is reported").c_str(), at != std::string::npos, !u.found);
+    check((name + " is reported no more than once").c_str(), at == std::string::npos || said.find(line, at + 1) == std::string::npos);
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -842,7 +1031,14 @@ int main() {
   a_dial_goes_round_to_the_other_end();
   a_dial_with_few_values_stays_at_its_ends();
   a_dials_ring_and_knob_are_as_large_as_the_docs_say();
+  lvgl_can_cut_every_corner_that_is_left();
+  what_is_too_large_is_drawn_less_round_or_not_at_all();
+  a_border_below_zero_draws_nothing();
+  a_large_led_has_no_shadow();
+  a_share_adds_nothing_to_a_box_as_large_as_its_content();
+  the_component_runtime_can_change_either_side();
   lv_indev_delete(g_finger);
+  the_renderer_is_found_by_its_name();
   const int rc = report("test_degenerate");
   host_lvgl_end();
   return rc;

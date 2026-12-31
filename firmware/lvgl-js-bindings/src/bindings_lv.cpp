@@ -716,6 +716,168 @@ static void after_lvgl_cb(lv_event_t *e) {
   if (code != LV_EVENT_PRESSING && lv_obj_check_type(obj, &lv_slider_class)) slider_chain_scroll(obj);
 }
 
+// LVGL cuts a round corner with a table that it makes for the radius, and for some radii from
+// 922 on it never gets to the end of making it and writes on past its buffer. A radius comes
+// out of a widget's size as often as from a prop, and one widget is drawn with several. So
+// they are looked at in what LVGL is about to draw, in the one place that all of it comes
+// through: the software renderer is asked about each task before any is drawn.
+static constexpr int32_t kMaxMaskRadius = 921;
+
+// A shadow is blurred in a square as wide as the shadow and the radius together, with 2 bytes
+// a pixel, and LVGL restarts the board without the memory. This is 32 KB, of what
+// jsvm_lvgl_room() always leaves in one piece, and enough for an LED as high as the panel.
+static constexpr int32_t kMaxShadowCorner = 128;
+
+// The corners of a shape that is larger than this are drawn less round. A ring cannot be, so
+// it is not drawn, and neither is a shadow. False for what is not to be drawn.
+static bool hold_radius(lv_draw_task_t *t) {
+  const auto hold = [](int32_t *radius) { *radius = LV_MIN(*radius, kMaxMaskRadius); };
+  if (lv_draw_fill_dsc_t *fill = lv_draw_task_get_fill_dsc(t)) {
+    hold(&fill->radius);
+  } else if (lv_draw_border_dsc_t *border = lv_draw_task_get_border_dsc(t)) {
+    hold(&border->radius);
+    return border->width >= 0;  // or its inner edge has the larger radius, and nothing shows
+  } else if (const lv_draw_box_shadow_dsc_t *shadow = lv_draw_task_get_box_shadow_dsc(t)) {
+    const int32_t half = LV_MIN(lv_area_get_width(&t->area), lv_area_get_height(&t->area)) / 2 + shadow->spread;
+    return LV_MIN(shadow->radius, half) + shadow->width <= kMaxShadowCorner;
+  } else if (const lv_draw_arc_dsc_t *arc = lv_draw_task_get_arc_dsc(t)) {
+    return arc->radius <= kMaxMaskRadius;
+  } else if (lv_draw_mask_rect_dsc_t *mask = lv_draw_task_get_mask_rect_dsc(t)) {
+    hold(&mask->radius);
+  }
+  return true;
+}
+
+static int32_t (*g_sw_evaluate)(lv_draw_unit_t *, lv_draw_task_t *) = nullptr;
+
+static int32_t sw_evaluate_cb(lv_draw_unit_t *unit, lv_draw_task_t *t) {
+  const bool drawn = hold_radius(t);
+  const int32_t score = g_sw_evaluate(unit, t);
+  if (!drawn) t->state = LV_DRAW_TASK_STATE_FINISHED;
+  return score;
+}
+
+// A size in percent and a parent as large as its content each wait for the other. LVGL lets
+// such a child add nothing to its parent, and then gives it its part of what the others came
+// to, but not in a flex layout: there the parent grows by what the child has just grown by,
+// for as many passes as there are numbers, inside one call. So for a flex layout with such
+// a child in it the size is worked out here by the same rule, from nothing that depends on
+// the size itself. Every way to make or change a layout ends in LVGL asking for that size.
+static lv_layout_get_min_size_cb_t g_flex_min_size = nullptr;
+
+static int32_t style_size(lv_obj_t *obj, bool wide) {
+  return wide ? lv_obj_get_style_width(obj, LV_PART_MAIN) : lv_obj_get_style_height(obj, LV_PART_MAIN);
+}
+
+static int32_t size_of(lv_obj_t *obj, bool wide) {
+  return wide ? lv_obj_get_width(obj) : lv_obj_get_height(obj);
+}
+
+static bool flex_min_size_cb(lv_obj_t *parent, int32_t *size, bool wide, void *user_data) {
+  const lv_flex_flow_t flow = lv_obj_get_style_flex_flow(parent, LV_PART_MAIN);
+  const bool row = !(flow & LV_FLEX_COLUMN), along = row == wide;
+  const auto laid_out = [](lv_obj_t *child) {
+    return !lv_obj_has_flag_any(child, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_IGNORE_LAYOUT | LV_OBJ_FLAG_HIDDEN | LV_OBJ_FLAG_FLOATING));
+  };
+  const auto grows = [](lv_obj_t *child) { return lv_obj_get_style_flex_grow(child, LV_PART_MAIN) > 0; };
+  const auto is_share = [&](lv_obj_t *child) { return LV_COORD_IS_PCT(style_size(child, wide)); };
+
+  const uint32_t count = lv_obj_get_child_count(parent);
+  bool shares = false;
+  for (uint32_t i = 0; i < count && !shares; i++) {
+    lv_obj_t *child = lv_obj_get_child(parent, static_cast<int32_t>(i));
+    shares = laid_out(child) && is_share(child);
+  }
+  if (!shares) return g_flex_min_size(parent, size, wide, user_data);
+
+  const int32_t gap_x = lv_obj_get_style_pad_column(parent, LV_PART_MAIN), gap_y = lv_obj_get_style_pad_row(parent, LV_PART_MAIN);
+  int64_t total = 0;
+  if (along) {
+    int32_t gap = 0;  // none before the first
+    for (uint32_t i = 0; i < count; i++) {
+      lv_obj_t *child = lv_obj_get_child(parent, static_cast<int32_t>(i));
+      if (!laid_out(child)) continue;
+      total += gap;
+      gap = row ? gap_x : gap_y;
+      if (!is_share(child) && !grows(child)) total += size_of(child, wide);
+    }
+  } else {
+    // How many lines there are is up to the others as well: a label that is given less room
+    // is higher, which can take another line, and with that comes more room.
+    // In one as long as its content nothing needs to wrap, whatever its length is right now.
+    const bool wraps = (flow & LV_FLEX_WRAP) && style_size(parent, !wide) != LV_SIZE_CONTENT;
+    const int64_t room = !wraps ? INT64_MAX
+                         : row  ? lv_obj_get_content_width(parent)
+                                : lv_obj_get_content_height(parent);
+    int64_t filled = 0;
+    int32_t thickest = 0;
+    bool first = true;
+    for (uint32_t i = 0; i < count; i++) {
+      lv_obj_t *child = lv_obj_get_child(parent, static_cast<int32_t>(i));
+      if (!laid_out(child) || is_share(child)) continue;
+      const int32_t needs = (first ? 0 : row ? gap_x : gap_y) + (grows(child) ? 0 : size_of(child, !wide));
+      if (!first && filled + needs > room) {
+        total += thickest + (row ? gap_y : gap_x);
+        thickest = 0;
+        filled = grows(child) ? 0 : size_of(child, !wide);
+      } else {
+        filled += needs;
+      }
+      first = false;
+      thickest = LV_MAX(thickest, size_of(child, wide));
+    }
+    total += thickest;
+  }
+  total += wide ? lv_obj_get_style_space_left(parent, LV_PART_MAIN) + lv_obj_get_style_space_right(parent, LV_PART_MAIN)
+                : lv_obj_get_style_space_top(parent, LV_PART_MAIN) + lv_obj_get_style_space_bottom(parent, LV_PART_MAIN);
+  *size = static_cast<int32_t>(LV_CLAMP(LV_COORD_MIN, total, LV_COORD_MAX));
+  return true;
+}
+
+// In every other layout LVGL leaves out a child whose size is in percent, but not one that
+// comes to exactly its least size, because it takes it to have that size and no share. That
+// is 0, so in a parent with nothing else in it the child is 0 wide, which counts its `x`,
+// which makes it wider, which leaves it out again, without end. A least size of 0% is the
+// same size, and in percent. It is there before any other prop is set, because LVGL lays out
+// a textarea from inside a setter, and gone with the percentage, since a size of 0 pixels
+// would be left out as well.
+static void set_size(lv_obj_t *obj, bool wide, int32_t size) {
+  const lv_style_prop_t least = wide ? LV_STYLE_MIN_WIDTH : LV_STYLE_MIN_HEIGHT;
+  const bool share = LV_COORD_IS_PCT(size);
+  lv_style_value_t v = {};
+  if (share && lv_obj_get_local_style_prop(obj, least, &v, LV_PART_MAIN) != LV_STYLE_RES_FOUND) {
+    v.num = LV_PCT(0);
+    lv_obj_set_local_style_prop(obj, least, v, LV_PART_MAIN);
+  }
+  if (size != style_size(obj, wide)) {
+    if (wide) lv_obj_set_width(obj, size);
+    else lv_obj_set_height(obj, size);
+  }
+  if (!share) lv_obj_remove_local_style_prop(obj, least, LV_PART_MAIN);
+}
+
+// Puts the two above in LVGL's way, once for each lv_init().
+static void guard_lvgl() {
+  bool held = false;
+  for (lv_draw_unit_t *unit = LV_GLOBAL_DEFAULT()->draw_info.unit_head; unit; unit = unit->next) {
+    // "SW", or "SW_ARM2D" for the same renderer with some of its copying done by Arm-2D.
+    if (!unit->name || strncmp(unit->name, "SW", 2) != 0) continue;
+    held = true;
+    if (unit->evaluate_cb == sw_evaluate_cb) continue;
+    g_sw_evaluate = unit->evaluate_cb;
+    unit->evaluate_cb = sw_evaluate_cb;
+  }
+  static bool said = false;
+  if (!held && !said) {
+    said = true;
+    Serial.printf("[js] LVGL has no draw unit called SW, so nothing holds round corners to a radius of %d\n", (int)kMaxMaskRadius);
+  }
+  lv_layout_callbacks_t &flex = LV_GLOBAL_DEFAULT()->layout_list[LV_LAYOUT_FLEX].callbacks;
+  if (flex.get_min_size_cb == flex_min_size_cb) return;
+  g_flex_min_size = flex.get_min_size_cb;
+  flex.get_min_size_cb = flex_min_size_cb;
+}
+
 // LVGL goes on using a dropdown after raising its "ready" and "cancel", and a slider
 // after the "change" of a release, without asking whether a handler has deleted it.
 // So those are taken off LVGL here and raised again from the event that LVGL was
@@ -950,8 +1112,8 @@ static void textarea_set_height(lv_obj_t *ta, const Prop<int32_t> &h, const Prop
     lv_obj_set_user_data(ta, reinterpret_cast<void *>(static_cast<uintptr_t>(static_cast<uint32_t>(h.v) << 1 | 1)));
   if (one_line.given) lv_textarea_set_one_line(ta, one_line.v);
   const uint32_t kept = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(lv_obj_get_user_data(ta)));
-  if (lv_textarea_get_one_line(ta)) lv_obj_set_height(ta, LV_SIZE_CONTENT);
-  else if (kept) lv_obj_set_height(ta, static_cast<int32_t>(kept) >> 1);
+  if (lv_textarea_get_one_line(ta)) set_size(ta, false, LV_SIZE_CONTENT);
+  else if (kept) set_size(ta, false, static_cast<int32_t>(kept) >> 1);
 }
 
 // LVGL takes an index past the end of an infinite roller's options for a row further
@@ -1239,8 +1401,9 @@ static int32_t within_turns(int32_t angle) {
 
 // obj has to be of the class the props were read for.
 static void apply_props(lv_obj_t *obj, const Props &p) {
-  if (p.w.given) lv_obj_set_width(obj, p.w.v);
-  if (p.h.given) lv_obj_set_height(obj, p.h.v);
+  // Also without a `w` or an `h`: a few kinds are made with a size in percent.
+  set_size(obj, true, p.w.given ? p.w.v : style_size(obj, true));
+  set_size(obj, false, p.h.given ? p.h.v : style_size(obj, false));
 
   // Each on its own: lv_obj_align() and lv_obj_set_pos() would also write the ones that
   // were not given.
@@ -1878,6 +2041,7 @@ static JSValue js_lv_timer(JSContext *ctx, JSValueConst, int argc, JSValueConst 
 // ---------------------------------------------------------------- install
 
 void js_install_lv(JSContext *ctx) {
+  guard_lvgl();
   JSValue global = JS_GetGlobalObject(ctx);
 
   // Widget prototype. The class itself is core's, since core hands out and

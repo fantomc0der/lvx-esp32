@@ -213,6 +213,9 @@ foreach(suite test_ownership test_props test_reentrancy test_reuse test_reload t
   add_test(NAME ${suite} COMMAND ${suite})
   # halt_on_error keeps the first report as the failure rather than letting a
   # cascade bury it; detect_leaks is the point of the reload suite.
+  # The time limit is for a layout that never settles, which hangs a suite. The slowest one
+  # takes up to 4 minutes on a CI runner.
   set_tests_properties(${suite} PROPERTIES
+    TIMEOUT 600
     ENVIRONMENT "ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:abort_on_error=0;UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1")
 endforeach()
