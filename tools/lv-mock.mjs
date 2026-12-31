@@ -238,7 +238,7 @@ function readTimeZone(tz) {
 
 // jsvm_time_zone::offset_at(), in minutes.
 function utcOffset({ standard, summer, hasSummer, start, end }, ms) {
-  if (!hasSummer) return standard / 60 + 0;
+  if (!hasSummer) return standard / 60;
   const year = new Date(ms).getUTCFullYear();
   const change = (r, before) => {
     const midnight = new Date(0);
