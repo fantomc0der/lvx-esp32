@@ -966,6 +966,7 @@ static constexpr uintptr_t kLedOn = 0x100;  // above the brightness, which is 0 
 
 static uintptr_t led_state(lv_obj_t *led) { return reinterpret_cast<uintptr_t>(lv_obj_get_user_data(led)); }
 static bool led_is_on(lv_obj_t *led) { return led_state(led) & kLedOn; }
+bool jsvm_led_is_on(lv_obj_t *led) { return led_is_on(led); }
 static uint8_t led_brightness(lv_obj_t *led) { return static_cast<uint8_t>(led_state(led)); }
 
 static void led_set(lv_obj_t *led, bool on, uint8_t brightness) {
@@ -1192,6 +1193,10 @@ static void end_press(lv_indev_t *in) {
     lv_obj_scroll_to(scrolled, scroll_within(lv_obj_get_scroll_left(scrolled), lv_obj_get_scroll_right(scrolled)),
                      scroll_within(lv_obj_get_scroll_top(scrolled), lv_obj_get_scroll_bottom(scrolled)), LV_ANIM_ON);
   }
+}
+
+void jsvm_end_press(lv_indev_t *in) {
+  if (in->pointer.act_obj) end_press(in);
 }
 
 // Ends the presses that these props of obj, already applied, are to stop.
@@ -1958,6 +1963,7 @@ static JSValue js_lv_make(JSContext *ctx, JSValueConst, int argc, JSValueConst *
     lv_obj_remove_style_all(obj);
     lv_obj_remove_flag(obj, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
     lv_obj_set_size(obj, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_add_flag(obj, kJsvmBoxFlag);
   }
   // LVGL makes an arc with no value, which reads as -32768 and is drawn as half full. This is
   // what a slider has, and a `range` holds it the same way.

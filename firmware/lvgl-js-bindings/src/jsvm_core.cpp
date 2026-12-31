@@ -473,6 +473,7 @@ static JSValue js_console_log(JSContext *ctx, JSValueConst, int argc, JSValueCon
 JSValue jsvm_wrap_widget(JSContext *ctx, lv_obj_t *obj) {
   JSValue w = JS_NewObjectClass(ctx, jsvm_widget_class);
   JS_SetOpaque(w, obj);
+  lv_obj_add_flag(obj, kJsvmScriptFlag);
   return w;
 }
 
@@ -526,8 +527,8 @@ struct EventHub {
 static EventHub *g_hubs = nullptr;  // doubly-linked registry
 
 // The widget that has heard a "press" and not yet its "release", and the finger that
-// made it. One is enough: LVGL has a finger on one widget at a time, and a board has one
-// touch panel.
+// made it. One is enough: LVGL has a finger on one widget at a time, a board has one touch
+// panel, and virtual_touch.cpp takes its own finger away before a person's presses.
 static EventHub *g_pressed = nullptr;
 static lv_indev_t *g_pressed_by = nullptr;
 // Where that finger was last. LVGL may have a new touch on the device, or the device may

@@ -6,7 +6,7 @@ Answering "would this run on anything other than this board?" The short answer i
 
 | Component | Lines | Board-specific? |
 |---|---|---|
-| `lvgl-js-bindings/src/` | 5981 | **0%** — knows LVGL, QuickJS and the Arduino ESP32 core. No pins, no panel, no resolution. The `sys` and `wifi` modules compile out via `-DJSVM_WITH_SYS=0` / `-DJSVM_WITH_WIFI=0`, and the supervisor (`jsvm_app.cpp`, 687 lines) is optional. |
+| `lvgl-js-bindings/src/` | 6568 | **0%** — knows LVGL, QuickJS and the Arduino ESP32 core. No pins, no panel, no resolution. The `sys` and `wifi` modules compile out via `-DJSVM_WITH_SYS=0` / `-DJSVM_WITH_WIFI=0`, and the supervisor (`jsvm_app.cpp`, 698 lines) is optional. |
 | `quickjs-ng/src/` | vendored | **0%** — plain C, unmodified upstream, copied in by `tools/vendor-quickjs.ps1`. |
 | `boards/<name>/<name>.ino` | 193 | **~95%** — display construction, pin use, SD_MMC wiring, the three host hooks, and a config struct. Almost nothing here is reusable, which is the point: everything that was got moved. |
 | `boards/<name>/` hardware headers | — | **Mostly 100%** — this is the board, by definition. Broken down file by file [below](#inside-the-hardware-headers). |
@@ -41,7 +41,7 @@ A caveat on "responsive", since LVGL is often assumed to reflow automatically: i
 
 The one thing that genuinely does not scale is text: fonts are fixed-size bitmaps compiled into the firmware, so a label is the same pixel height on every panel. That makes any dimension chosen to fit text a pixel constant rather than a percentage, which is why the apps mix the two.
 
-**Touch.** The bindings create no input device. They only use the ones the sketch registers: for the coordinates when one drove an event, to end a press, and to see that the finger of one has lifted. A display-only board works; `.on("click", …)` simply never fires.
+**Touch.** The bindings use whatever pointer device the sketch registers: for the coordinates when one drove an event, to end a press, and to see that the finger of one has lifted. A display-only board works; `.on("click", …)` simply never fires for a person. The supervisor adds one device of its own, for the [`touch` serial commands](build-and-deploy.md#a-finger-from-the-pc). A port gets those and `tree` for nothing, without a touch panel too, and whichever way `lv_display_set_rotation()` has turned the screen.
 
 **Fonts.** The sizes scripts can select are whichever montserrat fonts `lv_conf.h` compiles in, plus the switch in `font_by_size()`. On this board that is five: 14, 16 and 20 unconditionally, and 28 and 40 guarded by `#if LV_FONT_MONTSERRAT_28` / `_40`, so a board sketch whose `lv_conf.h` omits them silently loses those two rather than failing to build. Different sizes are an `lv_conf.h` edit and a few lines.
 
