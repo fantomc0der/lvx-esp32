@@ -744,6 +744,19 @@ The handle has two methods, which work on both kinds and return nothing:
 
 So a handle can be used for as long as the script keeps it. A timer may stop or restart itself, stop or restart another, and make new ones from inside its own `fn`, and there the last of `.stop()` and `.restart()` counts. A one-shot whose `fn` throws has fired like any other. A script need not keep the handle: a timer nobody holds still fires. When the app is [left](#when-the-app-is-left), its timers go without firing, a one-shot that is waiting included. Both `lv.timer()` and a `.restart()` that has to start a timer again throw a `RangeError` when there is [no memory for it](#how-many-widgets-fit).
 
+#### Timers and the screen
+
+Timers cannot keep the screen from being drawn or a touch from being read, whatever they do: not a chain of one-shots that each make the next one first, not timers that stop and start one another, and not any number of them that are always due. Between two looks at the display, which comes with the touch panel behind the timers, these rules hold:
+
+- **No timer is called twice.** One that is made, or started again after it had ended, waits until the display has had its turn, even if its time is up before.
+- **The callbacks have 100 ms together.** Once those are over no other one begins, so the screen waits for 100 ms and the callback that was running then. The ones that were due and had no turn come next, ahead of any that had one. So with more work than there is time for, every timer is late, and none is left out.
+
+What a callback takes is up to you. One that works for 4 seconds is within [its time](#a-call-has-5-seconds), and the screen stands still for as long, every time. The same goes for an event handler, and for the promise queue, which is run until it is empty: `await` in a loop does not let the screen be drawn, and a timer does. Timers that are due together are called with the newest first, and promise work that one of them leaves may run before the next.
+
+On firmware older than this, make the next one-shot last in a callback that is slower than its period, or use one timer and `.restart()` it.
+
+A timer that is stopped in a callback gives [its memory](#how-many-widgets-fit) back when the callbacks are through, so a loop that makes and stops thousands of them in one call can get a `RangeError`.
+
 #### Doing something once a person stops changing it
 
 A slider raises `change` for every step of a drag, and a file should not be written that often. One timer that every change puts off (a debounce) saves once, 600 ms after the last of them:
@@ -1024,7 +1037,7 @@ It stays hidden for failures that retrying can still resolve: a dropped link, a 
 
 One task runs your script and does everything else as well: drawing, touch, the corner button, BOOT and the serial port. So each call into the script has 5 seconds, and a script that is still running after them is ended. Otherwise a `while (true)` would leave a board that only flashing it again, or taking the card out, can bring back.
 
-**A call** is the evaluation of the file, one event handler, one timer callback, one answer from `wifi.scan()`, or one turn of the promise queue, each with everything it calls. The queue runs until it is empty, so all promise work that is ready counts together. Each has its own 5 seconds, so an app may be busy for as long as it likes in shorter calls. The apps in this repo stay far below it: the slowest call in one takes about 0.7 seconds, and starting one 0.25 to 0.35. If one of yours comes near it, the screen has stood still for seconds, and the work belongs in [pieces](#long-work-a-piece-at-a-time).
+**A call** is the evaluation of the file, one event handler, one timer callback, one answer from `wifi.scan()`, or one turn of the promise queue, each with everything it calls. The queue runs until it is empty and nothing is drawn before, so all promise work that is ready counts together, along with all that it leads to: a chain that always adds one more step is ended after 5 seconds, however short the steps are. Each has its own 5 seconds, so an app may be busy for as long as it likes in shorter calls. The apps in this repo stay far below it: the slowest call in one takes about 0.7 seconds, and starting one 0.25 to 0.35. If one of yours comes near it, the screen has stood still for seconds, and the work belongs in [pieces](#long-work-a-piece-at-a-time).
 
 What happens then:
 
@@ -1035,7 +1048,11 @@ What happens then:
 
 A line typed over serial has 5 seconds too, but only the line is stopped and the app goes on. The error is then `the line did not return for 5000 ms and was stopped`.
 
-**The time is looked at after every 10,000 calls or turns of a loop**, and after as many steps of a regular expression, which is some 25 ms of a plain loop. It is not looked at inside a native function, such as `JSON.parse()`, `fs.write()` or `.set()`, so one that is slow is finished first, and a loop that does little but call slow ones can go on past the 5 seconds until its 10,000 are full. A call that returns by itself is never held against the app, however long it took.
+**The time is looked at after every 10,000 calls or turns of a loop**, and after as many steps of a regular expression, which is some 25 ms of a plain loop. It is also looked at before a native function that can take long begins: `console.log()`, every `fs` call with a path, whatever is done to a widget, and `sys.gc()`, `sys.heap()`, `sys.info()`, `sys.pin()`, `sys.unpin()` and `sys.timezone()`. For the engine's own, such as `JSON.parse()`, it is looked at whenever one needs a larger piece of memory. A native function that has begun is finished, so a call can take 5 seconds and one of those. What is left are loops over a native function that is slow and is none of these, such as `indexOf()` in a very long text, which can go on until their 10,000 are full.
+
+A call that comes back by itself after more than 5 seconds is not held against the app, unless the time was looked at before it did.
+
+**Running out of memory is not a hang.** It throws, and a promise takes the error for itself: whatever waits for it never goes on, and the app stays as it is. Serial then has `[js] the script ran out of memory, and a promise or a catch has the error`, once for the call it happened in. A chain of promises in which each step returns the next one keeps every step, about 730 bytes each, so it can come to that before its 5 seconds are over.
 
 A long-press of BOOT is noticed while a script is busy, also if the button is up again by the time the call returns. It does not cut the call short, which may be in the middle of a save. The launcher opens once it is over.
 
@@ -1065,7 +1082,7 @@ An ordinary error in a handler or a timer does not end an app, and `pin`, `unpin
 - **Only what is done by the time the handler returns counts.** There is no later turn of the loop for this script, so a promise that is returned is not waited for, an `async` function runs as far as its first `await`, and a `.then()` is not called. A `fetch()` can be started, but the answer reaches nobody, the request may be cut off by a reset like any other, and it keeps the next app from [fetching](#fetch--http) until it has finished. So write a file.
 - **It cannot be used to stay.** Which script comes next has been decided. A `sys.launch()` in a handler does nothing but print a line over serial, and there is nothing to return that would keep the app.
 - **A handler that throws is reported over serial** like any callback, and the others still run.
-- **All of them together have 2 seconds**, in which the screen stands still. Script that is running after that is ended with an error it cannot catch, the handlers that were left are not called, and a line over serial says so. That is what keeps a handler that never returns from making the app impossible to leave. The time is [looked at after every 10,000 calls or turns of a loop](#a-call-has-5-seconds) and between two handlers. So a handler that spends it in native calls, such as a few dozen `fs.write()` to a slow card, is never asked and runs to its end, and then the ones after it are not called.
+- **All of them together have 2 seconds**, in which the screen stands still. Script that is running after that is ended with an error it cannot catch, the handlers that were left are not called, and a line over serial says so. That is what keeps a handler that never returns from making the app impossible to leave. The time is [looked at after every 10,000 calls or turns of a loop](#a-call-has-5-seconds) and between two handlers. A handler that spends it in native calls, such as a few dozen `fs.write()` to a slow card, has 5 seconds instead, so that a save can be finished, and then the handlers after it are not called.
 - **One that is registered by a handler** runs next, in what is left of the time.
 
 ## Pinning one app

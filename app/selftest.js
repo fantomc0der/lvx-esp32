@@ -54,7 +54,7 @@ function threw(fn) {
   try { fn(); return false; } catch (e) { return true; }
 }
 
-const pause = () => new Promise(go => lv.timer(10, go, { once: true }));
+const pause = (ms = 10) => new Promise(go => lv.timer(ms, go, { once: true }));
 
 const cameBack = hungBefore();
 if (cameBack) return finish(cameBack);
@@ -249,12 +249,15 @@ check('"theme" takes a style off again, and makes none where there was none', ()
 // Its line would be half as wide as this arc, and LVGL has no memory to draw the ends of that
 // with: without a limit the board restarts at the next frame, and there is no SELFTEST line.
 const wide = lv.arc(scr, { x: -1000, y: -900, w: 1200, h: 1200, arcWidth: 1e9, value: 50, knob: false });
-lv.timer(300, () => wide.delete(), { once: true });
 
 // The same for an opacity, if LVGL drew each of these to a layer as large as the screen.
 const deep = lv.box(scr, { w: "100%", h: "100%", opacity: 0.9 });
 for (let i = 0, at = deep; i < 9; i++) at = lv.box(at, { w: "100%", h: "100%", bg: "#204060", opacity: 0.9 });
-lv.timer(300, () => deep.delete(), { once: true });
+
+// Long enough for a frame with both, since LVGL draws every 16 ms unless script runs.
+await pause(100);
+wide.delete();
+deep.delete();
 
 // ---------------------------------------------------------------- a plain box, and a label's text
 
@@ -1319,6 +1322,24 @@ check("too many timers are a RangeError", () => {
   return n > 1000 || n;
 });
 
+// Each link makes the next one first, which is due before it has returned. LVGL's own timers,
+// the display's among them, are as old as this one or older.
+{
+  let beside = 0, links = 0;
+  const older = lv.timer(10, () => { beside++; });
+  await new Promise(done => {
+    const link = () => {
+      if (++links < 20) lv.timer(10, link, { once: true });
+      const until = sys.uptime() + 20;
+      while (sys.uptime() < until);
+      if (links === 20) done();
+    };
+    link();
+  });
+  older.stop();
+  check("a chain of one-shots slower than their period leaves other timers their turn", () => beside >= 18 || beside);
+}
+
 // ---------------------------------------------------------------- async
 let asyncPending = 6;
 const asyncDone = () => { if (--asyncPending === 0) crowding.restart(); };
@@ -1545,7 +1566,8 @@ function nextApp(path, log, hung, wanted, pass, fail, skips) {
     }
     sys.onExit(() => fs.write(log, "left"));
     fs.write(hung, JSON.stringify({ pass, fail, skips, at: sys.uptime() }));
-    lv.timer(10, () => { while (true) {} });
+    // Each read takes long enough that the engine would be minutes in asking for the time.
+    lv.timer(10, () => { while (true) fs.read("/app.js"); });
   });
 }
 
@@ -1605,4 +1627,4 @@ function switchApps() {
 
 console.log("selftest: synchronous checks done, waiting on timers/promises");
 
-})().catch(e => console.log(`FAIL outside of a check: ${e}\n${e.stack}`));
+})().catch(e => console.log(`FAIL outside of a check: ${e}\n${e.stack}\nSELFTEST 0 passed, 1 failed`));

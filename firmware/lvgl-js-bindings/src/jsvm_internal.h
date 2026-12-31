@@ -45,6 +45,23 @@ class JsvmScriptCall {
   bool allowed_;
 };
 
+// Whether there is one on the stack. The host tests ask this of every call the layer makes
+// into the engine that can run script.
+bool jsvm_in_script_call();
+
+// For a native function that can take long, before it begins: false with an error pending,
+// which script cannot catch, if the time of the call it is in is up. jsvm_arg_widget() asks
+// for all that is done to a widget.
+bool jsvm_in_time(JSContext *ctx);
+
+// ---------------------------------------------------------------- LVGL timers
+// In place of lv_timer_create() and lv_timer_delete(), for any timer that script can bring
+// about. LVGL's own make it start its pass over the timers again, and a pass that script can
+// start again for ever never gets to the display (see jsvm_core.cpp). A deleted one is never
+// called again, and its memory comes back with the next jsvm_pump().
+lv_timer_t *jsvm_lv_timer_create(lv_timer_cb_t cb, uint32_t ms, void *user_data);
+void jsvm_lv_timer_delete(lv_timer_t *t);
+
 // ---------------------------------------------------------------- diagnostics
 // Inside the JsvmScriptCall that the exception came from.
 void jsvm_report_exception();
@@ -63,7 +80,7 @@ extern JSClassID jsvm_widget_class;
 JSValue jsvm_wrap_widget(JSContext *ctx, lv_obj_t *obj);
 
 // Unwraps and validates. Returns null with a JS exception pending if the value
-// is not a widget, or if its widget has since been deleted.
+// is not a widget, if its widget has since been deleted, or if the script's time is up.
 //
 // The pointer is good until script next runs, and these can run it: JS_ToInt32()
 // and the other JS_To* except JS_ToBool(), JS_GetProperty*(), and any JS_Throw*(),

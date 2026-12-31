@@ -28,6 +28,7 @@ extern "C" {
 
 // What the ESP32 has left, whoever took the rest: the script, LVGL, Wi-Fi or a task.
 static JSValue js_sys_heap(JSContext *ctx, JSValueConst, int, JSValueConst *) {
+  if (!jsvm_in_time(ctx)) return JS_EXCEPTION;
   JSValue o = JS_NewObject(ctx);
   JS_SetPropertyStr(ctx, o, "internal", JS_NewUint32(ctx, heap_caps_get_free_size(MALLOC_CAP_INTERNAL)));
   JS_SetPropertyStr(ctx, o, "psram", JS_NewUint32(ctx, heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
@@ -49,6 +50,7 @@ static JSValue js_sys_heap(JSContext *ctx, JSValueConst, int, JSValueConst *) {
 // can hold, which here is 0 for each it did not cut out of a page of its own (kMallocFns
 // in jsvm_core.cpp), so a script's largest strings and arrays would be missing.
 static JSValue js_sys_gc(JSContext *ctx, JSValueConst, int, JSValueConst *) {
+  if (!jsvm_in_time(ctx)) return JS_EXCEPTION;
   JSRuntime *rt = JS_GetRuntime(ctx);
   jsvm_collect();
   JSMemoryUsage use;
@@ -111,6 +113,7 @@ static JSValue js_sys_backlight(JSContext *ctx, JSValueConst, int argc, JSValueC
 }
 
 static JSValue js_sys_info(JSContext *ctx, JSValueConst, int, JSValueConst *) {
+  if (!jsvm_in_time(ctx)) return JS_EXCEPTION;
   JSValue o = JS_NewObject(ctx);
   JS_SetPropertyStr(ctx, o, "model", JS_NewString(ctx, ESP.getChipModel()));
   JS_SetPropertyStr(ctx, o, "rev", JS_NewInt32(ctx, ESP.getChipRevision()));
@@ -200,6 +203,7 @@ bool jsvm_set_pinned_app(const char *path) {
 // is not made here — pinning says what should run next boot, not now; pair it
 // with launch() if you want both.
 static JSValue js_sys_pin(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
+  if (!jsvm_in_time(ctx)) return JS_EXCEPTION;
   if (argc < 1) return JS_ThrowTypeError(ctx, "pin(path) needs a script path");
   const char *s = JS_ToCString(ctx, argv[0]);
   if (!s) return JS_EXCEPTION;
@@ -215,6 +219,7 @@ static JSValue js_sys_pin(JSContext *ctx, JSValueConst, int argc, JSValueConst *
 }
 
 static JSValue js_sys_unpin(JSContext *ctx, JSValueConst, int, JSValueConst *) {
+  if (!jsvm_in_time(ctx)) return JS_EXCEPTION;
   return JS_NewBool(ctx, jsvm_set_pinned_app(nullptr));
 }
 
@@ -314,6 +319,7 @@ static bool read_zone(JSContext *ctx, const char *call, JSValueConst v, char (&t
 }
 
 static JSValue js_sys_timezone(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
+  if (!jsvm_in_time(ctx)) return JS_EXCEPTION;
   if (argc < 1) return g_zone[0] ? JS_NewString(ctx, g_zone) : JS_NULL;
   char text[sizeof(g_zone)];
   jsvm_time_zone::Zone zone;

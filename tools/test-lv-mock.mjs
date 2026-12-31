@@ -528,7 +528,7 @@ it("a timer stopped by another's callback does not fire, even if it was due", as
   eq(timers.size, 2);
 });
 
-it("a callback that creates a timer sends the pass back to the newest", async () => {
+it("a timer that a callback creates waits for the next pass, due or not", async () => {
   const { lv, advance, wait } = makeLv();
   const fired = [];
   lv.timer(100, () => fired.push("older"));
@@ -538,7 +538,44 @@ it("a callback that creates a timer sends the pass back to the newest", async ()
     wait(20);   // slow enough that the timer it made is due before "older" is reached
   });
   await advance(100);
-  eq(fired, ["newer", "created", "older"]);
+  eq(fired, ["newer", "older"]);
+  await advance(0);
+  eq(fired, ["newer", "older", "created"]);
+});
+
+it("a pass begins no other callback after 100 ms, and those that waited come first", async () => {
+  const { lv, advance, wait, timers } = makeLv();
+  let fired = "";
+  // The app's jobs run between two passes.
+  const between = () => { if (!fired.endsWith("|")) fired += "|"; };
+  for (const name of ["a", "b", "c", "d", "e"])
+    lv.timer(10, () => { fired += name; Promise.resolve().then(between); wait(60); });
+  await advance(10);
+  eq(fired, "ed|", "the first");
+  await advance(0);
+  eq(fired, "ed|cb|a|", "the round");
+  [...timers][1].stop();
+  await advance(0);
+  await advance(0);
+  eq(fired.slice(0, 14), "ed|cb|a|ed|ca|", "the next one, without the one that was stopped");
+});
+
+it("many timers that are always due are called as often as one another", async () => {
+  const { lv, advance, wait } = makeLv();
+  const ran = Array(12).fill(0);
+  for (let i = 0; i < 12; i++) lv.timer(10, () => { ran[i]++; wait(30); });
+  await advance(12 * 30 * 10);
+  eq([Math.min(...ran) >= 9, Math.max(...ran) - Math.min(...ran) <= 1], [true, true], String(ran));
+});
+
+it("a chain that makes its next timer first leaves the others their turn", async () => {
+  const { lv, advance, wait } = makeLv();
+  let other = 0, links = 0;
+  lv.timer(10, () => { other++; });
+  const step = () => { links++; lv.timer(10, step, { once: true }); wait(30); };
+  step();
+  await advance(1000);
+  eq([other >= 30, links >= 30], [true, true], `${other} and ${links}`);
 });
 
 it("a stalled timer fires once and does not catch up", async () => {
@@ -1114,6 +1151,11 @@ it("the limits are the ones in the C", () => {
     if (!limit) throw new Error(`could not find ${inC} in bindings_lv.cpp`);
     eq(mock.match(new RegExp(`const ${here} = (\\d+);`))?.[1], limit, here);
   }
+});
+
+it("the share of a pass is the one in the C", () => {
+  const c = readFileSync("firmware/lvgl-js-bindings/src/jsvm_core.cpp", "utf8"), mock = readFileSync("tools/lv-mock.mjs", "utf8");
+  eq(mock.match(/const TIMER_SHARE_MS = (\d+);/)[1], c.match(/uint32_t kTimerShareMs = (\d+);/)[1]);
 });
 
 it("the names an align can have are the ones in the C", () => {

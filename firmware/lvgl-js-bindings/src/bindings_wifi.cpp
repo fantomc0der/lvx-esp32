@@ -179,7 +179,7 @@ static void start_connection(const char *ssid, const char *pass) {
   g_retry.start();
   WiFi.mode(WIFI_STA);
   WiFi.begin(ssid, pass);
-  if (!g_supervisor) g_supervisor = lv_timer_create(supervise, 1000, nullptr);
+  if (!g_supervisor) g_supervisor = jsvm_lv_timer_create(supervise, 1000, nullptr);
 }
 
 // Joins with whatever is stored. Safe when nothing is; returns false then.
@@ -261,7 +261,7 @@ static struct {
 static void scan_release() {
   if (!g_scan.active) return;
   g_scan.active = false;
-  if (g_scan.poll) { lv_timer_delete(g_scan.poll); g_scan.poll = nullptr; }
+  if (g_scan.poll) { jsvm_lv_timer_delete(g_scan.poll); g_scan.poll = nullptr; }
   JS_FreeValue(jsvm_ctx, g_scan.cb);
   g_scan.cb = JS_UNDEFINED;
 }
@@ -305,7 +305,7 @@ static JSValue js_wifi_scan(JSContext *ctx, JSValueConst, int argc, JSValueConst
   g_scan.active = true;
   g_scan.cb = JS_DupValue(ctx, argv[0]);
   WiFi.scanNetworks(true /* async — lv_timer_handler keeps running */);
-  g_scan.poll = lv_timer_create(scan_poll_timer, 250, nullptr);
+  g_scan.poll = jsvm_lv_timer_create(scan_poll_timer, 250, nullptr);
   return JS_NewBool(ctx, true);
 }
 
@@ -344,7 +344,7 @@ static uint32_t g_generation = 1;
 static volatile bool g_fetch_worker_alive = false;
 
 static void fetch_release() {
-  if (g_fetch_poll) { lv_timer_delete(g_fetch_poll); g_fetch_poll = nullptr; }
+  if (g_fetch_poll) { jsvm_lv_timer_delete(g_fetch_poll); g_fetch_poll = nullptr; }
   if (!JS_IsUndefined(g_fetch_resolve)) JS_FreeValue(jsvm_ctx, g_fetch_resolve);
   if (!JS_IsUndefined(g_fetch_reject)) JS_FreeValue(jsvm_ctx, g_fetch_reject);
   g_fetch_resolve = JS_UNDEFINED;
@@ -490,7 +490,7 @@ static JSValue js_fetch(JSContext *ctx, JSValueConst, int argc, JSValueConst *ar
     JS_FreeValue(ctx, promise);
     return JS_ThrowInternalError(ctx, "could not start the fetch task");
   }
-  g_fetch_poll = lv_timer_create(fetch_poll_timer, 50, nullptr);
+  g_fetch_poll = jsvm_lv_timer_create(fetch_poll_timer, 50, nullptr);
   return promise;
 }
 

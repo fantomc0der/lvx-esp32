@@ -131,6 +131,13 @@ void every_loop_from_every_place() {
       {"an async function", "(async () => { while (true) {} })();"},
       {"a promise chain", "const next = () => Promise.resolve().then(next); next();"},
       {"an async function that waits for nothing", "(async () => { while (true) await null; })();"},
+      {"a promise chain that keeps every step", "const next = () => { sys.uptime(); return Promise.resolve().then(next); }; next();"},
+      {"a promise chain of slow steps", "const next = () => { fs.exists('/x'); Promise.resolve().then(next); }; next();"},
+      {"a loop that waits and reads", "(async () => { while (true) { await null; sys.uptime(); fs.size('/x'); } })();"},
+      {"a loop of slow native calls", "while (true) { sys.uptime(); fs.read('/x'); }"},
+      {"a loop of them that catches everything", "while (true) { try { sys.uptime(); fs.size('/x'); } catch (e) { at('caught'); } }"},
+      {"a loop that changes a widget", "while (true) { sys.uptime(); lv.screen().set({ bg: '#000000' }); }"},
+      {"a loop of slow calls of the engine's own", "const text = JSON.stringify(Array(9).fill('x'.repeat(900))); while (true) { sys.uptime(); JSON.parse(text); }"},
       {"a regular expression", "/^(a+)+$/.test('a'.repeat(60) + 'b');"},
       {"a getter among the props", "lv.label(lv.screen(), { get text() { while (true) {} } });"},
       {"a value that is converted", "lv.screen().set({ x: { valueOf() { while (true) {} } } });"},
@@ -161,6 +168,18 @@ void every_loop_from_every_place() {
   }
 }
 
+// Each of these asks for the time, or a loop of it would go on for 10,000 turns.
+void every_slow_native_call() {
+  g_sd.open("/x", FILE_WRITE).write(reinterpret_cast<const uint8_t *>("text"), 4);
+  for (const char *call : {"fs.read('/x')", "fs.write('/y', 'x')", "fs.append('/y', 'x')", "fs.size('/x')", "fs.exists('/x')",
+                           "fs.rename('/no', '/z')", "fs.remove('/no')", "fs.mkdir('/d')", "fs.list('/')", "fs.isDir('/x')",
+                           "sys.gc()", "sys.heap()", "sys.info()", "sys.timezone('UTC0')", "sys.pin('/x.js')", "sys.unpin()",
+                           "console.log('')", "w.set({ x: 1 })", "w.bounds()", "lv.label(w, {}).delete()"}) {
+    ends(call, std::string("sys.onExit(() => at('left'));\nconst w = lv.obj(lv.screen());\nlv.timer(20, () => { at('in'); while (true) { sys.uptime(); ") +
+                   call + "; } });", "in");
+  }
+}
+
 void where_it_was_is_reported() {
   const size_t mark = host_serial_mark();
   ends("a named function", "sys.onExit(() => at('left'));\nconst spin = () => { while (true) {} };\nlv.timer(20, spin);", "");
@@ -186,7 +205,7 @@ void one_inside_another() {
     const spend = () => { for (let i = 0; i < 30; i++) sys.uptime(); };
     const a = lv.button(lv.screen()), b = lv.button(lv.screen());
     a.on("click", () => { spend(); click(b); while (true) {} });
-    b.on("click", () => { spend(); at("inner"); });
+    b.on("click", () => { at("inner"); spend(); });
   )JS", "inner");
 }
 
@@ -197,8 +216,8 @@ void the_others_of_the_same_pass() {
   )JS", "in");
 }
 
-// Slow is not stuck. A call that comes back by itself is not held against the script,
-// however late, since there is nothing to end any more.
+// Slow is not stuck. A call that comes back by itself is not held against the script, however
+// late, unless it begins something else that can take long. So these say `late` in a variable.
 void what_is_not_ended() {
   struct { const char *name, *body, *want; } const kCases[] = {
       {"two slow timers have their own time", "for (const n of [1, 2]) lv.timer(20, () => { spend(30); at(n); }, { once: true });", "2,1"},
@@ -206,20 +225,21 @@ void what_is_not_ended() {
        "lv.button(lv.screen()).on('click', () => { spend(30); at('click'); });\n"
        "lv.timer(20, () => { spend(30); at('timer'); Promise.resolve().then(() => { spend(30); at('job'); }); }, { once: true });",
        "click,timer,job"},
-      {"a call that is late, but over", "lv.timer(20, () => { spend(80); at('done'); }, { once: true });", "done"},
+      {"a call that is late, but over", "lv.timer(20, () => { at('in'); spend(80); late = 1; }, { once: true });", "in,late"},
       {"a last job that is late, but over",
-       "lv.timer(20, () => { Promise.resolve().then(() => { spend(80); at('done'); }); }, { once: true });", "done"},
-      {"the top level too", "spend(80); at('done');", "done"},
+       "lv.timer(20, () => { Promise.resolve().then(() => { at('in'); spend(80); late = 1; }); }, { once: true });", "in,late"},
+      {"the top level too", "at('in'); spend(80); late = 1;", "in,late"},
   };
   for (const auto &c : kCases) {
     settled_heap();
     const size_t mark = host_serial_mark();
     host_clock_run(100);
     check((std::string(c.name) + ": evaluates").c_str(),
-          jsvm_start((std::string(kAt) + "const spend = n => { while (n--) sys.uptime(); };\n" + c.body).c_str(), "<test>"));
+          jsvm_start((std::string(kAt) + "var late = 0;\nconst spend = n => { while (n--) sys.uptime(); };\n" + c.body).c_str(), "<test>"));
     click_the_first();
     host_tick(40);
     host_clock_run(0);
+    jsvm_repl_line("if (late) at('late')");
     check_trail(c.name, mark, c.want);
     check((std::string(c.name) + ": is not ended").c_str(), !jsvm_script_ended() && !times(mark, "ERROR"));
     jsvm_stop();
@@ -227,7 +247,7 @@ void what_is_not_ended() {
   ends("but a job that leaves another waiting is late",
        "sys.onExit(() => at('left'));\n"
        "const spend = n => { while (n--) sys.uptime(); };\n"
-       "lv.timer(20, () => { Promise.resolve().then(() => { spend(50); at('one'); }).then(() => at('two')); }, { once: true });",
+       "lv.timer(20, () => { Promise.resolve().then(() => { at('one'); spend(50); }).then(() => at('two')); }, { once: true });",
        "one");
 }
 
@@ -268,6 +288,68 @@ void an_exit_handler_that_hangs_as_well() {
         times(mark, "[js] the exit handlers had 2000 ms and were not done") == 1 && took >= 7000 && took < 8500);
 }
 
+// Its script has two seconds, but a save to a slow card that comes after them is let finish.
+void an_exit_handler_with_slow_native_calls() {
+  settled_heap();
+  size_t mark = host_serial_mark();
+  run_script((std::string(kAt) + "sys.onExit(() => at('never'));\n"
+              "sys.onExit(() => { for (let i = 0; i < 35; i++) sys.uptime(); at(fs.write('/late', 'x')); });").c_str());
+  host_clock_run(100);
+  jsvm_stop();
+  host_clock_run(0);
+  check_trail("exit: a file is written after the two seconds, and then no other handler runs", mark, "true");
+
+  settled_heap();
+  mark = host_serial_mark();
+  run_script("sys.onExit(() => { while (true) { sys.uptime(); fs.write('/late', 'x'); } });");
+  const int64_t before = jsvm_uptime_ms();
+  host_clock_run(100);
+  jsvm_stop();
+  host_clock_run(0);
+  const int64_t took = jsvm_uptime_ms() - before;
+  check("exit: one that writes for ever is stopped after five",
+        times(mark, "[js] the exit handlers had 2000 ms and were not done") == 1 && took >= 5000 && took < 5500);
+}
+
+// The other suites fail if the layer does this anywhere. Here the test does.
+void script_outside_of_a_call() {
+  settled_heap();
+  run_script("");
+  const auto eval = [](const char *src) {
+    JSValue r = JS_Eval(jsvm_ctx, src, strlen(src), "<outside>", JS_EVAL_TYPE_GLOBAL);
+    const bool threw = JS_IsException(r);
+    if (threw) JS_FreeValue(jsvm_ctx, JS_GetException(jsvm_ctx));
+    JS_FreeValue(jsvm_ctx, r);
+    return threw;
+  };
+  check("outside: a line of script runs", !eval("1"));
+  check_eq("outside: and is counted", host_calls_outside(), 1);
+  const size_t mark = host_serial_mark();
+  check("outside: one that never returns is stopped", eval("while (true) {}"));
+  check_eq("outside: and serial has why", times(mark, "[js] BUG: script was started outside of a JsvmScriptCall"), 1);
+  check_eq("outside: that is counted too", host_calls_outside(), 1);
+
+  JSValue o = JS_NewObject(jsvm_ctx);
+  JS_SetPropertyStr(jsvm_ctx, o, "a", JS_NewInt32(jsvm_ctx, 1));
+  JS_SetPropertyUint32(jsvm_ctx, o, 0, JS_NewInt32(jsvm_ctx, 1));
+  JS_FreeValue(jsvm_ctx, JS_GetPropertyStr(jsvm_ctx, o, "a"));
+  JS_FreeValue(jsvm_ctx, JS_GetPropertyUint32(jsvm_ctx, o, 0));
+  JS_FreeCString(jsvm_ctx, JS_ToCString(jsvm_ctx, o));
+  int32_t i;
+  int64_t l;
+  double d;
+  JS_ToInt32(jsvm_ctx, &i, o);
+  JS_ToInt64(jsvm_ctx, &l, o);
+  JS_ToFloat64(jsvm_ctx, &d, o);
+  JS_FreeValue(jsvm_ctx, o);
+  JSContext *none;
+  JS_ExecutePendingJob(JS_GetRuntime(jsvm_ctx), &none);
+  JS_FreeValue(jsvm_ctx, JS_Call(jsvm_ctx, JS_UNDEFINED, JS_UNDEFINED, 0, nullptr));
+  JS_FreeValue(jsvm_ctx, JS_GetException(jsvm_ctx));
+  check_eq("outside: so is every other way into the engine", host_calls_outside(), 10);
+  jsvm_stop();
+}
+
 int g_watched = 0;
 
 void the_watch() {
@@ -276,7 +358,7 @@ void the_watch() {
   run_script("for (let i = 0; i < 100000; i++);");
   check("watch: it is called while script runs", g_watched >= 9);
   const int before = g_watched;
-  host_tick(100);
+  host_tick(100);  // in which no script runs
   check_eq("watch: and not otherwise", g_watched, before);
   jsvm_set_watch(nullptr);
   jsvm_repl_line("for (let i = 0; i < 100000; i++); 1");
@@ -328,16 +410,22 @@ int main() {
   host_lvgl_begin();
 
   every_loop_from_every_place();
+  every_slow_native_call();
   where_it_was_is_reported();
   one_inside_another();
   the_others_of_the_same_pass();
   what_is_not_ended();
   a_line_over_serial();
   an_exit_handler_that_hangs_as_well();
+  an_exit_handler_with_slow_native_calls();
+  script_outside_of_a_call();
   the_watch();
   a_launch_by_a_script_that_throws();
   a_component_that_hangs();
 
   host_lvgl_end();
-  return report("test_runaway");
+#ifndef SUITE
+#define SUITE "test_runaway"
+#endif
+  return report(SUITE);
 }

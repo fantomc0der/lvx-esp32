@@ -126,6 +126,7 @@ inline void expect_output(const char *name, const char *src, const char *expect)
 // The count line, and the process's exit status. Non-zero on any failure is what
 // makes ctest (and CI) notice.
 inline int report(const char *suite) {
+  check_eq("every place that starts script is inside a JsvmScriptCall", host_calls_outside(), 0);
   printf("\n%s: %d passed, %d failed\n", suite, g_pass, g_fail);
   return g_fail == 0 ? 0 : 1;
 }

@@ -38,6 +38,7 @@ std::string read_file(const char *path) {
 
 // Evaluates src and returns it as a number, or -1 if it threw.
 int eval(const std::string &src) {
+  JsvmScriptCall call;
   JSValue r = JS_Eval(jsvm_ctx, src.c_str(), src.size(), "<depth>", JS_EVAL_TYPE_GLOBAL);
   int32_t n = -1;
   if (JS_IsException(r)) JS_FreeValue(jsvm_ctx, JS_GetException(jsvm_ctx));
@@ -49,6 +50,7 @@ int eval(const std::string &src) {
 // Calls a global function with no arguments. Returns whether it came back without
 // throwing. Unlike eval(), it needs no stack for the parser.
 bool call_global(const char *name) {
+  JsvmScriptCall call;
   JSValue global = JS_GetGlobalObject(jsvm_ctx), fn = JS_GetPropertyStr(jsvm_ctx, global, name);
   JSValue r = JS_Call(jsvm_ctx, fn, JS_UNDEFINED, 0, nullptr);
   const bool ok = !JS_IsException(r);

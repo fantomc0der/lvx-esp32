@@ -154,6 +154,25 @@ void an_answer_that_hangs() {
   finish();
 }
 
+// The next scan is under way, and its answer due, before the callback has returned.
+void a_scan_after_every_scan() {
+  check("scans: evaluates", run_script(R"JS(
+    globalThis.scans = 0;
+    const again = () => { if (++scans < 200) wifi.scan(again); for (let i = 0; i < 4; i++) sys.uptime(); };
+    wifi.scan(again);
+  )JS"));
+  host_clock_run(100);
+  for (int i = 0; i < 10; i++) {
+    host_clock_advance(300);
+    host_settle();
+  }
+  host_clock_run(0);
+  const size_t mark = host_serial_mark();
+  jsvm_repl_line("console.log('scans=' + scans)");
+  check_printed("scans: LVGL hears of one a pass", mark, "scans", "10");
+  finish();
+}
+
 // test_reentrancy does this for the other modules. A function added to this one has
 // to be named here, which is the moment to give it a case if it converts anything.
 void every_function_is_known() {
@@ -310,6 +329,7 @@ int main() {
   saving_is_all_or_nothing();
   an_exit_handler_that_uses_the_radio();
   an_answer_that_hangs();
+  a_scan_after_every_scan();
   every_function_is_known();
   a_sketch_that_asks_itself_is_left_alone();
   the_board_sketch_chooses_the_server();
