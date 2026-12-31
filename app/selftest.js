@@ -1104,6 +1104,30 @@ check("fs.write and fs.append store a long text whole", () => {
   return back && said === `true,true,${2 * text.length}` || `${said} ${back}`;
 });
 
+// Over a file that is there, a text goes into its first sector in place if both fit. Seen by
+// what it costs in flash: a file that is removed and made again is eight sectors, one that is
+// emptied and filled seven, and one written in place two. Up to two more can come from wear
+// levelling, which moves a sector after every 16.
+check("fs.write over a small file in flash is quick, and leaves the new text alone", () => {
+  const p = "flash:/selftest-over.txt";
+  try { fs.remove(p); } catch (e) { return new Skip("no flash"); }
+  const text = (n, c) => c.repeat(n), wrong = [];
+  for (const [from, to] of [[100, 40], [40, 100], [4096, 1], [4097, 4096]]) {
+    const said = [fs.write(p, text(from, "a")), fs.write(p, text(to, "b"))].join();
+    if (said !== "true,true" || fs.read(p) !== text(to, "b")) wrong.push(`${to} over ${from}: ${said} ${fs.size(p)}`);
+  }
+  const ms = call => { const t = sys.uptime(); if (!call()) wrong.push("a timed call failed"); return sys.uptime() - t; };
+  fs.write(p, text(100, "a"));
+  const over = ms(() => fs.write(p, text(100, "b")));
+  const same = ms(() => fs.write(p, text(100, "b")));
+  const anew = ms(() => fs.remove(p) && fs.write(p, text(100, "c")));
+  fs.remove(p);
+  if (over * 2 > anew) wrong.push(`${over} ms in place, ${anew} ms anew`);
+  if (same * 2 > over) wrong.push(`${same} ms for the text that is there, ${over} ms for another`);
+  return wrong.length === 0 || wrong.join("; ");
+});
+await pause();
+
 check("fs.rename does not move a file to the other filesystem", () => {
   if (!fs.available()) return new Skip("no storage");
   const p = "/selftest-move.txt", there = "flash:" + p;

@@ -6,7 +6,7 @@ Answering "would this run on anything other than this board?" The short answer i
 
 | Component | Lines | Board-specific? |
 |---|---|---|
-| `lvgl-js-bindings/src/` | 6960 | **0%** — knows LVGL, QuickJS and the Arduino ESP32 core. No pins, no panel, no resolution. The `sys` and `wifi` modules compile out via `-DJSVM_WITH_SYS=0` / `-DJSVM_WITH_WIFI=0`, and the supervisor (`jsvm_app.cpp`, 718 lines) is optional. |
+| `lvgl-js-bindings/src/` | 7016 | **0%** — knows LVGL, QuickJS and the Arduino ESP32 core. No pins, no panel, no resolution. The `sys` and `wifi` modules compile out via `-DJSVM_WITH_SYS=0` / `-DJSVM_WITH_WIFI=0`, and the supervisor (`jsvm_app.cpp`, 718 lines) is optional. |
 | `quickjs-ng/src/` | vendored | **0%** — plain C, unmodified upstream, copied in by `tools/vendor-quickjs.ps1`. |
 | `boards/<name>/<name>.ino` | 193 | **~95%** — display construction, pin use, SD_MMC wiring, the three host hooks, and a config struct. Almost nothing here is reusable, which is the point: everything that was got moved. |
 | `boards/<name>/` hardware headers | — | **Mostly 100%** — this is the board, by definition. Broken down file by file [below](#inside-the-hardware-headers). |
@@ -109,6 +109,8 @@ jsvm_app_service();               // in loop(), after lv_timer_handler()
 ```
 
 The supervisor sets `cfg.backlight` through `jsvm_host_backlight()` before every script, the first one included, so `setup()` can keep the panel dark while it initialises and never has to turn it on. The PWM pin has to be ready by the time `jsvm_app_begin()` is called. A board that needs the level changed from C calls `jsvm_set_backlight()` rather than writing the pin, or `sys.backlight()` reports a level the panel is not at.
+
+`cfg.sd` and `cfg.flash` also say how much of a file is written in one piece, which is what [a small `fs.write()`](binding-api.md#what-a-write-promises) relies on: 512 bytes for the first, and the sector size of wear levelling that the core was built with (`CONFIG_WL_SECTOR_SIZE`, 4096 in the Arduino core) for the second. So a card does not belong in `cfg.flash`.
 
 One rule about that struct: everything in it is borrowed. `jsvm_app_begin()` copies the struct and keeps it forever, but not what the pointers point at, so the two paths and the time server have to be literals or other storage that outlives the call — a `String`'s `c_str()` dangles the moment the `String` does, and the supervisor reads through those pointers on every service pass.
 

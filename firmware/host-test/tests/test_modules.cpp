@@ -554,6 +554,115 @@ void fs_write_says_when_a_text_is_not_stored() {
   g_sd.host_clear();
 }
 
+// ---- fs.write() over a file that is there ------------------------------------
+
+// Puts one text over another and lets the power go after each change. Says what is in the
+// file then, one letter each: the old text, the new one, the new one with spaces up to the
+// length of the old one, empty, or something else. A "!" is a write that said the opposite
+// of what the file shows.
+std::string left_by_cuts(fs::FS &fs, const char *path, const std::string &old, const std::string &text) {
+  const auto call = [&](const std::string &s) {
+    size_t mark = host_serial_mark();
+    std::string code = "const a = [";
+    for (const char c : s) code += std::to_string(int{c}) + ",";
+    code += std::string("]; let t = ''; for (const c of a) t += String.fromCharCode(c); console.log('said=' + fs.write('") + path + "', t));";
+    if (!run_script(code.c_str())) bad("fs: a write in place evaluates", path);
+    jsvm_stop();
+    host_settle();
+    return host_serial_since(mark).find("said=true") != std::string::npos;
+  };
+  const char *name = strchr(path, '/');  // what is behind "flash:"
+  std::string all;
+  for (size_t changes = 0;; changes++) {
+    fs.host_clear();
+    if (!call(old)) bad("fs: the old text is written", path);
+    fs.host_cut_after(changes);
+    const bool said = call(text);
+    const bool spare = fs.host_cut_after(SIZE_MAX) > 0;
+    File f = fs.open(name);
+    std::string now(f.size(), 0);
+    f.read(reinterpret_cast<uint8_t *>(&now[0]), now.size());
+    std::string padded = text;
+    if (padded.size() < old.size()) padded.resize(old.size(), ' ');
+    all += now == text ? 'n' : now == old ? 'o' : now == padded ? 's' : now.empty() ? 'e' : '?';
+    if (said != (now == text)) all += '!';
+    if (fs.host_open_files()) all += "(left open)";
+    // With a change to spare it was done before the power went.
+    if (spare || changes > 9) return all;
+  }
+}
+
+void check_left(const std::string &name, const std::string &got, const std::string &want) {
+  if (got == want) ok(name.c_str());
+  else bad(name.c_str(), "wanted \"" + want + "\", got \"" + got + "\"");
+}
+
+void fs_write_over_a_file() {
+  jsvm_set_filesystem(&g_sd, &g_flash);
+  const auto text = [](size_t n, char first) {
+    std::string s;
+    for (size_t i = 0; i < n; i++) s += static_cast<char>('a' + (first + i * 7) % 26);
+    return s;
+  };
+  // On the card a sector has 512 bytes, in flash 4096. Emptying a file and filling it again is
+  // two changes here, writing over it is one, and cutting it to a smaller size one more.
+  struct Case { const char *what; bool flash; size_t old, now; const char *left; };
+  const Case kCases[] = {
+      {"as long", false, 100, 100, "onn"},
+      {"shorter", false, 100, 40, "osnn"},
+      {"one byte shorter", false, 100, 99, "osnn"},
+      {"longer", false, 40, 100, "onn"},
+      {"over an empty one", false, 0, 40, "onn"},
+      {"with nothing", false, 40, 0, "onn"},
+      {"both a sector", false, 512, 512, "onn"},
+      {"from a sector to one byte", false, 512, 1, "osnn"},
+      {"over more than a sector", false, 513, 100, "oenn"},
+      {"with more than a sector", false, 100, 513, "oenn"},
+      {"both more than a sector", false, 513, 513, "oenn"},
+      {"both a sector", true, 4096, 4096, "onn"},
+      {"from a sector to one byte", true, 4096, 1, "osnn"},
+      {"over more than a sector", true, 4097, 100, "oenn"},
+      {"with more than a sector", true, 100, 4097, "oe?nn"},  // two pieces, the first there
+  };
+  for (const Case &c : kCases) {
+    const std::string name = std::string("fs: a write ") + (c.flash ? "in flash, " : "on the card, ") + c.what;
+    // Two texts that differ in every byte.
+    check_left(name, left_by_cuts(c.flash ? g_flash : g_sd, c.flash ? "flash:/f" : "/f", text(c.old, 0), text(c.now, 1)), c.left);
+  }
+  // Without a card a path with no prefix is one in flash.
+  jsvm_set_filesystem(nullptr, &g_flash);
+  check_left("fs: a write in flash without a card", left_by_cuts(g_flash, "/f", text(4096, 0), text(4096, 1)), "onn");
+  jsvm_set_filesystem(&g_sd, &g_flash);
+
+  check_left("fs: a text that is there is not written again", left_by_cuts(g_sd, "/f", "the same", "the same"), "nn");
+  check_left("fs: one that only starts the same is", left_by_cuts(g_sd, "/f", "the same", "the sam"), "osnn");
+  check_left("fs: and one that goes on", left_by_cuts(g_sd, "/f", "the same", "the same."), "onn");
+
+  g_sd.host_clear();
+  for (const bool stat : {true, false}) {
+    const std::string name = stat ? "fs: a file whose size cannot be had" : "fs: a file that cannot be read";
+    expect_output(name.c_str(), "console.log('there=' + fs.write('/f', 'abcdef'));", "there=true");
+    if (stat) g_sd.host_fail_stat(); else g_sd.host_cut_read(3);
+    g_sd.host_cut_after(1);
+    expect_output((name + " is emptied first, and a write that gets no further says so").c_str(),
+                  "console.log('unread=' + fs.write('/f', 'abcxyz') + fs.size('/f'));", "unread=false0");
+    g_sd.host_cut_after(SIZE_MAX);
+    g_sd.host_cut_read(SIZE_MAX);
+    check_eq((name + " is closed").c_str(), static_cast<int>(g_sd.host_open_files()), 0);
+  }
+
+  g_sd.host_clear();
+  expect_output("fs: a file to write over", "console.log('there=' + fs.write('/f', 'one'));", "there=true");
+  g_sd.host_fail_close();
+  expect_output("fs: a write in place says false when the file cannot be closed",
+                "console.log('close=' + [fs.write('/f', 'two'), fs.write('/f', 'six'), fs.read('/f')]);", "close=false,true,six");
+  g_sd.host_set_capacity(5);
+  expect_output("fs: and when only a part of the text fits",
+                "console.log('part=' + [fs.write('/f', '123456'), fs.write('/f', '12345'), fs.read('/f')]);", "part=false,true,12345");
+  g_sd.host_clear();
+  g_flash.host_clear();
+}
+
 void fs_size_and_rename() {
   g_sd.host_clear();
   g_flash.host_clear();
@@ -901,6 +1010,7 @@ int main() {
   fs_flash_prefix_targets_the_other_filesystem();
   fs_without_a_filesystem_throws();
   fs_write_says_when_a_text_is_not_stored();
+  fs_write_over_a_file();
   fs_size_and_rename();
 
   const int rc = report("test_modules");
