@@ -685,6 +685,8 @@ Everything but `list`, `read` and `size` returns a boolean, and `false` comes wi
 
 **`true` means that the filesystem took all of the text and closed the file without an error.** `false` can come from a full card or one that is no longer there, and then a part of the text may be in the file: after `fs.write()` what was there before is gone, and after `fs.append()` it is still there, with whatever did fit behind it. So writing once more is right after `fs.write()`, and can leave half a line in front of the new one after `fs.append()`.
 
+**Flash is much slower than a card.** On this board a small `fs.write()` took about 20 ms on the card and 300 ms in flash, a small `fs.append()` 6 ms and 80 ms, and an `fs.rename()` 6 ms and 45 ms. `fs.size()` took 1 to 2 ms on either. Nothing is drawn meanwhile, so an app that may run without a card should not write while something moves.
+
 For a file that must survive a power cut, such as settings, keep two and write them one after the other. One of them is whole at any moment, and half an object does not parse:
 
 ```js

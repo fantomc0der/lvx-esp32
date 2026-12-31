@@ -867,7 +867,7 @@ check("fs calls give back what the docs say", () => {
   is("isDir of nothing", fs.isDir(d + "/no"), false);
   is("list of a file", fs.list(d + "/f"), null);
   is("list", fs.list(d).sort().join(), "f,sub");
-  is("size", fs.write(d + "/f", "\u00e9\u20ac") && fs.size(d + "/f"), 5);
+  is("size", fs.write(d + "/f", "\u00e9\u20ac") && fs.size(d + "/f"), 5);  // check-js-api: undrawable character on purpose
   is("size of a directory", fs.size(d), null);
   is("size of nothing", fs.size(d + "/no"), null);
   is("size under a missing directory", fs.size(d + "/no/f"), null);
