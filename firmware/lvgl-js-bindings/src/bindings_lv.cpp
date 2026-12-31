@@ -541,7 +541,7 @@ static bool read_props(JSContext *ctx, JSValueConst props, const lv_obj_class_t 
   if (cls == &lv_roller_class || cls == &lv_dropdown_class) in.options("options", &p->options);
   if (cls == &lv_roller_class) {
     in.flag("infinite", &p->infinite);
-    in.number("visibleRows", &p->visible_rows);
+    in.held_number("visibleRows", &p->visible_rows);
   }
   if (cls == &lv_led_class) in.held_number("brightness", &p->brightness);
   if (cls == &lv_spinner_class) {
@@ -798,6 +798,21 @@ static void arc_save_time(lv_arc_t *arc, uint32_t since) {
   arc->last_tick = now - LV_MIN(now - since, enough);
 }
 
+// LVGL takes a value of -32768 for an arc that was given none, and leaves the ring and the
+// knob where they were. An arc that really has it looks as it would with a value and a range
+// that are one higher, so it has those while LVGL works out where the two go. This has to
+// follow whatever sets an arc's value, range or angles.
+static void arc_place_knob(lv_obj_t *obj) {
+  lv_arc_t *arc = reinterpret_cast<lv_arc_t *>(obj);
+  if (arc->value != INT16_MIN) return;
+  const auto move = [arc](int32_t by) {
+    for (int32_t *n : {&arc->min_value, &arc->max_value, &arc->value}) *n += by;
+  };
+  move(1);
+  lv_arc_set_bg_start_angle(obj, arc->bg_angle_start);  // the same one, for what else it does
+  move(-1);
+}
+
 // Turns an arc to the end that the finger is past, as fast as LVGL turns one. May delete it.
 static void arc_turn_to_end(lv_obj_t *obj) {
   lv_arc_t *arc = reinterpret_cast<lv_arc_t *>(obj);
@@ -812,6 +827,7 @@ static void arc_turn_to_end(lv_obj_t *obj) {
   if (!by) return;  // the time adds up
   arc->last_tick = lv_tick_get();
   lv_arc_set_value(obj, static_cast<int32_t>(arc->value + LV_CLAMP(-by, left, by)));
+  arc_place_knob(obj);
   lv_obj_send_event(obj, LV_EVENT_VALUE_CHANGED, nullptr);
 }
 
@@ -825,6 +841,7 @@ static void arc_before_lvgl(lv_obj_t *obj) {
 
 static void arc_after_lvgl(lv_obj_t *obj) {
   lv_arc_t *arc = reinterpret_cast<lv_arc_t *>(obj);
+  arc_place_knob(obj);
   if (!g_dial.turning) return;
   g_dial.turning = false;
   if (g_dial.past) arc_turn_to_end(obj);
@@ -1490,6 +1507,7 @@ static void widget_set_value(lv_obj_t *obj, const WidgetValue &v) {
     lv_bar_set_value(obj, v.n, LV_ANIM_OFF);
   } else if (lv_obj_check_type(obj, &lv_arc_class)) {
     lv_arc_set_value(obj, v.n);
+    arc_place_knob(obj);
   } else if (lv_obj_check_type(obj, &lv_switch_class) ||
              lv_obj_check_type(obj, &lv_checkbox_class)) {
     // Both are on/off, and both carry it in the same state bit.
@@ -1552,6 +1570,11 @@ static size_t roller_options_length(lv_obj_t *obj) {
 static bool roller_is_infinite(lv_obj_t *obj) {
   return lv_label_get_text(lv_obj_get_child(obj, 0))[roller_options_length(obj)] != '\0';
 }
+
+// LVGL multiplies the number of rows by the height of one in 32 bits, and takes what comes out
+// for a size: one in percent, or less than nothing, if there are too many. No screen shows
+// more than these.
+static constexpr int32_t kMaxVisibleRows = 1000;
 
 // Replaces a roller's options, its mode or both, and then selects a row. LVGL takes
 // the two together and selects the first row, so what was not given is what the roller
@@ -1658,8 +1681,9 @@ static void arc_set_range(lv_obj_t *obj, int32_t from, int32_t to) {
 }
 
 // LVGL takes 360 off an angle once when it is set, and as often as it goes when it draws,
-// which for one near the end of 32 bits is millions of times for every frame. So one more
-// than a turn from the circle is brought nearer by whole turns, and points the same way.
+// which for one near the end of 32 bits is millions of times for every frame. A rotation it
+// brings into the circle one turn at a time as it is set. So one more than a turn from the
+// circle is brought nearer by whole turns, and points the same way.
 static int32_t within_turns(int32_t angle) {
   return angle > 720 ? angle % 360 + 360 : angle < -360 ? angle % 360 : angle;
 }
@@ -1735,8 +1759,9 @@ static void apply_props(lv_obj_t *obj, const Props &p) {
   if (p.clickable.given) lv_obj_set_flag(obj, LV_OBJ_FLAG_CLICKABLE, p.clickable.v);
 
   if (lv_obj_check_type(obj, &lv_arc_class)) {
-    if (p.rotation.given) lv_arc_set_rotation(obj, p.rotation.v);
+    if (p.rotation.given) lv_arc_set_rotation(obj, within_turns(p.rotation.v));
     if (p.angles.given) lv_arc_set_bg_angles(obj, within_turns(p.angles.v.a), within_turns(p.angles.v.b));
+    if (p.range.given || p.angles.given) arc_place_knob(obj);
     if (p.knob.given || p.clickable.given) arc_set_touch(obj, p.knob, p.clickable);
   }
 
@@ -1757,7 +1782,7 @@ static void apply_props(lv_obj_t *obj, const Props &p) {
     const bool roller = lv_obj_check_type(obj, &lv_roller_class);
     if (roller) {
       if (p.options.given || p.infinite.given) roller_set_options(obj, p.options.v.s, p.infinite, p.value);
-      if (p.visible_rows.given) lv_roller_set_visible_row_count(obj, p.visible_rows.v < 1 ? 1 : p.visible_rows.v);
+      if (p.visible_rows.given) lv_roller_set_visible_row_count(obj, LV_CLAMP(1, p.visible_rows.v, kMaxVisibleRows));
     } else if (p.options.given) {
       dropdown_set_options(obj, p.options.v.s, p.value);
     }
