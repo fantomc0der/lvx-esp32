@@ -872,6 +872,8 @@ if (res.ok) label.set({ text: JSON.parse(res.body).value });
 
 ## wifi
 
+**The board joins the saved network at every boot, whatever app runs.** The firmware does that and not the script, and keeps the board joined from then on. So an app that never mentions the network still runs on a connected board: the radio draws power, [`sys.battery()`](#sys) is `null` most of the time, and the board [asks for the time](#what-time-it-is) every 3 hours. No script can keep it from joining, short of `wifi.forget()`, which also forgets the password. What does depend on the app is the [Wi-Fi button](#apps-and-getting-back), which is offered only to one that has asked about the network.
+
 - `wifi.status()` → `{ connected, ssid, ip, rssi, saved }`. Deliberately never returns the password.
 - `wifi.save(ssid, password)` stores the credentials in NVS and connects. They survive reboots and reflashes, and the board rejoins on its own afterwards, including after a router restart.
 - `wifi.connect()` retries with what's stored; `wifi.forget()` clears it.
@@ -883,10 +885,11 @@ Credentials are write-only by design: a script can set them but no API hands the
 
 - `sys.heap()` → `{ internal, psram, internalLargest, psramLargest, internalMin, psramMin }`, in bytes, for the two memories of the chip: the 8 MB of PSRAM, where a script and all it makes live, and the internal RAM that Wi-Fi and the display need. `internal` and `psram` are what is free now. The two `Largest` are the longest piece in one, which is what a single string or buffer has to fit into: far below the free total means that the memory is in fragments. The two `Min` are the least that was ever free since the board started, whichever app that was, so they only fall; they show how close it came to running out. All of them count everything on the board, so they move with Wi-Fi, with a request that is under way and with garbage the engine has not collected, and none of them is a way to [look for a leak](#looking-for-a-leak)
 - `sys.gc()` → collects the script's garbage, and returns `{ bytes, objects, blocks }` of what is left: [what they count](#looking-for-a-leak). It may be called anywhere, a handler or a timer included, and frees nothing that anything still refers to. Everything stands still while it runs, which was 5 ms for an app with next to nothing in it and 130 ms for one with 10,000 objects more, so keep it out of what runs often. The engine collects by itself as an app goes on, and an app needs this call only if it drops large strings along with things that refer to each other: the engine does not count large pieces when it decides whether to collect, and 80 such strings of 100 KB used up the PSRAM and ended in `InternalError: out of memory`
-- `sys.battery()` → volts, or `null` when the ADC is unavailable (GPIO12 is ADC2, which the WiFi driver arbitrates; also `null`-prone while the radio is busy)
+- `sys.battery()` → volts, or `null` when the ADC is unavailable (GPIO12 is ADC2, which the WiFi driver arbitrates; also `null`-prone while the radio is busy). On this board the radio is on in every app, whether that app uses it or not, and with a network saved the board also [joins it at every boot](#wifi). So an app that never mentions the network has to expect `null` as well
 - `sys.uptime()` → milliseconds since boot, as a whole number that only goes up. It does not wrap: it is a 64-bit count underneath, exact as a JavaScript number for longer than any board will last. This is the clock to measure with, because nothing sets it while the app runs. Store when something ends and work out what is left each time, rather than counting timer ticks, since a late tick then costs a late repaint and not lost time: `const endAt = sys.uptime() + length`, then `endAt - sys.uptime()`. It restarts from zero at every reboot, so a value saved to storage means nothing to the next boot
 - `sys.time()` → milliseconds since 1970, the same as `Date.now()`, or `null` while the board does not know the time: [what time it is](#what-time-it-is)
 - `sys.timezone(tz)` → sets the zone that `Date` takes for local time, stores it in NVS and returns `true`, or `false` with nothing changed if it could not be stored. `null` clears it. With no argument, reads it: the string, or `null` for none, which is UTC. [Local time](#local-time) says what `tz` looks like
+- `sys.utcOffset(tz, ms)` → how many minutes the zone `tz` is ahead of UTC at the moment `ms`, summer time included: `120` for Berlin in July, `-300` for New York in January. It is for [another place's time](#another-places-time), and changes and stores nothing. `tz` is a string as for `sys.timezone()`, or `null` for UTC, and `ms` a number as `sys.time()` gives it; anything else throws a `TypeError`, a `null` for `ms` among it. The sign is the other way round from `Date`'s `getTimezoneOffset()`
 - `sys.fps()` → panel flushes over the last 1 s window (host-measured)
 - `sys.backlight()` → the level in force, 0–100: the last one set, after clamping and truncating, so `sys.backlight(sys.backlight())` changes nothing. The firmware remembers it, because the hardware cannot be asked. **Every script starts at the board's own level, which is 80 on this one** (`cfg.backlight` in the board sketch), however it was started and whatever the last script set: a launch, a reload of the same script, the corner button, a long-press of BOOT, a push over serial, or a fallback after a script that failed. So an app that dims the panel has nothing to put back when it is left, and an app that wants another level sets it when it starts
 - `sys.backlight(pct)` → sets the level by PWM, clamped 0–100. `0` is the dimmest level and not off: this board never drives the backlight below 12/255, about 5%, so that the picture stays faintly there. That is still easy to take for a crashed board in a lit room. `pct` must genuinely be a number, and everything else throws a `TypeError` rather than being converted, including `null`, `undefined`, `NaN`, booleans, objects and strings (`sys.backlight("80")` throws; convert it yourself). That is stricter than the rest of the API on purpose. JavaScript sends `null`, `false` and `""` to `0`, and a script that dimmed the panel that far by accident would get no error and no clue, as `sys.backlight(cfg.brightness)` would against a config with `"brightness": null`. An `undefined` that is passed throws too: only a call with no argument at all reads. Asking for `0` deliberately works, it just has to be `0`. `Infinity` clamps to 100, and a fraction truncates, so `62.7` is 62.
@@ -953,7 +956,7 @@ lv.timer(1000, show);
 - **To measure how long something takes, or when it is due, use [`sys.uptime()`](#sys)**, always. Nothing sets that one, while two readings of `Date` can be 56 years apart or, after a later answer has put the clock right, a little less than nothing. The firmware's own timers do not go by `Date` either.
 - **It lasts until the power goes.** Another app has it from the start, and so has one that starts after a reset by the USB port or a crash, or once the network is gone. The board asks again every 3 hours while it is connected, because its clock drifts, and each time it joins.
 
-The server is `pool.ntp.org`, or [what the board sketch says](portability.md#the-porting-contract). A script cannot change it. The question has nothing about the board or the app in it, and the answer is not authenticated, so do not rest anything on it that somebody on the same network must not be able to change. On firmware older than this there is no `sys.time`, and `Date` always counts from 1970: `sys.time ? sys.time() : null` works on both.
+The server is `time.google.com`, or [what the board sketch says](portability.md#the-time-server), which can also be none. A script cannot change it. The board asks once within 5 seconds of joining, again after 15 seconds and then ever less often until there is an answer, and every 3 hours after one. The question has nothing about the board or the app in it, though the server sees the address it comes from, as any server does. The answer is not authenticated, so do not rest anything on it that somebody on the same network must not be able to change. On firmware older than this there is no `sys.time`, and `Date` always counts from 1970: `sys.time ? sys.time() : null` works on both.
 
 #### Local time
 
@@ -966,9 +969,30 @@ sys.timezone("IST-5:30");                     // India, which has no summer time
 sys.timezone(null);                           // none, so UTC
 ```
 
+**It is a setting, and not a way to read another zone's time.** Every change is written to flash, which wears out, and one to a longer string than before also loses a few dozen bytes of memory until the next reset. An app that switches back and forth once a second does both all day: use [`sys.utcOffset()`](#another-places-time) for that. Setting the zone that is already set writes nothing.
+
 It takes effect at once, in `getHours()` and the other local methods, in `toString()`, and in `new Date(2026, 0, 15, 9)`. `Date.now()`, `sys.time()` and `toISOString()` have no zone and stay as they are. A `Date` made from local fields can be an hour off within a few hours of a change to or from summer time, because the engine takes the offset of a slightly different moment. The other direction, from a moment to its local time, is right to the minute.
 
-The string is a POSIX time zone, since the board has no list of cities and `"Europe/Berlin"` throws a `TypeError`. It is a name of 3 to 10 letters, and what to **add to local time to get UTC**, so places east of Greenwich have a minus. With summer time, the name of that follows, its own offset if it is not one hour ahead, and when it starts and ends: `M3.5.0` is month 3, week 5 (the last), day 0 (Sunday), at 02:00 or the hour after a `/`. A name with digits in it goes between `<` and `>`, as in `"<+0545>-5:45"`. Both dates are needed with a second name, and other forms of them (`J60`, negative hours) are refused, as is anything longer than 63 characters. There is no `Intl`.
+The string is a POSIX time zone, since the board has no list of cities and `"Europe/Berlin"` throws a `TypeError`. It is a name of 3 to 10 letters, and what to **add to local time to get UTC**, so places east of Greenwich have a minus. With summer time, the name of that follows, its own offset if it is not one hour ahead, and when it starts and ends: `M3.5.0` is month 3, week 5 (the last), day 0 (Sunday), at 02:00 or the time after a `/`, which may be before that day (`/-1` is 23:00 on the day before) or up to 167 hours into it. A name with digits in it goes between `<` and `>`, as in `"<+0545>-5:45"`. Both dates are needed with a second name, and other forms of them (`J60`) are refused, as is anything longer than 63 characters. There is no `Intl`.
+
+#### Another place's time
+
+`Date` knows one local time, the board's. For a second city, ask how far its zone is from UTC at that moment, move the time by that much, and read the result with the UTC methods:
+
+```js
+const NEW_YORK = "EST5EDT,M3.2.0,M11.1.0";
+const there = lv.label(lv.screen(), { align: "center", font: 28, text: "--:--" });
+const two = n => String(n).padStart(2, "0");
+
+lv.timer(1000, () => {
+  const ms = sys.time();
+  if (ms === null) return;
+  const d = new Date(ms + sys.utcOffset(NEW_YORK, ms) * 60000);
+  there.set({ text: `${two(d.getUTCHours())}:${two(d.getUTCMinutes())}` });
+});
+```
+
+Such a `Date` is only for reading the hour, the day and so on from: the moment that it stands for is another one, so do not store it or compare it with anything. Ask again for each time that is shown, since the answer changes with summer time. Firmware that has `sys.timezone` may still lack this one, so look for `sys.utcOffset` itself.
 
 ## Apps and getting back
 
@@ -983,7 +1007,7 @@ That corner holds at most one control, and the firmware picks it:
 - **Wi-Fi** — to `/apps/wifi.js`, when your app has asked about the network and cannot get one
 - nothing at all, when you are already where the button would take you
 
-You never opt into the Wi-Fi one: calling `fetch()` or `wifi.status()` is what tells the firmware your app cares about the network, and an app that never mentions the network never shows it. It appears when nothing is set up, when the saved password is being rejected, and when the saved network has been missing for about a minute — the three cases where someone has to go and fix something.
+You never opt into the Wi-Fi one: calling `fetch()` or `wifi.status()` is what tells the firmware your app cares about the network, and an app that never mentions the network never shows it. That is about the button only: the board [joins the saved network](#wifi) for every app. It appears when nothing is set up, when the saved password is being rejected, and when the saved network has been missing for about a minute — the three cases where someone has to go and fix something.
 
 It stays hidden for failures that retrying can still resolve: a dropped link, a router mid-reboot, the first few attempts at anything. Those are yours to report, and "offline" is the honest thing to say — you can tell them apart with `wifi.status().error` and `.attempts`, which counts up to 255 and holds there.
 

@@ -224,8 +224,8 @@ for (const [name, call, good] of FUNCTIONS) {
 const CONVERTS_NOTHING = {
   widget: ["clean", "delete", "bounds", "target"],
   lv: ["screen", "size", "symbol", ...KINDS],
-  sys: ["heap", "gc", "battery", "uptime", "time", "timezone", "fps", "backlight", "info", "onExit",
-        "unpin", "pinned"],
+  sys: ["heap", "gc", "battery", "uptime", "time", "timezone", "utcOffset", "fps", "backlight", "info",
+        "onExit", "unpin", "pinned"],
   fs: ["available"],
   timer: ["stop", "restart"],
 };

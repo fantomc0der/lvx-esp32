@@ -210,16 +210,45 @@ const MAX_TIMER_MS = 2 ** 31 - 1;
 // The backlight level every app starts at: cfg.backlight in the board sketch.
 export const START_BACKLIGHT = 80;
 
-// What jsvm_time_zone::valid() takes, in time_zone.h, and fits in the 63 bytes there are.
-function isTimeZone(tz) {
-  const name = "(?:[A-Za-z]{3,10}|<[A-Za-z0-9+-]{3,10}>)", time = "(\\d{1,3})(?::(\\d{1,3}))?(?::(\\d{1,3}))?";
+// The numbers in a time zone that jsvm_time_zone::read() takes, in time_zone.h, and that fits
+// in the 63 bytes there are, or null for anything else.
+function readTimeZone(tz) {
+  const name = "(?:[A-Za-z]{3,10}|<[A-Za-z0-9+-]{3,10}>)", time = "([+-]?)(\\d{1,3})(?::(\\d{1,3}))?(?::(\\d{1,3}))?";
   const rule = `,M(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})(?:/${time})?`;
   const parts = typeof tz === "string" && tz.length < 64 &&
-    new RegExp(`^${name}[+-]?${time}(?:${name}(?:[+-]?${time})?${rule}${rule})?$`).exec(tz);
-  if (!parts) return false;
-  const limits = [[0, 24], [0, 59], [0, 59]], ofRule = [[1, 12], [1, 5], [0, 6], [0, 167], [0, 59], [0, 59]];
-  return [...limits, ...limits, ...ofRule, ...ofRule].every(([min, max], i) =>
-    parts[i + 1] === undefined || (+parts[i + 1] >= min && +parts[i + 1] <= max));
+    new RegExp(`^${name}${time}(?:${name}(?:${time})?${rule}${rule})?$`).exec(tz);
+  if (!parts) return null;
+  let at = 1, valid = true;
+  const number = (min, max, otherwise = 0) => {
+    const text = parts[at++], n = text === undefined ? otherwise : +text;
+    if (n < min || n > max) valid = false;
+    return n;
+  };
+  const seconds = (maxHours, otherwise) => {
+    const given = parts[at + 1] !== undefined, sign = parts[at++] === "-" ? -1 : 1;
+    const all = number(0, maxHours) * 3600 + number(0, 59) * 60 + number(0, 59);
+    return given ? sign * all : otherwise;
+  };
+  const change = () => ({ month: number(1, 12, 1), week: number(1, 5, 1), day: number(0, 6), seconds: seconds(167, 7200) });
+  const hasSummer = parts[9] !== undefined;
+  const standard = -seconds(24), summer = -seconds(24, -(standard + 3600));
+  const zone = { standard, summer, hasSummer, start: change(), end: change() };
+  return valid ? zone : null;
+}
+
+// jsvm_time_zone::offset_at(), in minutes.
+function utcOffset({ standard, summer, hasSummer, start, end }, ms) {
+  if (!hasSummer) return standard / 60;
+  const year = new Date(ms).getUTCFullYear();
+  const change = (r, before) => {
+    const midnight = new Date(0);
+    midnight.setUTCFullYear(year, r.month - 1, 1);
+    midnight.setUTCDate(1 + (r.day - midnight.getUTCDay() + 7) % 7 + (r.week - 1) * 7);
+    if (midnight.getUTCMonth() !== r.month - 1) midnight.setUTCDate(midnight.getUTCDate() - 7);
+    return midnight.getTime() + (r.seconds - before) * 1000;
+  };
+  const from = change(start, standard), to = change(end, summer);
+  return (from < to ? ms >= from && ms < to : ms >= from || ms < to) ? summer / 60 : standard / 60;
 }
 
 // `sys` and `wifi`, fixed so two runs are comparable. The readings are frozen
@@ -254,9 +283,16 @@ export function makeSys(over = {}) {
     clockSet: ms => { ahead = ms - sys.uptime(); },
     timezone: (...args) => {
       if (!args.length) return zone;
-      if (args[0] !== null && !isTimeZone(args[0])) throw new TypeError("timezone(tz) needs a POSIX time zone");
+      if (args[0] !== null && !readTimeZone(args[0])) throw new TypeError("timezone(tz) needs a POSIX time zone");
       zone = args[0];
       return true;
+    },
+    utcOffset: (tz, ms) => {
+      const read = readTimeZone(tz === null ? "UTC0" : tz);
+      if (!read) throw new TypeError("utcOffset(tz, ms) needs a POSIX time zone");
+      if (typeof ms !== "number" || !(Math.abs(ms) <= 8.64e15))
+        throw new TypeError("utcOffset(tz, ms) needs a time in milliseconds since 1970");
+      return utcOffset(read, ms);
     },
     battery: () => 4.02,
     backlight: (...args) => {
