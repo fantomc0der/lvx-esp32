@@ -171,9 +171,12 @@ foreach(lib host_bindings host_bindings_wifi host_bindings_heap host_bindings_ar
     target_link_libraries(${lib} PUBLIC host_quickjs lvgl)
   endif()
   target_compile_definitions(${lib} PUBLIC JSVM_WITH_SYS=1 JSVM_WITH_FS=1)
-  # fs_stub.cpp answers the first three for the paths of its filesystems, and host_stubs.cpp
-  # the last from the clock that the tests move.
-  target_link_options(${lib} INTERFACE -Wl,--wrap=open,--wrap=write,--wrap=close,--wrap=gettimeofday)
+  # fs_stub.cpp answers all but the last for the files of its filesystems, and host_stubs.cpp
+  # that one from the clock that the tests move.
+  target_link_options(${lib} INTERFACE -Wl,--wrap=open,--wrap=write,--wrap=close,--wrap=pread,--wrap=fstat
+                      -Wl,--wrap=ftruncate,--wrap=gettimeofday)
+  # With _FORTIFY_SOURCE, which Ubuntu's compiler turns on, pread() is a call of another name.
+  target_compile_options(${lib} PRIVATE -U_FORTIFY_SOURCE)
   # What the layer uses of the engine that can run script: see stubs/script_call_watch.cpp.
   foreach(fn NewContext Eval Call ExecutePendingJob GetPropertyStr GetPropertyUint32
           SetPropertyStr SetPropertyUint32 ToCStringLen2 ToInt32 ToInt64 ToFloat64)

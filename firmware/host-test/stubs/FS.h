@@ -10,8 +10,8 @@
 // against it — and it is what lets host tests cover path resolution (the
 // "flash:" prefix, the card-then-flash fallback) without a card.
 //
-// write_file.cpp writes with open(), write() and close(), so the linker sends those
-// three here (see CMakeLists.txt) and they act on the same files. They can be told to
+// write_file.cpp writes with open(), write(), close() and what goes with them, so the linker
+// sends those here (see CMakeLists.txt) and they act on the same files. They can be told to
 // fail as a full card and a broken one do, a read can come up short, and the power can go
 // between any two changes.
 // Corruption, a re-mount and a card that is pulled mid-read are not modelled, and stay the
@@ -100,15 +100,24 @@ class FS {
   void host_fail_rename(int nth = 1) { fail_rename_ = nth; }
   // The next read() of a file gets no more than this many bytes, as from a card with an error.
   void host_cut_read(size_t bytes) { read_limit_ = bytes; }
+  // The next fstat() of a file fails.
+  void host_fail_stat() { fail_stat_ = true; }
   // Only this many changes still happen, as when the power goes after them: a file made or
-  // emptied, a piece of a text written, a file removed or renamed, a directory made. Says
-  // how many were left.
+  // emptied, a piece of a text written, a file cut to a length, a file removed or renamed, a
+  // directory made. Says how many were left.
   size_t host_cut_after(size_t changes) { std::swap(changes, changes_left_); return changes; }
   // mountpoint() is null, as before the core's begin() and after its end().
   void host_unmount() { unmounted_ = true; }
 
-  // Behind open(), write() and close(). -1 for an error, as there.
+  // How many of the files that open() opened are not closed. The board has room for ten.
+  size_t host_open_files() const;
+
+  // Behind open(), pread(), fstat(), write(), ftruncate() and close(). -1 for an error, as
+  // there. host_size() is what fstat() gives, or -1.
   int host_open(const std::string &path, int flags);
+  long host_read(int fd, void *data, size_t len, size_t at);
+  long host_size(int fd) { return std::exchange(fail_stat_, false) ? -1 : static_cast<long>(files_[handles_[fd].path].size()); }
+  int host_truncate(int fd, size_t len);
   long host_write(int fd, const void *data, size_t len);
   int host_close(int fd);
 
@@ -118,12 +127,15 @@ class FS {
   struct Handle {
     std::string path;
     bool open;
+    size_t at;    // where the next write() goes
+    bool append;  // or always to the end
   };
   std::vector<Handle> handles_;
   std::string mountpoint_;
   size_t capacity_ = SIZE_MAX;
   bool fail_close_ = false;
   bool fail_remove_ = false;
+  bool fail_stat_ = false;
   int fail_rename_ = 0;  // 0 for none
   size_t read_limit_ = SIZE_MAX;
   size_t changes_left_ = SIZE_MAX;

@@ -3,10 +3,22 @@
 
 #include <FS.h>
 
+// What FatFs writes in one piece: on a card, and on a flash partition, where the core is
+// built with one of the two sizes that wear levelling has.
+constexpr size_t kJsvmCardSector = 512;
+#ifdef CONFIG_WL_SECTOR_SIZE
+constexpr size_t kJsvmFlashSector = CONFIG_WL_SECTOR_SIZE;
+#else
+constexpr size_t kJsvmFlashSector = 4096;
+#endif
+
 // Writes len bytes to the file, or adds them at its end. The path is absolute and has
 // no "flash:" in front. True means that the filesystem took every byte and closed the
-// file without an error. After a false the file may hold a part of them.
-bool jsvm_write_file(fs::FS &fs, const char *path, const char *data, size_t len, bool append);
+// file without an error, or that the file held just these bytes already. After a false the
+// file may hold a part of them. A sector may be given as smaller than it is, never as
+// larger: a file that fits into one is written over in place, and in two pieces it could be
+// left with the front of the new text and the end of the old one.
+bool jsvm_write_file(fs::FS &fs, const char *path, const char *data, size_t len, bool append, size_t sector);
 
 // Writes a file so that its path never leads to a part of it: under another name beside
 // it, which takes its place once it is whole. That needs room for both. Whatever stops it,
