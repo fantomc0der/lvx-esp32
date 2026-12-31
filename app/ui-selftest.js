@@ -715,13 +715,13 @@ async function run() {
   // A prop that calls .update() as the C layer converts it, for a widget that is there and
   // for one that is being made.
   const converted = [];
-  for (const made of [false, true]) for (const how of ["value", "function", "range", "entry"]) {
+  for (const made of [false, true]) for (const how of ["value", "range", "entry", "function"]) {
     let calls = 0;
     const w = { current: null };
     const at = (value, more) => h("slider", Object.assign({}, {ref: w, value: value}, more));
     const v = { valueOf() { if (!calls++) quitting.tree.update(at(3)); return 60; } };
     quitting.tree = render(made ? null : at(1), hall);
-    quitting.tree.update(how === "value" ? at(v) : how === "function" ? at(Object.assign(() => {}, v)) : at(60, { range: how === "range" ? [v, 90] : { 0: v, 1: 90 } }));
+    quitting.tree.update(how === "value" ? at(v) : at(60, { range: how === "range" ? [v, 90] : how === "entry" ? { 0: v, 1: 90 } : [Object.assign(() => {}, v), 90] }));
     converted.push(calls > 0 && w.current !== null && w.current.value() === 3 && count(hall) === 1 || `${how}, ${made ? "made" : "patched"}`);
     render(null, hall);
   }
