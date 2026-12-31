@@ -133,6 +133,25 @@ size_t g_live_blocks = 0;
 // something ordered and plausible. Not a claim about any real device.
 constexpr size_t kNotionalPool = 8u * 1024u * 1024u;
 
+// The most that has been outstanding, for the lowest that was ever free.
+size_t g_most_bytes = 0;
+
+// What host_heap_set() was given.
+struct SetPool {
+  uint32_t caps, free, largest, minimum;
+};
+std::vector<SetPool> g_set_pools;
+
+const SetPool *set_pool(uint32_t caps) {
+  for (const SetPool &p : g_set_pools)
+    if (p.caps == caps) return &p;
+  return nullptr;
+}
+
+uint32_t notional_free(size_t outstanding) {
+  return static_cast<uint32_t>(outstanding >= kNotionalPool ? 0 : kNotionalPool - outstanding);
+}
+
 void *alloc_tracked(size_t size) {
   // malloc(0) is allowed to return either NULL or a unique pointer; force the
   // latter so callers that only check for NULL as failure behave consistently.
@@ -146,6 +165,7 @@ void *alloc_tracked(size_t size) {
   static_cast<BlockHeader *>(raw)->size = size;
   g_live_bytes += size;
   g_live_blocks++;
+  if (g_live_bytes > g_most_bytes) g_most_bytes = g_live_bytes;
   return static_cast<char *>(raw) + kHeaderSize;
 }
 
@@ -188,14 +208,26 @@ void *heap_caps_realloc(void *ptr, size_t size, uint32_t caps) {
   return fresh;
 }
 
-uint32_t heap_caps_get_free_size(uint32_t) {
-  return static_cast<uint32_t>(g_live_bytes >= kNotionalPool ? 0
-                                                            : kNotionalPool - g_live_bytes);
+uint32_t heap_caps_get_free_size(uint32_t caps) {
+  const SetPool *p = set_pool(caps);
+  return p ? p->free : notional_free(g_live_bytes);
 }
 
 uint32_t heap_caps_get_largest_free_block(uint32_t caps) {
-  return heap_caps_get_free_size(caps);
+  const SetPool *p = set_pool(caps);
+  return p ? p->largest : notional_free(g_live_bytes);
 }
+
+uint32_t heap_caps_get_minimum_free_size(uint32_t caps) {
+  const SetPool *p = set_pool(caps);
+  return p ? p->minimum : notional_free(g_most_bytes);
+}
+
+void host_heap_set(uint32_t caps, uint32_t free, uint32_t largest, uint32_t minimum) {
+  g_set_pools.push_back({caps, free, largest, minimum});
+}
+
+void host_heap_unset() { g_set_pools.clear(); }
 
 uint32_t heap_caps_get_total_size(uint32_t) {
   return static_cast<uint32_t>(kNotionalPool);
