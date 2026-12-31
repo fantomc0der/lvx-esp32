@@ -291,14 +291,14 @@ These are what one takes, and how many there were when the error came, each meas
 | button, with a text | 440 | 352 |
 | slider | 390 | 407 |
 | roller, with four options | 490 | 319 |
-| tabview, without tabs | 610 | 280 |
+| tabview, without tabs | 620 | 270 |
 | a tab, with its page | 620 | not measured |
 | chart, with 60 points | 630 | 248 |
 | textarea | 620 | 262 |
 | dropdown, with four options | 650 | 238 |
-| keyboard | 1,190 | 129 |
+| keyboard | 1,200 | 127 |
 
-The other kinds take from 130 bytes (led, list, a button without a text) to 470 (spinner). A widget's first `w`, `color`, `font` and the like add to that, 67 bytes for a label with five of them, and so do its first handler and each character of its text. A chart takes 4 bytes for each of its `points`.
+The other kinds take from 130 bytes (led, list, a button without a text) to 470 (spinner). A widget's first `w`, `color`, `font` and the like add to that, 67 bytes for a label with five of them (a size in percent counts for two), and so do its first handler and each character of its text. A chart takes 4 bytes for each of its `points`.
 
 **An app gets slow long before it is full.** Each new widget takes longer than the last, and so does laying them out. A list took 0.1 s to make 50 rows, 0.4 s for 150 and 0.9 s for 300, and the frame after its 349th row came 2.6 s later. Nothing runs in the meantime, touch included. With many of the cheapest kind it is worse: 1,934 plain containers in a flex column took 22 s to come up. This screen shows five or six rows at a time, so show a page of a long list and fill it again (`.clean()`, then `.add()`) as a person goes on. An app that only ever adds, a log for instance, has to delete its oldest: `rows.push(list.add(line)); if (rows.length > 50) rows.shift().delete();`.
 
