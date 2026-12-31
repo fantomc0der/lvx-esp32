@@ -1239,6 +1239,14 @@ check("so are buffers", () => {
   for (let i = 0; i < 90; i++) { const o = { buffer: new Uint8Array(100 * 1024) }; o.o = o; }
   return true;
 });
+// The engine takes its small pieces from pages it has already, so the first call of a hook
+// after a collection can be the one for the next large piece.
+check("and pieces of a third of what is free", () => {
+  sys.gc();
+  const size = sys.heap().psram * 0.35 | 0;
+  for (let i = 0; i < 8; i++) { const o = { buffer: new Uint8Array(size) }; o.o = o; }
+  return true;
+});
 // One comes once half of what the last one left is used. So 57% of what is free now brings
 // one, unless a collection after the first 42% counts.
 check("sys.gc() counts as a collection, and no other follows for nothing", () => {

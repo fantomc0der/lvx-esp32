@@ -97,13 +97,9 @@ static size_t set_stack_limit() {
 // it odd. The engine's own never is, because it counts in steps of 8 bytes.
 static size_t g_most_free = 0;  // since the last collection
 
-static void *watch_free(void *p) {
-  if (!g_rt) return p;  // still being made
-  if (!p) {
-    // For whoever tries again: the error that the engine makes of this is an object.
-    JS_SetGCThreshold(g_rt, 0);
-    return p;
-  }
+// Before an allocation, because one can take most of what a collection left.
+static void note_free() {
+  if (!g_rt) return;  // still being made
   const size_t threshold = JS_GetGCThreshold(g_rt);
   const size_t free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
   if (threshold % 2 == 0) {
@@ -111,9 +107,13 @@ static void *watch_free(void *p) {
     g_most_free = free;
   } else if (free > g_most_free) {
     g_most_free = free;
-  } else if (free < g_most_free / 2) {
-    JS_SetGCThreshold(g_rt, 0);
   }
+}
+
+// After it. One that failed asks as well, for whoever tries again: the error that the
+// engine makes of it is an object.
+static void *ask_if_low(void *p) {
+  if (g_rt && (!p || heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < g_most_free / 2)) JS_SetGCThreshold(g_rt, 0);
   return p;
 }
 
@@ -123,11 +123,21 @@ void jsvm_collect() {
   JS_SetGCThreshold(g_rt, JS_GetGCThreshold(g_rt) & ~static_cast<size_t>(1));
 }
 
-static void *qjs_calloc(void *, size_t n, size_t sz) { return watch_free(heap_caps_calloc(n, sz, MALLOC_CAP_SPIRAM)); }
-static void *qjs_malloc(void *, size_t sz) { return watch_free(heap_caps_malloc(sz, MALLOC_CAP_SPIRAM)); }
+template <typename Allocate>
+static void *watched(Allocate allocate) {
+  note_free();
+  return ask_if_low(allocate());
+}
+
+static void *qjs_calloc(void *, size_t n, size_t sz) {
+  return watched([&] { return heap_caps_calloc(n, sz, MALLOC_CAP_SPIRAM); });
+}
+static void *qjs_malloc(void *, size_t sz) {
+  return watched([&] { return heap_caps_malloc(sz, MALLOC_CAP_SPIRAM); });
+}
 static void qjs_free(void *, void *p) { heap_caps_free(p); }
 static void *qjs_realloc(void *, void *p, size_t sz) {
-  return watch_free(heap_caps_realloc(p, sz, MALLOC_CAP_SPIRAM));
+  return watched([&] { return heap_caps_realloc(p, sz, MALLOC_CAP_SPIRAM); });
 }
 static size_t qjs_usable_size(const void *) { return 0; }
 static const JSMallocFunctions kMallocFns = {qjs_calloc, qjs_malloc, qjs_free, qjs_realloc, qjs_usable_size};

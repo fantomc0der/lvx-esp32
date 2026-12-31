@@ -131,7 +131,8 @@ void large_garbage_is_collected_in_time() {
     console.log("got=" + [early, gone()]);
   )JS").c_str(), "got=false,true");
   // Under ASan the engine also makes a small thing after a buffer, and the hook for that
-  // sees how much is free. So what holds the one for calloc is the buffer that did not fit.
+  // sees how much is free. So what holds the one for calloc is the buffer that did not fit,
+  // and test_memory_arenas.
   //
   // Each does it small first, so that the engine has the small things about it already and
   // asks for nothing but the large one.

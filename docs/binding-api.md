@@ -936,7 +936,7 @@ The engine looks whether to collect each time a script makes an object, an array
 - The small pieces of memory in use, up to 512 bytes each, have grown by half since the last collection.
 - Half of the PSRAM that was free after the last collection is used up, by whatever it was. Texts, buffers and long arrays count here.
 
-So once garbage has half of the room, the next object that is made gets it back. Pieces of one size, each dropped with an object of its own, do not run out of memory as long as one of them fits in what the app leaves free, in one piece. What can still fail is a single text or buffer that needs more than half of the room while garbage has the rest, or one that a script makes after it dropped much and before it made any object. That throws `InternalError: out of memory` as ever, and the engine collects as it makes the error, so a script that catches it can try again.
+So once garbage has half of the room, the next object that is made gets it back. Pieces of one size, each dropped with an object of its own, do not run out of memory as long as one of them needs less than half of what the app leaves free, and fits there in one piece. What can still fail is a single text or buffer that needs more than half of the room while garbage has the rest, or one that a script makes after it dropped much and before it made any object. That throws `InternalError: out of memory` as ever, and the engine collects as it makes the error, so a script that catches it can try again.
 
 ### What time it is
 
