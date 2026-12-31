@@ -68,7 +68,7 @@ Accepted at creation and via `.set(props)`. Unknown keys are ignored (scripts sh
 | `password`, `oneLine` | textarea only: booleans, `false` until set. A field with `oneLine` is as tall as its line whatever its `h`, which it has again when that is turned off |
 | `rotation`, `angles` | arc only: where the ring starts and ends, as `[start, end]` in degrees clockwise from the right, `[135, 45]` until set, and a number of degrees to turn both by. [How they combine](#angles-and-values) |
 | `knob` | arc only: boolean, `true` until set. `false` makes the arc [a pure indicator](#an-arcs-knob), with no knob and not touchable, and `true` makes it a dial again |
-| `points`, `divs` | chart only: point count, from 1 to 1024 (one outside that is the nearest), `[hDiv, vDiv]` grid lines. A point takes 4 bytes of LVGL's own heap, 48 KB on this board, which halts when a chart does not fit in what is left. More `points` than before leave the values where they are, at the right end, with room to the left of them, and fewer keep the newest |
+| `points`, `divs` | chart only: point count, from 1 to 1024 (one outside that is the nearest), `[hDiv, vDiv]` grid lines. A point takes 4 bytes of [the memory that all widgets share](#how-many-widgets-fit). More `points` than before leave the values where they are, at the right end, with room to the left of them, and fewer keep the newest |
 | `seriesColor` | chart only, **at creation only**: the line color. Ignored by `.set()`, since the series is created with the widget. |
 | `bar` | tabview only: tab-bar height in pixels |
 
@@ -187,6 +187,43 @@ How large each widget is, in pixels and with its padding and border, until a `w`
 So a list, a chart and a label with much to say are larger than this screen until they are given a size, and a slider, a bar and a textarea leave 60 pixels of its width. A percentage is one of the parent's content area: a chart in a plain `lv.obj`, which has 100 pixels inside its padding and border, is 100 wide. `.bounds()` returns that inner area of a widget, so for a kind with padding or a border it is smaller than the size here.
 
 Another board can have other numbers. All but the label's and the percentages come at least in part from `LV_DPI_DEF` in its `lv_conf.h`, 130 here, and not from its resolution: with 260 there, a switch is 104 x 61. The padding that is part of the size of a button, a checkbox, a roller, a dropdown, a list row and a textarea with `oneLine` comes from LVGL's theme, which has more of it for a larger display: on one of 480x320, a button with nothing in it is 32 x 20.
+
+### How many widgets fit
+
+All widgets, their styles and texts and the timers share one memory of about 300 KB, apart from the JavaScript heap. A script can fill half of it with new things. The rest is for changing what is there and for drawing. Past the half, whatever would make something new throws a `RangeError` that a script can catch: `out of memory for widgets: 142320 of LVGL's 309072 bytes are left, which it needs to draw`. That goes for every maker, `.add()`, `.addTab()` and `lv.timer()`.
+
+These are what one takes, and how many there were when the error came, each measured on the board with nothing else on the screen:
+
+| Widget | Bytes for one | How many fit |
+|---|---|---|
+| obj | 80 | 1,934 |
+| label, with a text like `Row 12` | 190 | 762 |
+| the row `.add()` returns | 450 | 349 |
+| button, with a text | 440 | 352 |
+| slider | 390 | 407 |
+| roller, with four options | 490 | 319 |
+| tabview, without tabs | 610 | 280 |
+| a tab, with its page | 620 | not measured |
+| chart, with 60 points | 630 | 248 |
+| textarea | 620 | 262 |
+| dropdown, with four options | 650 | 238 |
+| keyboard | 1,190 | 129 |
+
+The other kinds take from 130 bytes (led, list, a button without a text) to 470 (spinner). A widget's first `w`, `color`, `font` and the like add to that, 67 bytes for a label with five of them, and so do its first handler and each character of its text. A chart takes 4 bytes for each of its `points`.
+
+**An app gets slow long before it is full.** Each new widget takes longer than the last, and so does laying them out. A list took 0.1 s to make 50 rows, 0.4 s for 150 and 0.9 s for 300, and the frame after its 349th row came 2.6 s later. Nothing runs in the meantime, touch included. With many of the cheapest kind it is worse: 1,934 plain containers in a flex column took 22 s to come up. This screen shows five or six rows at a time, so show a page of a long list and fill it again (`.clean()`, then `.add()`) as a person goes on. An app that only ever adds, a log for instance, has to delete its oldest: `rows.push(list.add(line)); if (rows.length > 50) rows.shift().delete();`.
+
+**What still works when it is full.** `.set()`, `.on()`, `.value(text)` on a textarea and `.restart()` of a timer that is not running go on until three quarters are taken, so an app that caught the error can say so in a label it already has. Then they throw the same error. `.delete()`, `.clean()` and the methods that read never throw it, and what is deleted makes room at once. A timer is a new thing as well, so make the one that is to clean up before it is needed.
+
+**A refused call changes nothing.** That goes for all of these calls (a maker, `.add()`, `.addTab()`, `lv.timer()`, `.set()`, `.on()`, `.value(text)` and `.restart()`), whether it is the memory that is short or the nesting that is too deep. No widget, row, tab, timer or handler is made, a widget keeps every prop and the text it had, and none of the memory is taken, so a script can try the same call again as often as it likes.
+
+**A long text is held to the same limits**, by itself: one that would leave less than that is refused. A `password` counts 8 times, and the `options` of an `infinite` roller 32 times, since LVGL makes that many copies of them.
+
+`sys.info().lvglFree` reads what is left. An exception that nobody catches [ends what threw it](#ownership-and-gc-rules-why-scripts-cant-crash-the-firmware) and not the app, but at the top level of a script it does end the app, as any other does.
+
+**How deep widgets can go inside one another** has a limit too, because LVGL needs stack for each level. A widget at the 50th throws `RangeError: too many widgets inside one another: 49 is the most`, where the screen is the first and a page of a tabview is two below it.
+
+**Two things are not covered.** Lists that fill one another, without a border or padding, take memory to draw their round corners: 13 of them were drawn with the memory nearly full and 33 with nothing else there, and more take the board down. `radius: 0` avoids it. The other is a single widget that is far larger than the screen. A button and an LED have a shadow, which LVGL draws in memory that grows with the square of their size. An LED 3,000 pixels across takes the board down: it says `LVGL failed while /apps/big.js ran` on serial and restarts, and does not start the script that did it on that one boot. [Only a failure that LVGL notices](runtime-architecture.md#when-lvgl-fails-all-the-same) ends that way.
 
 ### Writing for more than one screen
 
@@ -590,7 +627,7 @@ The handle has two methods, which work on both kinds and return nothing:
 | `.stop()` | it does not fire | does nothing |
 | `.restart()` | the whole period starts over from now | the timer starts again, with the same period, function and kind |
 
-So a handle can be used for as long as the script keeps it. A timer may stop or restart itself, stop or restart another, and make new ones from inside its own `fn`, and there the last of `.stop()` and `.restart()` counts. A one-shot whose `fn` throws has fired like any other. A script need not keep the handle: a timer nobody holds still fires. When the app is [left](#when-the-app-is-left), its timers go without firing, a one-shot that is waiting included.
+So a handle can be used for as long as the script keeps it. A timer may stop or restart itself, stop or restart another, and make new ones from inside its own `fn`, and there the last of `.stop()` and `.restart()` counts. A one-shot whose `fn` throws has fired like any other. A script need not keep the handle: a timer nobody holds still fires. When the app is [left](#when-the-app-is-left), its timers go without firing, a one-shot that is waiting included. Both `lv.timer()` and a `.restart()` that has to start a timer again throw a `RangeError` when there is [no memory for it](#how-many-widgets-fit).
 
 #### Doing something once a person stops changing it
 
@@ -716,7 +753,7 @@ Credentials are write-only by design: a script can set them but no API hands the
 - `sys.fps()` → panel flushes over the last 1 s window (host-measured)
 - `sys.backlight()` → the level in force, 0–100: the last one set, after clamping and truncating, so `sys.backlight(sys.backlight())` changes nothing. The firmware remembers it, because the hardware cannot be asked. **Every script starts at the board's own level, which is 80 on this one** (`cfg.backlight` in the board sketch), however it was started and whatever the last script set: a launch, a reload of the same script, the corner button, a long-press of BOOT, a push over serial, or a fallback after a script that failed. So an app that dims the panel has nothing to put back when it is left, and an app that wants another level sets it when it starts
 - `sys.backlight(pct)` → sets the level by PWM, clamped 0–100. `0` is the dimmest level and not off: this board never drives the backlight below 12/255, about 5%, so that the picture stays faintly there. That is still easy to take for a crashed board in a lit room. `pct` must genuinely be a number, and everything else throws a `TypeError` rather than being converted, including `null`, `undefined`, `NaN`, booleans, objects and strings (`sys.backlight("80")` throws; convert it yourself). That is stricter than the rest of the API on purpose. JavaScript sends `null`, `false` and `""` to `0`, and a script that dimmed the panel that far by accident would get no error and no clue, as `sys.backlight(cfg.brightness)` would against a config with `"brightness": null`. An `undefined` that is passed throws too: only a call with no argument at all reads. Asking for `0` deliberately works, it just has to be `0`. `Infinity` clamps to 100, and a fraction truncates, so `62.7` is 62.
-- `sys.info()` → `{ model, rev, cores, mhz, flashMB, psramMB, lvgl, quickjs, commit, built }`. `commit` is the git commit that the firmware was built from, as in `"6c47126"`, with `-dirty` after it if its source had changes that are in no commit. `built` is when that was, in UTC: `"2026-12-30T21:06:05Z"`. Both are for a person or a bug report, and both are `null` in a firmware that was [not built with `flash.ps1`](build-and-deploy.md#which-build-a-board-runs), so ask for the function itself to see whether this firmware has it: `typeof sys.gc === "function"`
+- `sys.info()` → `{ model, rev, cores, mhz, flashMB, psramMB, lvgl, quickjs, lvglFree, commit, built }`. `lvglFree` is the free bytes of [the memory that all widgets share](#how-many-widgets-fit), as of this call. Counting them goes over every widget there is, so read it now and then rather than in a loop. `commit` is the git commit that the firmware was built from, as in `"6c47126"`, with `-dirty` after it if its source had changes that are in no commit. `built` is when that was, in UTC: `"2026-12-30T21:06:05Z"`. Both are for a person or a bug report, and both are `null` in a firmware that was [not built with `flash.ps1`](build-and-deploy.md#which-build-a-board-runs), so ask for the function itself to see whether this firmware has it: `typeof sys.gc === "function"`
 - `sys.launch(path)` → asks the firmware to run a different script. It returns immediately and your app keeps running until the current call finishes; the switch happens after that. It cannot be synchronous, because tearing down the VM mid-call would free the function that is executing. Paths are limited to 127 bytes and a longer one throws a `RangeError` rather than being truncated into a request for some other file.
 - `sys.onExit(fn)` → calls `fn` when the app is left, so that it can write what it has not written yet. Returns a function that takes `fn` back. [When the app is left](#when-the-app-is-left) has the rules
 - `sys.pin(path)` → makes that script the one the board boots into, instead of the launcher. Stored in NVS, so it survives reboots and reflashes. Returns `true` on success; throws on a relative path. It does not switch apps: pair it with `sys.launch(path)` if you want both. Any existing pin is replaced without warning, and the path is not checked for existence or against the launcher, so pinning is as permissive as the caller.
@@ -753,7 +790,7 @@ What the three do and do not count:
 | `bytes` | What those take, with their strings and the app's code, as the engine works it out | What is inside a `Map`, a `Set` or a promise, unless it is an object, and a string that only a variable of the running function holds |
 | `blocks` | Every piece of memory that the engine holds, with nothing left out | How large they are |
 
-All three are the script's own. A widget is LVGL's, so one that is never deleted shows only through the handlers it was given. What Wi-Fi, a request or a file has open is in none of them, and that is what `sys.heap()` is for.
+All three are the script's own. A widget is LVGL's, so one that is never deleted shows only through the handlers it was given. Read `sys.info().lvglFree` before and after for those: it falls by what the widgets left behind take. What Wi-Fi, a request or a file has open is in none of them, and that is what `sys.heap()` is for.
 
 ### What time it is
 
@@ -871,6 +908,7 @@ button.on("click", () => { lv.screen().clean(); showOtherScreen(); });
 This is the correctness core of the binding layer; the invariants, in script-author terms:
 
 - Every callback you pass to `.on()` or `lv.timer()` is retained by the C side (`JS_DupValue`) and released exactly once. Event callbacks are released by an `LV_EVENT_DELETE` hook on their widget, timer callbacks along with the timer's handle, once the timer is no longer running and the script has let go of the handle. A one-shot whose handle nobody kept lets go of its callback as soon as that has run.
+- A script that makes too much, or puts widgets too deep inside one another, gets a `RangeError` [before LVGL has too little memory or stack left to draw](#how-many-widgets-fit).
 - A callback that throws is reported over serial (message + stack) and the app keeps running; exceptions never unwind into C.
 - A callback may destroy what invoked it. Stopping your own timer (`const t = lv.timer(200, () => t.stop())`) and deleting the widget you are handling, or a container that holds it, are both safe: the binding layer sees to it that the callback outlives the call.
 - Widget handles are weak: LVGL owns the widget tree, JS holds bare pointers. A handle kept across a `.clean()` of its container refers to a deleted widget, and using it throws `TypeError: widget has been deleted` rather than corrupting anything. Reloads are not a concern either way, since teardown destroys every handle along with the context.

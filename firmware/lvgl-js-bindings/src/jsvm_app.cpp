@@ -232,6 +232,11 @@ static bool startScript(const char *src, const char *name) {
   return jsvm_start(src, name);
 }
 
+static void runFallback() {
+  startScript(kFallbackScript, "built-in fallback");
+  g_current_app[0] = '\0';
+}
+
 // Starts an app. A missing or throwing app falls back to the launcher, and
 // a broken launcher falls back to the built-in screen. Recursion is bounded at
 // one level: the retry always targets the launcher, which takes the built-in
@@ -260,8 +265,7 @@ static void runApp(const char *path) {
       return;
     }
     Serial.println("[app] no launcher, using the built-in screen");
-    startScript(kFallbackScript, "built-in fallback");
-    g_current_app[0] = '\0';
+    runFallback();
   }
 
   updateCornerButton();
@@ -528,7 +532,20 @@ void jsvm_app_begin(const JsvmAppConfig &cfg) {
   // appliance behaviour but never the board.
   const char *pinned = pinnedApp();
   if (pinned) Serial.printf("[app] %s is pinned — skipping the launcher\n", pinned);
-  runApp(pinned ? pinned : g_cfg.launcher);
+
+  // Not the one that LVGL failed under, or the board would restart for ever. After the
+  // launcher not the pinned app either, since those two could take turns.
+  const char *failed = jsvm_failed_script();
+  if (failed && strcmp(failed, g_cfg.launcher) == 0) {
+    Serial.printf("[app] LVGL failed while %s ran, using the built-in screen\n", failed);
+    runFallback();
+    updateCornerButton();
+  } else if (failed && pinned && strcmp(failed, pinned) == 0) {
+    Serial.printf("[app] LVGL failed while %s ran, opening the launcher\n", failed);
+    runApp(g_cfg.launcher);
+  } else {
+    runApp(pinned ? pinned : g_cfg.launcher);
+  }
 
   Serial.println("[app] ready — serial is a JS REPL; 'reload' restarts the app, 'home' opens the launcher");
 }

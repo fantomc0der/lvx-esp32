@@ -1,8 +1,8 @@
 // host_stubs.cpp — implementations for the Arduino/IDF surface the layer needs.
 //
-// Four groups, each small on purpose: Serial (recorded so tests can assert on
-// what a script printed), the heap_caps_* shim over malloc, the clock, and where the
-// stack ends.
+// Five groups, each small on purpose: Serial (recorded so tests can assert on
+// what a script printed), restarting, the heap_caps_* shim over malloc, the clock, and
+// where the stack ends.
 
 #include "Arduino.h"
 
@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "esp_heap_caps.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/task.h"
 #include "host_serial.h"
@@ -86,6 +87,24 @@ bool host_serial_contains_since(size_t mark, const char *needle) {
 HostESP ESP;
 
 uint32_t getCpuFrequencyMhz() { return 240; }
+
+// ---------------------------------------------------------------- restarting
+
+HostRestart host_restart;
+static esp_reset_reason_t g_reset_reason = ESP_RST_POWERON;
+
+esp_reset_reason_t esp_reset_reason(void) { return g_reset_reason; }
+void host_set_reset_reason(esp_reset_reason_t reason) { g_reset_reason = reason; }
+
+extern "C" void esp_restart(void) {
+  if (!host_restart.armed) {
+    fprintf(stderr, "\n[host] the board would restart here, and no test expects it\n");
+    abort();
+  }
+  host_restart.armed = false;
+  g_reset_reason = ESP_RST_SW;
+  longjmp(host_restart.back, 1);
+}
 
 // ---------------------------------------------------------------- heap shim
 
