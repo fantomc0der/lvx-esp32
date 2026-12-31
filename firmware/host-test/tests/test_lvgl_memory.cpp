@@ -38,6 +38,33 @@ static void stop() {
   host_settle();
 }
 
+static uint32_t widgets_in(lv_obj_t *obj) {
+  uint32_t n = 1;
+  for (uint32_t i = 0; i < lv_obj_get_child_count(obj); i++) n += widgets_in(lv_obj_get_child(obj, i));
+  return n;
+}
+
+static uint32_t timers() {
+  uint32_t n = 0;
+  for (lv_timer_t *t = lv_timer_get_next(nullptr); t; t = lv_timer_get_next(t)) n++;
+  return n;
+}
+
+// Runs a call in the script that is there, which has to be refused and to leave everything as
+// it was: the widgets, the timers, and LVGL's free memory to the byte.
+static void check_refused(const std::string &name, const std::string &call) {
+  lv_mem_monitor_t before, after;
+  lv_mem_monitor(&before);
+  const uint32_t had_widgets = widgets_in(lv_screen_active()), had_timers = timers();
+  const size_t mark = host_serial_mark();
+  jsvm_repl_line(("try { " + call + "; console.log('call=went through'); } catch (e) { console.log('call=' + e.name); }").c_str());
+  check_printed((name + " is refused").c_str(), mark, "call", "RangeError");
+  check_eq((name + " makes no widget when it is refused").c_str(), widgets_in(lv_screen_active()), had_widgets);
+  check_eq((name + " makes no timer when it is refused").c_str(), timers(), had_timers);
+  lv_mem_monitor(&after);
+  check_eq((name + " takes no memory when it is refused").c_str(), after.free_size, before.free_size);
+}
+
 // What each script below starts with.
 static const char kPrelude[] = R"js(
 const scr = lv.screen();
@@ -108,13 +135,15 @@ static const struct { const char *name, *holder, *make; } kMade[] = {
 static void making_too_many_throws() {
   for (auto &m : kMade) {
     const std::string name = std::string("too many of ") + m.name;
-    start(name.c_str(), std::string(kPrelude) + "const at = " + m.holder + ", shown = lv.label(scr, { text: 'x' });\n" +
+    start(name.c_str(), std::string(kPrelude) + "const at = " + m.holder + ", i = 0, shown = lv.label(scr, { text: 'x' });\n" +
                             "globalThis.made = until(i => " + m.make + ");\n"
                             "globalThis.again = until(i => " + m.make + ");\n");
     draw();
     size_t mark = host_serial_mark();
     jsvm_repl_line("console.log('stopped=' + (made > 30 && again <= 1))");
     check_printed((name + " is a RangeError, and the screen is drawn").c_str(), mark, "stopped", "true");
+    jsvm_repl_line((std::string("until(() => ") + m.make + ")").c_str());  // drawing can free a little
+    check_refused(std::string("one more ") + m.name, m.make);
     mark = host_serial_mark();
     jsvm_repl_line("shown.set({ text: 'changed' }).on('click', () => {}); console.log('changed=' + (shown.bounds().w > 20))");
     check_printed((name + " leaves what is there open to change").c_str(), mark, "changed", "true");
@@ -161,10 +190,11 @@ static void a_text_too_long_throws() {
   for (auto &t : kTexts) {
     const size_t mark = host_serial_mark();
     start(t.name, std::string(kPrelude) + R"js(
-      let last = 3, stopped = false;
+      let last = 3, stopped = false, w, t;
       for (let n = 1000; n < 4e6 && !stopped; n = n * 5 >> 2) {
         scr.clean();
-        const w = )js" + t.make + R"js(, t = text(n);
+        w = )js" + t.make + R"js(;
+        t = text(n);
         const was = )js" + t.read + R"js(;
         try { )js" + t.set + R"js(; last = n; }
         catch (e) {
@@ -172,10 +202,10 @@ static void a_text_too_long_throws() {
           stopped = )js" + t.read + R"js( === was;
         }
       }
-      scr.clean();
       console.log("refused=" + (stopped && last > 2000 || last));
     )js");
     check_printed((std::string(t.name) + " is held to what LVGL has room for").c_str(), mark, "refused", "true");
+    check_refused(t.name, t.set);
     stop();
   }
 }
@@ -199,6 +229,7 @@ static void a_mode_too_dear_throws() {
     console.log("modes=" + ok);
   )js");
   check_printed("a password or an endless roller out of a long text is held to it as well", mark, "modes", "2");
+  check_refused("a password out of a long text", "field.set({ password: true })");
   stop();
 }
 
@@ -226,9 +257,12 @@ static void a_timer_is_not_restarted_without_room() {
     until(i => all[i % all.length].set({ text: text(100 + i) }));
     until(i => all[all.length - 1 - i].on("press", () => {}));
     const says = fn => { try { fn(); return "ok"; } catch (e) { return e.name; } };
-    console.log("timers=" + [() => stopped.restart(), () => running.restart(), () => at.on("click", () => {}),
+    globalThis.timers = () => console.log("timers=" + [() => stopped.restart(), () => running.restart(), () => at.on("click", () => {}),
                              () => at.delete(), () => stopped.restart()].map(says));
   )js");
+  check_refused("a handler", "all[0].on('click', () => {})");
+  check_refused("a timer that is started again", "stopped.restart()");
+  jsvm_repl_line("timers()");
   check_printed("what needs memory is refused then, and what does not is not", mark, "timers",
                 "RangeError,ok,RangeError,ok,ok");
   stop();
@@ -283,6 +317,11 @@ static void too_deep_throws() {
   )js");
   check_printed("the last level is the one that the message names, for a row and a page too", mark, "last",
                 "true,over,ok,over,ok");
+  jsvm_repl_line("scr.clean(); let deep = scr, list; for (let n = 0; n < most - 2; n++) deep = lv.obj(deep);");
+  jsvm_repl_line("list = lv.list(deep); const tabs = lv.tabview(deep);");
+  check_refused("a widget past the last level", "lv.label(list)");
+  check_refused("a row past the last level", "list.add('row')");
+  check_refused("a page past the last level", "tabs.addTab('tab')");
   stop();
   host_set_task_stack(kHostTaskStackBytes);
 }

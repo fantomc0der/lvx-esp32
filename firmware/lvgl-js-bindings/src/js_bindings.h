@@ -88,12 +88,14 @@ void jsvm_pump();
 
 // What a board's lv_conf.h gives LV_ASSERT_HANDLER, in place of LVGL's endless loop. Says
 // so on Serial and restarts the board. A script that makes too many widgets gets a
-// RangeError long before this. What is left for it is a single thing too large to draw.
+// RangeError long before this. What is left for it is what takes too much to draw:
+// a widget far larger than the screen, or many full-size lists inside one another.
 extern "C" void jsvm_lvgl_failed(void);
 
 // The script that ran when jsvm_lvgl_failed() last restarted the board, if that is what
 // started it this time, or null. Starting it again would most likely end the same way.
-// The supervisor asks this. It has an answer from boot on.
+// The supervisor asks this. It has an answer from boot on. A crash under a script is not
+// such a restart, and gives null.
 const char *jsvm_failed_script();
 
 // ---- storage ---------------------------------------------------------------

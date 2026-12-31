@@ -188,7 +188,7 @@ Another board can have other numbers. All but the label's and the percentages co
 
 ### How many widgets fit
 
-All widgets, their styles and texts and the timers share one memory of about 300 KB, apart from the JavaScript heap. A script can fill half of it with new things. The rest is for changing what is there and for drawing. Past the half, whatever would make something new throws a `RangeError` that a script can catch, and nothing is made: `out of memory for widgets: 142320 of LVGL's 309072 bytes are left, which it needs to draw`. That goes for every maker, `.add()`, `.addTab()` and `lv.timer()`.
+All widgets, their styles and texts and the timers share one memory of about 300 KB, apart from the JavaScript heap. A script can fill half of it with new things. The rest is for changing what is there and for drawing. Past the half, whatever would make something new throws a `RangeError` that a script can catch: `out of memory for widgets: 142320 of LVGL's 309072 bytes are left, which it needs to draw`. That goes for every maker, `.add()`, `.addTab()` and `lv.timer()`.
 
 These are what one takes, and how many there were when the error came, each measured on the board with nothing else on the screen:
 
@@ -211,15 +211,17 @@ The other kinds take from 130 bytes (led, list, a button without a text) to 470 
 
 **An app gets slow long before it is full.** Each new widget takes longer than the last, and so does laying them out. A list took 0.1 s to make 50 rows, 0.4 s for 150 and 0.9 s for 300, and the frame after its 349th row came 2.6 s later. Nothing runs in the meantime, touch included. With many of the cheapest kind it is worse: 1,934 plain containers in a flex column took 22 s to come up. This screen shows five or six rows at a time, so show a page of a long list and fill it again (`.clean()`, then `.add()`) as a person goes on. An app that only ever adds, a log for instance, has to delete its oldest: `rows.push(list.add(line)); if (rows.length > 50) rows.shift().delete();`.
 
-**What still works when it is full.** `.set()`, `.on()`, `.value(text)` on a textarea and `.restart()` of a timer that is not running go on until three quarters are taken, so an app that caught the error can say so in a label it already has. Then they throw the same error and change nothing. `.delete()`, `.clean()` and the methods that read never throw it, and what is deleted makes room at once. A timer is a new thing as well, so make the one that is to clean up before it is needed.
+**What still works when it is full.** `.set()`, `.on()`, `.value(text)` on a textarea and `.restart()` of a timer that is not running go on until three quarters are taken, so an app that caught the error can say so in a label it already has. Then they throw the same error. `.delete()`, `.clean()` and the methods that read never throw it, and what is deleted makes room at once. A timer is a new thing as well, so make the one that is to clean up before it is needed.
 
-**A long text is held to the same limits**, by itself: one that would leave less than that is refused, and the widget keeps the text it had. A `password` counts 8 times, and the `options` of an `infinite` roller 32 times, since LVGL makes that many copies of them.
+**A refused call changes nothing.** That goes for all of these calls (a maker, `.add()`, `.addTab()`, `lv.timer()`, `.set()`, `.on()`, `.value(text)` and `.restart()`), whether it is the memory that is short or the nesting that is too deep. No widget, row, tab, timer or handler is made, a widget keeps every prop and the text it had, and none of the memory is taken, so a script can try the same call again as often as it likes.
+
+**A long text is held to the same limits**, by itself: one that would leave less than that is refused. A `password` counts 8 times, and the `options` of an `infinite` roller 32 times, since LVGL makes that many copies of them.
 
 `sys.info().lvglFree` reads what is left. An exception that nobody catches [ends what threw it](#ownership-and-gc-rules-why-scripts-cant-crash-the-firmware) and not the app, but at the top level of a script it does end the app, as any other does.
 
 **How deep widgets can go inside one another** has a limit too, because LVGL needs stack for each level. A widget at the 50th throws `RangeError: too many widgets inside one another: 49 is the most`, where the screen is the first and a page of a tabview is two below it.
 
-**One thing is not covered: a single widget that is far larger than the screen.** A button and an LED have a shadow, which LVGL draws in memory that grows with the square of their size. An LED 3,000 pixels across takes the board down: it says `LVGL failed while /apps/big.js ran` on serial and restarts, and then does not start [the script that did it](runtime-architecture.md#when-lvgl-fails-all-the-same).
+**Two things are not covered.** Lists that fill one another, without a border or padding, take memory to draw their round corners: 13 of them were drawn with the memory nearly full and 33 with nothing else there, and more take the board down. `radius: 0` avoids it. The other is a single widget that is far larger than the screen. A button and an LED have a shadow, which LVGL draws in memory that grows with the square of their size. An LED 3,000 pixels across takes the board down: it says `LVGL failed while /apps/big.js ran` on serial and restarts, and does not start the script that did it on that one boot. [Only a failure that LVGL notices](runtime-architecture.md#when-lvgl-fails-all-the-same) ends that way.
 
 ### Writing for more than one screen
 
