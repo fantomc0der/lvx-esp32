@@ -1,8 +1,7 @@
 // test_memory.cpp — what sys.heap() and sys.gc() say, and which build a board runs.
 //
-// The build is here because this suite is stamped: it defines the two functions that
-// flash.ps1's build_stamp.cpp does, so it also shows that they are linked in place of the
-// weak ones in jsvm_core.cpp. test_modules is the suite without them.
+// The build is here because this suite is stamped: CMakeLists.txt defines for it what
+// flash.ps1's build_stamp.h does. test_modules is a suite without.
 
 #include "host_test.h"
 
@@ -10,9 +9,6 @@
 #include <sstream>
 
 using namespace host_test;
-
-const char *jsvm_build_commit() { return "abc1234-dirty"; }
-const char *jsvm_build_time() { return "2026-12-30T21:06:05Z"; }
 
 namespace {
 

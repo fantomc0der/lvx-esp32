@@ -140,9 +140,7 @@ uint8_t jsvm_backlight();
 // "-dirty" after it when what was compiled is not what that commit holds. And when it
 // was built, in UTC: "2026-12-30T21:06:05Z". Either is null when the build did not say.
 //
-// flash.ps1 says it, by compiling a build_stamp.cpp of its own into the library for as
-// long as the build runs. That file defines these two, in place of the ones in
-// jsvm_core.cpp that return null and that every other build gets.
+// flash.ps1 says it, and a build by other means does not: see build_info.cpp.
 const char *jsvm_build_commit();
 const char *jsvm_build_time();
 

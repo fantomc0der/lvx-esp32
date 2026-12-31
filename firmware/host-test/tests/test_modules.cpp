@@ -228,8 +228,7 @@ void sys_info_and_heap_have_the_documented_shape() {
                 )JS",
                 "info=true");
 
-  // No suite but test_memory says what it was built from, which is how a build by other
-  // means than flash.ps1 comes out.
+  // Only test_memory is built as flash.ps1 does it. This is a build by other means.
   expect_output("sys: info() says null for a build that nobody stamped",
                 "const { commit, built } = sys.info(); console.log('built=' + [commit === null, built === null]);",
                 "built=true,true");

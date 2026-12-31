@@ -111,6 +111,7 @@ set(HOST_BINDINGS_SOURCES
   ${BINDINGS_DIR}/bindings_lv.cpp
   ${BINDINGS_DIR}/bindings_sys.cpp
   ${BINDINGS_DIR}/bindings_fs.cpp
+  ${BINDINGS_DIR}/build_info.cpp
   stubs/host_stubs.cpp
   stubs/fs_stub.cpp
   stubs/preferences_stub.cpp
@@ -158,6 +159,12 @@ foreach(suite test_ownership test_props test_reentrancy test_reuse test_reload t
     target_link_libraries(${suite} PRIVATE host_bindings_wifi)
   else()
     target_link_libraries(${suite} PRIVATE host_bindings)
+  endif()
+  if(suite STREQUAL test_memory)
+    # Linked in place of the library's own, which knows of no build.
+    target_sources(${suite} PRIVATE ${BINDINGS_DIR}/build_info.cpp)
+    target_compile_definitions(${suite} PRIVATE
+      JSVM_BUILD_COMMIT="abc1234-dirty" JSVM_BUILD_TIME="2026-12-30T21:06:05Z")
   endif()
   # The suites need the warning flags too: host_bindings sets them PRIVATE, so
   # they do not propagate, and test code that nothing checks is how a suite ends

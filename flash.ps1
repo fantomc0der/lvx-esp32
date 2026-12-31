@@ -31,7 +31,7 @@ $Libs = @(
     Join-Path $Firmware 'lvgl-js-bindings'  # the LVGL bindings
 ) | ForEach-Object { '--library', $_ }
 $Sources = @("firmware/boards/$Board", 'firmware/quickjs-ng', 'firmware/lvgl-js-bindings')
-$Stamp = Join-Path $Firmware 'lvgl-js-bindings/src/build_stamp.cpp'
+$Stamp = Join-Path $Firmware 'lvgl-js-bindings/src/build_stamp.h'
 $Fqbn   = 'esp32:esp32:esp32s3:' + (@(
     'PSRAM=opi'                          # ESP32-S3R8 = OCTAL psram. Wrong value -> boot loop.
     'FlashSize=16M'
@@ -86,20 +86,20 @@ function Get-BuildCommit {
     return "$commit"
 }
 
-# Defines the functions that js_bindings.h declares under "build identity". The file is
-# there only while a build runs, so that a later one by other means cannot pass off this
-# commit as its own. Being a file by itself, it is also all that a new time or commit
-# makes arduino-cli compile again: a define on the command line would be everything.
+# What build_info.cpp gets to know about this build. The header is there only while the
+# build runs, or a later one by other means would pass off this commit as its own.
+# arduino-cli compiles a file again when it is newer than its object, or when something it
+# included is newer or gone. So build_info.cpp is made new here, since an object from a
+# build without the header does not have it on its list, and after this build it is
+# compiled again because the header is gone. No other file is: a define on the command
+# line would be a new build of everything.
 function Write-BuildStamp([string]$Commit) {
-    $commitText = if ($Commit) { "`"$Commit`"" } else { 'nullptr' }
     $time = [DateTime]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [Globalization.CultureInfo]::InvariantCulture)
-    [IO.File]::WriteAllText($Stamp, (@(
-        '// Written by flash.ps1 for one build, and removed after it.'
-        '#include "js_bindings.h"'
-        "const char *jsvm_build_commit() { return $commitText; }"
-        "const char *jsvm_build_time() { return `"$time`"; }"
-        ''
-    ) -join "`n"))
+    $lines = @('// Written by flash.ps1 for one build, and removed after it.')
+    if ($Commit) { $lines += "#define JSVM_BUILD_COMMIT `"$Commit`"" }
+    $lines += "#define JSVM_BUILD_TIME `"$time`"", ''
+    [IO.File]::WriteAllText($Stamp, ($lines -join "`n"))
+    [IO.File]::SetLastWriteTimeUtc((Join-Path $Firmware 'lvgl-js-bindings/src/build_info.cpp'), [DateTime]::UtcNow)
 }
 
 $cli = Get-Cli
