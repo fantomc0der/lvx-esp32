@@ -34,6 +34,8 @@ Upstream made the same five changes in [quickjs-ng#1657](https://github.com/quic
 
 Opening the native-USB COM port with DTR and RTS both asserted can reset the S3 into the ROM bootloader — the only serial output is `ESP-ROM:esp32s3-20210327` and the sketch never runs. Recover with an esptool-style sequence: open with both deasserted, pulse RTS high for ~100 ms, drop it, *then* assert DTR (needed for CDC to transmit) and read.
 
+Much more often the same two lines only restart the board, into whatever it boots, so that a script that was running is gone. Which opens do that, and how to avoid it: [Opening the port can restart the board](build-and-deploy.md#opening-the-port-can-restart-the-board).
+
 ## Trap 5: string iteration never advanced (worked around with `-fno-strict-aliasing`)
 
 Without the workaround, `for (const c of str)`, `[...str]` and `Array.from(str)` return the first BMP character forever, so the loop either runs the heap out (`InternalError: out of memory`) or, if it drops each value, spins until the board is reset. `"ab"[Symbol.iterator]()` shows it directly: a second `.next()` returns `"a"` again. Both v0.15.1 and v0.17.0 did this on the board, while upstream v0.17.0 built for x86 (64- and 32-bit, `-O2` and `-Os`) is correct.
