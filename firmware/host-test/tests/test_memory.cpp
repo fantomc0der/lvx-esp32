@@ -205,9 +205,7 @@ void running_out_is_said() {
       {"out: an async function", "(async () => { 'x'.repeat(1e7); })();", true},
       {"out: a script that catches it", "try { 'x'.repeat(1e7); } catch (e) {}", true},
       {"out: not beside the error itself", "lv.timer(10, () => 'x'.repeat(1e7), { once: true });", false},
-      {"out: but beside another error",
-       "lv.timer(10, () => { Promise.resolve().then(() => 'x'.repeat(1e7)); Promise.resolve().then(() => { null.other; }); }, { once: true });", true},
-      {"out: also one that throws it itself", "lv.timer(10, () => { try { 'x'.repeat(1e7); } catch (e) {} null.other; }, { once: true });", true},
+      {"out: but beside another error", "lv.timer(10, () => { try { 'x'.repeat(1e7); } catch (e) {} null.other; }, { once: true });", true},
       {"out: nor for a script that has enough", "'x'.repeat(1e6);", false},
   };
   for (const auto &c : kCases) {

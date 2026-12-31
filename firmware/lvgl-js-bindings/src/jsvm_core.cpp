@@ -265,7 +265,7 @@ void jsvm_report_exception() {
   const char *msg = JS_ToCString(jsvm_ctx, exc);
   Serial.printf("[js] ERROR: %s\n", msg ? msg : "(unprintable)");
   // Any other error is not what says that the memory ran out.
-  if (JS_IsNull(exc) || (msg && strstr(msg, "out of memory"))) g_alloc_failed = false;
+  if (msg && strstr(msg, "out of memory")) g_alloc_failed = false;
   JS_FreeCString(jsvm_ctx, msg);
 
   // A thrown null or undefined carries no stack, so the line above is the whole
