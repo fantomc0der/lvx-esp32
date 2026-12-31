@@ -4384,6 +4384,17 @@ it("cleanups that unmount another tree run one after another, however many there
   eq([log.join(), errors], ["from 0,to 0,from 1,to 1,from 2,to 2", []]);
 }));
 
+it("and so do cleanups that update another tree", () => reporting(async errors => {
+  const { ui, lv, dump } = fresh();
+  const { h, render, useEffect } = ui;
+  const side = lv.obj(lv.screen());
+  const status = render(h("label", null, "none"), side);
+  const Row = ({ n }) => { useEffect(() => () => status.update(h("label", null, "gone " + n)), []); return h("label"); };
+  const tree = render(h("obj", null, Array.from({ length: 30 }, (_, n) => h(Row, { n }))), lv.obj(lv.screen()));
+  tree.unmount();
+  eq([dump(side), errors], ['label "gone 29"\n', []]);
+}));
+
 it("a <row> outside a <list>, a <tab> outside a <tabview> and a tag there is not are named", () => {
   const { ui, screen } = fresh();
   const { h, render } = ui;
