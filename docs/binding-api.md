@@ -10,7 +10,7 @@ Six globals exist in every script: `lv`, `sys`, `fs`, `wifi`, `fetch`, and `cons
 
 The full modern language is available (closures, template literals, BigInt, JSON, `Promise`, `async`/`await` — the host pumps QuickJS's job queue every loop, so promise reactions actually run). There is no `setTimeout`; use [`lv.timer` with `{ once: true }`](#timers).
 
-`Date` is there too, but **the board does not know what time it is**: `new Date()` is some time in January 1970, with or without Wi-Fi. [What time it is](#what-time-it-is) says what to use instead.
+`Date` is there too, but **the board does not know what time it is**: `new Date()` is some time in 1970, with or without Wi-Fi. [What time it is](#what-time-it-is) says what to use instead.
 
 ## lv — widgets
 

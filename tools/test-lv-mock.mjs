@@ -1270,11 +1270,15 @@ it("the log in the binding reference stays small and keeps the latest lines", ()
     eq(got, Array.from(got, (_, k) => line(i - got.length + 1 + k)), "the latest, in order");
   }
   eq([log("x".repeat(20000)), log("next"), history().slice(-2).map(l => l.length)], [true, true, [20000, 4]], "a line over the limit");
+  fs.remove("/log.txt");
+  fs.write("/log.old.txt", "older\n");
+  ({ log, history } = start());
+  eq([log("x".repeat(20000)), history().map(l => l.length)], [true, [5, 20000]], "and one that comes first");
   const undo = fs.fail("append");
   eq(log("refused"), false);
   undo();
   fs.fail("write");
-  eq([log("y".repeat(17000)), history().at(-1)], [false, "next"], "the old file cannot be written");
+  eq([log("y".repeat(17000)), log("next"), history().map(l => l.length)], [true, false, [20000, 17000]], "the old file cannot be written");
 });
 
 it("the clock in the binding reference is null until a server has answered", async () => {
