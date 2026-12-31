@@ -32,11 +32,26 @@ const SEED = [
   { id: 5, text: "Read docs/ui-runtime.md", done: false },
 ];
 
+// Set when there is a store that could not be read. Nothing is saved then, or the demo
+// list would take the place of one that nobody has seen. The next start tries again.
+let unread = false;
+
 function load() {
   if (!fs.available()) return SEED;
+  let raw = null;
   try {
-    const raw = fs.read(STORE);
-    if (!raw) return SEED;
+    raw = fs.read(STORE);
+  } catch (e) {
+    console.log("tasks: " + e.message);  // too large, or no memory for it
+  }
+  // null is also what a file that is not there gives, and only that has no size.
+  if (raw === null && fs.size(STORE) !== null) {
+    unread = true;
+    console.log("tasks: could not read " + STORE + ", so it is left as it is and no change is saved");
+  }
+  if (!raw) return SEED;
+  // A text that is no list can go: it was read, and there is no list in it to lose.
+  try {
     const items = JSON.parse(raw);
     return Array.isArray(items) && items.length ? items : SEED;
   } catch (e) {
@@ -46,7 +61,7 @@ function load() {
 }
 
 function save(items) {
-  if (!fs.available()) return;
+  if (unread || !fs.available()) return;
   fs.write(STORE, JSON.stringify(items));
 }
 
