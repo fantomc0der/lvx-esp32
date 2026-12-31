@@ -1,6 +1,6 @@
 # Binding API
 
-The JavaScript surface exposed by the [`lvgl-js-bindings`](../firmware/lvgl-js-bindings/README.md) library. Deliberately curated, not exhaustive: 17 widget makers plus around 30 module functions and [a table of icons](#symbols), covering the 20% of LVGL that delivers 80% of a small-panel UI. Everything runs on one FreeRTOS task (the same one that runs `lv_timer_handler`), so there is no locking anywhere and callbacks never race the renderer.
+The JavaScript surface exposed by the [`lvgl-js-bindings`](../firmware/lvgl-js-bindings/README.md) library. Deliberately curated, not exhaustive: 18 widget makers plus around 30 module functions and [a table of icons](#symbols), covering the 20% of LVGL that delivers 80% of a small-panel UI. Everything runs on one FreeRTOS task (the same one that runs `lv_timer_handler`), so there is no locking anywhere and callbacks never race the renderer.
 
 This page is the whole API, and everything below is what the firmware provides. There is also an optional layer above it: [`ui-runtime.md`](ui-runtime.md) describes a JSX component model with hooks, written in JavaScript on top of these same calls and bundled into apps that ask for it. It changes how a layout is expressed, not what is available — every prop and every method here means the same thing under it.
 
@@ -18,7 +18,8 @@ The full modern language is available (closures, template literals, BigInt, JSON
 |---|---|
 | `lv.screen()` | the active screen as a widget handle, a [new one on every call](#ownership-and-gc-rules-why-scripts-cant-crash-the-firmware) |
 | `lv.size()` | `{w, h}` of the display in pixels — read it once and compute from it, for the cases percentages cannot express |
-| `lv.obj(parent, props?)` | plain container |
+| `lv.obj(parent, props?)` | a card: the theme's background, border, round corners and padding around whatever is in it |
+| `lv.box(parent, props?)` | [a plain box](#a-box-and-a-card) to group widgets in, with nothing of its own to see or to touch, as large as what is in it |
 | `lv.button(parent, props?)` | `text` prop creates/updates a centered child label |
 | `lv.label(parent, props?)` | |
 | `lv.slider(parent, props?)` | `range: [min, max]`, `value` |
@@ -50,10 +51,15 @@ Accepted at creation and via `.set(props)`. Unknown keys are ignored (scripts sh
 | `flexAlign` | `"center"`, or `["main", "cross"]`; each of `start`, `end`, `center`, `between`, `around`, `evenly`. On a widget with no `flex` it turns that on, as `"row"`, unless the widget was told `"none"` |
 | `align` | `center`, `top-left`, `top-mid`, `top-right`, `left-mid`, `right-mid`, `bottom-left`, `bottom-mid`, `bottom-right`; `x`/`y` are offsets from it. A name that is none of these is ignored |
 | `x`, `y` | pixels from where `align` puts the widget, which until it is given one is the top left of the parent's content area, or `bottom-mid` for a keyboard. Each starts at 0. `x`, `y` and `align` are separate: `.set({ x: 9 })` moves the widget sideways and keeps its `y`, and a new `align` keeps both offsets, so give it with `x: 0, y: 0` to drop them |
+| `gap` | pixels between the children of a widget with `flex`, and between its lines if they wrap, from 0 to 1000 (one outside that is the nearest), or `"theme"` for what the kind starts with: 0 for a box and a list, 8 for an obj, 4 for a button. Children that are placed by hand have none |
 | `text` | labels, buttons, list rows and checkboxes |
-| `bg`, `color` | background / text color: `"#RRGGBB"` string or `0xRRGGBB` number. An LED's `color` is the lamp's. On a slider, a bar and a switch `bg` is the track behind the filled part, and on an arc the square box |
-| `indicatorColor` | slider, bar, arc and switch: the color of [the filled part](#the-filled-part-and-the-knob), which on a switch shows while it is on. A color, or `"theme"` for the one it starts with |
+| `textAlign` | `"left"`, `"center"` or `"right"`: where the lines of a text are in [the width it has](#text-in-its-label), or `"theme"`. What is inside a widget takes it on, as it does `color` and `font`. A name that is none of these is ignored |
+| `longMode` | label only: what is done with [text wider than its `w`](#text-in-its-label). `"wrap"` until set, `"dots"`, `"clip"`, `"scroll"` or `"circular"` |
+| `bg`, `color` | background / text color: `"#RRGGBB"` string or `0xRRGGBB` number. `bg` can also be `"none"`, which shows what is behind, or `"theme"` for [what the widget starts with](#a-box-and-a-card). An LED's `color` is the lamp's. On a slider, a bar and a switch `bg` is the track behind the filled part, and on an arc the square box |
+| `opacity` | from 0, which cannot be seen, to 1, or `"theme"`: how much the widget covers what is behind it, [with everything in it](#opacity). A number outside that is the nearest, and what is no number is ignored |
+| `indicatorColor` | slider, bar, arc, spinner and switch: the color of [the filled part](#the-filled-part-and-the-knob), which on a switch shows while it is on. A color, or `"theme"` for the one it starts with |
 | `knobColor` | slider, arc and switch: the color of [the knob](#the-filled-part-and-the-knob), or `"theme"` |
+| `trackColor` | arc and spinner: the color of [the ring behind the filled part](#the-filled-part-and-the-knob), or `"theme"` |
 | `font` | `14`, `16`, `20`, `28`, or `40` (the compiled-in montserrat sizes). All five draw the same characters: printable ASCII, `°`, `•` and [the icons in `lv.symbol`](#symbols), and nothing else |
 | `range` | `[min, max]` for slider/bar/arc, Y axis for chart. Both ends may be the same number, or the larger one may come first, which turns the widget round: a slider, a bar and an arc then start at the larger one and are filled from the smaller. For a slider, a bar and an arc [how wide it can be](#how-wide-a-range-can-be) is limited |
 | `value` | number for slider/bar/arc, boolean for switch/checkbox/led, selected index for roller/dropdown, [active tab's index](#which-tab-is-shown) for tabview, text for textarea |
@@ -65,15 +71,70 @@ Accepted at creation and via `.set(props)`. Unknown keys are ignored (scripts sh
 | `border`, `borderColor` | border width (pixels) and color |
 | `scroll` | boolean: whether a drag scrolls what does not fit. [What it starts as](#touch-and-scrolling) depends on the widget |
 | `clickable` | boolean: whether the widget takes touches. Most do [until told otherwise](#touch-and-scrolling), a plain `lv.obj` included. An arc also needs [its knob](#an-arcs-knob) |
+| `disabled` | boolean, `false` until set: grays out a button, list row, slider, switch, arc, checkbox, roller, dropdown or textarea and [lets nobody use it](#disabled). Does nothing on the other kinds |
 | `hidden` | boolean, `false` until set. What is hidden is not drawn, nor is anything in it, and takes [no touches](#touch-and-scrolling) |
 | `placeholder`, `maxLength` | textarea only: what an empty field shows, and how many characters it holds, `0` for any number. Text from a script is cut to it, a password as well, and so is what the field holds when the limit is lowered |
 | `password`, `oneLine` | textarea only: booleans, `false` until set. A field with `oneLine` is as tall as its line whatever its `h`, which it has again when that is turned off |
 | `rotation`, `angles` | arc only: where the ring starts and ends, as `[start, end]` in degrees clockwise from the right, `[135, 45]` until set, and a number of degrees to turn both by. [How they combine](#angles-and-values) |
 | `knob` | arc only: boolean, `true` until set. `false` makes the arc [a pure indicator](#an-arcs-knob), with no knob and not touchable, and `true` makes it a dial again |
-| `arcWidth` | arc only: how wide its line is in pixels, the ring and the filled part alike, from 0 to 100 (one outside that is the nearest), or `"theme"` for the 12 it starts with. [What is left in the middle](#the-size-of-the-ring-and-the-knob), and how large the knob is, follow from it |
+| `arcWidth` | arc and spinner: how wide its line is in pixels, the ring and the filled part alike, from 0 to 100 (one outside that is the nearest), or `"theme"` for the 12 it starts with. [What is left in the middle](#the-size-of-the-ring-and-the-knob), and how large the knob is, follow from it |
 | `points`, `divs` | chart only: point count, from 1 to 1024 (one outside that is the nearest), `[hDiv, vDiv]` grid lines. A point takes 4 bytes of [the memory that all widgets share](#how-many-widgets-fit). More `points` than before leave the values where they are, at the right end, with room to the left of them, and fewer keep the newest |
 | `seriesColor` | chart only, **at creation only**: the line color. Ignored by `.set()`, since the series is created with the widget. |
 | `bar` | tabview only: tab-bar height in pixels |
+
+### A box and a card
+
+`lv.obj` is a card: 130 x 130 with a background, a border of 2 pixels, round corners and 13 pixels of padding, and it scrolls and takes touches. `lv.box` is for grouping. It has none of that, is as large as what is in it until it is given a `w` or an `h`, and a finger goes through it to whatever is behind:
+
+```js
+const row = lv.box(lv.screen(), { w: "100%", flex: "row", flexAlign: ["between", "center"], gap: 8 });
+lv.label(row, { text: "Volume" });
+lv.slider(row, { w: 150, value: 40 });
+```
+
+Every prop works on a box as it does on an obj, so `bg`, `radius` or `border` give it that one part of a card, `clickable: true` makes it one thing to tap, and `scroll: true` lets a drag scroll what does not fit. A percentage inside a box needs a size to be a part of, so give the box a `w` for children with `w: "50%"`.
+
+**`bg` takes two words beside a color.** `"none"` is no background, on any widget: what is behind shows through, while the border, the text and the children stay. `"theme"` takes back both a color and a `"none"`, which on a box is none and on an obj the card's. A screen with `bg: "none"` is white, since there is nothing behind it.
+
+On firmware older than these, `lv.box` is not there, so calling it throws a `TypeError`, and `bg: "none"` and `bg: "theme"` are black.
+
+### Text in its label
+
+A label with no `w` is as wide as its text, on one line, so there is nothing to align and nothing too wide. With a `w`, `textAlign` says where each line is in it, and `longMode` what happens to a text that is wider:
+
+| `longMode` | A text that is too wide |
+|---|---|
+| `"wrap"` | goes on in the next line, and the label gets taller unless it has an `h`. What a label starts as |
+| `"dots"` | is cut to the `h` and ends in `...`. That needs an `h` of less than two lines for a single one, 16 in the default font: without an `h` it wraps |
+| `"clip"` | is one line, cut off at the edge |
+| `"scroll"` | is one line that moves to its end and back, over and over |
+| `"circular"` | is one line that runs round, over and over |
+
+```js
+const title = lv.label(lv.screen(), { w: 120, h: 16, longMode: "dots", text: "A long name for a song" });
+const total = lv.label(lv.screen(), { y: 30, w: 120, textAlign: "right", text: "12.50" });
+```
+
+The two that move are drawn again all the time, as long as the text does not fit. A button's `text` is in a label that LVGL makes for it, as wide as the text. For any of this put an `lv.label` of your own in the button. In a textarea `textAlign` aligns what is typed.
+
+### Opacity
+
+`opacity: 0.5` mixes the widget half and half with what is behind it, and with it everything inside: a child with 0.5 in a parent with 0.5 is seen at a quarter. Each thing is mixed by itself, so where two overlap, a child and its parent's background say, the lower one shows through the upper. It takes no more [memory for widgets](#how-many-widgets-fit) than any other prop. A widget with `opacity: 0` cannot be seen and still takes touches and its place in a `flex`, unlike one that is `hidden`. A screen with less than 1 shows white behind it.
+
+### Disabled
+
+A widget with `disabled: true` is drawn grayer, with everything in it, and no finger does anything to it. It raises none of [the events](#events), and its value stays what it is, while a script goes on setting that and every prop as before. `disabled: false` brings back both the look and the touches, and a `clickable: false` that was there still holds.
+
+```js
+const send = lv.button(lv.screen(), { align: "center", text: "Send", disabled: true });
+```
+
+It is for what a person operates: a button, a row of a list, a slider, a switch, an arc, a checkbox, a roller, a dropdown and a textarea. On any other kind it does nothing, and it does not go on to what is inside one: a slider in a disabled button can still be dragged. To turn off a whole form, disable each of its inputs.
+
+- **A touch stops there.** What is behind a disabled widget does not get it, unlike one with `clickable: false`.
+- **A finger that is on it when it is disabled** [is let go of](#touch-and-scrolling).
+- **An open dropdown closes**, without a `"cancel"`, since a script did it.
+- **A disabled textarea takes nothing from a keyboard** that has it as its [target](#widget-methods). The keyboard still raises its own events, and its tick key and the one to leave still raise `"ready"` and `"cancel"` on the field too. A tap on the field may still show its cursor.
 
 ### How wide a range can be
 
@@ -184,6 +245,7 @@ How large each widget is, in pixels and with its padding and border, until a `w`
 | dropdown | 130 | 36 | its font for the height. The width is the same for any options. `options: ["a long option that goes on and on"]` is 130 x 36, `font: 28` is 130 x 50 |
 | spinner | 130 | 130 | nothing |
 | led | 26 | 26 | nothing |
+| box | 0 | 0 | what is in it, with its padding. `pad: 8` is 16 x 16 |
 | the row `.add()` returns | 165 (`"100%"`) | 33 | the width inside its list, and the lines of its caption. `text: "a\nb"` is 165 x 49 |
 | the page `.addTab()` returns | 320 (`"100%"`) | 107 (the rest) | its tabview, less the 65 of the tab bar, which `bar` sets |
 
@@ -235,7 +297,7 @@ Three tools, in the order you should reach for them.
 **Percentages and `flex`, for anything whose parent is already sized.** This is most of a layout, and it needs no arithmetic:
 
 ```js
-const bar = lv.obj(lv.screen(), { w: "100%", h: "20%", flex: "row", flexAlign: ["evenly", "center"] });
+const bar = lv.box(lv.screen(), { w: "100%", h: "20%", flex: "row", flexAlign: ["evenly", "center"] });
 lv.label(bar, { text: "left" });
 lv.label(bar, { text: "right" });
 ```
@@ -317,7 +379,7 @@ function Picker() {
 render(<Picker />);
 ```
 
-Only a finger opens and closes the list. There is no prop or method for that, or for the side it opens on. The numbers in this section are for this board, as measured in [the host build](host-test.md).
+Only a finger opens the list, and there is no prop or method for that, or for the side it opens on. A finger closes it too, and so does [`disabled: true`](#disabled). The numbers in this section are for this board, as measured in [the host build](host-test.md).
 
 #### Where it opens and how large it is
 
@@ -382,25 +444,28 @@ A widget is made with these, and each of the props can be changed and changed ba
 | button, slider, switch, arc, bar, checkbox, roller | `true` | `false` | `"none"` |
 | the row `.add()` returns | `true` | `false` | `"row"` |
 | label | `false` | `true` | `"none"` |
-| spinner | `false` | `false` | `"none"` |
+| spinner, box | `false` | `false` | `"none"` |
 
-A widget that is not clickable raises no `"press"`, `"pressing"`, `"longpress"`, `"release"` or `"click"`, and a touch goes to whatever is under it. So a tap on the caption of a button is the button's, and a label needs `clickable: true` to be tapped itself. A plain `lv.obj` over other widgets takes their touches unless it is given `clickable: false`. That is about the one widget: what is inside it can still be touched, while hiding a widget covers everything in it. The tab buttons and pages of a tabview and the open list of a dropdown are widgets of their own to LVGL, so `clickable: false` does not stop a new touch on those.
+A widget that is not clickable raises no `"press"`, `"pressing"`, `"longpress"`, `"release"` or `"click"`, and a touch goes to whatever is under it. So a tap on the caption of a button is the button's, and a label needs `clickable: true` to be tapped itself. A plain `lv.obj` over other widgets takes their touches unless it is given `clickable: false`, and an `lv.box` does not. That is about the one widget: what is inside it can still be touched, while hiding a widget covers everything in it. The tab buttons and pages of a tabview and the open list of a dropdown are widgets of their own to LVGL, so `clickable: false` does not stop a new touch on those.
 
-**Taking touch away ends the press in progress.** When a widget under a finger gets `clickable: false` or `hidden: true`, when something it is in is hidden, or when an arc loses its knob, the press is over there and then. The widget raises nothing more for it but [the `"release"`](#one-release-for-each-press) when the finger lifts, neither a `"pressing"` nor a `"click"` nor a `"change"`, its value stays what it was, and the finger is ignored by everything until it is lifted and put down again. It makes no difference whether the prop comes from a handler of the widget, from another widget's, from a timer or from a render, or whether it is put back at once: `w.set({ clickable: false }).set({ clickable: true })` is how to let go of a finger. Other handlers of the event that is being handled still run. A row that is picked in a dropdown is the one case with something left to hear: its `"cancel"` comes first, after the finger has lifted, and the `"change"` that belongs to the pick follows even if the `"cancel"` handler took touch away.
+**Taking touch away ends the press in progress.** When a widget under a finger gets `clickable: false`, `hidden: true` or `disabled: true`, when something it is in is hidden, or when an arc loses its knob, the press is over there and then. The widget raises nothing more for it but [the `"release"`](#one-release-for-each-press) when the finger lifts, neither a `"pressing"` nor a `"click"` nor a `"change"`, its value stays what it was, and the finger is ignored by everything until it is lifted and put down again. It makes no difference whether the prop comes from a handler of the widget, from another widget's, from a timer or from a render, or whether it is put back at once: `w.set({ clickable: false }).set({ clickable: true })` is how to let go of a finger. Other handlers of the event that is being handled still run. A row that is picked in a dropdown is the one case with something left to hear: its `"cancel"` comes first, after the finger has lifted, and the `"change"` that belongs to the pick follows even if the `"cancel"` handler took touch away.
 
 A finger on a dropdown's open list counts as one on the dropdown, and one on a tab button, or swiping the pages, as one on the tabview. A swipe that ends this way goes back to the page it started from. `scroll: false` does the same to a finger that is scrolling that very widget: it stops where it is, or at the edge if it was pulled past it, and what the finger was put down on raises nothing more but its `"release"`.
+
+A `disabled` widget takes no touches either, but [keeps them from what is behind it](#disabled).
 
 On firmware older than these rules, `scroll: true` does nothing once scrolling is off, `flex: "none"` is ignored, turning `oneLine` off loses the field's `h`, and only an arc's drag ends when it stops being clickable, while every other widget goes on hearing the finger until it lifts.
 
 ### The filled part and the knob
 
-A slider, a bar, an arc and a switch are drawn in up to three parts, and have a prop for the color of each:
+A slider, a bar, an arc, a spinner and a switch are drawn in up to three parts, and have a prop for the color of each:
 
 | Widget | Track | Filled part | Knob |
 |---|---|---|---|
 | slider | `bg` | `indicatorColor` | `knobColor` |
 | bar | `bg` | `indicatorColor` | has none |
-| arc | no prop | `indicatorColor` | `knobColor` |
+| arc | `trackColor` | `indicatorColor` | `knobColor` |
+| spinner | `trackColor` | `indicatorColor`, the part that goes round | has none |
 | switch | `bg`, seen while it is off | `indicatorColor`, seen while it is on | `knobColor` |
 
 ```js
@@ -412,7 +477,7 @@ ring.set({ indicatorColor: "#43A047" });   // the break is green
 
 None of these has text of its own, so `color` does nothing to them but pass to labels inside. A color is written as it is for `bg`, and a value that is no color, `false` for one, is ignored. Each color can be set at any time, whether or not the part shows at the moment: a switch that is off keeps its `indicatorColor` for when it is on, and an arc without a knob its `knobColor` for when it has one again.
 
-**`"theme"` takes back what a script has set**, and the part looks as it does on a widget that was never given the prop. It works for `indicatorColor`, `knobColor` and `arcWidth`, and for no other prop: `bg: "theme"` is black.
+**`"theme"` takes back what a script has set**, and the part looks as it does on a widget that was never given the prop. It works for `indicatorColor`, `knobColor`, `trackColor`, `arcWidth`, `bg`, `opacity`, `gap` and `textAlign`, and for no other prop: `color: "theme"` is black.
 
 On firmware older than these props they are ignored like any other unknown key, and the parts keep the theme's look.
 
@@ -649,7 +714,7 @@ On firmware older than this rule, setting a textarea's text raises `"change"` as
 - `.addTab(name)` — tabviews only; returns the tab's content container
 - `.push(n)` — charts only; appends to the series, shifting left when full. A number outside the `range` is drawn at its edge, one [too large for 32 bits](#how-wide-a-range-can-be) too. 2147483647 itself is LVGL's mark for no value, and leaves a gap
 - `.target(textarea)` — keyboards only; types into that field from now on. `null` detaches the keyboard, so its keys type nowhere. Anything else throws a `TypeError`, `undefined` and a missing argument included. Deleting the field detaches the keyboard by itself, and a handler of either one may delete the other as well as its own
-- `.clean()` — deletes all children (their callbacks are released via the DELETE hooks). Throws a `TypeError` on a textarea, a roller and a tabview, which LVGL builds out of children they cannot do without. The other fourteen kinds, list rows and tab pages allow it
+- `.clean()` — deletes all children (their callbacks are released via the DELETE hooks). Throws a `TypeError` on a textarea, a roller and a tabview, which LVGL builds out of children they cannot do without. The other fifteen kinds, list rows and tab pages allow it
 - `.delete()` — deletes this one widget and its subtree, leaving its siblings alone. Any handler may delete its own widget, or anything that contains it, on the spot, with this or with `.clean()`: the rest of the handler still runs, the widget's other handlers do not, and every handle to what was deleted throws from then on. Deleting a tab page takes its tab out of the bar as well. The page that is shown stays, and if it is the one deleted, the next takes its place, or the one before when there is none after. No `"change"` is raised, and a tabview with no tabs left takes new ones. Firmware older than this rule leaves the tab in the bar, where it and those after it each show the page of the next. Throws on the screen itself
 - `.index()` / `.index(n)` — read or set this widget's position among its parent's children. Moving an existing widget is how a reordered list keeps the widgets it already had. A negative `n` counts from the end. With `count` children, any `n >= count` or `n < -count` does nothing. Two moves mean more than the order of drawing and layout: a button's or a row's `text` goes to the first label inside it, so a label of yours moved ahead of the caption takes over the next `.set({ text })`, and a tab page moved among its tabview's pages is shown by the tab whose place it took, since the tabs stay where they are (and that is the tab that goes if the page is deleted)
 - `.bounds()` — `{ x, y, w, h }` of the content area in screen coordinates; combine with the `x, y` from a pointer event to place children under a finger

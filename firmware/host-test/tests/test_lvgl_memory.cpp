@@ -127,6 +127,7 @@ static const struct { const char *name, *holder, *make; } kMade[] = {
     {"dropdown", "lv.obj(scr)", "lv.dropdown(at, { options: ['a', 'b'] })"},
     {"spinner", "lv.obj(scr)", "lv.spinner(at)"},
     {"led", "lv.obj(scr)", "lv.led(at)"},
+    {"box", "lv.obj(scr)", "lv.box(at)"},
     {"list row", "lv.list(scr, { w: '100%', h: '100%' })", "at.add('r' + i)"},
     {"tab", "lv.tabview(scr)", "at.addTab('t' + i)"},
     {"timer", "lv.obj(scr)", "lv.timer(1e6, () => {})"},
@@ -282,6 +283,21 @@ static void a_wide_arc_is_drawn_in_what_is_left() {
   stop();
 }
 
+// An opacity is no layer, which for one box over the whole screen would be 220 KB.
+static void an_opacity_is_drawn_in_what_is_left() {
+  start("boxes that can be seen through", std::string(kPrelude) + R"js(
+    let at = scr;
+    for (let i = 0; i < 9; i++) at = lv.box(at, { w: "100%", h: "100%", bg: "#204060", opacity: 0.9 });
+    lv.button(at, { text: "a button", disabled: true });
+    const all = [], small = lv.obj(scr, { w: 1, h: 1 });
+    until(() => all.push(lv.label(small, { text: "l" })));
+    until(i => all[i % all.length].set({ text: text(500 + i) }));
+  )js");
+  draw();
+  check("nine boxes with an opacity and a disabled button are drawn with the memory nearly full", true);
+  stop();
+}
+
 static size_t deepest(lv_obj_t *obj) {
   size_t most = 0;
   for (uint32_t i = 0; i < lv_obj_get_child_count(obj); i++) {
@@ -388,6 +404,7 @@ int main() {
   changes_stop_later();
   a_timer_is_not_restarted_without_room();
   a_wide_arc_is_drawn_in_what_is_left();
+  an_opacity_is_drawn_in_what_is_left();
   too_deep_throws();
   a_failure_restarts_the_board();
   const int status = report("test_lvgl_memory");

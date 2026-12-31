@@ -22,7 +22,7 @@ import { SYMBOLS, deriveSymbols, findUnknownSymbols, findUndrawable, describeUnd
   from "./font-glyphs.mjs";
 import { transformJsx } from "./jsx.mjs";
 import { KEYWORDS, PUNCTUATORS } from "./js-tokens.mjs";
-import { MADE_WITHOUT, MADE_FLEX, RAISES, makeLv } from "./lv-mock.mjs";
+import { CAN_BE_DISABLED, MADE_WITHOUT, MADE_FLEX, RAISES, makeLv } from "./lv-mock.mjs";
 
 let passed = 0;
 const failures = [];
@@ -53,7 +53,8 @@ const model = deriveModel(cSource);
 eq(model.classOfTag.get("label"), "label", "lv.label builds an lv_label");
 eq(model.classOfTag.get("button"), "button", "lv.button builds an lv_button");
 eq(model.classOfTag.get("switch"), "switch", "lv.switch builds an lv_switch");
-eq(model.classOfTag.size, 17, "all 17 makers are mapped");
+eq(model.classOfTag.size, 18, "all 18 makers are mapped");
+eq(model.tagOfClass.get("obj"), "obj", "a class that two makers share goes by the first");
 
 // The restrictions, as the methods themselves state them.
 const only = m => [...(model.classesOfMethod.get(m) ?? [])].sort();
@@ -666,7 +667,11 @@ eq(kinds("value"), "arc bar checkbox dropdown led roller slider switch tabview t
    "the kinds a helper handles, over two uses");
 eq(kinds("seriesColor"), "chart", "a key only the maker reads");
 ok(!props.set.has("seriesColor"), "and .set() does not");
-eq(kinds("textAlign"), "absent", "a key nothing reads");
+eq(kinds("bg"), "any", "bg is applied to every widget by one helper");
+eq(kinds("longMode"), "label", "a key only read for labels");
+eq(kinds("disabled"), "arc button checkbox dropdown list_button roller slider switch textarea", "the kinds that can be disabled");
+eq(kinds("trackColor"), "arc spinner", "a key read for two kinds");
+eq(kinds("textColor"), "absent", "a key nothing reads");
 
 // A new prop, read by `read` and applied by `apply`, with nothing else touched.
 const PAD = '  in.number("pad", &p->pad);\n';
@@ -744,24 +749,29 @@ const propsQuiet = (src, what) => badKeys(src, [], what);
 
 // ---- what it must catch
 
-badKeys(`lv.label(p, { textAlign: "center" })`, ["textAlign"], "an unknown key to a maker");
-badKeys(`const l = lv.label(p, {});\nl.set({ opacity: 1 });`, ["opacity"], "an unknown key to .set()");
-badKeys(`lv.label(p, {}).on("click", f).set({ gap: 1 })`, ["gap"], "through a chain");
+badKeys(`lv.label(p, { textColor: "center" })`, ["textColor"], "an unknown key to a maker");
+badKeys(`const l = lv.label(p, {});\nl.set({ opaque: 1 });`, ["opaque"], "an unknown key to .set()");
+badKeys(`lv.label(p, {}).on("click", f).set({ lead: 1 })`, ["lead"], "through a chain");
 badKeys(`lv.label(p, { points: 8 })`, ["points"], "a chart prop on a label");
-badKeys(`lv.label(p, { "gap": 1, wrap, onClick() { go(1, 2); } })`, ["gap", "wrap", "onClick"],
+badKeys(`lv.label(p, { "lead": 1, wrap, onClick() { go(1, 2); } })`, ["lead", "wrap", "onClick"],
         "quoted, shorthand and method keys");
-badKeys(`lv.label(f(a, b), { gap: 1 })`, ["gap"], "after a parent with commas in it");
-badKeys(`lv.label(p, { ...base, gap: 1, [k]: 2 })`, ["gap"], "beside a spread and a computed key");
+badKeys(`lv.label(f(a, b), { lead: 1 })`, ["lead"], "after a parent with commas in it");
+badKeys(`lv.label(p, { ...base, lead: 1, [k]: 2 })`, ["lead"], "beside a spread and a computed key");
 badKeys(`const c = lv.chart(p, { seriesColor: 1 });\nc.set({ seriesColor: 2 });`, ["seriesColor"],
         "a creation-only key in .set()");
-eq(badProps(`lv.label(p, {\n  w: 1,\n  gap: 2,\n})`).map(p => p.line), [3], "at the key's own line");
+eq(badProps(`lv.label(p, {\n  w: 1,\n  lead: 2,\n})`).map(p => p.line), [3], "at the key's own line");
 
 const said = src => badProps(src).map(describeBadProp).join("; ");
 eq(said(`lv.obj(p, { flexAling: "center" })`),
    `"flexAling" on lv.obj() is not a prop, did you mean "flexAlign"?`, "a typo gets a suggestion");
-eq(said(`lv.obj(p, { gap: 4 })`), `"gap" on lv.obj() is not a prop`, "a name near nothing does not");
+eq(said(`lv.obj(p, { lead: 4 })`), `"lead" on lv.obj() is not a prop`, "a name near nothing does not");
 eq(said(`lv.label(p, { pionts: 4 })`), `"pionts" on lv.label() is not a prop`,
    "nor is a prop of another widget suggested");
+eq(said(`lv.box(p, { disabled: true })`), `"disabled" does nothing on lv.box(): only lv.button, a list's row, lv.slider, ` +
+   `lv.switch, lv.arc, lv.checkbox, lv.roller, lv.dropdown, lv.textarea can use it`, "a row among the kinds is named");
+eq(said(`lv.box(p, { range: [0, 1] }); lv.list(p, { longMode: "clip" })`),
+   `"range" does nothing on lv.box(): only lv.slider, lv.bar, lv.arc, lv.chart can use it; ` +
+   `"longMode" does nothing on lv.list(): only lv.label can use it`, "a box is checked as any other kind");
 eq(said(`const l = lv.label(p);\nl.set({ points: 8 });`),
    `"points" does nothing on l (an lv.label): only lv.chart can use it`, "a wrong kind names the right one");
 ok(/only read when the widget is created/.test(said(`lv.chart(p).set({ seriesColor: 2 })`)),
@@ -770,17 +780,17 @@ ok(/only read when the widget is created/.test(said(`lv.chart(p).set({ seriesCol
 // ---- what it must not catch
 
 propsQuiet(`lv.chart(p, { points: 8, seriesColor: "#fff", w: "50%" })`, "valid keys");
-propsQuiet(`lv.label(p, { text: f({ gap: 1 }), x: a ? 1 : 2, y: (1, 2) })`, "names inside a value");
-propsQuiet("lv.label(p, { text: `${a, gap, b}`, w: 1 })", "a comma inside a template substitution");
+propsQuiet(`lv.label(p, { text: f({ lead: 1 }), x: a ? 1 : 2, y: (1, 2) })`, "names inside a value");
+propsQuiet("lv.label(p, { text: `${a, lead, b}`, w: 1 })", "a comma inside a template substitution");
 propsQuiet(`lv.label(p, opts)`, "props in a variable");
-propsQuiet(`lv.label(...args, { gap: 1 })`, "a spread argument");
-propsQuiet(`lv.label(p, { gap: 1 }.x)`, "a literal that is not the argument");
+propsQuiet(`lv.label(...args, { lead: 1 })`, "a spread argument");
+propsQuiet(`lv.label(p, { lead: 1 }.x)`, "a literal that is not the argument");
 propsQuiet(`lv.label(p, { get text() { return 1; } })`, "an accessor");
-propsQuiet(`function f(l) { l.set({ gap: 1 }); }`, "a widget of unknown kind");
-propsQuiet(`cache.set({ gap: 1 })`, "a .set() on something else");
-propsQuiet(`lv.timer(5, { gap: 1 })`, "a call that makes no widget");
-propsQuiet(`lv.label(p, { gap: 1 });  // check-js-api: ignored prop on purpose`, "a line marked on purpose");
-badKeys(`lv.label(p, { gap: 1 });  // check-js-api: wrong kind on purpose`, ["gap"],
+propsQuiet(`function f(l) { l.set({ lead: 1 }); }`, "a widget of unknown kind");
+propsQuiet(`cache.set({ lead: 1 })`, "a .set() on something else");
+propsQuiet(`lv.timer(5, { lead: 1 })`, "a call that makes no widget");
+propsQuiet(`lv.label(p, { lead: 1 });  // check-js-api: ignored prop on purpose`, "a line marked on purpose");
+badKeys(`lv.label(p, { lead: 1 });  // check-js-api: wrong kind on purpose`, ["lead"],
         "the methods' marker does not cover props");
 
 // ---- JSX
@@ -799,10 +809,10 @@ eq(saidJsx(`<label name="x" />`), `"name" does nothing on <label>: only <tab> ca
    "the runtime's own prop on another tag");
 eq(saidJsx(`<button onClik={f} />`), `"onClik" on <button> is not a prop, did you mean "onClick"?`,
    "a mistyped event");
-badAttrs(`<obj {...rest} gap={1}><label wrap>{x ? <led opacity={1} /> : null}</label></obj>`,
-         ["gap", "wrap", "opacity"], "nested elements, bare attributes, and beside a spread");
+badAttrs(`<obj {...rest} lead={1}><label wrap>{x ? <led opaque={1} /> : null}</label></obj>`,
+         ["lead", "wrap", "opaque"], "nested elements, bare attributes, and beside a spread");
 badAttrs(`<tabview><tab label="a" /></tabview>`, ["label"], "an unknown attribute on a parent-made tag");
-eq(inJsx(`<obj {...rest}\n  w={1}\n  gap={2}\n/>`).map(p => p.line), [3], "at the attribute's own line");
+eq(inJsx(`<obj {...rest}\n  w={1}\n  lead={2}\n/>`).map(p => p.line), [3], "at the attribute's own line");
 
 eq(saidJsx(`<bar defaultValue={1} />`), `"defaultValue" does nothing on <bar>: only <slider>, <switch>, <arc>, ` +
    `<checkbox>, <roller>, <dropdown>, <textarea>, <tabview> can use it`, "the runtime's defaultValue on something nobody can change");
@@ -817,12 +827,16 @@ badAttrs(`<button key={1} ref={r} children="x" onClick={f} onLongPress={g} w={4}
 badAttrs(`<chart seriesColor="#fff" />`, [], "a creation-only prop");
 badAttrs(`<list><row text="a" onClick={f} /></list>`, [], "a row's text");
 badAttrs(`<tabview><tab name="a" pad={2} /></tabview>`, [], "a tab's name");
-badAttrs(`<obj {...{ gap: 1 }} />`, [], "a spread");
-badAttrs(`<Card gap={1} /> `, [], "a component's props");
-badAttrs(`const s = "<label gap={1} />"; // <label gap={1} />`, [], "a string and a comment");
-badAttrs(`<label\n  gap={1}  // check-js-api: ignored prop on purpose\n  wrap\n/>`, ["wrap"],
+badAttrs(`<list><row text="a" disabled gap={4} opacity={0.5} points={3} knob /></list>`, ["points", "knob"], "a row is checked by its class");
+badAttrs(`<tabview><tab name="a" bg="none" disabled text="b" /></tabview>`, ["disabled", "text"], "and a page by that of an obj");
+eq(saidJsx(`<box longMode="dots" disabled />`), `"longMode" does nothing on <box>: only <label> can use it; "disabled" does nothing ` +
+   `on <box>: only <button>, <row>, <slider>, <switch>, <arc>, <checkbox>, <roller>, <dropdown>, <textarea> can use it`, "a box");
+badAttrs(`<obj {...{ lead: 1 }} />`, [], "a spread");
+badAttrs(`<Card lead={1} /> `, [], "a component's props");
+badAttrs(`const s = "<label lead={1} />"; // <label lead={1} />`, [], "a string and a comment");
+badAttrs(`<label\n  lead={1}  // check-js-api: ignored prop on purpose\n  wrap\n/>`, ["wrap"],
          "a marked attribute, and only that line");
-badAttrs(`<label gap={1} /* check-js-api: ignored prop on purpose */ />`, [], "marked in a block comment");
+badAttrs(`<label lead={1} /* check-js-api: ignored prop on purpose */ />`, [], "marked in a block comment");
 
 const nested = (src, expected, what) =>
   eq(findWrongJsxParents(src, jsx, "test.jsx").map(p => `${p.line} ${describeWrongJsxParent(p)}`), expected, what);
@@ -924,6 +938,11 @@ for (const name of ["NOT_A_PROP", "EVENTS", "PARENT_MADE", "INPUT", "addTab"]) {
      table(rowsOf("kSized").map(([tag, props, ...size]) => [tag, props.replaceAll("'", '"'), ...size])),
      "and with the props it gives a size for, as kSized[] does");
 }
+
+// ---------------------------------------------------------------- what can be disabled
+
+eq(CAN_BE_DISABLED.map(tag => tag === "row" ? "list_button" : tag).sort().join(" "), kinds("disabled"),
+   "the mock disables the kinds that the C does");
 
 // ---------------------------------------------------------------- events
 
@@ -1070,7 +1089,7 @@ for (const eol of ["\n", "\r\n", "\r", "\u2028", "\u2029"]) {
   const lines = (...all) => all.join(eol);
   finds(lines("f(`a", "×", "${b}", "é`, 'c\\", "è')"), ["2:d7", "4:e9", "5:e8"], `on lines that ${name} ends`);
   finds(lines("", 'f("é");  // check-js-api: undrawable character on purpose', 'f("è");'), ["3:e8"], `a marked line that ${name} ends`);
-  badKeys(lines("", "lv.label(p, { gap: 1 });  // check-js-api: ignored prop on purpose", "lv.label(p, { wrap: 1 });"), ["wrap"],
+  badKeys(lines("", "lv.label(p, { lead: 1 });  // check-js-api: ignored prop on purpose", "lv.label(p, { wrap: 1 });"), ["wrap"],
           `and one for the props that ${name} ends`);
 }
 
@@ -1118,8 +1137,8 @@ try {
 
   // The same for props, in each kind of file the tool reads.
   for (const [name, text, expected] of [
-    ["bad.js", `const l = lv.label(lv.screen(), {});\nl.set({ gap: 1 });\n`, /bad\.js:2  "gap" on l /],
-    ["bad.jsx", `const a = 1;\nrender(<label gap={1} />);\n`, /bad\.jsx:2  "gap" on <label>/],
+    ["bad.js", `const l = lv.label(lv.screen(), {});\nl.set({ lead: 1 });\n`, /bad\.js:2  "lead" on l /],
+    ["bad.jsx", `const a = 1;\nrender(<label lead={1} />);\n`, /bad\.jsx:2  "lead" on <label>/],
     ["bad.js", `const r = lv.roller(lv.screen());\nlv.label(r);\n`, /bad\.js:2  lv\.label\(\) is given an lv\.roller/],
     ["bad.jsx", `const a = 1;\nrender(<roller><label /></roller>);\n`, /bad\.jsx:2  <label> cannot go inside <roller>/],
     ["bad.js", `const s = 1;\nlv.symbol.tick;\n`, /bad\.js:2  lv\.symbol\.tick is not a symbol/],

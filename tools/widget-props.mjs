@@ -303,7 +303,7 @@ function distance(a, b) {
 }
 
 // The nearest name, if it is near enough to be what was meant: one edit per
-// three letters, two at most, so that `gap` is not taken for `pad`.
+// three letters, two at most, so that `gab` is not taken for `pad`.
 function nearest(key, names) {
   const limit = Math.min(2, Math.floor(key.length / 3));
   let best = null, at = limit + 1;
@@ -337,6 +337,10 @@ function literalKeys(tokens, open) {
   return out;
 }
 
+// The classes of what a parent makes, which no maker names: test_props in the host build
+// checks that they are.
+const PARENT_MADE_CLASS = { row: "list_button", tab: "obj" };
+
 // Reports { line, key, where, allowed, createOnly, suggestion } for every key in
 // a literal passed to a maker or to .set() that the widget it is for ignores.
 // `allowed` is null when no widget reads the key.
@@ -356,7 +360,7 @@ export function findBadProps(src, props, model) {
       const kinds = props.all.get(key);
       problems.push({
         line, key, where,
-        allowed: kinds ? [...kinds].map(c => `lv.${props.tagOfClass.get(c) ?? c}`) : null,
+        allowed: kinds ? [...kinds].map(c => c === "list_button" ? "a list's row" : `lv.${props.tagOfClass.get(c) ?? c}`) : null,
         createOnly: props.create.has(key) && fits(kinds),
         suggestion: props.all.has(key) ? null
           : nearest(key, [...known].filter(([, k]) => fits(k)).map(([name]) => name)),
@@ -382,25 +386,23 @@ export function findBadProps(src, props, model) {
 }
 
 // The same for the attributes of JSX elements. A component's props are its own
-// business, so only lowercase tags are looked at. A <row> or <tab> is a widget
-// LVGL makes, whose class our C does not name, so its props are only checked for
-// existing at all.
+// business, so only lowercase tags are looked at.
 export function findBadJsxProps(src, jsx, file) {
   const { props, classOfTag, anywhere, made } = jsx;
   const skip = skippedLines(src);
   const problems = [];
 
   transformJsx(src, file, ({ name: tag, attrs }) => {
-    const cls = classOfTag.get(tag);
-    if (!cls && !made.has(tag)) return;
-    const fits = kinds => !kinds || !cls || kinds.has(cls);
+    const cls = classOfTag.get(tag) ?? PARENT_MADE_CLASS[tag];
+    if (!cls) return;
+    const fits = kinds => !kinds || kinds.has(cls);
     const owners = key => [...made].filter(([, prop]) => prop === key).map(([t]) => t);
     for (const { name: key, line } of attrs) {
       if (skip.has(line) || anywhere.includes(key) || made.get(tag) === key) continue;
       const known = props.all.has(key);
       const kinds = props.all.get(key);
       if (known && fits(kinds)) continue;
-      const tags = known ? [...kinds].map(c => props.tagOfClass.get(c) ?? c) : [];
+      const tags = known ? [...kinds].map(c => c === "list_button" ? "row" : props.tagOfClass.get(c) ?? c) : [];
       const allowed = [...tags, ...owners(key)].map(t => `<${t}>`);
       problems.push({
         line, key, where: `<${tag}>`,

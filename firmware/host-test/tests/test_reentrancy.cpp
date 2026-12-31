@@ -58,14 +58,14 @@ const VALUES = {
   align: "center", text: "x", bg: "#112233", color: "#112233", borderColor: "#112233",
   seriesColor: "#112233", font: 16, range: [0, 50], angles: [0, 90], divs: [2, 3],
   flex: "row", flexAlign: ["center", "end"], options: ["a", "b"], placeholder: "p",
-  duration: 500, sweep: 90, w: 40, h: 40,
+  duration: 500, sweep: 90, w: 40, h: 40, textAlign: "center", longMode: "clip",
 };
 const valueOfKey = key => (key in VALUES ? VALUES[key] : 1);
 
 // The props whose value is looked at but never converted, being a flag, a colour or
 // a list, and the kinds of widget whose value is a number or text.
 const AS_IT_IS = ["bg", "color", "borderColor", "seriesColor", "indicatorColor", "knobColor", "scroll", "hidden",
-                  "clickable", "knob", "infinite", "password", "oneLine", "flexAlign", "range", "angles",
+                  "clickable", "disabled", "trackColor", "knob", "infinite", "password", "oneLine", "flexAlign", "range", "angles",
                   "divs", "options"];
 const VALUED = ["slider", "bar", "arc", "roller", "dropdown", "tabview", "textarea"];
 const isConverted = (kind, key) => (key === "value" ? VALUED.includes(kind) : !AS_IT_IS.includes(key));
@@ -126,7 +126,7 @@ function keysRead(give) {
 }
 
 const KINDS = ["obj", "button", "label", "slider", "switch", "arc", "list", "chart", "tabview",
-               "textarea", "keyboard", "bar", "checkbox", "roller", "dropdown", "spinner", "led"];
+               "textarea", "keyboard", "bar", "checkbox", "roller", "dropdown", "spinner", "led", "box"];
 build("obj");
 const COMMON = keysRead(p => w.set(p));
 let keyCount = 0;

@@ -44,7 +44,7 @@ The rule that keeps the split honest: **a module hands its callbacks to the core
 
 `jsvm_core.cpp` is also the composition root, so it is the one place naming the modules: it calls each `js_install_*()` on every start, since a reload builds a fresh context. Modules holding state across calls also expose a teardown, which the core runs after the script's [exit handlers](#exit-handlers) and before any widget is deleted. Today only `wifi` needs one. `sys`, `fs` and `wifi` can be compiled out entirely with `-DJSVM_WITH_SYS=0` / `-DJSVM_WITH_FS=0` / `-DJSVM_WITH_WIFI=0`, which is what makes the library usable on a board with no radio or no storage without editing it.
 
-Per-widget files were considered and rejected. `lv_binding_js` needs them because a React reconciler wants per-component prop diffing; here all seventeen widgets share one `apply_props`, so a widget is an enum value, a `switch` case, and a table row. Seventeen files of ten lines would be more structure describing less code.
+Per-widget files were considered and rejected. `lv_binding_js` needs them because a React reconciler wants per-component prop diffing; here all eighteen widgets share one `apply_props`, so a widget is an enum value, a `switch` case, and a table row. Eighteen files of ten lines would be more structure describing less code.
 
 That choice is what let the component runtime land in the app layer rather than in C: a reconciler needs create, set, delete and reorder, and a single shared `apply_props` already gave it the second of those for every widget at once.
 
@@ -109,7 +109,7 @@ The script source is read into a PSRAM buffer, evaluated, and freed; QuickJS cop
 
 Take `lv.button(parent, { text: "Scan", w: 84 })`.
 
-All seventeen constructors are the same C function. `js_lv_make` is registered once per widget type with `JS_NewCFunctionMagic`, and QuickJS passes back the `magic` integer it was registered with, which is the `WidgetKind` enum value. That is why adding a widget type is a two-line change rather than a new function.
+All eighteen constructors are the same C function. `js_lv_make` is registered once per widget type with `JS_NewCFunctionMagic`, and QuickJS passes back the `magic` integer it was registered with, which is the `WidgetKind` enum value. That is why adding a widget type is a two-line change rather than a new function.
 
 The call reads the props into C values, and then unwraps its parent with `jsvm_arg_widget()`, which is `JS_GetOpaque2` against the widget class ID: it both fetches the `lv_obj_t*` and type-checks the JS object, throwing if a script passes something that is not a widget. It creates the LVGL object, applies the values, and wraps the result. That order is a safety rule, explained under [Script that runs while arguments are converted](#script-that-runs-while-arguments-are-converted).
 
@@ -426,4 +426,4 @@ The allocator has one non-negotiable rule, learned by crashing: `js_malloc_usabl
 
 One script file per app, no module system and no `import`; `sys.launch()` switches whole apps rather than composing them. Five font sizes, whichever montserrat faces `lv_conf.h` compiles in, because each one costs flash. No `setTimeout`; `lv.timer` with `{ once: true }` fills that role. One `fetch` in flight at a time.
 
-The surface is 17 widget makers and around 30 module functions, held there because every addition is a permanent maintenance and correctness obligation, and the [stated risk](design-rationale.md) was scope creep rather than scarcity. Two of the original limitations have since been spent deliberately rather than eroded: `fs` exists because an app that cannot keep a config or cache a response has to be rewritten to change a setting, and `textarea`/`keyboard` exist because Wi-Fi setup needs a password typed on the panel with nothing else attached. Each was a case where the missing binding pushed the work onto every app author instead of paying for it once.
+The surface is 18 widget makers and around 30 module functions, held there because every addition is a permanent maintenance and correctness obligation, and the [stated risk](design-rationale.md) was scope creep rather than scarcity. Two of the original limitations have since been spent deliberately rather than eroded: `fs` exists because an app that cannot keep a config or cache a response has to be rewritten to change a setting, and `textarea`/`keyboard` exist because Wi-Fi setup needs a password typed on the panel with nothing else attached. Each was a case where the missing binding pushed the work onto every app author instead of paying for it once.

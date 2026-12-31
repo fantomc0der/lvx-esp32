@@ -149,7 +149,7 @@ void props_may_be_missing() {
                       made += lv[tag](lv.screen(), none).set(none).index() >= 0;
                   console.log('made=' + tags.length + ' ' + made);
                 )JS",
-                "made=17 68");
+                "made=18 72");
 }
 
 // ---- sizes ------------------------------------------------------------------
@@ -1004,6 +1004,10 @@ void a_part_is_drawn_in_its_color() {
       {"lv.bar(s, { x: 40, y: 40, w: 200, h: 20, value: 50 })", "indicatorColor"},
       {"lv.arc(s, { x: 40, y: 20, w: 130, h: 130, value: 50 })", "indicatorColor"},
       {"lv.arc(s, { x: 40, y: 20, w: 130, h: 130, value: 50 })", "knobColor"},
+      {"lv.arc(s, { x: 40, y: 20, w: 130, h: 130, value: 50 })", "trackColor"},
+      {"lv.spinner(s, { x: 40, y: 20, w: 130, h: 130 })", "indicatorColor"},
+      {"lv.spinner(s, { x: 40, y: 20, w: 130, h: 130 })", "trackColor"},
+      {"lv.box(s, { x: 40, y: 20, w: 130, h: 130 })", "bg"},
       {"lv.switch(s, { x: 40, y: 40, w: 100, h: 50, value: true })", "indicatorColor"},
       {"lv.switch(s, { x: 40, y: 40, w: 100, h: 50, value: true })", "knobColor"},
   };
@@ -1063,20 +1067,21 @@ void a_switch_that_is_turning_on_takes_a_color() {
 // A color that is taken back leaves the widget no style of its own, however often. And one
 // that was never given one gets none from it.
 void a_part_given_back_to_the_theme_has_no_style_left() {
-  run_script("const s = lv.screen(); lv.arc(s).set({ indicatorColor: 'theme', knobColor: 'theme', arcWidth: 'theme' }); lv.arc(s);"
-             "const w = lv.arc(s); for (const c of ['red', 'theme', 1, 2, 'theme', 'theme'])"
-             "  w.set({ indicatorColor: c, knobColor: c, arcWidth: c });");
+  run_script("const s = lv.screen(), all = v => ({ indicatorColor: v, knobColor: v, trackColor: v, arcWidth: v, bg: v, gap: v,"
+             "  opacity: v, textAlign: v === 'theme' ? v : 'right' }); lv.arc(s).set(all('theme')); lv.arc(s);"
+             "const w = lv.arc(s); for (const c of ['red', 'theme', 1, 2, 'theme', 'theme']) w.set(all(c));");
   check_eq("parts: the theme's word alone makes no style", on_screen(0)->style_cnt, on_screen(1)->style_cnt);
   lv_style_value_t v;
   for (const lv_style_selector_t part : {LV_PART_MAIN, LV_PART_INDICATOR, LV_PART_KNOB})
-    for (const lv_style_prop_t prop : {LV_STYLE_ARC_COLOR, LV_STYLE_ARC_WIDTH, LV_STYLE_BG_COLOR})
+    for (const lv_style_prop_t prop : {LV_STYLE_ARC_COLOR, LV_STYLE_ARC_WIDTH, LV_STYLE_BG_COLOR, LV_STYLE_BG_OPA,
+                                       LV_STYLE_PAD_ROW, LV_STYLE_PAD_COLUMN, LV_STYLE_OPA, LV_STYLE_TEXT_ALIGN})
       check("parts: and after others it leaves none", lv_obj_get_local_style_prop(on_screen(2), prop, &v, part) != LV_STYLE_RES_FOUND);
   jsvm_stop();
   host_settle();
 }
 
-// How wide the line of an arc is for what a script gives. tools/test-lv-mock.mjs tries the
-// same rows on the mock.
+// How wide the line of an arc or a spinner is for what a script gives. tools/test-lv-mock.mjs
+// tries the same rows on the mock.
 void an_arcs_width_is_held_to_what_can_be_drawn() {
   static const struct { const char *given; int32_t held; } kRings[] = {
       {"0", 0}, {"1", 1}, {"20", 20}, {"99", 99}, {"100", 100}, {"101", 100}, {"-1", 0}, {"-2147483648", 0},
@@ -1084,7 +1089,8 @@ void an_arcs_width_is_held_to_what_can_be_drawn() {
       {"7.9", 7}, {"'8'", 8}, {"false", 0}, {"'thick'", 0}, {"({ valueOf: () => 9 })", 9},
   };
   for (const auto &c : kRings)
-    for (const char *how : {"lv.arc(lv.screen(), { arcWidth: P })", "lv.arc(lv.screen(), { arcWidth: 8 }).set({ arcWidth: P })"}) {
+    for (const char *how : {"lv.arc(lv.screen(), { arcWidth: P })", "lv.arc(lv.screen(), { arcWidth: 8 }).set({ arcWidth: P })",
+                            "lv.spinner(lv.screen(), { arcWidth: P })"}) {
       std::string script = how;
       script.replace(script.find("P }"), 1, c.given);
       check(("props: evaluates: " + script).c_str(), run_script(script.c_str()));
@@ -1093,6 +1099,285 @@ void an_arcs_width_is_held_to_what_can_be_drawn() {
       jsvm_stop();
       host_settle();
     }
+}
+
+// ---- a look for any widget ----------------------------------------------------
+
+// What a script gives, and what LVGL has then: pixels, and an opacity of its own, from 0 to
+// 255, or -1 for one that is ignored. tools/test-lv-mock.mjs tries the same rows on the mock.
+struct Held { const char *given; int32_t held; };
+const Held kGaps[] = {
+    {"0", 0}, {"1", 1}, {"20", 20}, {"999", 999}, {"1000", 1000}, {"1001", 1000}, {"-1", 0}, {"-2147483648", 0},
+    {"3e9", 1000}, {"2 ** 32", 1000}, {"Infinity", 1000}, {"NaN", 0}, {"7.9", 7}, {"'8'", 8}, {"false", 0},
+};
+const Held kOpacities[] = {
+    {"0", 0}, {"1", 255}, {"0.5", 128}, {"0.2", 51}, {"-0.1", 0}, {"-Infinity", 0}, {"1.01", 255}, {"128", 255},
+    {"Infinity", 255}, {"'0.5'", 128}, {"true", 255}, {"false", 0}, {"''", 0}, {"({ valueOf: () => 0.2 })", 51},
+    {"NaN", -1}, {"'half'", -1}, {"({})", -1},
+};
+
+void gap_and_opacity_are_held_to_what_can_be_drawn() {
+  auto own = [](lv_obj_t *w, lv_style_prop_t prop) {
+    lv_style_value_t v;
+    return lv_obj_get_local_style_prop(w, prop, &v, LV_PART_MAIN) == LV_STYLE_RES_FOUND ? v.num : -1;
+  };
+  auto each = [&](const char *key, const char *given, auto &&look) {
+    for (const char *before : {"", "0.4", "'theme'"}) {
+      const std::string set = std::string("({ ") + key + ": " + (*before ? before : given) + " })";
+      std::string script = "lv.box(lv.screen(), " + set + ")";
+      if (*before) script += std::string(".set({ ") + key + ": " + given + " })";
+      check(("look: evaluates: " + script).c_str(), run_script(script.c_str()));
+      look("look: " + script, on_screen(0), strcmp(before, "0.4") == 0);
+      jsvm_stop();
+      host_settle();
+    }
+  };
+  for (auto &c : kGaps)
+    each("gap", c.given, [&](const std::string &name, lv_obj_t *w, bool) {
+      check_eq((name + ", between lines").c_str(), own(w, LV_STYLE_PAD_ROW), c.held);
+      check_eq((name + ", between columns").c_str(), own(w, LV_STYLE_PAD_COLUMN), c.held);
+    });
+  for (auto &c : kOpacities)
+    each("opacity", c.given, [&](const std::string &name, lv_obj_t *w, bool had) {
+      check_eq(name.c_str(), own(w, LV_STYLE_OPA), c.held < 0 && had ? 102 : c.held);
+    });
+}
+
+// Children of a flex layout stand that far apart, along it and from one line to the next.
+void a_gap_is_between_children() {
+  static const struct { const char *props; int32_t dx, dy; } kGrids[] = {
+      {"flex: 'row', gap: 7", 27, 0}, {"flex: 'column', gap: 7", 0, 17}, {"flex: 'row', gap: 0", 20, 0},
+      {"flex: 'row'", 20, 0}, {"flex: 'row-wrap', w: 30, gap: 7", 0, 17}, {"gap: 7", 0, 0},
+  };
+  for (auto &g : kGrids) {
+    run_script((std::string("const b = lv.box(lv.screen(), { ") + g.props + " }); for (let i = 0; i < 2; i++) lv.box(b, { w: 20, h: 10 });").c_str());
+    lv_obj_t *box = on_screen(0), *a = lv_obj_get_child(box, 0), *b = lv_obj_get_child(box, 1);
+    lv_obj_update_layout(box);
+    check_eq((std::string("gap: ") + g.props + ", across").c_str(), b->coords.x1 - a->coords.x1, g.dx);
+    check_eq((std::string("gap: ") + g.props + ", down").c_str(), b->coords.y1 - a->coords.y1, g.dy);
+    jsvm_stop();
+    host_settle();
+  }
+}
+
+// An opacity goes for what is in the widget as well, and two of them are multiplied. None of
+// them makes LVGL draw to a layer first, which takes more memory than there may be.
+void an_opacity_goes_for_what_is_inside() {
+  lv_display_set_flush_cb(lv_display_get_default(), flush_to_panel);
+  auto red = [](const char *outer, const char *inner) {
+    run_script((std::string("lv.screen().set({ bg: 0 }); const b = lv.box(lv.screen(), { w: 90, h: 90, bg: 0, opacity: ") + outer +
+                " }); lv.box(b, { w: 80, h: 80, bg: '#ff0000', opacity: " + inner + " })").c_str());
+    for (lv_obj_t *w : {on_screen(0), lv_obj_get_child(on_screen(0), 0)})
+      check_eq("opacity: no layer is made for it", lv_obj_get_layer_type(w), LV_LAYER_TYPE_NONE);
+    lv_obj_invalidate(lv_screen_active());
+    lv_refr_now(nullptr);
+    const int level = g_panel[40 * kPanelW + 40] >> 11;  // of 31
+    jsvm_stop();
+    host_settle();
+    return level;
+  };
+  check_eq("opacity: 1 is all of the color", red("1", "1"), 31);
+  check_eq("opacity: 0 is none of it", red("1", "0"), 0);
+  check_eq("opacity: nor is one that is around it", red("0", "1"), 0);
+  const int half = red("1", "0.5"), around = red("0.5", "1"), both = red("0.5", "0.5");
+  check("opacity: 0.5 is half of it", half >= 15 && half <= 16);
+  check_eq("opacity: wherever it is given", around, half);
+  check("opacity: and two of those are a quarter", both >= 7 && both <= 8);
+}
+
+// Where the ink of a label starts and ends, in the columns of the panel.
+std::pair<int, int> ink(const char *script) {
+  run_script(script);
+  lv_obj_invalidate(lv_screen_active());
+  lv_refr_now(nullptr);
+  int from = kPanelW, to = -1;
+  for (int y = 0; y < kPanelH; y++)
+    for (int x = 0; x < kPanelW; x++)
+      if (g_panel[y * kPanelW + x] != 0) from = std::min(from, x), to = std::max(to, x);
+  jsvm_stop();
+  host_settle();
+  return {from, to};
+}
+
+void text_is_aligned_inside_a_label() {
+  lv_display_set_flush_cb(lv_display_get_default(), flush_to_panel);
+  auto at = [](const std::string &label, const char *box = "") {
+    return ink(("lv.screen().set({ bg: 0 }); const b = lv.box(lv.screen(), { w: 300, h: 90, color: '#ffffff', " + std::string(box) +
+                " }); lv.label(b, { text: 'HH', " + label + " })").c_str());
+  };
+  const auto left = at("w: 200"), center = at("w: 200, textAlign: 'center'"), right = at("w: 200, textAlign: 'right'");
+  const int wide = left.second - left.first;
+  check("textAlign: starts on the left", left.first < 3 && wide > 10);
+  check("textAlign: 'center' is in the middle", abs(center.first + center.second - 199) <= 2);
+  check("textAlign: 'right' ends on the right", right.second > 196 && right.second < 200);
+  check("textAlign: 'left' is where it starts", at("w: 200, textAlign: 'left'") == left);
+  check("textAlign: a name that is none is ignored", at("w: 200, textAlign: 'middle'") == left);
+  check("textAlign: what is in a widget has it from there", at("w: 200", "textAlign: 'right'") == right);
+  check("textAlign: unless it has one of its own", at("w: 200, textAlign: 'left'", "textAlign: 'right'") == left);
+  check("textAlign: a label with no w has no room to move in", at("textAlign: 'right'") == left);
+}
+
+// What a label does with a text that does not fit its `w`. An `h` of one line is what "dots"
+// needs, since it wraps the text and cuts it at the height.
+void a_label_does_what_its_long_mode_says() {
+  lv_display_set_flush_cb(lv_display_get_default(), flush_to_panel);
+  const char *const kText = "text: 'one two three four five six', w: 60";
+  auto tall = [&](const std::string &props) {
+    run_script((std::string("lv.label(lv.screen(), { ") + kText + props + " })").c_str());
+    lv_obj_t *w = on_screen(0);
+    lv_obj_update_layout(w);
+    const int32_t h = lv_obj_get_height(w);
+    const std::string shown = lv_label_get_text(w);
+    jsvm_stop();
+    host_settle();
+    return std::to_string(h) + (shown.find("...") == std::string::npos ? "" : " dots");
+  };
+  check("longMode: wraps until told otherwise", tall("") == tall(", longMode: 'wrap'") && atoi(tall("").c_str()) >= 48);
+  check_text("longMode: 'clip' is one line", tall(", longMode: 'clip'").c_str(), "16");
+  check_text("longMode: 'scroll' is one line", tall(", longMode: 'scroll'").c_str(), "16");
+  check_text("longMode: 'circular' is one line", tall(", longMode: 'circular'").c_str(), "16");
+  check_text("longMode: 'dots' with an h ends in dots", tall(", h: 16, longMode: 'dots'").c_str(), "16 dots");
+  check_text("longMode: 'dots' without one wraps", tall(", longMode: 'dots'").c_str(), tall("").c_str());
+  check_text("longMode: a name that is none is ignored", tall(", longMode: 'none'").c_str(), tall("").c_str());
+
+  // A new text is cut in its turn, and one that fits is shown whole.
+  run_script((std::string("globalThis.w = lv.label(lv.screen(), { ") + kText + ", h: 16, longMode: 'dots' })").c_str());
+  lv_obj_t *w = on_screen(0);
+  lv_refr_now(nullptr);
+  jsvm_repl_line("w.set({ text: 'six' })");
+  lv_refr_now(nullptr);
+  check_text("longMode: a text that fits has no dots", lv_label_get_text(w), "six");
+  jsvm_repl_line("w.set({ text: 'seven eight nine ten' })");
+  lv_refr_now(nullptr);
+  check("longMode: the next that does not has them", strstr(lv_label_get_text(w), "...") != nullptr);
+  jsvm_repl_line("w.set({ longMode: 'wrap' })");
+  lv_refr_now(nullptr);
+  check_text("longMode: and all of it is back once it wraps", lv_label_get_text(w), "seven eight nine ten");
+  jsvm_stop();
+  host_settle();
+
+  // Those two move, for as long as the text is too wide.
+  for (const char *mode : {"scroll", "circular"})
+    for (const bool wide : {true, false}) {
+      run_script((std::string("lv.label(lv.screen(), { text: 'one two three four', w: ") + (wide ? "60" : "250") + ", longMode: '" +
+                  mode + "' })").c_str());
+      lv_refr_now(nullptr);
+      const Panel first = g_panel;
+      bool moved = false;
+      for (int i = 0; i < 20; i++) {
+        host_tick(100);
+        lv_refr_now(nullptr);
+        moved = moved || g_panel != first;
+      }
+      check((std::string("longMode: '") + mode + (wide ? "' moves a text that is too wide" : "' leaves one that fits")).c_str(), moved == wide);
+      jsvm_stop();
+      host_settle();
+    }
+}
+
+// lv.box(): there for its children, and nothing of its own to see.
+void a_box_is_plain() {
+  lv_display_set_flush_cb(lv_display_get_default(), flush_to_panel);
+  const auto draw = [](const char *js) {
+    run_script(js);
+    lv_obj_invalidate(lv_screen_active());
+    lv_refr_now(nullptr);
+    const Panel seen = g_panel;
+    jsvm_stop();
+    host_settle();
+    return seen;
+  };
+  const Panel bare = draw("lv.label(lv.screen(), { text: 'x' })");
+  check("box: a label in one is drawn as without", draw("lv.label(lv.box(lv.screen()), { text: 'x' })") == bare);
+  check("box: and nothing around it, however large",
+        draw("lv.label(lv.box(lv.screen(), { w: 200, h: 100 }), { text: 'x' })") == bare);
+  check("box: unlike an obj", draw("lv.label(lv.obj(lv.screen()), { text: 'x' })") != bare);
+  check("box: a border has the color it is given",
+        draw("lv.box(lv.screen(), { w: 50, h: 50, border: 2, borderColor: '#ff8800' })") != draw(""));
+  check("box: bg \"theme\" is none, as it was made",
+        draw("lv.label(lv.box(lv.screen(), { w: 200, h: 100, bg: 1 }).set({ bg: 'theme' }), { text: 'x' })") == bare);
+  check("box: bg \"none\" is none too",
+        draw("lv.label(lv.box(lv.screen(), { w: 200, h: 100, bg: 1 }).set({ bg: 'none' }), { text: 'x' })") == bare);
+
+  run_script("lv.label(lv.box(lv.screen(), { pad: 5 }), { text: 'Hello' }); lv.label(lv.screen(), { text: 'Hello' })");
+  lv_obj_update_layout(on_screen(0));
+  check_eq("box: as wide as what is in it", lv_obj_get_width(on_screen(0)), lv_obj_get_width(on_screen(1)) + 10);
+  check_eq("box: and as high", lv_obj_get_height(on_screen(0)), lv_obj_get_height(on_screen(1)) + 10);
+  jsvm_stop();
+  host_settle();
+}
+
+// The numbers that docs/binding-api.md gives for a card, and for the gap of some kinds.
+void a_card_is_as_the_docs_say() {
+  static const struct { const char *tag; int32_t pad, border, gap; } kLooks[] = {
+      {"obj", 13, 2, 8}, {"box", 0, 0, 0}, {"list", 13, 2, 0}, {"button", 13, 0, 4},
+  };
+  for (auto &l : kLooks) {
+    run_script((std::string("lv.") + l.tag + "(lv.screen())").c_str());
+    lv_obj_t *w = on_screen(0);
+    check_eq((std::string("card: the padding of ") + l.tag).c_str(), lv_obj_get_style_pad_left(w, LV_PART_MAIN), l.pad);
+    check_eq((std::string("card: the border of ") + l.tag).c_str(), lv_obj_get_style_border_width(w, LV_PART_MAIN), l.border);
+    check_eq((std::string("card: the gap between rows of ") + l.tag).c_str(), lv_obj_get_style_pad_row(w, LV_PART_MAIN), l.gap);
+    check_eq((std::string("card: and between columns of ") + l.tag).c_str(), lv_obj_get_style_pad_column(w, LV_PART_MAIN), l.gap);
+    jsvm_stop();
+    host_settle();
+  }
+}
+
+// The five props that an obj takes to look like a box, which a box does without.
+void an_obj_can_be_made_as_plain() {
+  lv_display_set_flush_cb(lv_display_get_default(), flush_to_panel);
+  Panel seen[2];
+  int i = 0;
+  for (const char *make : {"lv.box(s, { w: 100, h: 60 })", "lv.obj(s, { w: 100, h: 60, bg: 'none', border: 0, pad: 0, radius: 0, scroll: false })"}) {
+    run_script((std::string("const s = lv.screen(); s.set({ bg: '#123456' }); lv.label(") + make + ", { text: 'x' })").c_str());
+    lv_obj_invalidate(lv_screen_active());
+    lv_refr_now(nullptr);
+    seen[i++] = g_panel;
+    jsvm_stop();
+    host_settle();
+  }
+  check("box: an obj with bg \"none\" and no border shows what is behind it as well", seen[0] == seen[1]);
+}
+
+// There is nothing behind the screen but the display's own color.
+void a_screen_with_no_background_is_white() {
+  lv_display_set_flush_cb(lv_display_get_default(), flush_to_panel);
+  for (const char *props : {"{ bg: 'none' }", "{ opacity: 0 }"}) {
+    run_script((std::string("lv.screen().set(") + props + ")").c_str());
+    lv_obj_invalidate(lv_screen_active());
+    lv_refr_now(nullptr);
+    check_eq((std::string("screen: with ") + props + " it is white").c_str(), g_panel[0], 0xffff);
+    jsvm_stop();
+    host_settle();
+    run_script("");
+    lv_refr_now(nullptr);
+    check((std::string("screen: and the next script has the theme's, after ") + props).c_str(), g_panel[0] != 0xffff);
+    jsvm_stop();
+    host_settle();
+  }
+}
+
+// A script goes on setting what a person cannot change, and all of it is grayer.
+void a_disabled_widget_is_the_scripts_to_set() {
+  static const struct { const char *make, *value; } kSet[] = {
+      {"lv.slider(s, { value: 3, disabled: true })", "40"}, {"lv.arc(s, { value: 3, disabled: true })", "40"},
+      {"lv.switch(s, { disabled: true })", "true"}, {"lv.checkbox(s, { disabled: true })", "true"},
+      {"lv.roller(s, { options: ['a', 'b'], disabled: true })", "1"},
+      {"lv.dropdown(s, { options: ['a', 'b'], disabled: true })", "1"},
+      {"lv.textarea(s, { value: 'a', disabled: true })", "'b'"},
+  };
+  for (auto &c : kSet)
+    expect_output((std::string("disabled: ") + c.make + " takes a value").c_str(),
+                  (std::string("const s = lv.screen(); console.log('took=' + (") + c.make + ".value(" + c.value + ").value() === " +
+                   c.value + "))").c_str(), "took=true");
+  // On the kinds that are not a person's to operate it does nothing.
+  for (auto &m : std::initializer_list<const char *>{"obj", "box", "label", "list", "chart", "tabview", "keyboard", "bar", "spinner", "led"}) {
+    run_script((std::string("lv.") + m + "(lv.screen(), { disabled: true })").c_str());
+    check((std::string("disabled: does nothing on ") + m).c_str(), !lv_obj_has_state(on_screen(0), LV_STATE_DISABLED));
+    jsvm_stop();
+    host_settle();
+  }
 }
 
 // ---- props that go both ways ------------------------------------------------
@@ -1111,7 +1396,7 @@ const Made kMade[] = {
     {"keyboard", "lv.keyboard(s, P)", true, true}, {"bar", "lv.bar(s, P)", true, false},
     {"checkbox", "lv.checkbox(s, P)", true, false}, {"roller", "lv.roller(s, P)", true, false},
     {"dropdown", "lv.dropdown(s, P)", true, true}, {"spinner", "lv.spinner(s, P)", false, false},
-    {"led", "lv.led(s, P)", true, true},
+    {"led", "lv.led(s, P)", true, true},           {"box", "lv.box(s, P)", false, false},
     {"row", "lv.list(s, { w: 200, h: 100 }).add('row').set(P)", true, false, "row"},
     {"tab", "lv.tabview(s, { w: 200, h: 120 }).addTab('tab').set(P)", true, true},
 };
@@ -1190,6 +1475,7 @@ const Size kSizes[] = {
     {"dropdown", 130, 36},
     {"spinner", 130, 130},
     {"led", 26, 26},
+    {"box", 0, 0},
     {"row", 165, 33, "100%"},
     {"tab", 320, 107, "100%", "rest"},
 };
@@ -1201,6 +1487,7 @@ const Sized kSized[] = {
     {"label", "text: 'Hello'", 37, 16},
     {"label", "text: 'a\\nb'", 10, 32},
     {"label", "text: 'Hello', font: 28", 74, 30},
+    {"box", "pad: 8", 16, 16},
     {"textarea", "oneLine: true", 260, 36},
     {"textarea", "oneLine: true, font: 28", 260, 50},
     {"checkbox", "text: 'Wi-Fi'", 66, 20},
@@ -1339,13 +1626,41 @@ const TwoWay kTwoWay[] = {
     {"knobColor", "arc", {"'theme'", "'#ff8800'", "'#00ff00'"}, "'theme'"},
     {"knobColor", "switch", {"'theme'", "'#ff8800'", "'#00ff00'"}, "'theme'"},
     {"arcWidth", "arc", {"'theme'", "3", "25"}, "'theme'"},
+    {"indicatorColor", "spinner", {"'theme'", "'#ff8800'", "'#00ff00'"}, "'theme'"},
+    {"arcWidth", "spinner", {"'theme'", "3", "25"}, "'theme'"},
+    {"trackColor", "arc", {"'theme'", "'#ff8800'", "'#00ff00'"}, "'theme'"},
+    {"trackColor", "spinner", {"'theme'", "'#ff8800'", "'#00ff00'"}, "'theme'"},
+    {"bg", "obj", {"'theme'", "'#ff8800'", "'none'"}, "'theme'"},
+    {"bg", "box", {"'theme'", "'#ff8800'", "'none'"}, "'theme'"},
+    {"bg", "button", {"'theme'", "'#ff8800'", "'none'"}, "'theme'"},
+    {"bg", "slider", {"'theme'", "'#ff8800'", "'none'"}, "'theme'"},
+    {"bg", "switch", {"'theme'", "'#ff8800'", "'none'"}, "'theme'"},
+    {"bg", "textarea", {"'theme'", "'#ff8800'", "'none'"}, "'theme'"},
+    {"opacity", nullptr, {"'theme'", "0.5", "0"}, "'theme'"},
+    {"gap", "box", {"'theme'", "20", "7"}, "'theme'"},
+    {"gap", "list", {"'theme'", "20", "7"}, "'theme'"},
+    {"textAlign", "label", {"'theme'", "'right'", "'center'"}, "'theme'"},
+    {"textAlign", "textarea", {"'theme'", "'right'", "'center'"}, "'theme'"},
+    {"longMode", "label", {"'wrap'", "'dots'", "'clip'"}, "'wrap'"},
+    {"disabled", "button", {"false", "true"}, "false"},
+    {"disabled", "row", {"false", "true"}, "false"},
+    {"disabled", "slider", {"false", "true"}, "false"},
+    {"disabled", "switch", {"false", "true"}, "false"},
+    {"disabled", "arc", {"false", "true"}, "false"},
+    {"disabled", "checkbox", {"false", "true"}, "false"},
+    {"disabled", "roller", {"false", "true"}, "false"},
+    {"disabled", "dropdown", {"false", "true"}, "false"},
+    {"disabled", "textarea", {"false", "true"}, "false"},
 };
 
 // The rest of what a script can say, `h` and `flexAlign` included, which LVGL ties to
-// props above.
-const char *const kOthers =
-    "{ w: 150, h: 90, align: 'center', pad: 6, radius: 3, border: 2, borderColor: '#00ff00', bg: '#203040', "
-    "color: '#ff0000', font: 20, flexAlign: ['end', 'center'] }";
+// props above. The one that is tried is not among them.
+std::string others_than(const char *key) {
+  std::string all = "{ w: 150, h: 90, align: 'center', pad: 6, radius: 3, border: 2, borderColor: '#00ff00', "
+                    "color: '#ff0000', font: 20, flexAlign: ['end', 'center']";
+  if (strcmp(key, "bg") != 0) all += ", bg: '#203040'";
+  return all + " }";
+}
 
 // Any two values one after the other, from a maker given one or not, with the other
 // props given at each point along the way, come to what the last one alone does.
@@ -1355,7 +1670,11 @@ void a_prop_can_be_set_and_set_back() {
     for (auto &m : kMade) {
       if (p.only && strcmp(p.only, m.tag) != 0) continue;
       const std::string name = std::string("two ways: ") + p.key + " on " + m.tag;
+      const std::string others = others_than(p.key);
       const std::string start = strcmp(m.tag, "textarea") == 0 ? "text: 'x', value: 'one two three', "
+                                // Too long for its line, and with a line that has room to move in.
+                                : strcmp(m.tag, "label") == 0 ? "text: 'one two three four five', w: 100, h: 20, "
+                                : strcmp(m.tag, "box") == 0 ? "w: 100, h: 40, flex: 'row', "
                                 : strcmp(m.tag, "roller") == 0 ? "options: ['a', 'b', 'c'], value: 1, "
                                 // Taller than the screen without, which then shows a scroll bar of its own.
                                 : strcmp(m.tag, "list") == 0 ? "h: 100, "
@@ -1368,13 +1687,16 @@ void a_prop_can_be_set_and_set_back() {
       };
       auto only = [&](int v) { return std::string("{ ") + p.key + ": " + p.values[v] + " }"; };
       auto then = [&](const std::string &props) { jsvm_repl_line(("w.set(" + props + ")").c_str()); };
+      // The theme takes a moment over the look of a button that is disabled later.
+      auto settle = [&] { if (strcmp(p.key, "disabled") == 0) host_tick(400); };
 
       Look want[3][2];
       for (size_t v = 0; v < n; v++)
-        for (bool others : {false, true}) {
+        for (bool with : {false, true}) {
           make_one(m, given(v));
-          if (others) then(kOthers);
-          want[v][others] = see(m);
+          if (with) then(others);
+          settle();
+          want[v][with] = see(m);
           jsvm_stop();
           host_settle();
         }
@@ -1382,6 +1704,7 @@ void a_prop_can_be_set_and_set_back() {
       const char *def = p.made ? p.made : strcmp(p.key, "scroll") == 0 ? (m.scroll ? "true" : "false")
                                                                       : (m.clickable ? "true" : "false");
       make_one(m, given(-1));
+      settle();
       const Look plain = see(m);
       jsvm_stop();
       host_settle();
@@ -1394,13 +1717,14 @@ void a_prop_can_be_set_and_set_back() {
           for (size_t b = 0; b < n; b++)
             for (int at = -1; at <= 2; at++) {  // -1 is never
               make_one(m, given(first));
-              if (at == 0) then(kOthers);
+              if (at == 0) then(others);
               lv_refr_now(nullptr);
               then(only(a));
-              if (at == 1) then(kOthers);
+              if (at == 1) then(others);
               lv_refr_now(nullptr);
               then(only(b));
-              if (at == 2) then(kOthers);
+              if (at == 2) then(others);
+              settle();
               if (!(see(m) == want[b][at >= 0])) {
                 if (!wrong++)
                   printf("%s: first %d, then %s, %s, others at %d\n", name.c_str(), first, p.values[a], p.values[b], at);
@@ -1556,8 +1880,17 @@ std::string state_of(lv_obj_t *w) {
     return own ? static_cast<int32_t>(rgb_of(v.color)) : -1;
   };
   out += numbers("colors of its parts", {over(kFilled, LV_STYLE_BG_COLOR), over(kFilledOn, LV_STYLE_BG_COLOR),
-                                         over(kFilled, LV_STYLE_ARC_COLOR), over(LV_PART_KNOB, LV_STYLE_BG_COLOR)});
-  if (lv_obj_check_type(w, &lv_arc_class))
+                                         over(kFilled, LV_STYLE_ARC_COLOR), over(LV_PART_KNOB, LV_STYLE_BG_COLOR),
+                                         over(LV_PART_MAIN, LV_STYLE_ARC_COLOR), over(LV_PART_MAIN, LV_STYLE_BG_COLOR)});
+  const auto own = [&](lv_style_prop_t prop) {
+    lv_style_value_t v;
+    return lv_obj_get_local_style_prop(w, prop, &v, LV_PART_MAIN) == LV_STYLE_RES_FOUND ? v.num : -1;
+  };
+  out += numbers("a background, opacity, gaps, text align and state",
+                 {own(LV_STYLE_BG_OPA), own(LV_STYLE_OPA), own(LV_STYLE_PAD_ROW), own(LV_STYLE_PAD_COLUMN),
+                  own(LV_STYLE_TEXT_ALIGN), lv_obj_has_state(w, LV_STATE_DISABLED)});
+  if (lv_obj_check_type(w, &lv_label_class)) out += numbers("long mode", {lv_label_get_long_mode(w)});
+  if (lv_obj_has_class(w, &lv_arc_class))  // a spinner too
     out += numbers("width", {lv_obj_get_style_arc_width(w, LV_PART_MAIN), lv_obj_get_style_arc_width(w, LV_PART_INDICATOR)});
   if (lv_obj_check_type(w, &lv_led_class)) out += numbers("brightness", {lv_led_get_brightness(w)});
   if (lv_obj_check_type(w, &lv_textarea_class))
@@ -1588,8 +1921,19 @@ const Reset kResets[] = {
     {"align", nullptr, {"'center'", "'bottom-right'", "'top-left'"}},
     {"indicatorColor", "slider", {"'#ff8800'", "0x00ff00"}}, {"indicatorColor", "bar", {"'#ff8800'", "0x00ff00"}},
     {"indicatorColor", "arc", {"'#ff8800'", "0x00ff00"}},    {"indicatorColor", "switch", {"'#ff8800'", "0x00ff00"}},
+    {"indicatorColor", "spinner", {"'#ff8800'", "0x00ff00"}},
     {"knobColor", "slider", {"'#ff8800'", "0x00ff00"}},      {"knobColor", "arc", {"'#ff8800'", "0x00ff00"}},
-    {"knobColor", "switch", {"'#ff8800'", "0x00ff00"}},      {"arcWidth", "arc", {"3", "0", "25"}},
+    {"knobColor", "switch", {"'#ff8800'", "0x00ff00"}},
+    {"arcWidth", "arc", {"3", "0", "25"}},                   {"arcWidth", "spinner", {"3", "0", "25"}},
+    {"trackColor", "arc", {"'#ff8800'", "0x00ff00"}},        {"trackColor", "spinner", {"'#ff8800'", "0x00ff00"}},
+    {"bg", nullptr, {"'#ff8800'", "0x00ff00", "'none'"}},    {"opacity", nullptr, {"0.5", "0", "1"}},
+    {"gap", nullptr, {"20", "0"}},                           {"textAlign", nullptr, {"'center'", "'left'"}},
+    {"longMode", "label", {"'dots'", "'clip'", "'scroll'"}},
+    {"disabled", "button", {"true", "false"}},   {"disabled", "row", {"true", "false"}},
+    {"disabled", "slider", {"true", "false"}},   {"disabled", "switch", {"true", "false"}},
+    {"disabled", "arc", {"true", "false"}},      {"disabled", "checkbox", {"true", "false"}},
+    {"disabled", "roller", {"true", "false"}},   {"disabled", "dropdown", {"true", "false"}},
+    {"disabled", "textarea", {"true", "false"}},
 };
 
 // What the runtime puts back when a prop goes from one render to the next, on every tag
@@ -1620,7 +1964,9 @@ void the_runtime_puts_back_what_a_widget_was_made_with() {
       for (const char *value : p.values) {
         if (!value) continue;
         std::vector<std::string> ways = {"{}", "{ " + key + ": null }", "{ " + key + ": undefined }"};
-        if (*value == '\'' || *value == '[') ways.push_back("{ " + key + ": false }");  // no word or pair
+        // No word or pair, nor one of the numbers that go back to the theme's.
+        const bool themed = key == "arcWidth" || key == "opacity" || key == "gap";
+        if (themed || *value == '\'' || *value == '[') ways.push_back("{ " + key + ": false }");
         for (const std::string &gone : ways) {
           update_one("{ " + key + ": " + value + " }");
           differs |= state_of(w) != plain;
@@ -1738,6 +2084,16 @@ void wrong_kind_method_throws() {
                 "rightkind=true");
 }
 
+// PARENT_MADE_CLASS in tools/widget-props.mjs: what a list and a tabview make.
+void rows_and_pages_are_of_the_known_classes() {
+  run_script("lv.list(lv.screen()).add('row'); lv.tabview(lv.screen()).addTab('tab')");
+  lv_obj_t *row = lv_obj_get_child(on_screen(0), 0), *page = lv_obj_get_child(lv_tabview_get_content(on_screen(1)), 0);
+  check("props: a row is a list_button", lv_obj_check_type(row, &lv_list_button_class));
+  check("props: a page is an obj", lv_obj_check_type(page, &lv_obj_class));
+  jsvm_stop();
+  host_settle();
+}
+
 // The pairs of makers where one's class derives from the other's. DERIVED in
 // tools/widget-methods.mjs is this same list, for reading lv_obj_has_class()
 // tests out of bindings_lv.cpp.
@@ -1748,7 +2104,8 @@ void derived_makers_are_the_known_ones() {
       {"list", &lv_list_class}, {"chart", &lv_chart_class}, {"tabview", &lv_tabview_class},
       {"textarea", &lv_textarea_class}, {"keyboard", &lv_keyboard_class}, {"bar", &lv_bar_class},
       {"checkbox", &lv_checkbox_class}, {"roller", &lv_roller_class},
-      {"dropdown", &lv_dropdown_class}, {"spinner", &lv_spinner_class}, {"led", &lv_led_class}};
+      {"dropdown", &lv_dropdown_class}, {"spinner", &lv_spinner_class}, {"led", &lv_led_class},
+      {"box", &lv_obj_class}};
   // In a box, because a dropdown puts its list on the screen as well.
   std::string src = "const box = lv.obj(lv.screen());\n", pairs;
   for (auto &m : makers) src += std::string("lv.") + m.tag + "(box);\n";
@@ -2671,6 +3028,16 @@ int main() {
   a_switch_that_is_turning_on_takes_a_color();
   a_part_given_back_to_the_theme_has_no_style_left();
   an_arcs_width_is_held_to_what_can_be_drawn();
+  gap_and_opacity_are_held_to_what_can_be_drawn();
+  a_gap_is_between_children();
+  an_opacity_goes_for_what_is_inside();
+  text_is_aligned_inside_a_label();
+  a_label_does_what_its_long_mode_says();
+  a_box_is_plain();
+  a_card_is_as_the_docs_say();
+  an_obj_can_be_made_as_plain();
+  a_screen_with_no_background_is_white();
+  a_disabled_widget_is_the_scripts_to_set();
   every_maker_starts_as_the_table_says();
   every_maker_has_the_size_the_table_says();
   what_a_size_follows();
@@ -2683,6 +3050,7 @@ int main() {
   the_runtime_lays_out_by_flex_alone();
   wrong_kind_method_throws();
   derived_makers_are_the_known_ones();
+  rows_and_pages_are_of_the_known_classes();
   a_picker_keeps_what_is_selected();
   a_new_picker_starts_on_the_first_option();
   a_rollers_mode_is_remembered();

@@ -28,7 +28,7 @@
 // and no mapping table to keep in sync: <slider> is lv.slider().
 const HOST_TAGS = ["obj", "button", "label", "slider", "switch", "arc", "list",
                    "chart", "tabview", "textarea", "keyboard", "bar", "checkbox",
-                   "roller", "dropdown", "spinner", "led"];
+                   "roller", "dropdown", "spinner", "led", "box"];
 
 // Two tags that are not makers, because their widget is created by the parent
 // rather than by lv.<tag>(parent):
@@ -71,19 +71,23 @@ const RESET = { hidden: false, scroll: true, clickable: true, knob: true, flex: 
                 maxLength: 0, brightness: 255, range: [0, 100], rotation: 0,
                 angles: [135, 45], points: 10, divs: [3, 5], duration: 1000, sweep: 200,
                 x: 0, y: 0, align: "top-left",
-                indicatorColor: "theme", knobColor: "theme", arcWidth: "theme" };
+                indicatorColor: "theme", knobColor: "theme", arcWidth: "theme", trackColor: "theme",
+                bg: "theme", opacity: "theme", gap: "theme", textAlign: "theme",
+                longMode: "wrap", disabled: false };
 
 // The props that take a word or a pair, which false is not, so there it is no value either
-// and flex={wrap && "row"} is safe to write for a wrap that is a boolean. Nor is it a color,
-// for those that have one to go back to. A number takes false for 0.
+// and flex={wrap && "row"} is safe to write for a wrap that is a boolean. Nor is it for one
+// that goes back to the theme's: opacity={dim && 0.5} is not to hide the widget. Any other
+// number takes false for 0.
 const NEVER_FALSE = { flex: true, flexAlign: true, align: true, range: true, angles: true,
-                      divs: true, indicatorColor: true, knobColor: true };
+                      divs: true, indicatorColor: true, knobColor: true, arcWidth: true, trackColor: true,
+                      bg: true, opacity: true, gap: true, textAlign: true, longMode: true };
 
 // The tags whose widget LVGL makes with one of those off, so that is what it goes back to.
 const MADE_WITHOUT = {
   scroll: { button: true, row: true, slider: true, bar: true, switch: true, arc: true,
-            spinner: true, checkbox: true, roller: true },
-  clickable: { label: true, spinner: true },
+            spinner: true, checkbox: true, roller: true, box: true },
+  clickable: { label: true, spinner: true, box: true },
 };
 
 // The tags whose widget LVGL makes with a flex layout.

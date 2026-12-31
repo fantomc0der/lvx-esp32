@@ -46,6 +46,20 @@ static const struct { const char *name; lv_align_t code; } kAligns[] = {
     {"right-mid", LV_ALIGN_RIGHT_MID},
 };
 
+static const struct { const char *name; lv_text_align_t code; } kTextAligns[] = {
+    {"left", LV_TEXT_ALIGN_LEFT},
+    {"center", LV_TEXT_ALIGN_CENTER},
+    {"right", LV_TEXT_ALIGN_RIGHT},
+};
+
+static const struct { const char *name; lv_label_long_mode_t code; } kLongModes[] = {
+    {"wrap", LV_LABEL_LONG_MODE_WRAP},
+    {"dots", LV_LABEL_LONG_MODE_DOTS},
+    {"scroll", LV_LABEL_LONG_MODE_SCROLL},
+    {"circular", LV_LABEL_LONG_MODE_SCROLL_CIRCULAR},
+    {"clip", LV_LABEL_LONG_MODE_CLIP},
+};
+
 // Only sizes compiled into the firmware are reachable; anything else is
 // ignored so a script degrades rather than throwing. Add a size by enabling
 // LV_FONT_MONTSERRAT_<n> in lv_conf.h and adding a case here.
@@ -84,6 +98,12 @@ template <typename T>
 struct Themed {
   bool theme = false;
   T v{};
+};
+
+// A background: a color, or none at all.
+struct Fill {
+  bool none = false;
+  lv_color_t color{};
 };
 
 struct Pair { int32_t a, b; };
@@ -207,14 +227,48 @@ class PropReader {
   // One of those, or "theme".
   void theme_color(const char *key, Prop<Themed<lv_color_t>> *out) {
     read(key, out, [&](JSValueConst v) {
-      return says_theme(v, &out->v.theme) && (out->v.theme || to_color(v, &out->v.v, &out->given));
+      return says(v, "theme", &out->v.theme) && (out->v.theme || to_color(v, &out->v.v, &out->given));
     });
   }
 
   // A number that the widget holds to limits of its own, or "theme".
   void theme_number(const char *key, Prop<Themed<int32_t>> *out) {
     read(key, out, [&](JSValueConst v) {
-      return says_theme(v, &out->v.theme) && (out->v.theme || to_nearest_int32(ctx_, v, &out->v.v));
+      return says(v, "theme", &out->v.theme) && (out->v.theme || to_nearest_int32(ctx_, v, &out->v.v));
+    });
+  }
+
+  // A color, "none" or "theme".
+  void theme_fill(const char *key, Prop<Themed<Fill>> *out) {
+    read(key, out, [&](JSValueConst v) {
+      return says(v, "theme", &out->v.theme) && says(v, "none", &out->v.v.none) &&
+             (out->v.theme || out->v.v.none || to_color(v, &out->v.v.color, &out->given));
+    });
+  }
+
+  // From 0 to 1, as an opacity of LVGL's, or "theme". What is no number is ignored.
+  void theme_fraction(const char *key, Prop<Themed<lv_opa_t>> *out) {
+    read(key, out, [&](JSValueConst v) {
+      double n = 0;
+      if (!says(v, "theme", &out->v.theme) || (!out->v.theme && JS_ToFloat64(ctx_, &n, v))) return false;
+      if (isnan(n)) out->given = false;
+      else out->v.v = static_cast<lv_opa_t>(lround(LV_CLAMP(0.0, n, 1.0) * LV_OPA_COVER));
+      return true;
+    });
+  }
+
+  // One of a table's names, or "theme". Any other is ignored.
+  template <typename Entry, size_t N, typename Code>
+  void theme_word(const char *key, const Entry (&table)[N], Prop<Themed<Code>> *out) {
+    read(key, out, [&](JSValueConst v) {
+      JsvmText s;
+      if (!s.read(ctx_, v)) return false;
+      out->v.theme = strcmp(s.c_str(), "theme") == 0;
+      out->given = out->v.theme;
+      for (auto &e : table) {
+        if (strcmp(s.c_str(), e.name) == 0) { out->v.v = e.code; out->given = true; break; }
+      }
+      return true;
     });
   }
 
@@ -307,11 +361,11 @@ class PropReader {
     return true;
   }
 
-  bool says_theme(JSValueConst v, bool *out) {
+  bool says(JSValueConst v, const char *word, bool *out) {
     if (!JS_IsString(v)) return true;
     JsvmText s;
     if (!s.read(ctx_, v)) return false;
-    *out = strcmp(s.c_str(), "theme") == 0;
+    *out = strcmp(s.c_str(), word) == 0;
     return true;
   }
 
@@ -347,17 +401,23 @@ struct Props {
   Prop<int32_t> w, h, x, y, font, pad, radius, border;
   Prop<const lv_align_t *> align;
   Prop<JsvmText> text;
-  Prop<lv_color_t> bg, color, border_color;
-  Prop<Themed<lv_color_t>> indicator_color, knob_color;  // slider, bar, arc, switch
+  Prop<Themed<Fill>> bg;
+  Prop<lv_color_t> color, border_color;
+  Prop<Themed<lv_text_align_t>> text_align;
+  Prop<Themed<int32_t>> gap;
+  Prop<Themed<lv_opa_t>> opacity;
+  Prop<Themed<lv_color_t>> indicator_color, knob_color, track_color;  // slider, bar, arc, spinner, switch
   Prop<Pair> range;
   Prop<WidgetValue> value;
   Prop<bool> scroll, hidden, clickable;
+  Prop<bool> disabled;  // what a person operates
+  Prop<const lv_label_long_mode_t *> long_mode;  // label
   Prop<const int32_t *> flex;
   Prop<FlexAlign> flex_align;
   Prop<int32_t> rotation;  // arc
   Prop<Pair> angles;
   Prop<bool> knob;
-  Prop<Themed<int32_t>> arc_width;
+  Prop<Themed<int32_t>> arc_width;  // and spinner
   Prop<int32_t> points;  // chart
   Prop<Pair> divs;
   Prop<int32_t> bar;  // tabview
@@ -385,7 +445,7 @@ static bool read_props(JSContext *ctx, JSValueConst props, const lv_obj_class_t 
   in.number("x", &p->x);
   in.number("y", &p->y);
   in.text("text", &p->text);
-  in.color("bg", &p->bg);
+  in.theme_fill("bg", &p->bg);
   in.color("color", &p->color);
   in.number("font", &p->font);
   in.pair("range", &p->range);
@@ -399,14 +459,26 @@ static bool read_props(JSContext *ctx, JSValueConst props, const lv_obj_class_t 
   in.number("border", &p->border);
   in.color("borderColor", &p->border_color);
   in.flag("clickable", &p->clickable);
+  in.theme_word("textAlign", kTextAligns, &p->text_align);
+  in.theme_number("gap", &p->gap);
+  in.theme_fraction("opacity", &p->opacity);
 
+  if (cls == &lv_label_class) in.word("longMode", kLongModes, &p->long_mode);
+  if (cls == &lv_button_class || cls == &lv_list_button_class || cls == &lv_slider_class || cls == &lv_switch_class ||
+      cls == &lv_arc_class || cls == &lv_checkbox_class || cls == &lv_roller_class || cls == &lv_dropdown_class ||
+      cls == &lv_textarea_class)
+    in.flag("disabled", &p->disabled);
   if (cls == &lv_arc_class) {
     in.number("rotation", &p->rotation);
     in.pair("angles", &p->angles);
     in.flag("knob", &p->knob);
-    in.theme_number("arcWidth", &p->arc_width);
   }
-  if (cls == &lv_slider_class || cls == &lv_bar_class || cls == &lv_arc_class || cls == &lv_switch_class)
+  if (cls == &lv_arc_class || cls == &lv_spinner_class) {
+    in.theme_number("arcWidth", &p->arc_width);
+    in.theme_color("trackColor", &p->track_color);
+  }
+  if (cls == &lv_slider_class || cls == &lv_bar_class || cls == &lv_arc_class || cls == &lv_spinner_class ||
+      cls == &lv_switch_class)
     in.theme_color("indicatorColor", &p->indicator_color);
   if (cls == &lv_slider_class || cls == &lv_arc_class || cls == &lv_switch_class)
     in.theme_color("knobColor", &p->knob_color);
@@ -754,10 +826,43 @@ static void part_set_color(lv_obj_t *obj, lv_style_selector_t part, lv_style_pro
   part_set_style(obj, part, prop, color.theme, v);
 }
 
+static void set_background(lv_obj_t *obj, const Themed<Fill> &bg) {
+  lv_style_value_t v = {};
+  v.num = bg.v.none ? LV_OPA_TRANSP : LV_OPA_COVER;
+  part_set_style(obj, LV_PART_MAIN, LV_STYLE_BG_OPA, bg.theme, v);
+  part_set_color(obj, LV_PART_MAIN, LV_STYLE_BG_COLOR, {bg.theme, bg.v.color});
+}
+
+// More than a panel is wide, and far from where the sum over many children would not fit in
+// LVGL's coordinates.
+static constexpr int32_t kMaxGap = 1000;
+
+// Between the children of a flex layout, and between its lines if it wraps.
+static void set_gap(lv_obj_t *obj, const Themed<int32_t> &gap) {
+  lv_style_value_t v = {};
+  v.num = LV_CLAMP(0, gap.v, kMaxGap);
+  part_set_style(obj, LV_PART_MAIN, LV_STYLE_PAD_ROW, gap.theme, v);
+  part_set_style(obj, LV_PART_MAIN, LV_STYLE_PAD_COLUMN, gap.theme, v);
+}
+
+// This is the opacity that LVGL multiplies into every color it draws the widget and what is
+// in it with. The other one, LV_STYLE_OPA_LAYERED, draws them to a layer in its heap first.
+static void set_opacity(lv_obj_t *obj, const Themed<lv_opa_t> &opacity) {
+  lv_style_value_t v = {};
+  v.num = opacity.v;
+  part_set_style(obj, LV_PART_MAIN, LV_STYLE_OPA, opacity.theme, v);
+}
+
+static void set_text_align(lv_obj_t *obj, const Themed<lv_text_align_t> &align) {
+  lv_style_value_t v = {};
+  v.num = align.v;
+  part_set_style(obj, LV_PART_MAIN, LV_STYLE_TEXT_ALIGN, align.theme, v);
+}
+
 // The filled part. A switch has one only while it is on, and the theme colors it for that
 // state, which goes before a style for any state.
 static void indicator_set_color(lv_obj_t *obj, const Themed<lv_color_t> &color) {
-  if (lv_obj_check_type(obj, &lv_arc_class))
+  if (lv_obj_check_type(obj, &lv_arc_class) || lv_obj_check_type(obj, &lv_spinner_class))
     part_set_color(obj, LV_PART_INDICATOR, LV_STYLE_ARC_COLOR, color);
   else if (lv_obj_check_type(obj, &lv_switch_class))
     part_set_color(obj, static_cast<lv_style_selector_t>(LV_PART_INDICATOR) | static_cast<lv_style_selector_t>(LV_STATE_CHECKED),
@@ -807,6 +912,33 @@ static void arc_set_touch(lv_obj_t *arc, const Prop<bool> &knob, const Prop<bool
   if (clickable.given) off = clickable.v ? off & ~kArcClickableOff : off | kArcClickableOff;
   lv_obj_set_user_data(arc, reinterpret_cast<void *>(off));
   lv_obj_set_flag(arc, LV_OBJ_FLAG_CLICKABLE, !off);
+}
+
+// What the theme draws a disabled button in, half of this gray over every color. It has that
+// for a few kinds only, so the layer gives it to all of them. LVGL passes it on to the parts
+// of a widget and to what is inside it.
+static const lv_style_const_prop_t kDisabledProps[] = {
+    LV_STYLE_CONST_RECOLOR(LV_COLOR_MAKE(0x61, 0x61, 0x61)),
+    LV_STYLE_CONST_RECOLOR_OPA(LV_OPA_50),
+    LV_STYLE_CONST_PROPS_END,
+};
+static LV_STYLE_CONST_INIT(kDisabled, kDisabledProps);
+
+// LVGL sends a widget in this state nothing that a finger does. The list of a dropdown is a
+// widget of its own, which would still take one, so it closes. No "cancel" comes of that: it
+// is a script that closed it.
+static void set_disabled(lv_obj_t *obj, bool disabled) {
+  if (!disabled) {
+    lv_obj_remove_state(obj, LV_STATE_DISABLED);
+    return;
+  }
+  lv_obj_add_style(obj, &kDisabled, static_cast<lv_style_selector_t>(LV_PART_MAIN) | static_cast<lv_style_selector_t>(LV_STATE_DISABLED));
+  lv_obj_add_state(obj, LV_STATE_DISABLED);
+  if (!lv_obj_check_type(obj, &lv_dropdown_class) || !lv_dropdown_is_open(obj)) return;
+  g_muted = obj;
+  lv_dropdown_close(obj);
+  g_muted = nullptr;
+  lv_obj_set_user_data(obj, reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(lv_obj_get_user_data(obj)) & ~kListOpen));
 }
 
 // A one-line textarea is as tall as its line. LVGL does that by writing over the height,
@@ -902,9 +1034,9 @@ static void end_press(lv_indev_t *in) {
 
 // Ends the presses that these props of obj, already applied, are to stop.
 static void end_presses(lv_obj_t *obj, const Prop<bool> &hide, const Prop<bool> &clickable, const Prop<bool> &knob,
-                        const Prop<bool> &scroll) {
+                        const Prop<bool> &scroll, const Prop<bool> &disabled) {
   const bool hidden = hide.given && hide.v, held = scroll.given && !scroll.v;
-  const bool untouchable = (clickable.given && !clickable.v) || (knob.given && !knob.v);
+  const bool untouchable = (clickable.given && !clickable.v) || (knob.given && !knob.v) || (disabled.given && disabled.v);
   for (lv_indev_t *in = lv_indev_get_next(nullptr); in; in = lv_indev_get_next(in)) {
     lv_obj_t *on = in->pointer.act_obj, *scrolled = in->pointer.scroll_obj;
     if (!on) continue;
@@ -1113,10 +1245,8 @@ static void apply_props(lv_obj_t *obj, const Props &p) {
 
   if (p.text.given) widget_set_text(obj, p.text.v.c_str());
 
-  if (p.bg.given) {
-    lv_obj_set_style_bg_color(obj, p.bg.v, 0);
-    lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);
-  }
+  if (p.bg.given) set_background(obj, p.bg.v);
+  if (p.opacity.given) set_opacity(obj, p.opacity.v);
 
   if (p.color.given) {
     // An LED has no text, so `color` means the only colour it has. Anywhere
@@ -1129,6 +1259,7 @@ static void apply_props(lv_obj_t *obj, const Props &p) {
     const lv_font_t *f = font_by_size(p.font.v);
     if (f) lv_obj_set_style_text_font(obj, f, 0);
   }
+  if (p.text_align.given) set_text_align(obj, p.text_align.v);
 
   if (p.range.given) {
     if (lv_obj_check_type(obj, &lv_slider_class)) set_held_range(obj, lv_slider_set_range, p.range.v);
@@ -1158,18 +1289,23 @@ static void apply_props(lv_obj_t *obj, const Props &p) {
   if (p.flex.v && *p.flex.v == kNoFlex) lv_obj_set_layout(obj, LV_LAYOUT_NONE);
   else if (p.flex.v) lv_obj_set_flex_flow(obj, static_cast<lv_flex_flow_t>(*p.flex.v));
 
+  if (p.gap.given) set_gap(obj, p.gap.v);
+
   if (p.border.given) lv_obj_set_style_border_width(obj, p.border.v, 0);
   if (p.border_color.given) lv_obj_set_style_border_color(obj, p.border_color.v, 0);
 
   if (p.indicator_color.given) indicator_set_color(obj, p.indicator_color.v);
   if (p.knob_color.given) part_set_color(obj, LV_PART_KNOB, LV_STYLE_BG_COLOR, p.knob_color.v);
+  if (p.track_color.given) part_set_color(obj, LV_PART_MAIN, LV_STYLE_ARC_COLOR, p.track_color.v);
+  if (p.arc_width.given) arc_set_width(obj, p.arc_width.v);
 
+  if (p.long_mode.v) lv_label_set_long_mode(obj, *p.long_mode.v);
+  if (p.disabled.given) set_disabled(obj, p.disabled.v);
   if (p.clickable.given) lv_obj_set_flag(obj, LV_OBJ_FLAG_CLICKABLE, p.clickable.v);
 
   if (lv_obj_check_type(obj, &lv_arc_class)) {
     if (p.rotation.given) lv_arc_set_rotation(obj, p.rotation.v);
     if (p.angles.given) lv_arc_set_bg_angles(obj, within_turns(p.angles.v.a), within_turns(p.angles.v.b));
-    if (p.arc_width.given) arc_set_width(obj, p.arc_width.v);
     if (p.knob.given || p.clickable.given) arc_set_touch(obj, p.knob, p.clickable);
   }
 
@@ -1225,8 +1361,8 @@ static void apply_props(lv_obj_t *obj, const Props &p) {
   }
 
   // After every prop above that takes a widget's touch away, whichever it was.
-  if (p.hidden.given || p.clickable.given || p.knob.given || p.scroll.given)
-    end_presses(obj, p.hidden, p.clickable, p.knob, p.scroll);
+  if (p.hidden.given || p.clickable.given || p.knob.given || p.scroll.given || p.disabled.given)
+    end_presses(obj, p.hidden, p.clickable, p.knob, p.scroll, p.disabled);
 }
 
 // ---------------------------------------------------------------- what the props cost
@@ -1429,6 +1565,14 @@ static void keyboard_deleted_cb(lv_event_t *e) {
     if (next_keyboard(kb) == gone) lv_obj_set_user_data(kb, next_keyboard(gone));
 }
 
+// Whether a key does something to the keyboard and not to its textarea: the ones that show
+// other keys, and those that raise "ready" and "cancel".
+static bool is_keyboards_own(const char *key) {
+  for (const char *own : {"abc", "ABC", "1#", LV_SYMBOL_OK, LV_SYMBOL_CLOSE, LV_SYMBOL_KEYBOARD})
+    if (strcmp(key, own) == 0) return true;
+  return false;
+}
+
 // Stands in for lv_keyboard_def_event_cb on every keyboard. On the enter key that
 // one types the newline and then goes back to the keyboard for its textarea, and
 // typing raises "change", whose handler may have deleted either or detached them.
@@ -1440,6 +1584,7 @@ static void keyboard_key_cb(lv_event_t *e) {
   lv_obj_t *kb = static_cast<lv_obj_t *>(lv_event_get_current_target(e));
   lv_obj_t *ta = lv_keyboard_get_textarea(kb);
   const char *text = lv_keyboard_get_button_text(kb, lv_keyboard_get_selected_button(kb));
+  if (ta && text && lv_obj_has_state(ta, LV_STATE_DISABLED) && !is_keyboards_own(text)) return;
   if (ta && text && strcmp(text, LV_SYMBOL_NEW_LINE) == 0 && !lv_textarea_get_one_line(ta))
     lv_textarea_add_char(ta, '\n');
   else
@@ -1578,7 +1723,7 @@ static JSValue js_widget_bounds(JSContext *ctx, JSValueConst this_val, int, JSVa
 
 enum WidgetKind { W_OBJ, W_BUTTON, W_LABEL, W_SLIDER, W_SWITCH, W_ARC, W_LIST, W_CHART,
                   W_TABVIEW, W_TEXTAREA, W_KEYBOARD, W_BAR, W_CHECKBOX, W_ROLLER,
-                  W_DROPDOWN, W_SPINNER, W_LED };
+                  W_DROPDOWN, W_SPINNER, W_LED, W_BOX };
 
 static JSValue js_lv_make(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int magic) {
   if (argc < 1) return JS_ThrowTypeError(ctx, "widget(parent, props?) needs a parent");
@@ -1603,6 +1748,7 @@ static JSValue js_lv_make(JSContext *ctx, JSValueConst, int argc, JSValueConst *
     case W_DROPDOWN: create = lv_dropdown_create; cls = &lv_dropdown_class; break;
     case W_SPINNER:  create = lv_spinner_create; cls = &lv_spinner_class; break;
     case W_LED:      create = lv_led_create; cls = &lv_led_class; break;
+    case W_BOX:      create = lv_obj_create; cls = &lv_obj_class; break;
   }
 
   // Read in full before the parent is looked up, as any method does. So a throw
@@ -1644,6 +1790,12 @@ static JSValue js_lv_make(JSContext *ctx, JSValueConst, int argc, JSValueConst *
   if (magic == W_DROPDOWN || magic == W_SLIDER)  // ahead of any handler too, for the same reason
     lv_obj_add_event_cb(obj, postpone_event_cb, LV_EVENT_ALL, nullptr);
   if (magic == W_LED) led_set(obj, true, 255);
+  if (magic == W_BOX) {
+    // For grouping: nothing to see, nothing for a finger, and as large as what is in it.
+    lv_obj_remove_style_all(obj);
+    lv_obj_remove_flag(obj, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
+    lv_obj_set_size(obj, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+  }
   // LVGL makes an arc with no value, which reads as -32768 and is drawn as half full. This is
   // what a slider has, and a `range` holds it the same way.
   if (magic == W_ARC) lv_arc_set_value(obj, 0);
@@ -1747,7 +1899,7 @@ void js_install_lv(JSContext *ctx) {
       {"switch", W_SWITCH}, {"arc", W_ARC}, {"list", W_LIST}, {"chart", W_CHART},
       {"tabview", W_TABVIEW}, {"textarea", W_TEXTAREA}, {"keyboard", W_KEYBOARD},
       {"bar", W_BAR}, {"checkbox", W_CHECKBOX}, {"roller", W_ROLLER},
-      {"dropdown", W_DROPDOWN}, {"spinner", W_SPINNER}, {"led", W_LED},
+      {"dropdown", W_DROPDOWN}, {"spinner", W_SPINNER}, {"led", W_LED}, {"box", W_BOX},
   };
   for (auto &m : kMakers) {
     JS_SetPropertyStr(ctx, lv, m.name,

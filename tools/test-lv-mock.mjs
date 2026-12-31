@@ -7,7 +7,7 @@
 // `change`, how storage fails) are pinned down here.
 
 import { readFileSync } from "node:fs";
-import { makeLv, makeFs, makeSys, makeWifi, MADE_OF_PARTS, ALIGNS, RAISES, READS, START_BACKLIGHT } from "./lv-mock.mjs";
+import { makeLv, makeFs, makeSys, makeWifi, MADE_OF_PARTS, ALIGNS, RAISES, READS, START_BACKLIGHT, WORDS } from "./lv-mock.mjs";
 import { docBlocks } from "./doc-blocks.mjs";
 import { deriveModel } from "./widget-methods.mjs";
 
@@ -362,8 +362,8 @@ it("the props that are converted are the ones in the C, each read the same way",
     if (line.startsWith("  if (cls ==")) tags = [...line.matchAll(/&lv_(\w+)_class/g)].map(([, tag]) => tag);
     else if (line.startsWith("  in.") || line === "  }") tags = [""];
     const read = line.match(/\bin\.(\w+)\("(\w+)"/);
-    // Those never run script: an object is true, no colour, or a list of words that are strings.
-    if (read && !["flag", "color", "theme_color", "flex_align"].includes(read[1])) for (const tag of tags) (found[tag] ??= {})[read[2]] = read[1];
+    // Those never run script: an object is true, no color, or a list of words that are strings.
+    if (read && !["flag", "color", "theme_color", "theme_fill", "flex_align"].includes(read[1])) for (const tag of tags) (found[tag] ??= {})[read[2]] = read[1];
   }
   const sorted = o => Object.keys(o).sort().map(k => [k, typeof o[k] === "object" ? sorted(o[k]) : o[k]]);
   eq(sorted(READS), sorted(found));
@@ -1023,13 +1023,37 @@ it("an arc's width is held to what the board draws, and goes back to the theme's
     eq(arc.props.arcWidth, held, given);
     eq(arc.set({ arcWidth: "theme" }).set({ value: 1 }).props.arcWidth, "theme", `${given}, then the theme's`);
     eq(arc.set({ arcWidth: js(given) }).set({ value: 2 }).props.arcWidth, held, `${given}, later`);
+    eq(lv.spinner(lv.screen(), { arcWidth: js(given) }).props.arcWidth, held, `${given}, a spinner's`);
   }
   eq("arcWidth" in lv.arc(lv.screen(), { value: 1 }).props, false, "one that is not given");
 });
 
+it("a gap and an opacity are held to what the board draws, and go back to the theme's", () => {
+  const { lv } = makeLv();
+  // 0 to 255 on the board, and -1 for one that is ignored.
+  const level = n => n === undefined ? -1 : Math.round(n * 255);
+  for (const [table, key, as] of [["kGaps", "gap", n => n], ["kOpacities", "opacity", level]])
+    for (const [given, held] of hostTable(table)) {
+      const v = js(given), w = lv.box(lv.screen(), { [key]: v });
+      eq(as(w.props[key]), held, `${key}: ${given}`);
+      eq(w.set({ [key]: "theme" }).set({ pad: 1 }).props[key], "theme", `${key}: ${given}, then the theme's`);
+      eq(as(w.set({ [key]: 0.4 }).set({ [key]: v }).props[key]), held < 0 ? 102 : held, `${key}: ${given}, later`);
+    }
+  eq(Object.keys(lv.box(lv.screen()).props).filter(k => ["gap", "opacity"].includes(k)), [], "one that is not given");
+});
+
+it("a word that is none of a prop's is ignored", () => {
+  const { lv } = makeLv();
+  for (const [key, words] of Object.entries(WORDS)) {
+    const w = lv.label(lv.screen(), { [key]: "nowhere" });
+    eq(key in w.props, false, `${key}: a new one`);
+    for (const word of words) for (const none of ["nowhere", "", false, {}, null]) eq(w.set({ [key]: word }).set({ [key]: none }).props[key], word, `${key}: ${none}`);
+  }
+});
+
 it("the color of a part stays as it is for what is no color", () => {
   const { lv } = makeLv();
-  for (const key of ["indicatorColor", "knobColor"]) {
+  for (const key of ["indicatorColor", "knobColor", "trackColor", "bg"]) {
     const w = lv.slider(lv.screen(), { [key]: false });
     eq(key in w.props, false, `${key}: a new one`);
     for (const color of ["#ff8800", 0, "theme"])
@@ -1068,7 +1092,7 @@ it("fire() raises only what this kind of widget raises on the board", () => {
   const list = lv.list(lv.screen()), tabs = lv.tabview(lv.screen());
   const made = { row: list.add("row"), tab: tabs.addTab("tab"), list, tabview: tabs, screen: lv.screen() };
   for (const tag of ["obj", "button", "label", "slider", "switch", "arc", "chart", "textarea", "keyboard", "bar", "checkbox",
-                     "roller", "dropdown", "spinner", "led"]) made[tag] = lv[tag](lv.screen(), { clickable: true });
+                     "roller", "dropdown", "spinner", "led", "box"]) made[tag] = lv[tag](lv.screen(), { clickable: true });
   for (const [tag, w] of Object.entries(made)) {
     for (const event of ["change", "ready", "cancel"]) {
       w.on(event, () => heard.push(event));
@@ -1085,7 +1109,7 @@ it("fire() raises only what this kind of widget raises on the board", () => {
 it("the limits are the ones in the C", () => {
   const c = readFileSync("firmware/lvgl-js-bindings/src/bindings_lv.cpp", "utf8"), mock = readFileSync("tools/lv-mock.mjs", "utf8");
   for (const [inC, here] of [["kMaxChartPoints", "MAX_CHART_POINTS"], ["kMaxRangeSpan", "MAX_RANGE_SPAN"],
-                              ["kMaxArcWidth", "MAX_ARC_WIDTH"]]) {
+                              ["kMaxArcWidth", "MAX_ARC_WIDTH"], ["kMaxGap", "MAX_GAP"]]) {
     const limit = c.match(new RegExp(`constexpr int32_t ${inC} = (\\d+);`))?.[1];
     if (!limit) throw new Error(`could not find ${inC} in bindings_lv.cpp`);
     eq(mock.match(new RegExp(`const ${here} = (\\d+);`))?.[1], limit, here);
@@ -1098,6 +1122,16 @@ it("the names an align can have are the ones in the C", () => {
   const names = [...table.matchAll(/\{"([^"]*)", LV_ALIGN_\w+\}/g)].map(([, name]) => name);
   eq(names.length, table.split("\n").length, "a name on each line of the table");
   eq([...ALIGNS].sort(), names.sort());
+});
+
+it("the words that textAlign and longMode can have are the ones in the C", () => {
+  const c = readFileSync("firmware/lvgl-js-bindings/src/bindings_lv.cpp", "utf8");
+  for (const [key, table] of [["textAlign", "kTextAligns"], ["longMode", "kLongModes"]]) {
+    const rows = c.match(new RegExp(` ${table}\\[\\] = \\{\\n([\\s\\S]*?)\\n\\};`))[1];
+    const names = [...rows.matchAll(/\{"([^"]*)", \w+\}/g)].map(([, name]) => name);
+    eq(names.length, rows.split("\n").length, `${key}: a name on each line of the table`);
+    eq(WORDS[key].filter(word => word !== "theme").sort(), names.sort(), key);
+  }
 });
 
 it("nothing done from code raises change, on any widget", () => {
@@ -1258,6 +1292,19 @@ it("a finger reaches what is clickable and shown, and nothing else", () => {
   const field = lv.textarea(box, { clickable: false });
   change(field, "typed");
   eq(field.value(), "typed");
+
+  // What is disabled takes no finger and no key. On any other kind that does nothing.
+  box.set({ hidden: false, disabled: true });
+  fire(box, "press");
+  for (const tag of ["button", "slider", "switch", "arc", "checkbox", "roller", "dropdown", "textarea"]) {
+    const w = lv[tag](box, { options: ["a", "b"], disabled: true }), was = w.value();
+    no(() => fire(w, "press"), tag);
+    if (tag !== "button") throws(() => change(w, 1), Error, `nobody can change this ${tag}`);
+    eq(w.value(), was, `${tag} keeps its value`);
+    fire(w.set({ disabled: false }), "press");
+    if (tag !== "button") eq(change(w, 1), undefined, tag);
+  }
+  no(() => fire(lv.list(box).add("row").set({ disabled: true }), "press"), "row");
 
   const tabs = lv.tabview(lv.screen(), { clickable: false });
   tabs.addTab("a");

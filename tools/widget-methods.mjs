@@ -210,7 +210,8 @@ export function deriveModel(cSource) {
   // Reporting reads better in the vocabulary a script is written in, so a
   // guard's LVGL class is named back as the maker that builds it.
   const tagOfClass = new Map();
-  for (const [tag, cls] of classOfTag) tagOfClass.set(cls, tag);
+  // The first of two makers of one class, as lv.obj() and lv.box() are.
+  for (const [tag, cls] of classOfTag) if (!tagOfClass.has(cls)) tagOfClass.set(cls, tag);
 
   return { classOfTag, classOfKind, classesOfMethod, refusedByMethod, refusedParents, tagOfClass };
 }
