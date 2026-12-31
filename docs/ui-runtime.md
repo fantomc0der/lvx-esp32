@@ -328,7 +328,7 @@ When the app is [left](binding-api.md#when-the-app-is-left), whether by `sys.lau
 - **The app's own `sys.onExit()` handlers run first**, those registered in an effect included, with the trees up and the refs set.
 - **Nothing renders any more.** State that a cleanup or a handler writes is not shown, because the render would come after the script has gone. A tree that a cleanup mounts with `render()` goes without its own cleanups.
 - **The 2 seconds are for all of it.** A cleanup that is still running then is ended, and the ones after it do not run. One that throws is reported and stops nothing.
-- **Not on a reset or a power cut**, nor for a script that throws while it is first evaluated. Firmware without `sys.onExit()` runs no cleanups when the app is left.
+- **Not on a reset or a power cut**, nor for a script that throws or [hangs](binding-api.md#a-call-has-5-seconds) while it is first evaluated. One that hangs later is left like any other, and its cleanups run. Firmware without `sys.onExit()` runs no cleanups when the app is left.
 
 ### Saving once a person stops changing it
 
@@ -503,7 +503,7 @@ The same fake runs a whole app: evaluate its built file with `lv`, `sys`, `fs` a
 - **Flex.** `flow(widget)` is the `flex` a widget lays its children out by, which a script cannot read.
 - **LEDs.** `lamp(led)` is how brightly the board draws it, 0 to 255, which a script cannot read: its `brightness` while it is on, and 0 while it is off.
 - **Backlight.** `sys.backlight()` reads what the app last set, and starts at the board's level. `sys.nextApp()`, which only the fake has, puts it back as a switch to another app does, so run the next app with the same `sys` after it.
-- **Leaving.** `sys.nextApp()` first runs what the app gave `sys.onExit()`, in the board's order, and with it the effect cleanups. An exception in one reaches the test, after the others have run. The timers and widgets of the old app stay in its own `makeLv()`, so make a new one for the next. The 2 second limit is not there: a handler that never returns hangs the test.
+- **Leaving.** `sys.nextApp()` first runs what the app gave `sys.onExit()`, in the board's order, and with it the effect cleanups. An exception in one reaches the test, after the others have run. The timers and widgets of the old app stay in its own `makeLv()`, so make a new one for the next. Neither the 2 second limit nor the [5 seconds for a call](binding-api.md#a-call-has-5-seconds) is there, since the fake clock stands still while script runs: a call that never returns hangs the test.
 - **Storage.** `makeFs(files, dirs)` is an in-memory `fs` that, like the board's, will not write into a directory nobody made and returns `false` for removing a file that is not there. `fs.fail("write")` makes a call return what the board returns for a refusal, `fs.fail("read", { path, error })` makes it throw for one path, and `fs.unmount()` is a board with no storage at all. A read over 256 KB throws, as on the board.
 
 The fake never runs out of [room for widgets](binding-api.md#how-many-widgets-fit) or of levels to nest them in. Both limits come from the board's memory and from what LVGL takes of it, which the fake has no model of, so an app that shows as much as it is given wants a try on the board with a long list.

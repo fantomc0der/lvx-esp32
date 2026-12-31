@@ -61,6 +61,8 @@ One build subtlety worth knowing: the sketch folder is on the include path for l
 
 This single rule is what the entire design rests on, and it buys a great deal: no mutexes anywhere, no LVGL locking, no atomics, no concurrent GC hazards. A JS event callback cannot interleave with rendering because rendering is a function call on the same stack. It also means the rule is load-bearing rather than incidental: violating it does not produce a clean crash, it produces intermittent memory corruption.
 
+It also means that [script that does not return](#script-that-does-not-return) would stop everything, which is why each call into it is bounded.
+
 Three places the rule shows up concretely. Timers are `lv_timer_create`, never FreeRTOS timers, so their callbacks are dispatched from inside `lv_timer_handler()`. The WiFi scan is asynchronous in the radio driver but its *completion* is detected by polling from an `lv_timer`, so the JS callback still runs on `loopTask`. Promise reactions are drained by `jsvm_pump()` at the bottom of `loop()` rather than from any callback context.
 
 The rule is also the main constraint on future work. Every asynchronous network library on ESP32 (ESPAsyncWebServer, most MQTT clients) invokes its callbacks on its own task. Calling `jsvm_repl_line()`, `jsvm_start()`, or any `lv_*` function from such a callback breaks the invariant. The pattern that stays safe: the network callback copies its payload into a queue and returns, and `loop()` drains that queue and does the real work. A synchronous server polled from `loop()` sidesteps the problem entirely.
@@ -82,7 +84,8 @@ loop()  (forever)
   lv_timer_handler()                 renders, fires lv_timers → JS callbacks
   fps accounting                     flush_count over a 1 s window
   jsvm_app_service()
-    long-press check                 ≥ 700 ms → runApp()
+    long-press check                 ≥ 700 ms → queue the launcher
+    a script that was ended          leaveEnded() → launcher or built-in screen
     pollSerialRepl()                 host commands, or eval one line
     jsvm_pump()                      raise a "release" LVGL has no event for, drain promise jobs
     updateCornerButton()
@@ -99,7 +102,7 @@ loop()  (forever)
 
 Both filesystems are mounted once by the sketch and handed to `jsvm_app_begin()`, which is what lets scripts have a real `fs` API. The tradeoff is hot-swapping: changing cards needs a reset.
 
-The script source is read into a PSRAM buffer, evaluated, and freed; QuickJS copies what it needs during compilation. A script that throws during its top-level evaluation is reported with its stack, torn down, and replaced by the fallback screen, so a syntax error in `app.js` cannot leave the board dark or wedged.
+The script source is read into a PSRAM buffer, evaluated, and freed; QuickJS copies what it needs during compilation. A script that throws during its top-level evaluation is reported with its stack, torn down, and replaced by the launcher, or by the fallback screen if it is the launcher, so a syntax error in `app.js` cannot leave the board dark or wedged. One that [does not return](#script-that-does-not-return) is treated the same.
 
 ## Anatomy of a call, JavaScript into C
 
@@ -131,6 +134,36 @@ finger on glass
 Arguments are shaped by whether an input device is mid-dispatch. When `lv_indev_active()` returns a device, the handler receives `(widget, x, y)` in screen coordinates, which is what the Touch tab uses to put a dot under the finger, combined with `.bounds()` to convert into a container's content area. Otherwise it receives only `(widget)`, except that a `"release"` always comes with [the last place of the finger that lifted](#a-press-that-a-script-ends). The test is the device and not the event, so `x, y` mean "where the finger is right now", which need not be on the widget: a textarea's change event carries the place of the key that typed.
 
 Exceptions never propagate into C. `js_call_reporting()` prints the message and stack to serial and continues, so a broken handler produces a stream of complaints rather than a dead board. This was verified on hardware by arming a timer whose callback always throws.
+
+## Script that does not return
+
+There is one task, so script that does not return takes the display, the touch panel, the serial port and the BOOT button with it. Every stretch of script that C starts is therefore inside a `JsvmScriptCall` (`jsvm_internal.h`), an object on the stack of the C function: `jsvm_call_reporting()` has one for each handler, timer and scan callback, `jsvm_start()` for the evaluation, `jsvm_pump()` for one turn of the job queue, `jsvm_repl_line()` for a line, and the two poll timers of `bindings_wifi.cpp` for the results they build, since a setter on `Object.prototype` is script too. The outermost one has `kJsvmCallBudgetMs`, 5 seconds, and the ones inside it share that. Script that is already inside one and calls a binding needs no other, which is what keeps the converters and the makers out of this.
+
+**What ends it.** `JS_SetInterruptHandler()` gives the engine a function to ask after every 10,000 calls or loop turns (`JS_INTERRUPT_COUNTER_INIT`), and as many steps of a regular expression. Once the time is up `is_overdue()` answers with an error that script cannot catch. The engine can: a `Promise` turns what its executor throws into a rejection, so a loop that makes promises whose executors never return would go on for ever. The function therefore also takes the stack limit down to nothing, after which any call throws, and a loop with no calls in it is ended by the next answer. The limit comes back when the outermost call is over, and for as long as `jsvm_report_exception()` puts the error into words, whose `toString()` can hang as well and is then ended by the next answer. Jobs that each queue the next can all be too short for the engine to ask, so `jsvm_pump()` looks at the clock between two jobs too. Time inside a native function is not seen until script goes on: the function is finished, and a loop of slow native calls can run on until its 10,000 are full.
+
+**Why 5 seconds.** It has to be longer than anything a working app does and short enough that somebody in front of a frozen panel is still there. Measured on the board, the longest call for each:
+
+| What ran | Longest call |
+|---|---|
+| Evaluating a shipped app, first render included | 0.24 to 0.35 s |
+| Anything else in one (`weather.js`, showing a forecast that has arrived) | 0.67 s |
+| Parsing 235 KB of JSON, nearly the most that `fs.read()` returns | 0.85 s |
+| Building that text | 1.9 s |
+| Making labels until [LVGL's memory is full](#a-script-that-uses-up-lvgls-memory) | 2.3 s |
+| An empty loop of 1,000,000 turns | 2.4 s |
+| The longest of the three parts of `app/selftest.js` | 1.5 to 2.6 s, as fast as the card writes |
+
+So 5 seconds are seven times what any shipped app needs, and nearly twice what the longest part of the selftest does. All three together take 4 to 5 seconds, so it has a `pause()` between the parts, and a long check added there may need another. `app/ui-selftest.js` and `app/depth-probe.js` search for longer than that, so they pause for a frame between the steps.
+
+**What is over then.** The whole script, except for a line over serial. It was cut off at an arbitrary point, no `finally` ran, and what looped once will loop again: letting a timer go on would give a panel that freezes for 5 seconds at a time. So the destructor of the outermost `JsvmScriptCall` sets `jsvm_script_ended()` and drops a pending launch, `allowed()` is false from then on, and nothing of the script is called again. An LVGL pass that is under way goes on, with every trampoline returning at once. Nothing is torn down there, because LVGL, and possibly the engine, is still on the stack. The exit handlers are the exception. They run as part of the `jsvm_stop()` that follows, since what a person had not saved yet is worth 2 more seconds, and state that a call left half-way is no different from what a handler that threw leaves. If they hang, their own time ends them. A script that was ended while it evaluated is a script that failed to evaluate: `jsvm_start()` returns false, and the handlers are dropped.
+
+A line typed over serial ends without the script (`JsvmScriptCall call(false)`). The person who typed it is there, reads the error, and can `reload`.
+
+**What comes next** is the supervisor's to say. `jsvm_app_service()` looks at `jsvm_script_ended()` before it reads serial, so that what was sent meanwhile finds a script that works, and `leaveEnded()` opens the launcher, or the built-in screen when it is the launcher that hung. Serial has `[app] a call did not return while /apps/x.js ran, opening the launcher`. What a person asked for during the hang goes first, except that BOOT is not allowed to lead back into a launcher that has just hung. `showNotice()` puts the reason on `lv_layer_top()` for 10 seconds, in a label that takes no touch. No script that failed is started again without somebody asking, and none of this writes to NVS. `runInsteadOf()` is the one place that says what follows a failure, whether the script hung, threw, was missing or had [LVGL fail under it](#when-lvgl-fails-all-the-same): after the launcher the built-in screen, after anything else the launcher. The two kinds of failure can come together, and still end. LVGL fails under the pinned app and the launcher then hangs: the built-in screen. The pinned app hangs and LVGL fails under the launcher: after the restart the built-in screen, without trying the pinned app. Only the failure of LVGL has to be remembered over a restart, since a script that hangs is replaced without one. So a boot into a bad script needs no counter of failed boots: it costs 5 seconds, or 10 if the pinned app and the launcher both hang, and ends on a screen that works, each time. Clearing the pin would throw away a setting that a person made because of what may be one bad push, and they would not know it was gone.
+
+**BOOT is looked at from inside, and only noted.** `jsvm_set_watch()` lets a host be called whenever the engine asks for the time, which the supervisor uses for `pollHomeButton()`. The core still knows no pin: the button is the one in `JsvmAppConfig`. A long-press that starts and ends within a slow call would otherwise be missed. It queues the launcher as it always does and does not cut the call short, because a script that is slow may be writing files, and one that hangs is ended within 5 seconds anyway. The serial port needs no such look. What arrives waits in the receive buffer, and `push.ps1` sends one line and waits for the answer before it sends more.
+
+The time does not cover LVGL itself. A callback that makes a timer which is due at once, whose callback does the same, keeps `lv_timer_handler()` from returning although every call is short.
 
 ## Handles and ownership
 
@@ -268,10 +301,10 @@ Reload correctness was checked on hardware with five consecutive cycles: interna
 `jsvm_stop()` is the one place, because every way of leaving a script goes through it, `jsvm_start()` with another still up included, and because it is only ever called with no script on the stack: a switch is [queued and performed from `jsvm_app_service()`](#switching-apps). So a handler never runs in the middle of an event, a timer callback or a promise job, however the exit was asked for.
 
 - **Each is taken off the list before it is called**, so it runs at most once. The list has the newest first. That order lets the component runtime register before the app does and still unmount after the app's own handlers, and it lets a handler that an effect registered, and that effect's cleanup takes back, run at all.
-- **A deadline bounds them.** Nothing else in the layer interrupts script, and a loop in a click handler still hangs the board until a reset. Here `JS_SetInterruptHandler()` gives the engine a function to ask every 10,000 loop turns or calls, and once 2 seconds are over that answers with an error that script cannot catch. The engine can: a `Promise` turns what its executor throws into a rejection, so a loop that makes promises whose executors never return would go on for ever. The function therefore also takes the stack limit down to nothing, after which any call throws, and a loop with no calls in it is ended by the next answer.
+- **A deadline bounds them**, the same way as [any other call](#script-that-does-not-return), only that all of them together have 2 seconds, on top of the 5 of a call that was ended just before.
 - **Nothing else goes on meanwhile.** The one task is busy with the handlers, so what arrives over serial waits in the [receive buffer](build-and-deploy.md#serial-commands--the-repl), and a burst that fills it is refused with a message, as at any other time.
 - **A launch is refused while they run**, since `g_pending_launch` outlives the script and the request would be carried out against the next one.
-- **`jsvm_start()` drops them when the evaluation threw**, before `runApp()` stops what is left of the script.
+- **`jsvm_start()` drops them when the evaluation threw or was ended**, before `runApp()` stops what is left of the script.
 
 ## Switching apps
 
@@ -298,7 +331,7 @@ Setup outranks navigation because it is the more actionable of the two and the h
 
 A pin is a single NVS string, written by `sys.pin()` or the `pin` serial command and read back by `jsvm_pinned_app()`. `bindings_sys.cpp` only remembers the preference; acting on it is the supervisor's job, and the separation still earns its keep — the `sys` module knows nothing about launchers or corner buttons, so a host that ignores the supervisor entirely can honour a pin however it likes. `jsvm_app.cpp` reads it in two places: `jsvm_app_begin()` boots the pinned script instead of `cfg.launcher`, and `updateCornerButton()` treats a pin as "the launcher is not part of this product", which both hides the button while the pinned app is running and redefines the way back as the pinned app rather than the launcher. The value is cached in RAM, so polling it every pass does not hit NVS.
 
-Two properties are worth preserving if this changes. A pinned script that fails to load still falls back to the launcher, so a bad pin cannot brick the panel. And the long-press deliberately ignores the pin: it is the only route back to the launcher once the corner button no longer offers one, and therefore the only way to unpin a board with nothing plugged into it. A board that sets `cfg.home_button_pin = -1` gives that guarantee up, which is a real choice rather than an omission.
+Two properties are worth preserving if this changes. A pinned script that fails to load, or hangs, still falls back to the launcher, so a bad pin cannot brick the panel. And the long-press deliberately ignores the pin: it is the only route back to the launcher once the corner button no longer offers one, and therefore the only way to unpin a board with nothing plugged into it. A board that sets `cfg.home_button_pin = -1` gives that guarantee up, which is a real choice rather than an omission.
 
 What the firmware does *not* enforce is single-app operation. A pin changes the boot target and the corner, and nothing else: the launcher remains reachable and remains able to launch anything. So the two states the corner distinguishes are not two modes of the device, and the difference between a pinned board and an unpinned one is a default plus a hidden control, not a capability boundary. Worth knowing before adding anything that reads like a kiosk guarantee, because there is no mechanism here that would back one.
 
@@ -350,7 +383,7 @@ What that takes was measured on the board, with a build that paints the unused s
 
 ### When LVGL fails all the same
 
-The check cannot know how much memory one widget will take to draw. A single button or LED several times as large as the screen needs a shadow that no reserve holds. Lists with round corners inside one another each need a layer of about 9 KB at full size, all at the same time: with nothing else there 33 of them were drawn and 34 not, with half of the heap taken 17, and with 116 KB of it free 13. (With their border they get smaller at each level, and 48 were drawn.) The round ends of an arc take a square of memory as wide as its line, which is why `arcWidth` is held to 100. For the others, and for any other assert of LVGL's, the board's `lv_conf.h` has `LV_ASSERT_HANDLER` call `jsvm_lvgl_failed()`. It says on serial which script ran, keeps the name in memory that a restart leaves alone, and restarts the board. `watch_draw_buffers()` sends a layer without memory there as well. On the boot that follows, `jsvm_app_begin()` does not start that script, or the board would restart for ever: after the pinned app it opens the launcher, and after the launcher the built-in screen, on a board with a pin as well, since a pinned app and a launcher that both fail would otherwise take turns for ever. After any other app the board starts as usual. The pin stays, and any later restart tries it again.
+The check cannot know how much memory one widget will take to draw. A single button or LED several times as large as the screen needs a shadow that no reserve holds. Lists with round corners inside one another each need a layer of about 9 KB at full size, all at the same time: with nothing else there 33 of them were drawn and 34 not, with half of the heap taken 17, and with 116 KB of it free 13. (With their border they get smaller at each level, and 48 were drawn.) The round ends of an arc take a square of memory as wide as its line, which is why `arcWidth` is held to 100. For the others, and for any other assert of LVGL's, the board's `lv_conf.h` has `LV_ASSERT_HANDLER` call `jsvm_lvgl_failed()`. It says on serial which script ran, keeps the name in memory that a restart leaves alone, and restarts the board. `watch_draw_buffers()` sends a layer without memory there as well. On the boot that follows, `jsvm_app_begin()` does not start that script, or the board would restart for ever: after the pinned app it opens the launcher, and after the launcher the built-in screen, on a board with a pin as well, since a pinned app and a launcher that both fail would otherwise take turns for ever. After any other app the board starts as usual. The pin stays, and any later restart tries it again. The rule and the serial line are those for [a script that hangs](#script-that-does-not-return), in one function, `runInsteadOf()`, and the notice on the screen is shown here as well.
 
 This covers what LVGL notices, an assert or a layer it could not allocate, and nothing else. In a few places LVGL writes through a pointer it has not checked, and running out there is a crash, as any other panic under a script is. The board restarts from one by itself, but `jsvm_failed_script()` answers only after a restart of its own (`ESP_RST_SW`), so a pinned app or a launcher that crashes the board starts again on every boot. The check above is what keeps a script from getting that far for want of memory.
 

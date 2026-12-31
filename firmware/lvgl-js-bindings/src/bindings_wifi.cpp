@@ -229,6 +229,8 @@ static void scan_release() {
 static void scan_poll_timer(lv_timer_t *) {
   const int16_t n = WiFi.scanComplete();
   if (n == WIFI_SCAN_RUNNING) return;
+  JsvmScriptCall call;  // a setter on Object.prototype sees the results being made
+  if (!call.allowed()) return;
 
   JSValue arg;
   if (n < 0) {
@@ -366,6 +368,8 @@ static void fetch_worker(void *arg) {
 }
 
 static void fetch_poll_timer(lv_timer_t *) {
+  JsvmScriptCall call;  // a setter on Object.prototype sees the answer being made
+  if (!call.allowed()) return;
   FetchResult *r = nullptr;
   if (xQueueReceive(g_fetch_q, &r, 0) != pdTRUE || !r) return;
 
