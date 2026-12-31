@@ -68,6 +68,11 @@ for (const [code, name] of [["\r", "000D"], ["\u2028", "2028"], ["\u2029", "2029
     else failures.push(`U+${name} in ${what}: expected "${want}", got ${r.ok ? "a build" : r.err}`);
   }
 }
+for (const [code, name] of [["\0", "0000"], ["\x01", "0001"]]) {
+  const r = build(`let a = 1; // ${code}`);
+  if (!r.ok && r.err.includes(`control character U+${name} in the source.`) && r.err.includes(`Write \\u${name} in a string.`)) passed++;
+  else failures.push(`U+${name}: expected a refusal, got ${r.ok ? "a build" : r.err}`);
+}
 builds("a CRLF source", "let a = 1; // b\r\na = 2;");
 builds("an escape for a line break in a string", 'let a = "\\u2028\\r";');
 

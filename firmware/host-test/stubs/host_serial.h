@@ -17,7 +17,7 @@ std::string host_serial_since(size_t mark);
 bool host_serial_contains_since(size_t mark, const char *needle);
 
 // Puts `text` in the port's receive buffer, as if somebody had sent it.
-void host_serial_type(const char *text);
+void host_serial_type(const std::string &text);
 
 // What digitalRead() says of a pin, HIGH until this is called.
 void host_pin_set(int pin, int level);
