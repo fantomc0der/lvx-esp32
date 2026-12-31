@@ -33,6 +33,7 @@ $Libs = @(
 # What decides the binary and is in the repository: this script for the options below.
 $Sources = @("firmware/boards/$Board", 'firmware/quickjs-ng', 'firmware/lvgl-js-bindings', 'flash.ps1')
 $Stamp = Join-Path $Firmware 'lvgl-js-bindings/src/build_stamp.h'
+$BuildInfo = Join-Path $Firmware 'lvgl-js-bindings/src/build_info.cpp'
 $Lock = Join-Path $Firmware 'flash.lock'
 $Fqbn   = 'esp32:esp32:esp32s3:' + (@(
     'PSRAM=opi'                          # ESP32-S3R8 = OCTAL psram. Wrong value -> boot loop.
@@ -101,23 +102,34 @@ function Write-BuildStamp([string]$Commit) {
     if ($Commit) { $lines += "#define JSVM_BUILD_COMMIT `"$Commit`"" }
     $lines += "#define JSVM_BUILD_TIME `"$time`"", ''
     [IO.File]::WriteAllText($Stamp, ($lines -join "`n"), [Text.Encoding]::ASCII)
-    [IO.File]::SetLastWriteTimeUtc((Join-Path $Firmware 'lvgl-js-bindings/src/build_info.cpp'), [DateTime]::UtcNow)
+    [IO.File]::SetLastWriteTimeUtc($BuildInfo, [DateTime]::UtcNow)
 }
 
-# Keeps every other run in this folder out until the file it returns is closed. What holds
-# them off is that the file is open, not that it exists, so one that was left behind is in
-# nobody's way.
+# Keeps every other run in this folder out until what it puts in $Held is closed. What
+# holds them off is that the file is open, not that it exists, so one that was left behind
+# is in nobody's way.
 #
-# On Windows arduino-cli inherits the open file. If this script is killed, arduino-cli goes
-# on compiling, and the next run has to wait for that too. .NET on Linux locks a file that
-# is to be inherited only against those who open it for themselves alone, which would let a
-# second run in, so there the lock ends with this script.
+# arduino-cli inherits an open file. If this script is killed, arduino-cli goes on, and the
+# next run has to wait for that too. On Windows the lock file itself is inherited. .NET on
+# Linux locks a file that is to be inherited only against those who open it for themselves
+# alone, which would let a second run in. So the lock ends with this script there, and what
+# arduino-cli inherits is a second file, which whoever has the lock opens for itself alone
+# once, to see that no arduino-cli has it. Any file that is there for every build will do.
+#
+# The two numbers are what .NET reports for a file that another process has locked: a
+# sharing violation on Windows and EWOULDBLOCK on Linux.
 function Lock-Folder {
-    $share = if ($env:OS -eq 'Windows_NT') { [IO.FileShare]::Inheritable } else { [IO.FileShare]::None }
+    $windows = $env:OS -eq 'Windows_NT'
+    $share = if ($windows) { [IO.FileShare]::Inheritable } else { [IO.FileShare]::None }
     try {
-        return [IO.FileStream]::new($Lock, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::Write, $share, 1, [IO.FileOptions]::DeleteOnClose)
+        $Held.Add([IO.FileStream]::new($Lock, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::Write, $share, 1, [IO.FileOptions]::DeleteOnClose))
+        if (-not $windows) {
+            [IO.File]::Open($BuildInfo, 'Open', 'Read', 'None').Dispose()
+            $Held.Add([IO.File]::Open($BuildInfo, 'Open', 'Read', 'Inheritable'))
+        }
     } catch [IO.IOException] {
-        throw 'Another build is running in this folder. Wait for it, or build in another git worktree. If its flash.ps1 was killed, its arduino-cli is still compiling.'
+        if ($_.Exception.HResult -notin 0x80070020, 11) { throw }
+        throw 'Another build or upload is running in this folder. Wait for it, or build in another git worktree. If its flash.ps1 was killed, its arduino-cli is still running.'
     }
 }
 
@@ -137,29 +149,38 @@ if ($Monitor) {
 Write-Host '--- compiling ---'
 $commit = Get-BuildCommit
 Write-Host "commit      : $(if ($commit) { $commit } else { 'unknown' })"
-$Held = $null
+$Held = New-Object 'Collections.Generic.List[IO.FileStream]'
 try {
-    $Held = Lock-Folder
-    Write-BuildStamp $commit
-    & $cli compile @Libs -b $Fqbn $SketchPath
-    $compiled = $LASTEXITCODE -eq 0
-} finally {
-    if ($Held) { try { [IO.File]::Delete($Stamp) } finally { $Held.Dispose() } }
-}
-if (-not $compiled) { throw 'Compile failed.' }
-Write-Host "compile OK`n"
+    Lock-Folder
+    try {
+        Write-BuildStamp $commit
+        & $cli compile @Libs -b $Fqbn $SketchPath
+        $compiled = $LASTEXITCODE -eq 0
+    } finally {
+        [IO.File]::Delete($Stamp)
+    }
+    if (-not $compiled) { throw 'Compile failed.' }
+    Write-Host "compile OK`n"
 
-if ($BuildOnly) { Write-Host 'BuildOnly set - not uploading.'; return }
+    if ($BuildOnly) { Write-Host 'BuildOnly set - not uploading.'; return }
 
-if (-not $Port) { $Port = Find-Port }
-Write-Host "--- uploading to $Port ---"
-& $cli upload -b $Fqbn -p $Port $SketchPath
-if ($LASTEXITCODE -ne 0) {
-    throw @"
+    # The upload reads what was built from a folder that every build of this sketch writes
+    # to, so the lock is held until it is done. The monitor reads nothing and can stay open
+    # for hours, so it runs without.
+    if (-not $Port) { $Port = Find-Port }
+    Write-Host "--- uploading to $Port ---"
+    & $cli upload -b $Fqbn -p $Port $SketchPath
+    if ($LASTEXITCODE -ne 0) {
+        throw @"
 Upload failed. Most common cause is the board not being in download mode:
   hold BOOT, tap RESET, release BOOT, then re-run this script.
 Note the port number often CHANGES in bootloader mode - re-check with -Port.
 "@
+    }
+} finally {
+    # The lock last, or the next run could have it and still find the other file taken.
+    $Held.Reverse()
+    foreach ($file in $Held) { $file.Dispose() }
 }
 
 Write-Host "`nupload OK - opening monitor (Ctrl+C to stop)`n"
