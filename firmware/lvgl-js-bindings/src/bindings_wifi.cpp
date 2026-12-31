@@ -24,6 +24,8 @@
 
 #include "wifi_retry.h"
 
+#include <atomic>
+
 #include <HTTPClient.h>
 #include <NetworkClientSecure.h>
 #include <Preferences.h>
@@ -317,7 +319,6 @@ static JSValue js_wifi_scan(JSContext *ctx, JSValueConst, int argc, JSValueConst
 // ---------------------------------------------------------------- fetch
 
 struct FetchResult {
-  uint32_t generation;
   int status;  // HTTP status, or one of the negative codes below
   char *body;  // PSRAM, owned by whoever pops it off the queue
   size_t len;
@@ -334,10 +335,10 @@ static JSValue g_fetch_resolve = JS_UNDEFINED;
 static JSValue g_fetch_reject = JS_UNDEFINED;
 static char g_fetch_url[512];
 
-// Bumped whenever a request is abandoned. A worker that finishes afterwards
-// still pushes its result, and the poll discards anything whose generation no
-// longer matches — which is why the worker never needs to be killed mid-flight.
-static uint32_t g_generation = 1;
+// Bumped whenever a request is abandoned, which is why the worker never needs to be
+// killed mid-flight: it puts its result in the queue all the same, and then finds that
+// nobody is left to collect it.
+static std::atomic<uint32_t> g_generation{1};
 
 // Two different questions, which is why this is not g_fetch_busy. That one
 // means "a promise is waiting for a result" and is cleared by teardown, since
@@ -357,13 +358,22 @@ static void fetch_release() {
   g_fetch_busy = false;
 }
 
+// Frees a result that nobody is waiting for. Called by both sides, each after it has done
+// its own part: teardown after it has bumped the generation, and the worker after it has
+// put the result in the queue. So whichever is the later one finds it there.
+static void drop_result() {
+  FetchResult *r = nullptr;
+  if (xQueueReceive(g_fetch_q, &r, 0) != pdTRUE) return;
+  heap_caps_free(r->body);
+  free(r);
+}
+
 // Runs on its own task. Touches nothing the VM owns: only the URL captured
 // before it started, and the queue on the way out.
 static void fetch_worker(void *arg) {
   const uint32_t generation = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(arg));
   FetchResult *r = static_cast<FetchResult *>(calloc(1, sizeof(FetchResult)));
   if (r) {
-    r->generation = generation;
     HTTPClient http;
     // Owned by this worker and freed below, rather than a function-local
     // static: a shared client would mean two workers driving one socket, with
@@ -405,6 +415,8 @@ static void fetch_worker(void *arg) {
     if (xQueueSend(g_fetch_q, &r, 0) != pdTRUE) {
       if (r->body) heap_caps_free(r->body);
       free(r);
+    } else if (generation != g_generation) {
+      drop_result();
     }
   }
   // Last, and after the client is gone: this is what lets the next fetch start.
@@ -417,13 +429,6 @@ static void fetch_poll_timer(lv_timer_t *) {
   if (!call.allowed()) return;
   FetchResult *r = nullptr;
   if (xQueueReceive(g_fetch_q, &r, 0) != pdTRUE || !r) return;
-
-  // A result from an abandoned request: drop it and leave the current state.
-  if (r->generation != g_generation) {
-    if (r->body) heap_caps_free(r->body);
-    free(r);
-    return;
-  }
 
   JSValue fn, arg;
   if (r->status > 0) {
@@ -531,11 +536,13 @@ void js_teardown_wifi() {
   g_network_touched = false;
 
   // Abandon any in-flight fetch. The worker may still be running, so bump the
-  // generation instead of killing it: its result becomes a no-op. It clears
+  // generation instead of killing it: it frees its own result then. It clears
   // g_fetch_worker_alive when it finally exits, which is what keeps the next
-  // app from starting a second worker on top of it.
+  // app from starting a second worker on top of it. The result can be here already,
+  // up to 128 KB of what the next script has to work with.
   if (g_fetch_busy) {
     g_generation++;
+    drop_result();
     fetch_release();
   }
   if (g_scan.active) {

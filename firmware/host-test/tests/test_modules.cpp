@@ -454,6 +454,7 @@ void fs_round_trips_a_file() {
   // untrue about the device.
   expect_output("fs: list() names what was written",
                 R"JS(
+                  fs.mkdir("/d");
                   fs.write("/d/one.txt", "1");
                   fs.write("/d/two.txt", "2");
                   const names = fs.list("/d").sort().join(",");
@@ -559,6 +560,7 @@ void fs_size_and_rename() {
   jsvm_set_filesystem(&g_sd, &g_flash);
   expect_output("fs: size() is in bytes, and null without a file",
                 R"JS(
+                  fs.mkdir("/d");
                   fs.write("/d/f", "\u00e9\u20ac");
                   fs.write("/d/empty", "");
                   console.log('size=' + ["/d/f", "/d/empty", "/d/none", "/d"].map(p => String(fs.size(p))));
@@ -596,9 +598,23 @@ void fs_size_and_rename() {
                     () => fs.rename("/g", "h"), () => fs.rename("/g")].map(threw) + fs.exists("/g"));
                 )JS",
                 "threw=be,a,be,be,needstrue");
+  expect_output("fs: nothing takes the name of an upload that is under way",
+                R"JS(
+                  const why = f => { try { return f(); } catch (e) { return e instanceof TypeError && e.message.includes("firmware's") ? "no" : e; } };
+                  const names = ["/x.upload-new", "/x.upload-over", "/.upload-new", "flash:/x.Upload-Over", "/x.upload-new/", "/x.upload-new. .", "/x.upload-new\\"];
+                  console.log('named=' + names.map(n => [why(() => fs.write(n, "")), why(() => fs.append(n, "")), why(() => fs.rename("/g", n))].join("")));
+                )JS",
+                "named=nonono,nonono,nonono,nonono,nonono,nonono,nonono");
+  expect_output("fs: and what only looks like one is a name like any other",
+                R"JS(
+                  const names = ["/upload-new", "/x.upload-new.js", "/x.upload-newer", "/x.upload"];
+                  console.log('named=' + names.map(n => fs.write(n, "") && fs.remove(n)) + fs.write("/g2", "") + fs.rename("/g2", "/x_upload-over") + fs.remove("/x_upload-over"));
+                )JS",
+                "named=true,true,true,truetruetruetrue");
   expect_output("fs: rename() and size() keep nothing of the paths they were given",
                 R"JS(
                   const calls = [() => fs.rename("/g" + "x".repeat(999), "h"), () => fs.rename("/no" + "x".repeat(999), "/h" + "x".repeat(999)),
+                    () => fs.write("/" + "x".repeat(999) + ".upload-new", ""), () => fs.rename("/g", "/" + "x".repeat(999) + ".upload-new"),
                     () => fs.size("/no" + "x".repeat(999))];
                   const grew = calls.map(f => {
                     const some = n => { while (n--) try { f(); } catch (e) {} return sys.gc().blocks; };
@@ -606,7 +622,7 @@ void fs_size_and_rename() {
                   });
                   console.log('grew=' + grew);
                 )JS",
-                "grew=0,0,0");
+                "grew=0,0,0,0,0");
 }
 
 // ---- the clock --------------------------------------------------------------

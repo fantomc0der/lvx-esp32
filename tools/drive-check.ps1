@@ -7,7 +7,7 @@
 # does for a person. Then it goes through the launcher to the Vitals app, which has to be
 # in /apps, and back by the firmware's corner button. It ends with
 #
-#   DRIVECHECK 42 passed, 0 failed
+#   DRIVECHECK 46 passed, 0 failed
 #
 # The exit code is 0 if none failed and 1 otherwise, or push.ps1's when the push failed.
 #
@@ -92,6 +92,18 @@ try {
     Touch "drag $(Center $button) $($button.x + 45) 120 200"
     # LVGL leaves a finger on the widget that it pressed, wherever it goes.
     Assert-Equal 'one that slides off stays on the button' (Ask 'take()') 'button:press button:release button:click'
+
+    # ---- a finger that is down when the script is started again
+    Touch "down $(Center $button)"
+    $null = Ask "globalThis.before = 1; sys.launch('$Script')"
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do { $before = Ask 'typeof before' } while ($before -cne 'undefined' -and $clock.Elapsed.TotalSeconds -lt 8)
+    Assert-Equal 'the script starts again under a finger' $before 'undefined'
+    $lift = (Invoke-Board 'touch up').Answer
+    Assert-Board 'which is off the screen by then' ($lift -clike '`[touch`] refused up: *') $lift
+    Assert-Equal 'and it hears nothing of it' (Ask 'take()') ''
+    Touch "tap $(Center $button)"
+    Assert-Equal 'but all of the next tap' (Ask 'take()') 'button:press button:release button:click'
 
     # ---- widgets with a value
     $switch = Find-Widget { $_.kind -eq 'switch' }

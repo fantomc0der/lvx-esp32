@@ -36,7 +36,8 @@
 #   1. it took app-begin, and it wrote the file
 #   2. it evaluated the file, or could not
 #   3. -Until: a line of the script's own, matched by a regular expression
-#      (case matters) from the moment the script starts
+#      (case matters) from the moment the script starts, or the board's line that
+#      it ended the script, after which none can come
 #   4. the checksum of its copy. This comes last because it is one more script
 #      for the board to run, which would hold up the timers of a selftest.
 #
@@ -53,7 +54,8 @@
 # copy differs or cannot be read back, 3 the script threw while it was
 # evaluated, 4 the file was written and not run, 5 the file was not written, 6
 # the board did not answer in time, 7 the -Until line did not come in time, 8
-# the board restarted. After 3 and 4 the copy is still checked, since a damaged
+# the board restarted, 9 the board ended the script before the -Until line, because
+# it did not return. After 3, 4 and 9 the copy is still checked, since a damaged
 # file is one reason for them, and 2 is the code if it is damaged.
 
 # No type here that a value could fail to convert to, and nothing mandatory:
@@ -251,11 +253,12 @@ $sp.WriteTimeout = 5000
 $sp.Open()
 
 # What the firmware prints about a push (firmware/lvgl-js-bindings/src/,
-# jsvm_app.cpp and the "eval" lines in jsvm_core.cpp). "eval FAILED" may follow the
-# end of a stack trace on the same line, hence no ^ on that one.
+# jsvm_app.cpp and the "eval" and "was ended" lines in jsvm_core.cpp). Those two may
+# follow the end of a stack trace on the same line, hence no ^ on them.
 $to = [regex]::Escape($Dest)
 $Again = '^\[app\] no app-end, accepting input again$'
 $Aborted = '^\[app\] upload aborted: '
+$Ended = '\[js\] ERROR: the script did not return for \d+ ms and was ended$'
 $Fallback = '^\[app\] (falling back to the launcher|no launcher, using the built-in screen)$'
 
 $heard = ''          # received and not yet printed
@@ -381,7 +384,12 @@ try {
     }
 
     if ($Until -and $code -eq 0 -and -not $seen) {
-        $answer = Wait-Board @{ line = $Until }
+        $answer = Wait-Board @{ line = $Until; ended = $Ended }
+        # Which of the two it is called if a line is both is up to the hashtable.
+        if ($answer -eq 'ended' -and -not $seen) {
+            $code = 9
+            $problem = "ENDED - the board evaluated $Dest, and ended it before a line matched '$Until': $said"
+        }
         if ($answer -eq 'restarted') { Stop-Push 8 "RESTARTED - the board evaluated $Dest and restarted before a line matched '$Until'." }
         if ($answer -eq 'timeout') {
             Stop-Push 7 ("NO MATCH - the board evaluated $Dest, and no line matched '$Until' in $TimeoutSec s. " +

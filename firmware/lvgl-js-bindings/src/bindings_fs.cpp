@@ -70,6 +70,16 @@ static bool arg_path(JSContext *ctx, JSValueConst v, fs::FS **out_fs,
   return true;
 }
 
+// The same for a path that a file is to be put at.
+static bool arg_target(JSContext *ctx, JSValueConst v, fs::FS **out_fs,
+                       const char **out_path, const char **out_cstr) {
+  if (!arg_path(ctx, v, out_fs, out_path, out_cstr)) return false;
+  if (!jsvm_is_upload_name(*out_path)) return true;
+  JS_FreeCString(ctx, *out_cstr);
+  JS_ThrowTypeError(ctx, "names ending in .upload-new and .upload-over are the firmware's, which removes such files when it starts");
+  return false;
+}
+
 static JSValue js_fs_read(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
   if (argc < 1) return JS_ThrowTypeError(ctx, "read(path) needs a path");
   fs::FS *fs_ptr; const char *path; const char *raw;
@@ -106,7 +116,7 @@ static JSValue js_fs_read(JSContext *ctx, JSValueConst, int argc, JSValueConst *
 static JSValue fs_write_common(JSContext *ctx, int argc, JSValueConst *argv, bool append) {
   if (argc < 2) return JS_ThrowTypeError(ctx, "needs (path, text)");
   fs::FS *fs_ptr; const char *path; const char *raw;
-  if (!arg_path(ctx, argv[0], &fs_ptr, &path, &raw)) return JS_EXCEPTION;
+  if (!arg_target(ctx, argv[0], &fs_ptr, &path, &raw)) return JS_EXCEPTION;
 
   size_t len = 0;
   const char *data = JS_ToCStringLen(ctx, &len, argv[1]);
@@ -144,7 +154,7 @@ static JSValue js_fs_rename(JSContext *ctx, JSValueConst, int argc, JSValueConst
   fs::FS *from_fs; const char *from; const char *from_raw;
   if (!arg_path(ctx, argv[0], &from_fs, &from, &from_raw)) return JS_EXCEPTION;
   fs::FS *to_fs; const char *to; const char *to_raw;
-  if (!arg_path(ctx, argv[1], &to_fs, &to, &to_raw)) {
+  if (!arg_target(ctx, argv[1], &to_fs, &to, &to_raw)) {
     JS_FreeCString(ctx, from_raw);
     return JS_EXCEPTION;
   }

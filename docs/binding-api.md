@@ -684,7 +684,7 @@ It also comes when the script itself [ended the press](#touch-and-scrolling), by
 
 The handler gets `x, y`, the last place that finger was. (One exception: when the panel reports a lift and a new touch between two passes of the firmware's loop, and the new touch lands on a widget with no handlers, the first press's `"release"` waits for the second lift and carries its place.) If it ends the press or deletes the widget, the `"click"` that would have followed does not come.
 
-There is no `"release"` when the widget is deleted before the finger lifts, or another script is started, since its handlers go with it. And there is none without a `"press"` before it, so a finger that came down on `lv.screen()` and [slid onto a widget](#events) raises none there.
+There is no `"release"` when the widget is deleted before the finger lifts, or another script is started, since its handlers go with it. The new script hears nothing of a finger that was down when it was started, wherever that is and whatever it does, until it is lifted and put down again. (On older firmware it hears a `"click"` on `lv.screen()` if the finger was on the screen itself.) And there is none without a `"press"` before it, so a finger that came down on `lv.screen()` and [slid onto a widget](#events) raises none there.
 
 On firmware older than this event, `.on("release", fn)` throws a `TypeError`.
 
@@ -844,6 +844,7 @@ Everything but `list`, `read` and `size` returns a boolean, and `false` comes wi
 | `fs.list(dir)` | an array of bare names, directories included, in no particular order | `null` | `null` | `null` for a file |
 
 - **Two mistakes throw a `TypeError`, in every call but `available()`:** a path that is not absolute (`"notes.txt"`, `"flash:notes.txt"`), and one on storage that is not mounted. `write()`, `append()` and `rename()` with no second argument throw one too.
+- **Names that end in `.upload-new` or `.upload-over` are the firmware's.** It gives them to [an upload that is not done](build-and-deploy.md#when-an-upload-is-cut-off), and removes or renames whatever has one when the board starts. So `write()`, `append()` and `rename()` throw a `TypeError` rather than put a file there, in any directory, whether the letters are upper or lower case. A file that has such a name can be read, removed and renamed to another.
 - **`text` is written as `String()` makes it**, so an object has to go through `JSON.stringify()`, and an `undefined` that is passed is written as the word. The file is UTF-8, and so is what `read()` expects.
 - **Make the directory before the first write.** `fs.mkdir("/focus")` once, when the app starts, is enough, and does no harm when it is there. For `/focus/logs`, make `/focus` first.
 - **`fs.rename()` replaces nothing**, so `fs.remove(to)` comes first if the old file may go. A file that is renamed to the name it has stays as it is, which is `true`. From the card to flash and back a file only goes with `fs.read()` and `fs.write()`.
@@ -1134,7 +1135,7 @@ Once you are in the launcher, both gestures on an app row stay live, and they do
 
 Two consequences of that middle row are easy to meet by accident. Repinning is a plain overwrite with no confirmation: the old pin is discarded, the highlight and the `pinned:` label move, and nothing asks. And a tap does not repin, so an app you open this way is running on a board whose pin points elsewhere, which is the one case where the corner shows a back arrow that does not go back: it goes to the pinned app, per [the corner rules above](#apps-and-getting-back). Getting to the launcher from there is another BOOT long-press.
 
-Over serial, `pin [path]` and `unpin` do the same thing, with one difference worth knowing: `pin` refuses to pin the launcher itself, while `sys.pin()` from a script does not check. Pinning `/app.js` would leave every app showing a back arrow to the launcher rather than a home icon, which works but reads oddly.
+Over serial, `pin [path]` and `unpin` do the same thing, with one difference worth knowing: both want a path from the root, but `pin` refuses to pin the launcher itself, while `sys.pin()` from a script does not check. Pinning `/app.js` would leave every app showing a back arrow to the launcher rather than a home icon, which works but reads oddly.
 
 A pin that names a missing or broken script costs you the appliance behaviour, not the board: the load fails, and the firmware falls back to the launcher exactly as it does for any other app. So does one that [hangs](#a-call-has-5-seconds), at the start or later, and the pin is kept in either case. A pin that no `/apps` row accounts for still gets a row of its own there, marked `(missing)` when the file is genuinely gone, because a pin you cannot see is a pin you cannot release without a serial cable.
 

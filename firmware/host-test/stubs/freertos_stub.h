@@ -24,7 +24,12 @@ typedef HostQueue *QueueHandle_t;
 
 inline QueueHandle_t xQueueCreate(unsigned, size_t item_size) { return new HostQueue{item_size, {}}; }
 
+// Called once, right before the next item gets into a queue: what the LVGL task does while a
+// worker is that far.
+inline void (*host_before_send)() = nullptr;
+
 inline BaseType_t xQueueSend(QueueHandle_t q, const void *item, uint32_t) {
+  if (void (*fn)() = host_before_send) { host_before_send = nullptr; fn(); }
   const uint8_t *from = static_cast<const uint8_t *>(item);
   q->items.emplace_back(from, from + q->item_size);
   return pdTRUE;

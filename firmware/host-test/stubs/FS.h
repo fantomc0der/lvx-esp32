@@ -5,14 +5,15 @@
 // even for a JSVM_WITH_FS=0 build.
 //
 // Rather than an empty shell, it is a working in-memory filesystem: paths map
-// to byte vectors, directories are implied by the paths present. That keeps the
+// to byte vectors, and a directory is there once it was made. That keeps the
 // stub honest — the layer's own read/write/list/remove logic runs for real
 // against it — and it is what lets host tests cover path resolution (the
 // "flash:" prefix, the card-then-flash fallback) without a card.
 //
 // write_file.cpp writes with open(), write() and close(), so the linker sends those
 // three here (see CMakeLists.txt) and they act on the same files. They can be told to
-// fail as a full card and a broken one do, and the power can go between any two changes.
+// fail as a full card and a broken one do, a read can come up short, and the power can go
+// between any two changes.
 // Corruption, a re-mount and a card that is pulled mid-read are not modelled, and stay the
 // board's business. So does a power cut in the middle of one change.
 #pragma once
@@ -94,9 +95,11 @@ class FS {
   void host_set_capacity(size_t bytes) { capacity_ = bytes; }
   // The next close() of a file that was written fails, as when the card is gone by then.
   void host_fail_close() { fail_close_ = true; }
-  // The next remove() or rename() fails and changes nothing.
+  // The next remove() fails and changes nothing, and so does the n-th rename() from here.
   void host_fail_remove() { fail_remove_ = true; }
-  void host_fail_rename() { fail_rename_ = true; }
+  void host_fail_rename(int nth = 1) { fail_rename_ = nth; }
+  // The next read() of a file gets no more than this many bytes, as from a card with an error.
+  void host_cut_read(size_t bytes) { read_limit_ = bytes; }
   // Only this many changes still happen, as when the power goes after them: a file made or
   // emptied, a piece of a text written, a file removed or renamed, a directory made. Says
   // how many were left.
@@ -121,17 +124,18 @@ class FS {
   size_t capacity_ = SIZE_MAX;
   bool fail_close_ = false;
   bool fail_remove_ = false;
-  bool fail_rename_ = false;
+  int fail_rename_ = 0;  // 0 for none
+  size_t read_limit_ = SIZE_MAX;
   size_t changes_left_ = SIZE_MAX;
   bool unmounted_ = false;
 
-  // Path -> contents. A directory is any prefix of a stored path, plus any
-  // path explicitly mkdir'd, tracked as an entry with dir_=true.
+  // Path -> contents, and the directories but the root.
   std::map<std::string, std::vector<uint8_t>> files_;
   std::vector<std::string> dirs_;
 
   bool may_change();
   bool is_directory(const std::string &path) const;
+  bool has_directory(const std::string &path) const;  // the one that the path is in
   std::vector<std::string> children_of(const std::string &path) const;
 };
 

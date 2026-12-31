@@ -1148,6 +1148,15 @@ void jsvm_stop() {
     hub_release(g_hubs);
   }
 
+  // A finger that is down now belongs to this script. The next one would hear how a press
+  // goes on and ends that it never heard begin, since LVGL keeps the finger on the screen
+  // object. Only now, when nothing that LVGL raises for it can reach the script.
+  for (lv_indev_t *in = lv_indev_get_next(nullptr); in; in = lv_indev_get_next(in)) {
+    if (lv_indev_get_state(in) != LV_INDEV_STATE_PRESSED) continue;
+    jsvm_end_press(in);
+    lv_indev_wait_release(in);  // also for one that is on nothing, which would find a widget
+  }
+
   JS_FreeContext(jsvm_ctx);
   JS_FreeRuntime(g_rt);
   jsvm_ctx = nullptr;

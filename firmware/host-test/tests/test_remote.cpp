@@ -22,6 +22,7 @@ fs::FS g_sd;
 constexpr int kButton = 0;
 
 void put(const std::string &path, const std::string &text) {
+  if (path.rfind("/apps/", 0) == 0) g_sd.mkdir("/apps");
   g_sd.open(path.c_str(), FILE_WRITE).write(reinterpret_cast<const uint8_t *>(text.data()), text.size());
 }
 
@@ -509,6 +510,51 @@ void whose_line_it_is() {
   check_has("corner: leads to the launcher", ask("tree"), " in /app.js\n");
 }
 
+// A person's finger is on the panel while one script goes and the next comes. That one hears
+// nothing of it, whatever it was on, and hears the next touch.
+void a_person_holds_on() {
+  const struct { const char *name, *on; } rows[] = {
+    {"the screen", "listen(lv.screen(), 's')"},
+    {"a button", "listen(lv.button(lv.screen(), { w: 320, h: 172 }), 'b')"},
+    {"a slider", "listen(lv.slider(lv.screen(), { w: 320, h: 172 }), 'b')"},
+    {"a screen that takes no touch", "lv.screen().set({ clickable: false })"},
+    {"a button that is gone", "const b = lv.button(lv.screen(), { w: 320, h: 172 }); b.on('press', () => b.delete())"},
+  };
+  for (const auto &row : rows) {
+    for (const bool moves : {false, true}) {
+      const std::string name = std::string("held on ") + row.name + (moves ? ", and moved: " : ": ");
+      Person person;
+      boot(std::string(kListen) + "lv.screen().on('pressing', () => heard.push('s:pressing'));" + row.on + ";");
+      put("/apps/next.js", std::string(kListen) + "for (const [w, n] of [[lv.screen(), 's'], [lv.button(lv.screen(), { x: 100, y: 0, w: 100, h: 172 }), 'b']])"
+                           " listen(w, n).on('pressing', () => { if (!heard.includes(n + ':pressing')) heard.push(n + ':pressing'); });");
+      person.press(50, 90);
+      const size_t mark = host_serial_mark();
+      jsvm_app_request("/apps/next.js");
+      turn(3);
+      check_eq((name + "the next script runs").c_str(), times(since(mark), "[app] running /apps/next.js\n"), 1);
+      if (moves) Person::at.x = 150;
+      turn(60);
+      check_text(name + "it hears nothing of that finger", repl("told()"), "");
+      person.lift();
+      check_text(name + "nor of its lift", repl("told()"), "");
+      person.tap(150, 90);
+      check_text(name + "but of the next touch", repl("told()"), "b:press b:pressing b:release b:click");
+    }
+  }
+
+  // The firmware's own button is no way around that: by now it can lead somewhere else.
+  Person person;
+  boot("1;");
+  put("/apps/next.js", "1;");
+  person.press(300, 152);
+  jsvm_app_request("/apps/next.js");
+  turn(3);
+  person.lift();
+  check_has("held on the corner button: it does nothing under the next script", ask("tree"), " in /apps/next.js\n");
+  person.tap(300, 152);
+  check_has("held on the corner button: until it is pressed again", ask("tree"), " in /app.js\n");
+}
+
 // ---------------------------------------------------------------- two fingers
 
 // Starts a tap at `place`, and has the person press at x, y once LVGL has read the first of
@@ -711,6 +757,7 @@ int main() {
   the_gestures();
   what_is_refused();
   whose_line_it_is();
+  a_person_holds_on();
   deleted_under_it();
   a_turned_display();
 

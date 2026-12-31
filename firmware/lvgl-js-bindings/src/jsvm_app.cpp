@@ -86,8 +86,14 @@ static char *readAll(fs::FS &fs, const char *path, size_t *len) {
   }
   const size_t got = f.read(reinterpret_cast<uint8_t *>(buf), n);
   f.close();
-  buf[got] = '\0';
-  *len = got;
+  // A part of a script can be a script too, and would run as if it were all of it.
+  if (got != n) {
+    Serial.printf("[app] %s: only %u of its %u bytes could be read\n", path, (unsigned)got, (unsigned)n);
+    heap_caps_free(buf);
+    return nullptr;
+  }
+  buf[n] = '\0';
+  *len = n;
   return buf;
 }
 
@@ -355,6 +361,11 @@ static bool writeScript(const char *path, const String &text) {
 
   if (!*p) return false;  // "flash:" with nothing after it leaves p empty
 
+  if (jsvm_is_upload_name(p)) {
+    Serial.println("[fs] names ending in .upload-new and .upload-over are the firmware's");
+    return false;
+  }
+
   // Writing a file creates no directories, so uploading /apps/x.js to a freshly
   // formatted card would report only "write FAILED", which reads as a broken card
   // rather than a missing folder. Walk the path and create each level: mkdir()
@@ -558,6 +569,9 @@ static void pollSerialRepl() {
       const String target = (line.length() > 4) ? line.substring(4) : String(g_current_app);
       if (target.isEmpty() || target == g_cfg.launcher) {
         Serial.println("[app] pin <path>, or run the app you want pinned first");
+      } else if (!target.startsWith("/") && !target.startsWith("flash:/")) {
+        // As sys.pin() does.
+        Serial.println("[app] pin refused: the path must be absolute, e.g. /apps/clock.js");
       } else if (!jsvm_set_pinned_app(target.c_str())) {
         Serial.println("[app] pin FAILED (NVS unavailable)");
       }

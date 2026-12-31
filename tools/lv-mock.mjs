@@ -124,7 +124,14 @@ export function makeFs(files = {}, dirs = {}) {
   const onFlash = p => p.startsWith("flash:");
   const hasParent = p => isRoot(parentOf(p)) || parentOf(p) in dirs;
 
+  // jsvm_is_upload_name() in write_file.cpp.
+  function notAnUpload(p) {
+    if (/\.upload-(new|over)[/\\. ]*$/i.test(p))
+      throw new TypeError("names ending in .upload-new and .upload-over are the firmware's, which removes such files when it starts");
+  }
+
   function put(p, text) {
+    notAnUpload(p);
     if (isDir(p) || (!(p in files) && !hasParent(p))) return false;
     files[p] = text;
     enter(p);
@@ -142,6 +149,7 @@ export function makeFs(files = {}, dirs = {}) {
     append: (p, text) => put(p, (files[p] || "") + String(text)),
     size: p => p in files ? Buffer.byteLength(files[p]) : null,
     rename: (from, to) => {
+      notAnUpload(to);
       if (!(from in files) || onFlash(from) !== onFlash(to)) return false;
       if (from === to) return true;
       const text = files[from];

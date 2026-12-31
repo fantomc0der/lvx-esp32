@@ -99,13 +99,38 @@ void an_exit_handler_that_uses_the_radio() {
   check_eq("exit: the request is under way", g_host_tasks.size(), 1);
   deliver();
   check("exit: and nobody hears of either", !host_serial_contains_since(mark, "heard="));
-  // Its answer is thrown away by whoever fetches next.
+  // Its answer was thrown away by its own worker.
   check("exit: the next script evaluates", run_script("fetch('http://next/').then(r => console.log('next=' + r.body));"));
   deliver();
   deliver();
   check_printed("exit: and gets its own answer", mark, "next", "http://next/");
   finish();
   check_eq("exit: nothing of them is leaked", host_heap_live_bytes(), base);
+}
+
+// The answer can be there before the script goes, or be on its way, or come long after. None
+// of its memory may be left for the next script to do without.
+void an_answer_that_nobody_collects() {
+  const struct { const char *name; void (*leave)(); } rows[] = {
+    {"there already", [] { host_run_tasks(); finish(); }},
+    {"on its way", [] { host_before_send = finish; host_run_tasks(); }},
+    {"still to come", [] { finish(); host_run_tasks(); }},
+  };
+  for (const auto &row : rows) {
+    const std::string name = std::string("abandoned: an answer that is ") + row.name;
+    const size_t base = host_heap_live_bytes();
+    check((name + ", script evaluates").c_str(),
+          run_script("wifi.save('net', 'secret'); fetch('http://' + 'x'.repeat(400) + '/').then(() => console.log('heard=it'));"));
+    const size_t mark = host_serial_mark();
+    row.leave();
+    check((name + ", is heard by nobody").c_str(), !host_serial_contains_since(mark, "heard="));
+    check((name + ", ends with the script").c_str(), !jsvm_running());
+    check_eq((name + ", leaves no memory taken").c_str(), host_heap_live_bytes(), base);
+    check((name + ", next script evaluates").c_str(), run_script("fetch('http://next/').then(r => console.log('next=' + r.body));"));
+    deliver();
+    check_printed((name + ", and the next fetch has its own").c_str(), mark, "next", "http://next/");
+    finish();
+  }
 }
 
 // Both hand script their answer from a timer of their own, and script can already run
@@ -464,6 +489,7 @@ int main() {
   a_url_that_throws_or_disconnects();
   saving_is_all_or_nothing();
   an_exit_handler_that_uses_the_radio();
+  an_answer_that_nobody_collects();
   an_answer_that_hangs();
   a_scan_after_every_scan();
   a_loop_of_calls_is_ended_in_time();
