@@ -893,7 +893,7 @@ sys.timezone("IST-5:30");                     // India, which has no summer time
 sys.timezone(null);                           // none, so UTC
 ```
 
-It takes effect at once, in `getHours()` and the other local methods, in `toString()`, and in `new Date(2026, 0, 15, 9)`. `Date.now()`, `sys.time()` and `toISOString()` have no zone and stay as they are.
+It takes effect at once, in `getHours()` and the other local methods, in `toString()`, and in `new Date(2026, 0, 15, 9)`. `Date.now()`, `sys.time()` and `toISOString()` have no zone and stay as they are. A `Date` made from local fields can be an hour off within a few hours of a change to or from summer time, because the engine takes the offset of a slightly different moment. The other direction, from a moment to its local time, is right to the minute.
 
 The string is a POSIX time zone, since the board has no list of cities and `"Europe/Berlin"` throws a `TypeError`. It is a name of 3 to 10 letters, and what to **add to local time to get UTC**, so places east of Greenwich have a minus. With summer time, the name of that follows, its own offset if it is not one hour ahead, and when it starts and ends: `M3.5.0` is month 3, week 5 (the last), day 0 (Sunday), at 02:00 or the hour after a `/`. A name with digits in it goes between `<` and `>`, as in `"<+0545>-5:45"`. Both dates are needed with a second name, and other forms of them (`J60`, negative hours) are refused, as is anything longer than 63 characters. There is no `Intl`.
 
