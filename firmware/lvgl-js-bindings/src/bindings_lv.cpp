@@ -11,6 +11,8 @@
 
 #include "jsvm_internal.h"
 
+#include <forward_list>
+
 #include <lvgl_private.h>  // whether a layout pass is running, and what a finger is on
 
 // ---------------------------------------------------------------- names for values
@@ -76,6 +78,54 @@ static const lv_font_t *font_by_size(int px) {
 #endif
     default: return nullptr;
   }
+}
+
+// ---------------------------------------------------------------- digits of one width
+
+// The digits of these fonts differ in width, and LVGL has no fixed pitch to ask for. So
+// `fixedDigits` is a font of its own to LVGL: a copy of the other's few fields, with its
+// bitmaps, in which each digit takes the room of the widest one and stands in the middle of
+// that. A widget and LVGL's drawing keep a pointer to it, so one that has been made stays.
+//
+// The font is also where the prop is kept. One that is `borrowed` is on a widget that was
+// given no `font`, over the one that it takes on from the widget it is in.
+struct FixedFont {
+  lv_font_t font;
+  const lv_font_t *plain;
+  int32_t pitch;
+  bool borrowed;
+};
+
+static bool is_digit(uint32_t letter) { return letter >= '0' && letter <= '9'; }
+
+// Neither side of a digit is kerned, or how wide a text is would depend on which digit it is.
+static bool fixed_glyph_cb(const lv_font_t *font, lv_font_glyph_dsc_t *out, uint32_t letter, uint32_t next) {
+  const FixedFont *fixed = static_cast<const FixedFont *>(font->user_data);
+  const lv_font_t *plain = fixed->plain;
+  if (!plain->get_glyph_dsc(plain, out, letter, is_digit(letter) || is_digit(next) ? 0 : next)) return false;
+  if (is_digit(letter)) {
+    out->ofs_x += (fixed->pitch - out->adv_w) / 2;
+    out->adv_w = fixed->pitch;
+  }
+  return true;
+}
+
+static const FixedFont *fixed_font(const lv_font_t *font) {
+  return font->get_glyph_dsc == fixed_glyph_cb ? static_cast<const FixedFont *>(font->user_data) : nullptr;
+}
+
+static const lv_font_t *with_fixed_digits(const lv_font_t *font, bool borrowed) {
+  static std::forward_list<FixedFont> made;  // two at most for each font there is
+  const FixedFont *fixed = fixed_font(font);
+  const lv_font_t *plain = fixed ? fixed->plain : font;
+  for (const FixedFont &f : made)
+    if (f.plain == plain && f.borrowed == borrowed) return &f.font;
+  made.push_front({*plain, plain, 0, borrowed});
+  FixedFont &f = made.front();
+  f.font.get_glyph_dsc = fixed_glyph_cb;
+  f.font.user_data = &f;
+  for (uint32_t digit = '0'; digit <= '9'; digit++) f.pitch = LV_MAX(f.pitch, lv_font_get_glyph_width(plain, digit, 0));
+  return &f.font;
 }
 
 // ---------------------------------------------------------------- reading props
@@ -409,7 +459,7 @@ struct Props {
   Prop<Themed<lv_color_t>> indicator_color, knob_color, track_color;  // slider, bar, arc, spinner, switch
   Prop<Pair> range;
   Prop<WidgetValue> value;
-  Prop<bool> scroll, hidden, clickable;
+  Prop<bool> scroll, hidden, clickable, fixed_digits;
   Prop<bool> disabled;  // what a person operates
   Prop<const lv_label_long_mode_t *> long_mode;  // label
   Prop<const int32_t *> flex;
@@ -448,6 +498,7 @@ static bool read_props(JSContext *ctx, JSValueConst props, const lv_obj_class_t 
   in.theme_fill("bg", &p->bg);
   in.color("color", &p->color);
   in.number("font", &p->font);
+  in.flag("fixedDigits", &p->fixed_digits);
   in.pair("range", &p->range);
   in.value("value", cls, &p->value);
   in.number("pad", &p->pad);
@@ -524,7 +575,13 @@ static void widget_set_text(lv_obj_t *obj, const char *text) {
       lv_obj_t *c = lv_obj_get_child(obj, i);
       if (lv_obj_check_type(c, &lv_label_class)) { lbl = c; break; }
     }
-    if (!lbl) lbl = lv_label_create(obj);
+    if (!lbl) {
+      lbl = lv_label_create(obj);
+      if (lv_obj_check_type(obj, &lv_list_button_class)) {  // like the one that LVGL makes a row with
+        lv_label_set_long_mode(lbl, LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
+        lv_obj_set_flex_grow(lbl, 1);
+      }
+    }
     lv_label_set_text(lbl, text);
     lv_obj_center(lbl);
   }
@@ -652,6 +709,138 @@ static void slider_move_range(lv_obj_t *obj, int64_t by) {
     *n = static_cast<int32_t>(*n + by);
 }
 
+// ---------------------------------------------------------------- a finger on an arc
+
+// LVGL turns an arc to where the finger is, and has two things about its ends wrong.
+//
+// An end is as far as a drag goes, and LVGL means it to be. But a finger that goes on past it
+// is, on a full circle, over the other end at once, and once it has crossed the gap on any
+// other. The arc then turns all the way back to it, through every value. So the layer keeps
+// count of where along the ring the finger has gone. While that is past an end, it keeps the
+// finger from LVGL and turns the arc to that end itself.
+//
+// And LVGL turns an arc by the time since it last moved, which it counts from anew each time
+// it looks while the value is one of the ends. Where that is too little for half of the way
+// to the next value, the arc never leaves. See arc_save_time().
+//
+// There is one finger, so there is one of these. A press on an arc starts it over.
+static struct {
+  bool known;       // that the finger has been seen, and `at` says where
+  bool past;        // it has gone past an end
+  int32_t at;       // in degrees from the start of the ring, which go on past either end
+  bool turning;     // LVGL is looking at it, and had it turn the arc before
+  uint32_t since;   // the time it counts from
+} g_dial;
+
+// How much of the circle an arc has, in degrees. 0 for one that LVGL cannot turn.
+static int32_t arc_turn(const lv_arc_t *arc) {
+  const int32_t turn = static_cast<int32_t>(arc->bg_angle_end - arc->bg_angle_start) % 360;
+  return turn ? (turn + 360) % 360 : arc->bg_angle_end == arc->bg_angle_start ? 0 : 360;
+}
+
+static void arc_find_finger(lv_obj_t *obj) {
+  const lv_arc_t *arc = reinterpret_cast<lv_arc_t *>(obj);
+  const int32_t left = lv_obj_get_style_pad_left(obj, LV_PART_MAIN), top = lv_obj_get_style_pad_top(obj, LV_PART_MAIN);
+  const int32_t r = LV_MIN(lv_obj_get_width(obj) - left - lv_obj_get_style_pad_right(obj, LV_PART_MAIN),
+                           lv_obj_get_height(obj) - top - lv_obj_get_style_pad_bottom(obj, LV_PART_MAIN)) / 2;
+  lv_point_t p;
+  lv_indev_get_point(lv_indev_active(), &p);
+  const int64_t x = p.x - (obj->coords.x1 + r + left), y = p.y - (obj->coords.y1 + r + top);
+  const int32_t turn = arc_turn(arc);
+  // Nearer to the middle than to the ring it is on its way across, to any place on that.
+  if (!turn || 4 * (x * x + y * y) < static_cast<int64_t>(r) * r) {
+    g_dial.known = g_dial.past = false;
+    return;
+  }
+  const int32_t angle = lv_atan2(static_cast<int32_t>(y), static_cast<int32_t>(x)) - arc->rotation - arc->bg_angle_start;
+  const int32_t on_ring = (angle % 360 + 360) % 360;
+
+  if (!g_dial.known) {
+    // One that comes down past an end is only there if it has hold of a knob at or near that
+    // end. The reach is LVGL's own for an end, but no more than an eighth of the circle, which
+    // it would come to on a tiny arc.
+    const int32_t reach = static_cast<int32_t>(LV_MIN(45, 360 * lv_dpx(20) / (static_cast<int64_t>(r) * 628 / 100)));
+    const int32_t knob = arc->last_angle - arc->bg_angle_start;
+    const int32_t after = (on_ring - turn + 360) % 360, before = 360 - on_ring;
+    const bool at_last = turn + after - knob <= reach, at_first = knob + before <= reach;
+    g_dial.known = true;
+    g_dial.at = at_last ? turn + after : at_first ? -before : on_ring;
+    g_dial.past = at_last || at_first;
+    return;
+  }
+  const bool from_ring = g_dial.at <= turn;
+  const int32_t moved = ((on_ring - g_dial.at) % 360 + 540) % 360 - 180;
+  if (LV_ABS(moved) > 90) {  // across the middle, between two looks
+    g_dial.past = false;
+    g_dial.at = on_ring;
+    return;
+  }
+  g_dial.at += moved;
+  // A full circle begins where it ends, but that is its end for one that comes round to there.
+  const bool beyond = g_dial.at < 0 || g_dial.at > turn || g_dial.at >= 360;
+  g_dial.past = beyond && (g_dial.past || from_ring);
+  if (!g_dial.past) g_dial.at = on_ring;
+  // However often it goes round out there, it is back when it comes back over the end.
+  else if (g_dial.at > turn + 360) g_dial.at -= 360;
+  else if (g_dial.at < -360) g_dial.at += 360;
+}
+
+// An arc that rests at an end counts the time since `since`, but no more than it needs to
+// turn to the next value. That leaves a finger that has rested there for long no faster than
+// one that has not.
+static void arc_save_time(lv_arc_t *arc, uint32_t since) {
+  const int64_t span = static_cast<int64_t>(arc->max_value) - arc->min_value;
+  if (!span) return;  // since the "change" that has just been heard
+  // LVGL rounds to the nearest value, so half a step will do. The time until it looks again
+  // makes up for what it cuts off on the way.
+  const uint32_t enough = static_cast<uint32_t>(arc_turn(arc) * 500 / span / arc->chg_rate);
+  const uint32_t now = lv_tick_get();
+  arc->last_tick = now - LV_MIN(now - since, enough);
+}
+
+// Turns an arc to the end that the finger is past, as fast as LVGL turns one. May delete it.
+static void arc_turn_to_end(lv_obj_t *obj) {
+  lv_arc_t *arc = reinterpret_cast<lv_arc_t *>(obj);
+  const bool most = (g_dial.at > 0) == (arc->type != LV_ARC_MODE_REVERSE);
+  const int64_t left = static_cast<int64_t>(most ? arc->max_value : arc->min_value) - arc->value;
+  if (!left) {
+    arc_save_time(arc, arc->last_tick);
+    return;
+  }
+  const int64_t span = static_cast<int64_t>(arc->max_value) - arc->min_value;
+  const int64_t by = span * arc->chg_rate * lv_tick_elaps(arc->last_tick) / (1000 * arc_turn(arc));
+  if (!by) return;  // the time adds up
+  arc->last_tick = lv_tick_get();
+  lv_arc_set_value(obj, static_cast<int32_t>(arc->value + LV_CLAMP(-by, left, by)));
+  lv_obj_send_event(obj, LV_EVENT_VALUE_CHANGED, nullptr);
+}
+
+static void arc_before_lvgl(lv_obj_t *obj) {
+  const lv_arc_t *arc = reinterpret_cast<lv_arc_t *>(obj);
+  g_dial.turning = arc->dragging;
+  if (!arc->dragging) g_dial.known = g_dial.past = false;
+  arc_find_finger(obj);
+  g_dial.since = arc->last_tick;
+}
+
+static void arc_after_lvgl(lv_obj_t *obj) {
+  lv_arc_t *arc = reinterpret_cast<lv_arc_t *>(obj);
+  if (!g_dial.turning) return;
+  g_dial.turning = false;
+  if (g_dial.past) arc_turn_to_end(obj);
+  else if (arc->value == arc->min_value || arc->value == arc->max_value) arc_save_time(arc, g_dial.since);
+}
+
+// ---------------------------------------------------------------- before and after LVGL
+
+// Keeps the finger from LVGL while it handles one event.
+static void hide_finger() {
+  lv_indev_t *in = lv_indev_active();
+  if (!in || in->type != LV_INDEV_TYPE_POINTER) return;
+  g_hidden_finger = in;
+  in->type = LV_INDEV_TYPE_NONE;
+}
+
 // The events that LVGL divides in. It raises others in the middle of these, which are to
 // change nothing.
 static bool divides_in(lv_obj_t *obj, lv_event_code_t code) {
@@ -669,6 +858,9 @@ static void before_lvgl_cb(lv_event_t *e) {
     } else if (lv_obj_check_type(obj, &lv_slider_class)) {
       g_slider_start = reinterpret_cast<lv_bar_t *>(obj)->min_value;
       slider_move_range(obj, -static_cast<int64_t>(g_slider_start));
+    } else if (code == LV_EVENT_PRESSING && lv_obj_check_type(obj, &lv_arc_class)) {
+      arc_before_lvgl(obj);
+      if (g_dial.turning && g_dial.past) hide_finger();
     }
     return;
   }
@@ -681,10 +873,7 @@ static void before_lvgl_cb(lv_event_t *e) {
     chart->hdiv_cnt = chart->vdiv_cnt = 0;
     return;
   }
-  lv_indev_t *in = lv_indev_active();
-  if (!in || in->type != LV_INDEV_TYPE_POINTER) return;
-  g_hidden_finger = in;
-  in->type = LV_INDEV_TYPE_NONE;
+  hide_finger();
 }
 
 // A drag takes a slider's scroll chaining off, and only LVGL's own handling of a finger
@@ -710,10 +899,12 @@ static void after_lvgl_cb(lv_event_t *e) {
   }
   if (g_slider_start) slider_move_range(obj, g_slider_start);
   g_slider_start = 0;
-  if (!g_hidden_finger) return;
-  g_hidden_finger->type = LV_INDEV_TYPE_POINTER;
-  g_hidden_finger = nullptr;
-  if (code != LV_EVENT_PRESSING && lv_obj_check_type(obj, &lv_slider_class)) slider_chain_scroll(obj);
+  if (g_hidden_finger) {
+    g_hidden_finger->type = LV_INDEV_TYPE_POINTER;
+    g_hidden_finger = nullptr;
+    if (code != LV_EVENT_PRESSING && lv_obj_check_type(obj, &lv_slider_class)) slider_chain_scroll(obj);
+  }
+  if (code == LV_EVENT_PRESSING && lv_obj_check_type(obj, &lv_arc_class)) arc_after_lvgl(obj);  // may delete obj
 }
 
 // LVGL cuts a round corner with a table that it makes for the radius, and for some radii from
@@ -878,6 +1069,38 @@ static void guard_lvgl() {
   flex.get_min_size_cb = flex_min_size_cb;
 }
 
+// ---------------------------------------------------------------- a dropdown's list
+
+// LVGL picks the row nearest to where the finger lifts, and takes one above the list for the
+// last. Either way a finger that slides off the list, back onto the dropdown for one, would
+// pick something. So it picks nothing there, and the list stays open, as after a scroll.
+static void list_released_cb(lv_event_t *e) {
+  lv_obj_t *list = static_cast<lv_obj_t *>(lv_event_get_current_target(e));
+  lv_point_t p;
+  lv_indev_get_point(lv_indev_active(), &p);
+  if (p.y >= list->coords.y1 && p.y <= list->coords.y2) return;
+  // What LVGL does on any release, and what it forgets when a scroll begins.
+  lv_obj_remove_state(list, LV_STATE_PRESSED);
+  lv_obj_t *dropdown = reinterpret_cast<lv_dropdown_list_t *>(list)->dropdown;
+  reinterpret_cast<lv_dropdown_t *>(dropdown)->pr_opt_id = 0xFFFF;  // LV_DROPDOWN_PR_NONE, which is LVGL's own
+  lv_obj_invalidate(list);
+  lv_event_stop_processing(e);
+}
+
+// A list that has just been opened starts at the left edge of its dropdown, and can go off
+// the right of the screen, or off the bottom by the one pixel that LVGL is out. A drag on it
+// would then scroll the screen, app and all. It is no wider than the screen (see
+// postpone_event_cb()), so moving it is enough.
+static void list_hold_on_screen(lv_obj_t *dropdown) {
+  lv_obj_t *list = lv_dropdown_get_list(dropdown), *screen = lv_obj_get_screen(dropdown);
+  const int32_t right = list->coords.x2 - (screen->coords.x2 - lv_obj_get_style_space_right(screen, LV_PART_MAIN));
+  const int32_t below = list->coords.y2 - screen->coords.y2;
+  // One that is as wide as its content loses width while a finger scrolls that.
+  lv_obj_set_width(list, lv_obj_get_width(list));
+  if (right > 0) lv_obj_set_x(list, lv_obj_get_style_x(list, LV_PART_MAIN) - right);
+  if (below > 0) lv_obj_set_y(list, lv_obj_get_style_y(list, LV_PART_MAIN) - below);
+}
+
 // LVGL goes on using a dropdown after raising its "ready" and "cancel", and a slider
 // after the "change" of a release, without asking whether a handler has deleted it.
 // So those are taken off LVGL here and raised again from the event that LVGL was
@@ -902,6 +1125,14 @@ static void postpone_event_cb(lv_event_t *e) {
   const uintptr_t kept = reinterpret_cast<uintptr_t>(lv_obj_get_user_data(obj));
   if (too_early) {
     lv_event_stop_processing(e);
+    if (code == LV_EVENT_READY) {  // LVGL is about to size the list, less what it is scrolled past
+      lv_obj_t *list = lv_dropdown_get_list(obj);
+      lv_obj_scroll_to_x(list, 0, LV_ANIM_OFF);
+      lv_obj_set_style_max_width(list, LV_PCT(100), LV_PART_MAIN);
+    }
+    // The list has just been hidden. One that reached into the padding of the screen let a
+    // finger scroll that by as much.
+    if (code == LV_EVENT_CANCEL && (kept & kListOpen)) lv_obj_readjust_scroll(lv_obj_get_screen(obj), LV_ANIM_OFF);
     if (obj == g_muted || (code == LV_EVENT_CANCEL && !(kept & kListOpen))) return;
     lv_obj_set_user_data(obj, reinterpret_cast<void *>(code | (code == LV_EVENT_READY ? kListOpen : 0)));
     return;
@@ -924,6 +1155,7 @@ static void postpone_event_cb(lv_event_t *e) {
   const uintptr_t waiting = kept & ~kListOpen;
   if (!waiting) return;
   lv_obj_set_user_data(obj, reinterpret_cast<void *>(kept & kListOpen));
+  if (waiting == LV_EVENT_READY) list_hold_on_screen(obj);
   lv_obj_send_event(obj, static_cast<lv_event_code_t>(waiting), &again);  // may delete obj
 }
 
@@ -1020,6 +1252,37 @@ static void set_text_align(lv_obj_t *obj, const Themed<lv_text_align_t> &align) 
   lv_style_value_t v = {};
   v.num = align.v;
   part_set_style(obj, LV_PART_MAIN, LV_STYLE_TEXT_ALIGN, align.theme, v);
+}
+
+// The font that a widget has over what the theme and the widget it is in give it, or null.
+static const lv_font_t *local_font(lv_obj_t *obj) {
+  lv_style_value_t v = {};
+  if (lv_obj_get_local_style_prop(obj, LV_STYLE_TEXT_FONT, &v, LV_PART_MAIN) != LV_STYLE_RES_FOUND) return nullptr;
+  return static_cast<const lv_font_t *>(v.ptr);
+}
+
+static void borrow_font(lv_obj_t *obj) {
+  lv_obj_remove_local_style_prop(obj, LV_STYLE_TEXT_FONT, LV_PART_MAIN);
+  lv_obj_set_style_text_font(obj, with_fixed_digits(lv_obj_get_style_text_font(obj, LV_PART_MAIN), true), 0);
+}
+
+// Either may be left out: `font` is null then. Without a font of its own a widget goes on
+// with the one it takes on, and what is in it with this one's, so whatever has borrowed one
+// in there borrows again.
+static void set_font(lv_obj_t *obj, const lv_font_t *font, const Prop<bool> &fixed_digits) {
+  const lv_font_t *had = local_font(obj);
+  const FixedFont *fixed = had ? fixed_font(had) : nullptr;
+  if (!font) font = !fixed ? had : fixed->borrowed ? nullptr : fixed->plain;
+  const bool fix = fixed_digits.given ? fixed_digits.v : fixed != nullptr;
+  if (font) lv_obj_set_style_text_font(obj, fix ? with_fixed_digits(font, false) : font, 0);
+  else if (fix) borrow_font(obj);
+  else if (had) lv_obj_remove_local_style_prop(obj, LV_STYLE_TEXT_FONT, LV_PART_MAIN);
+
+  lv_obj_tree_walk(obj, [](lv_obj_t *in, void *top) {
+    const lv_font_t *own = in == top ? nullptr : local_font(in);
+    if (own && fixed_font(own) && fixed_font(own)->borrowed) borrow_font(in);
+    return LV_OBJ_TREE_WALK_NEXT;
+  }, obj);
 }
 
 // The filled part. A switch has one only while it is on, and the theme colors it for that
@@ -1329,7 +1592,7 @@ static void dropdown_set_options(lv_obj_t *obj, const char *options, const Prop<
   if (strcmp(options, old) == 0) return;  // any value has been applied to these already
 
   lv_obj_t *list = lv_dropdown_get_list(obj);
-  const int32_t scroll = lv_obj_get_scroll_y(list);
+  const int32_t scroll = lv_obj_get_scroll_y(list), across = lv_obj_get_scroll_x(list);
   const uint32_t selected = lv_dropdown_get_selected(obj);
   const int32_t row = value.given ? value.v.n : row_to_keep(old, selected, options);
   lv_label_set_text_static(lv_obj_get_child(list, 0), "");
@@ -1340,6 +1603,8 @@ static void dropdown_set_options(lv_obj_t *obj, const char *options, const Prop<
   g_muted = obj;
   lv_dropdown_open(obj);
   g_muted = nullptr;
+  list_hold_on_screen(obj);
+  lv_obj_scroll_to_x(list, across, LV_ANIM_OFF);
   if (!value.given || lv_dropdown_get_selected(obj) == selected)
     lv_obj_scroll_to_y(list, scroll, LV_ANIM_OFF);
 }
@@ -1423,10 +1688,8 @@ static void apply_props(lv_obj_t *obj, const Props &p) {
     else lv_obj_set_style_text_color(obj, p.color.v, 0);
   }
 
-  if (p.font.given) {
-    const lv_font_t *f = font_by_size(p.font.v);
-    if (f) lv_obj_set_style_text_font(obj, f, 0);
-  }
+  if (p.font.given || p.fixed_digits.given)
+    set_font(obj, p.font.given ? font_by_size(p.font.v) : nullptr, p.fixed_digits);
   if (p.text_align.given) set_text_align(obj, p.text_align.v);
 
   if (p.range.given) {
@@ -1658,6 +1921,9 @@ static JSValue js_widget_value(JSContext *ctx, JSValueConst this_val, int argc, 
 }
 
 // list.add(text) -> button wrapper (for .on("click", ...))
+//
+// Without a text the row has no label. An empty one would take all the room that the
+// widgets a script puts in the row leave.
 static JSValue js_widget_add(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
   JsvmText text;
   if (argc >= 1 && !text.read(ctx, argv[0])) return JS_EXCEPTION;
@@ -1666,7 +1932,7 @@ static JSValue js_widget_add(JSContext *ctx, JSValueConst this_val, int argc, JS
   if (!lv_obj_check_type(obj, &lv_list_class))
     return JS_ThrowTypeError(ctx, "add() only works on lv.list widgets");
   if (!jsvm_nesting_ok(ctx, obj) || !jsvm_lvgl_room(ctx, JsvmLvglUse::kMake, length_of(text))) return JS_EXCEPTION;
-  lv_obj_t *btn = lv_list_add_button(obj, nullptr, argc >= 1 ? text.c_str() : "");
+  lv_obj_t *btn = lv_list_add_button(obj, nullptr, argc >= 1 ? text.c_str() : nullptr);
   return jsvm_wrap_widget(ctx, btn);
 }
 
@@ -1957,6 +2223,9 @@ static JSValue js_lv_make(JSContext *ctx, JSValueConst, int argc, JSValueConst *
   }
   if (magic == W_DROPDOWN || magic == W_SLIDER)  // ahead of any handler too, for the same reason
     lv_obj_add_event_cb(obj, postpone_event_cb, LV_EVENT_ALL, nullptr);
+  if (magic == W_DROPDOWN)
+    lv_obj_add_event_cb(lv_dropdown_get_list(obj), list_released_cb,
+                        static_cast<lv_event_code_t>(LV_EVENT_RELEASED | LV_EVENT_PREPROCESS), nullptr);
   if (magic == W_LED) led_set(obj, true, 255);
   if (magic == W_BOX) {
     // For grouping: nothing to see, nothing for a finger, and as large as what is in it.
@@ -2016,6 +2285,43 @@ static JSValue js_lv_size(JSContext *ctx, JSValueConst, int, JSValueConst *) {
   return o;
 }
 
+// lv.textWidth(text, props?) -> how many pixels wide a label is that has this text and these
+// of its props, `font` and `fixedDigits`, and no `w`. Without a `font` it is the screen's.
+static JSValue js_lv_text_width(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
+  if (argc < 1) return JS_ThrowTypeError(ctx, "textWidth(text, props) needs a text");
+  JsvmText text;
+  if (!text.read(ctx, argv[0])) return JS_EXCEPTION;
+  Prop<int32_t> size;
+  Prop<bool> fixed_digits;
+  if (argc > 1 && !JS_IsUndefined(argv[1])) {
+    // Refused rather than ignored: lv.textWidth(text, 40) would measure in the default font.
+    if (!JS_IsObject(argv[1]))
+      return JS_ThrowTypeError(ctx, "textWidth(text, props) needs an object, as in { font: 28 }");
+    PropReader in(ctx, argv[1]);
+    in.number("font", &size);
+    in.flag("fixedDigits", &fixed_digits);
+    if (!in.ok()) return JS_EXCEPTION;
+  }
+  const lv_font_t *font = size.given ? font_by_size(size.v) : nullptr;
+  if (!font) font = lv_obj_get_style_text_font(lv_screen_active(), LV_PART_MAIN);
+  if (fixed_digits.v) font = with_fixed_digits(font, false);
+
+  // The sum that LVGL makes for a line. Its own function takes a text whole, however long,
+  // and one that a script can hold is seconds of work. A thousand characters are 2 ms.
+  if (!jsvm_in_time(ctx)) return JS_EXCEPTION;
+  int64_t line = 0, widest = 0;
+  uint32_t at = 0, done = 0;
+  uint32_t letter = lv_text_encoded_next(text.c_str(), &at);
+  while (letter) {
+    if (++done % 1024 == 0 && !jsvm_in_time(ctx)) return JS_EXCEPTION;
+    const uint32_t next = lv_text_encoded_next(text.c_str(), &at);
+    line = letter == '\n' || letter == '\r' ? 0 : line + lv_font_get_glyph_width(font, letter, next);
+    widest = LV_MAX(widest, line);
+    letter = next;
+  }
+  return JS_NewInt64(ctx, widest);
+}
+
 static JSValue js_lv_timer(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
   if (argc < 2 || !JS_IsFunction(ctx, argv[1]))
     return JS_ThrowTypeError(ctx, "timer(ms, fn) needs a function");
@@ -2063,6 +2369,7 @@ void js_install_lv(JSContext *ctx) {
   JSValue lv = JS_NewObject(ctx);
   JS_SetPropertyStr(ctx, lv, "screen", JS_NewCFunction(ctx, js_lv_screen, "screen", 0));
   JS_SetPropertyStr(ctx, lv, "size", JS_NewCFunction(ctx, js_lv_size, "size", 0));
+  JS_SetPropertyStr(ctx, lv, "textWidth", JS_NewCFunction(ctx, js_lv_text_width, "textWidth", 2));
   JS_SetPropertyStr(ctx, lv, "timer", JS_NewCFunction(ctx, js_lv_timer, "timer", 2));
   static const struct { const char *name; WidgetKind kind; } kMakers[] = {
       {"obj", W_OBJ}, {"button", W_BUTTON}, {"label", W_LABEL}, {"slider", W_SLIDER},

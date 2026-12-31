@@ -184,8 +184,8 @@ void every_slow_native_call() {
   for (const char *call : {"fs.read('/x')", "fs.write('/y', 'x')", "fs.append('/y', 'x')", "fs.size('/x')", "fs.exists('/x')",
                            "fs.size(made)", "fs.rename('/no', '/z')", "fs.remove('/no')", "fs.mkdir('/d')", "fs.list('/')", "fs.isDir('/x')",
                            "sys.gc()", "sys.heap()", "sys.info()", "sys.timezone('UTC0')", "sys.pin('/x.js')", "sys.unpin()",
-                           "console.log('')", "w.set({ x: 1 })", "w.bounds()", "lv.label(w, {}).delete()"}) {
-    ends(call, std::string("sys.onExit(() => at('left'));\nconst w = lv.obj(lv.screen()), made = '/' + 'x'.repeat(40);\nlv.timer(20, () => { at('in'); while (true) { sys.uptime(); ") +
+                           "console.log('')", "w.set({ x: 1 })", "w.bounds()", "lv.label(w, {}).delete()", "lv.textWidth(made)", "list.add().delete()"}) {
+    ends(call, std::string("sys.onExit(() => at('left'));\nconst w = lv.obj(lv.screen()), list = lv.list(lv.screen()), made = '/' + 'x'.repeat(40);\nlv.timer(20, () => { at('in'); while (true) { sys.uptime(); ") +
                    call + "; } });", "in");
   }
   ends("what a binding throws then cannot be caught", R"JS(
@@ -193,6 +193,41 @@ void every_slow_native_call() {
     sys.onExit(() => at(caught ? "caught" : "left"));
     lv.timer(20, () => { at("in"); try { while (true) { sys.uptime(); fs.size("/x"); } } catch (e) { caught = true; } });
   )JS", "in");
+}
+
+// A font that takes 10 us for each character, on a clock that no script reads.
+bool slow_glyph_cb(const lv_font_t *font, lv_font_glyph_dsc_t *out, uint32_t letter, uint32_t next) {
+  static int n = 0;
+  if (++n % 100 == 0) host_clock_advance(1);
+  const lv_font_t *plain = &lv_font_montserrat_14;
+  return font->user_data == nullptr && plain->get_glyph_dsc(plain, out, letter, next);
+}
+
+// One call is enough for a text this long, so the time is asked for on the way through it.
+void a_text_too_long_to_measure() {
+  static lv_font_t slow = lv_font_montserrat_14;
+  slow.get_glyph_dsc = slow_glyph_cb;
+  slow.user_data = nullptr;
+  const struct { int thousands; bool ended; } rows[] = {{400, false}, {600, true}};
+  for (const auto &row : rows) {
+    const std::string name = "a text of " + std::to_string(row.thousands) + ",000 characters";
+    const Heap base = settled_heap();
+    const size_t mark = host_serial_mark();
+    check((name + ": evaluates").c_str(), run_script((std::string(kAt) + "const text = '1'.repeat(" + std::to_string(row.thousands) +
+          "e3);\nsys.onExit(() => at('left'));\nlv.timer(20, () => { at('in'); try { lv.textWidth(text); } catch (e) { at('caught'); } at('out'); }, { once: true });").c_str()));
+    lv_obj_set_style_text_font(lv_screen_active(), &slow, 0);
+    const int64_t before = jsvm_uptime_ms();
+    host_tick(40);
+    const int64_t took = jsvm_uptime_ms() - before;
+    check_eq((name + (row.ended ? ": is ended" : ": is measured")).c_str(), jsvm_script_ended(), row.ended);
+    check_trail(name, mark, row.ended ? "in" : "in,out");
+    if (row.ended && (took < 5000 || took > 5200)) bad((name + ": in time").c_str(), std::to_string(took) + " ms");
+    else ok((name + ": in time").c_str());
+    lv_obj_remove_local_style_prop(lv_screen_active(), LV_STYLE_TEXT_FONT, 0);
+    jsvm_stop();
+    host_settle();
+    check((name + ": leaves nothing").c_str(), Heap{host_heap_live_bytes(), host_heap_live_blocks()} == base);
+  }
 }
 
 void where_it_was_is_reported() {
@@ -441,6 +476,7 @@ int main() {
 
   every_loop_from_every_place();
   every_slow_native_call();
+  a_text_too_long_to_measure();
   where_it_was_is_reported();
   one_inside_another();
   the_others_of_the_same_pass();

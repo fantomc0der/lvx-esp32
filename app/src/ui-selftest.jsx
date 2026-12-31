@@ -65,6 +65,28 @@ function Row({ id, text }) {
   return <label key={id} ref={w => { if (w) rowRefs[id] = w; }} text={text} font={14} color="#F0F4F8" />;
 }
 
+// A clock and a log whose rows have columns, or a text.
+const log = {};
+function Log() {
+  const [{ time, rows }, set] = useState({ time: "11:11", rows: { a: ["1", "Focus", "5:00"], b: "a text" } });
+  log.set = set;
+  const put = name => w => { if (w) log[name] = w; };
+  return (
+    <obj w="100%" h="100%" pad={0} border={0}>
+      <label ref={put("clock")} text={time} font={40} fixedDigits align="top-mid" />
+      <list y={50} w={300} h={110}>
+        {Object.entries(rows).map(([id, texts]) => (
+          <row key={id} ref={put(id)} gap={0}>
+            {Array.isArray(texts) ? texts.map((text, i) => (
+              <label ref={put(id + i)} w={["25%", "45%", "30%"][i]} textAlign={i === 2 ? "right" : "left"} text={text} />
+            )) : texts}
+          </row>
+        ))}
+      </list>
+    </obj>
+  );
+}
+
 let effectLog = [];
 let intervalTicks = 0;
 
@@ -889,6 +911,24 @@ async function run() {
   drop();
   console.error = error;
   pane.delete();
+
+  const logPane = lv.obj(lv.screen(), { w: 320, h: 172, pad: 0, border: 0 });
+  const logTree = render(<Log />, logPane);
+  await frame();
+  const where = w => JSON.stringify(w.bounds()), columns = id => [0, 1, 2].map(i => log[id + i].bounds()).map(b => `${b.x}+${b.w}`).join(" ");
+  const clockAt = [where(log.clock)], wasRow = log.b;
+  log.set({ time: "00:00", rows: { b: ["118", "Long break", "25:00"], a: ["1", "Focus", "5:00"] } });
+  await frame();
+  clockAt.push(where(log.clock));
+  check("a clock with fixedDigits does not move as it ticks", () => clockAt[0] === clockAt[1] || clockAt.join());
+  check("a row goes from a text to columns, in line with those of the row it now comes before", () =>
+    log.b === wasRow && log.b.index() === 0 && log.a.index() === 1 && log.b0.index() === 0 && columns("a") === columns("b") ||
+      `${columns("a")}, ${columns("b")}`);
+  log.set({ time: "00:00", rows: { b: "a text again", a: ["1", "Focus", "5:00"] } });
+  await frame();
+  check("and back to a text, which is all there is in it", () => log.b === wasRow && count(log.b) === 1 || count(log.b));
+  logTree.unmount();
+  logPane.delete();
 
   check("lv.screen() is another handle on every call, to the one widget with no index", () =>
     lv.screen() !== lv.screen() && lv.screen().index() === -1);

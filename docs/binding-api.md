@@ -18,6 +18,7 @@ The full modern language is available (closures, template literals, BigInt, JSON
 |---|---|
 | `lv.screen()` | the active screen as a widget handle, a [new one on every call](#ownership-and-gc-rules-why-scripts-cant-crash-the-firmware) |
 | `lv.size()` | `{w, h}` of the display in pixels — read it once and compute from it, for the cases percentages cannot express |
+| `lv.textWidth(text, props?)` | how many pixels wide [a text is](#how-wide-a-text-is) in the `font` and with the `fixedDigits` that `props` give |
 | `lv.obj(parent, props?)` | a card: the theme's background, border, round corners and padding around whatever is in it |
 | `lv.box(parent, props?)` | [a plain box](#a-box-and-a-card) to group widgets in, with nothing of its own to see or to touch, as large as what is in it |
 | `lv.button(parent, props?)` | `text` prop creates/updates a centered child label |
@@ -25,7 +26,7 @@ The full modern language is available (closures, template literals, BigInt, JSON
 | `lv.slider(parent, props?)` | `range: [min, max]`, `value` |
 | `lv.switch(parent, props?)` | boolean `value` |
 | `lv.arc(parent, props?)` | `range`, `value`. [A dial](#an-arc-as-a-dial) that a finger turns, unless `knob: false` makes it [an indicator](#an-arcs-knob) |
-| `lv.list(parent, props?)` | rows via `list.add(text)` |
+| `lv.list(parent, props?)` | rows via `list.add(text)`, or `list.add()` for a row [with columns](#a-row-with-columns) |
 | `lv.chart(parent, props?)` | single-series line chart in shift mode, point dots hidden; feed it with `.push(n)` |
 | `lv.tabview(parent, props?)` | swipeable/tappable tabs; `bar` prop sets tab-bar height, `.addTab(name)` returns the tab's content container. `.value()` is the active tab's **index** |
 | `lv.textarea(parent, props?)` | text field; `placeholder`, `password` (masks input), `oneLine`, `maxLength`. `.value()` reads and writes its text |
@@ -61,6 +62,7 @@ Accepted at creation and via `.set(props)`. Unknown keys are ignored (scripts sh
 | `knobColor` | slider, arc and switch: the color of [the knob](#the-filled-part-and-the-knob), or `"theme"` |
 | `trackColor` | arc and spinner: the color of [the ring behind the filled part](#the-filled-part-and-the-knob), or `"theme"` |
 | `font` | `14`, `16`, `20`, `28`, or `40` (the compiled-in montserrat sizes). All five draw the same characters: printable ASCII, `°`, `•` and [the icons in `lv.symbol`](#symbols), and nothing else |
+| `fixedDigits` | `true` makes every digit as wide as any other, so [a number that changes](#a-number-that-changes) stands still. `false` until set. What is inside a widget takes it on along with its font |
 | `range` | `[min, max]` for slider/bar/arc, Y axis for chart. Both ends may be the same number, or the larger one may come first, which turns the widget round: a slider, a bar and an arc then start at the larger one and are filled from the smaller. For a slider, a bar and an arc [how wide it can be](#how-wide-a-range-can-be) is limited |
 | `value` | number for slider/bar/arc, boolean for switch/checkbox/led, selected index for roller/dropdown, [active tab's index](#which-tab-is-shown) for tabview, text for textarea |
 | `options` | roller and dropdown: an array of strings (or one `"\n"`-separated string). New ones [keep the option that is selected](#what-a-picker-has-selected) |
@@ -139,6 +141,72 @@ const total = lv.label(lv.screen(), { y: 30, w: 120, textAlign: "right", text: "
 ```
 
 The two that move are drawn again all the time, as long as the text does not fit. A button's `text` is in a label that LVGL makes for it, as wide as the text. For any of this put an `lv.label` of your own in the button. In a textarea `textAlign` aligns what is typed.
+
+### A number that changes
+
+In these fonts a `1` is narrower than a `0`, so a time that ticks changes its width every second, and centred or right-aligned it moves from side to side. `fixedDigits: true` gives each digit the width of the widest one of its font, and puts it in the middle of that:
+
+```js
+const two = n => String(n).padStart(2, "0");
+const show = s => two(Math.floor(s / 60)) + ":" + two(s % 60);
+
+let left = 25 * 60;
+const clock = lv.label(lv.screen(), { align: "center", font: 40, fixedDigits: true, text: show(left) });
+const tick = lv.timer(1000, () => {
+  clock.set({ text: show(--left) });
+  if (left === 0) tick.stop();
+});
+```
+
+- **Only digits change.** `:`, `.`, `,`, `-`, `%`, a space and letters are as wide as without it. So two texts are equally wide when they differ only in which digits they have. From `9:59` to `10:00` there is one more, and the text gets wider.
+- **A space is narrower than a digit**, so it does not hold the place of one. Write `09`, or give the label a `w` and `textAlign: "right"`, which keeps the last digit where it is. The same goes for a minus that comes and goes.
+- **A digit is not moved closer to what is next to it**, as LVGL does with some pairs of characters. So a text with one digit in it can also be a few pixels wider.
+- **It works in every size of `font`**, on every kind of widget that shows text, and for what is inside one: a button's caption, a list row's, the labels in a box. A widget inside that has a `font` of its own does not take it on and needs its own `fixedDigits`. A dropdown's open list [takes its font from the screen](#what-it-looks-like), and this with it.
+- **`false` takes back only the widget's own.** In a box that has `fixedDigits`, a label with `false` still takes it on.
+
+Firmware older than this ignores the prop, and the text jitters there.
+
+#### How wide a text is
+
+`lv.textWidth(text, { font, fixedDigits })` is the width in pixels of a label that has this text and these props, and no `w`. With several lines it is that of the widest. Both props can be left out, and so can the object; the font is then the screen's. It makes no widget, so it is cheap enough to choose a font by, or the `w` of a column:
+
+```js
+const numbers = lv.textWidth("00:00", { font: 20, fixedDigits: true });
+```
+
+Other props are ignored, and so is a `font` that is not one of the five sizes. A missing text throws a `TypeError`, and so does a second argument that is no object. 1,000 characters take about 2 ms on this board, and more take longer in proportion. Firmware older than this has no `lv.textWidth`, so calling it throws a `TypeError` there.
+
+### A row with columns
+
+`list.add(text)` makes a row with one text. Called without one, `list.add()` makes an empty row, which lays out what a script puts in it from left to right. Labels with a `w` in percent are columns, and since every row has the same width, those of one row are in line with those of the next:
+
+```js
+const list = lv.list(lv.screen(), { w: "100%", h: "100%" });
+const COLUMNS = [
+  { w: "25%", fixedDigits: true },
+  { w: "45%" },
+  { w: "30%", textAlign: "right", fixedDigits: true },
+];
+const addRow = (...texts) => {
+  const row = list.add().set({ gap: 0 });
+  texts.forEach((text, i) => lv.label(row, { h: 16, longMode: "dots", ...COLUMNS[i], text }));
+  return row;
+};
+
+addRow("09:05", "Focus", "25:00");
+addRow("09:30", "Break", "5:00");
+addRow("11:11", "A long name for some work", "1:15");
+```
+
+- **`gap: 0` goes with percentages that add up to 100%.** A row starts with a `gap` between its children, which comes on top of their widths and pushes the last one off the edge. To keep a gap, let the widths add up to less.
+- **The last column is right-aligned** by `textAlign: "right"` in a label with a `w`. The labels' `fixedDigits` puts the digits of one row under those of another.
+- **A text too wide for its column wraps** and makes its row higher, unless it has a [`longMode`](#text-in-its-label) that says otherwise.
+- **A tap on a label or a box in the row is one on the row**, and so is a drag that scrolls the list. What takes touches itself, a button or a plain `lv.obj`, keeps them. `clickable: false` lets them through.
+- **A row with nothing in it is as high as its padding.** `list.add("")` is another thing: it has a caption, which is empty and takes all the room that the columns leave.
+- **To change a column, keep its label** and `.set()` that. The row's own `text` goes to the first label inside it, whoever made that, so with columns it changes the first one.
+- **An icon in front of a text** needs no columns: `list.add(lv.symbol.wifi + "  Network")`.
+
+To turn a row with a caption into one with columns, `.clean()` it first. A `text` that is set on a row without a label makes a caption, like the one `add(text)` makes. `.clean()`, `.delete()` and `.index()` work on the columns of a row as on the children of any widget. Each label takes [memory for widgets](#how-many-widgets-fit), so there is room for fewer rows: one like those above takes about 1,000 bytes of it on this board, and one with a caption 450. On firmware older than this, `list.add()` makes an empty caption, which leaves the columns too little room; `list.add("").clean()` is a row without one on any firmware.
 
 ### Opacity
 
@@ -295,7 +363,7 @@ These are what one takes, and how many there were when the error came, each meas
 | a tab, with its page | 620 | not measured |
 | chart, with 60 points | 630 | 248 |
 | textarea | 620 | 262 |
-| dropdown, with four options | 650 | 238 |
+| dropdown, with four options | 700 | 231 |
 | keyboard | 1,200 | 127 |
 
 The other kinds take from 130 bytes (led, list, a button without a text) to 470 (spinner). A widget's first `w`, `color`, `font` and the like add to that, 67 bytes for a label with five of them (a size in percent counts for two), and so do its first handler and each character of its text. A chart takes 4 bytes for each of its `points`.
@@ -382,7 +450,7 @@ Options and a mode that are the same as before change nothing when no `value` co
 
 On firmware older than these rules, `options` without a `value` select the first one and turn `infinite` off unless it is in the same call, `infinite` alone does nothing, and an infinite roller takes a `value` past the end for a row further round. Passing `value` and `infinite` with every change of `options` works on both.
 
-A dropdown's options may be set while the user has its list open, by a timer or a `fetch()` for instance. The list stays open, shows the new options, and is resized and placed to fit them. It also stays where the user scrolled it, unless a `value` in the same call selects another row, in which case it scrolls to that. A finger that is on the list at that moment picks whatever row is under it when it lifts. Hiding a dropdown, or what contains it, does not close its list, which LVGL keeps on the screen itself, though it does [take a finger off it](#touch-and-scrolling); deleting either one takes the list along.
+A dropdown's options may be set while the user has its list open, by a timer or a `fetch()` for instance. The list stays open, shows the new options, and is resized and placed to fit them. It also stays where the user scrolled it, unless a `value` in the same call selects another row, in which case it scrolls to that. A finger that is on the list at that moment picks whatever row is under it when it lifts, and nothing if the new list does not reach that far. Hiding a dropdown, or what contains it, does not close its list, which LVGL keeps on the screen itself, though it does [take a finger off it](#touch-and-scrolling); deleting either one takes the list along.
 
 ### A dropdown's list
 
@@ -427,9 +495,9 @@ Only a finger opens the list, and there is no prop or method for that, or for th
 
 260 is the most a list is given, however high the display. The list opens with the selected row at its top, or as near to that as the end of the list allows.
 
-**It is as wide as the dropdown or as its longest option, whichever is more**, and starts at the dropdown's left edge. An option too long for the room from there to the right of the screen goes off it, and dragging the list then scrolls the whole screen sideways. So keep the options of a dropdown at the right short, or put it further left. A `w` makes a list wider, never narrower than its options.
+**It is as wide as the dropdown or as its longest option, whichever is more**, and starts at the dropdown's left edge, or as far left of that as it has to for all of it to be on the screen. A `w` makes a list wider, never narrower than its options, but none is wider than the screen, less the screen's `pad`. An option longer than that is cut off at the right, and a finger scrolls the list sideways to read the rest. The list opens with the start of its options in view.
 
-It is placed when it opens, and again when it is given [other options](#what-a-picker-has-selected) while open. Moving the dropdown in between, or scrolling a container it is in, leaves the list where it was. Scrolling the screen itself moves the two together, since the list is the screen's child.
+It is placed when it opens, and again when it is given [other options](#what-a-picker-has-selected) while open. It ends no lower than the screen does: one that comes down to its last row of pixels can cover the dropdown's by one. Moving the dropdown in between, or scrolling a container it is in, leaves the list where it was. Scrolling the screen itself moves the two together, since the list is the screen's child. A list may reach into the `pad` at the bottom of the screen, and a drag on it can then scroll the screen by as much; that is undone when the list closes.
 
 #### What it looks like
 
@@ -437,7 +505,7 @@ The list is a widget of its own, in the theme's dark gray with light text. No pr
 
 #### Whose child it is
 
-The list is a child of the screen, wherever the dropdown is. So the dropdown's container does not cut it off, and has no more children for it: `.index()` in there counts the dropdown alone. The screen does have one more, hidden while the list is closed. It comes right after a dropdown that is on the screen itself, so a widget made next has an `.index()` one higher than you might expect, and it moves to the end of the screen's children when it opens, which takes that one off again.
+The list is a child of the screen, wherever the dropdown is. So the dropdown's container does not cut it off, and has no more children for it: `.index()` in there counts the dropdown alone. The screen does have one more, hidden while the list is closed. It is made along with the dropdown, wherever that is, so the widget that is made on the screen next has an `.index()` one higher than you might expect, and it moves to the end of the screen's children when it opens, which takes that one off again.
 
 Being last, an open list is over everything the screen had by then, and takes the touches there. A widget made on the screen while it is open goes on top of it. [The firmware's corner button](#apps-and-getting-back) is always on top, and a tap on it leaves the app, so the part of a list that is under it cannot be used. Under the component runtime the list stays on top, whatever [a render adds](ui-runtime.md#how-the-reconciler-works-and-where-it-stops).
 
@@ -449,7 +517,8 @@ Being last, an open list is over everything the screen had by then, and takes th
 |---|---|---|
 | taps the closed dropdown, which opens the list as it lifts | `"press"`, `"ready"`, `"release"`, `"click"` | the selected row |
 | is on the list, or scrolls it | nothing | |
-| lifts from a row, which closes the list | `"cancel"`, `"change"` | the new row in both, also when it was the selected one already |
+| lifts from a row, or beside it at the same height, which closes the list | `"cancel"`, `"change"` | the new row in both, also when it was the selected one already |
+| slides off the list and lifts above or below it, which leaves the list open | nothing | the selected row |
 | taps the dropdown again, which closes the list as it lifts | `"press"`, `"cancel"`, `"release"`, `"click"` | the selected row |
 | comes down on anything else but a keyboard, which closes the list at once | `"cancel"` | the selected row |
 
@@ -457,7 +526,9 @@ There is a `"pressing"` after each `"press"` too, as on [any widget](#events). A
 
 **A touch beside the list is not used up by closing it.** The widget there gets it as well, so a tap meant only to dismiss the list presses the button it lands on. A tap on a second dropdown closes the first and opens the second: `"cancel"` on the one as the finger comes down, then `"ready"`, `"release"` and `"click"` on the other as it lifts. No two are open at a time.
 
-**A row is picked where the finger lifts, not where it came down.** On a list with room for all its options, a finger that slides to another row picks that one, though the one it came down on stays marked, and one that slides off the side of the list still picks the row at that height. Where the list or the screen scrolls, a finger that has scrolled picks nothing, and the list stays open.
+**A row is picked where the finger lifts, not where it came down.** On a list with room for all its options, a finger that slides to another row picks that one, though the one it came down on stays marked, and one that slides off the side of the list still picks the row at that height. One that lifts above or below the list picks nothing, so sliding back onto the dropdown is a way to leave everything as it is, and the list stays open for another try. Where the list or the screen scrolls, a finger that has scrolled picks nothing either.
+
+On firmware older than these rules, a finger that lifts well above the list or anywhere below it picks the last row, a long option goes off the right of the screen, and dragging it into view scrolls the whole screen, which stays there after the list has closed.
 
 ### Which tab is shown
 
@@ -557,7 +628,7 @@ function Dial() {
 render(<Dial />);
 ```
 
-Give a dial `w` and `h` that are the same, and a `range` at least 20 wide. Without a `value` it starts at 0, or at the end of its `range` that is nearer to 0 if that is not in it, as a slider does. (On older firmware an arc without a `value` can read back -32768, and is then drawn half full.) The rest of this section says why the box is square and the range that wide, and what else a finger does. The numbers in it are for this board, as measured in [the host build](host-test.md).
+Give a dial `w` and `h` that are the same. Without a `value` it starts at 0, or at the end of its `range` that is nearer to 0 if that is not in it, as a slider does. (On older firmware an arc without a `value` can read back -32768, and is then drawn half full.) The rest of this section says why the box is square, and what else a finger does. The numbers in it are for this board, as measured in [the host build](host-test.md).
 
 #### Where a finger turns it
 
@@ -594,11 +665,21 @@ Angles are whole degrees, clockwise, from 0 at the right: 90 is the bottom, 180 
 
 Values go clockwise as well, from the first of `range` at the start of the ring to the second at its end. With the larger one first, `[100, 0]`, they go down clockwise, and the filled part is the one from the knob to the end.
 
-**A finger in the gap changes nothing**, except within about 16 pixels of an end, which counts as that end. A dial that is dragged past its end waits there, and once the finger has come through the gap to the ring on the other side it goes to that end: from the largest value to the smallest or back, at once or through the values between them. A full circle has no gap to wait in, so there it happens as soon as the finger passes the point where the ring begins. Leave a gap in a dial for which that would be wrong.
+**A finger in the gap changes nothing**, except within about 16 pixels of an end, which counts as that end.
 
-**A range of few values gets stuck.** The dial leaves an end of its range only if it can turn half of the way to the next value between two looks at the finger. LVGL looks every 16 ms at the soonest, in which the dial turns 11 degrees. So `[0, 5]`, whose values are 54 degrees apart on the default angles, stays at 0 or at 5 while a finger drags it, unless the board is busy enough to look much less often. `[0, 20]` is fine, on a full circle too. For fewer values, or for steps, use a wider range and round what is made of the value: with `range: [0, 60]`, `Math.round(w.value() / 5) * 5` is a number of minutes in steps of five. Do not write the rounded value back, which [holds the dial in place](ui-runtime.md#controlled-inputs).
+**A dial that is dragged past its end waits there**, however far round the finger goes, and follows it again once it has come back over that end. So one drag never goes from the largest value to the smallest or back, on a full circle either, where the two are at the same place. Lifting the finger and putting it down again does, since a new touch turns the dial to where it is. Three things decide what counts as past the end:
 
-A finger cannot set more than one value for each degree either. With `[0, 1000]` on the default angles it reaches both ends and about a quarter of what is between them.
+- A finger that comes down on the knob, or within about 16 pixels of it, has hold of it. With the knob at an end that makes no difference between one side of it and the other, so a full circle that begins at the top and is at its largest value stays there under a finger that is just past the top. Farther from the knob the finger is where it is.
+- A finger that comes down in the gap, and not on the knob, turns the dial from whichever side it comes out on.
+- A finger that goes across the middle, nearer to that than to the ring, or that gets more than a quarter of the way round between two looks at it, has not gone past an end, and the dial turns to where it is.
+
+For something that has no ends, a compass or a clock hand, a dial that stops is wrong. `"pressing"` [tells where the finger is](#events), so a script can count the turns itself: leave the arc without a knob, and set its `value` from the angle of the finger on an `lv.obj` under it.
+
+**A range may have as few values as you like**, `[0, 5]` for a rating or `[0, 1]` for a switch. The knob goes from value to value and is never between two, and a finger has to get half of the way to the next one. It takes [the time to turn that far](#where-a-finger-turns-it) for each of them, some 40 ms with `[0, 5]`, so a quick tap on the far side gets the dial only part of the way. For steps, let each value be one: with `range: [0, 12]`, `w.value() * 5` is a number of minutes in steps of five.
+
+On firmware older than these rules, a finger past the end of a dial turns it all the way to the other one, through the values between them. And a dial of few values does not leave either end: `[0, 12]` on the default angles stays at 0 or 12 while a finger drags it, and so does `[0, 16]` on a full circle. A `range` at least 20 wide works there.
+
+A finger cannot set more than one value for each degree. With `[0, 1000]` on the default angles it reaches both ends and about a quarter of what is between them.
 
 #### The size of the ring and the knob
 
@@ -744,7 +825,7 @@ On firmware older than this rule, setting a textarea's text raises `"change"` as
 - `.set(props)` — apply props, returns the widget (chainable)
 - `.on(event, fn)` — calls `fn(widget, x, y)` each time a person does what `event` names; returns the widget. [Events](#events) lists the names and when each is raised. A name that is not one of them, or an `fn` that is not a function, throws a `TypeError`
 - `.value()` / `.value(n)` — get/set for slider, bar, arc, switch, checkbox, led, textarea, the two pickers (where it is the selected index, so a script indexes its own `options` array rather than parsing a string back) and tabview (the [active tab's index](#which-tab-is-shown)). Setting it, here or with `.set({ value })`, [raises no `"change"`](#who-raises-change)
-- `.add(text)` — lists only; returns the row's button handle, whose text `.set({ text })` changes
+- `.add(text)` / `.add()` — lists only; returns the row's button handle, whose text `.set({ text })` changes. Without a text the row is empty, for [columns](#a-row-with-columns)
 - `.addTab(name)` — tabviews only; returns the tab's content container
 - `.push(n)` — charts only; appends to the series, shifting left when full. A number outside the `range` is drawn at its edge, one [too large for 32 bits](#how-wide-a-range-can-be) too. 2147483647 itself is LVGL's mark for no value, and leaves a gap
 - `.target(textarea)` — keyboards only; types into that field from now on. `null` detaches the keyboard, so its keys type nowhere. Anything else throws a `TypeError`, `undefined` and a missing argument included. Deleting the field detaches the keyboard by itself, and a handler of either one may delete the other as well as its own
