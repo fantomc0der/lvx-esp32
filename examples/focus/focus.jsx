@@ -149,6 +149,15 @@ function saveSoon() {
   saveTimer.restart();
 }
 
+// Leaving the app inside that wait would lose the change. Firmware older than
+// sys.onExit() has no way to tell an app, and there the change is lost.
+if (sys.onExit) sys.onExit(() => {
+  if (!savePending) return;
+  savePending = false;
+  saveTimer.stop();
+  writeSettings();
+});
+
 // What the last render put on the time label, which cannot be read back from
 // the board.
 const drawn = { time: "" };

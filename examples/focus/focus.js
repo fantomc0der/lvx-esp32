@@ -152,6 +152,15 @@ function saveSoon() {
   saveTimer.restart();
 }
 
+// Leaving the app inside that wait would lose the change. Firmware older than
+// sys.onExit() has no way to tell an app, and there the change is lost.
+if (sys.onExit) sys.onExit(() => {
+  if (!savePending) return;
+  savePending = false;
+  saveTimer.stop();
+  writeSettings();
+});
+
 // What the last render put on the time label, which cannot be read back from
 // the board.
 const drawn = { time: "" };
@@ -911,6 +920,7 @@ const outer = enter(root); try { takeOver(root); for (const k of flatten(tree)) 
 if (replaced() || root.leaving) return; const outer = enter(root), was = root.busy; root.busy = true; root.over = false; roots.set(root.at, root);
 try { diffKids(root, flatten(next)); } finally { root.over = true; doneWith(root, was); leave(outer); } }, unmount() { if (replaced()) return; room();
 const was = root.busy, leaving = root.leaving; root.busy = root.leaving = true; for (const k of root.kids) unmount(k); root.busy = was; root.over = true; root.leaving = leaving;
-if (was) return; root.kids = []; roots.delete(root.at); }, }; } const UI = { h, Fragment, render, useState, useEffect, useRef, useMemo, useCallback, useInterval };
+if (was) return; root.kids = []; roots.delete(root.at); }, }; } if (typeof sys === "object" && sys.onExit) sys.onExit(() => {
+for (const root of [...roots.values()]) unmount(root, true); }); const UI = { h, Fragment, render, useState, useEffect, useRef, useMemo, useCallback, useInterval };
 return UI; })();
 __app();

@@ -83,6 +83,8 @@ async function boot({ files = {}, storage = () => {} } = {}) {
 
   return {
     env, fs, lines, errors, levels, find, run,
+    // The switch to another app, as the board makes it.
+    leave: () => board.nextApp(),
     hook: globalThis.__focus,
     // Moves the clock with no timer firing: a finger held down, or a UI task
     // that stalled.
@@ -137,6 +139,25 @@ it("a read that throws at start is survived with defaults", async () => {
   ok(b.hook, "the app is up");
   eq(b.hook.dump().settings.focusMs, 1500000, "default focus length");
   eq(b.errors, [], "errors");
+});
+
+it("a setting changed just before the app is left is written on the way out", async () => {
+  const a = await boot();
+  await a.run(1000);
+  a.hook.do("set", { brightness: 40 });
+  eq([a.fs.files[SETTINGS], a.hook.dump().savePending], [undefined, true], "the change is waiting");
+  a.leave();
+  eq(JSON.parse(a.fs.files[SETTINGS]).brightness, 40, "leaving wrote it");
+  eq(a.hook.dump().savePending, false, "and nothing is waiting");
+  const written = a.lines.filter(l => l.startsWith("focus: settings saved")).length;
+  await a.run(2000);
+  eq(a.lines.filter(l => l.startsWith("focus: settings saved")).length, written, "the timer does not write it again");
+
+  const b = await boot();
+  await b.run(1000);
+  b.leave();
+  eq(b.fs.files[SETTINGS], undefined, "leaving with nothing changed writes nothing");
+  eq([a.errors, b.errors], [[], []], "errors");
 });
 
 it("settings survive a restart, and a bad field costs only itself", async () => {
