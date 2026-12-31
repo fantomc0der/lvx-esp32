@@ -395,6 +395,19 @@ it("the log is capped at 30 rows and the file is rewritten at 60 lines", async (
   for (let i = 0; i < 2; i++) await b.block(1000, 1000);
   eq(b.hook.dump().logFileLines, 30, "the append past 60 rewrote the file from memory");
   eq(b.fs.files[LOG].split("\n").length - 1, 30, "lines actually in the file");
+  eq(Object.keys(b.fs.files).filter(p => p.startsWith(LOG)), [LOG], "and nothing is left beside it");
+
+  // A card with no room: write() empties the file it was given and says no.
+  const c = await boot({ files: { [LOG]: lines(59) } });
+  c.hook.do("set", { focusMs: 1000, breakMs: 1000 });
+  await c.block(1000, 1000);
+  const before = c.fs.files[LOG];
+  eq(before.split("\n").length - 1, 60, "60 lines, so the next entry rewrites");
+  c.fs.write = path => { c.fs.files[path] = ""; return false; };
+  await c.block(1000, 1000);
+  eq(c.fs.files[LOG], before, "a rewrite the card refuses leaves the log as it was");
+  eq(Object.keys(c.fs.files).filter(p => p.startsWith(LOG)), [LOG], "and takes away what it began");
+  eq(c.errors, [], "errors");
 });
 
 it("a damaged log loads what it can and is repaired", async () => {

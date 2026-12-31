@@ -216,6 +216,7 @@ function pulse() {
 // lives in its own file and survives the log being cleared. There is no clock
 // to date an entry with, which is why a number is all a row carries.
 const LOG = DIR + "/log.jsonl";
+const FRESH = LOG + ".new";
 const COUNT = DIR + "/count.json";
 const LOG_CAP = 30;
 
@@ -289,9 +290,22 @@ function readLog() {
   return out;
 }
 
+// The new file is written beside the log and then moved over it, because a
+// write that a full card refuses has emptied the file by then. fs.rename()
+// replaces nothing, hence the remove. Firmware older than fs.rename() can only
+// write over the log itself.
 function rewriteLog() {
   const log = store.get().log;
-  const ok = fs.write(LOG, log.map(e => JSON.stringify(e) + "\n").join(""));
+  const text = log.map(e => JSON.stringify(e) + "\n").join("");
+  let ok = false;
+  if (fs.rename) {
+    ok = fs.write(FRESH, text) && (!fs.exists(LOG) || fs.remove(LOG)) && fs.rename(FRESH, LOG);
+    if (!ok && fs.exists(FRESH)) fs.remove(FRESH);
+    // The log went and its replacement did not arrive.
+    if (!ok && !fs.exists(LOG)) ok = fs.write(LOG, text);
+  } else {
+    ok = fs.write(LOG, text);
+  }
   if (ok) logLines = log.length;
   return ok;
 }
