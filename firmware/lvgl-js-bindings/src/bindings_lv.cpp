@@ -652,6 +652,138 @@ static void slider_move_range(lv_obj_t *obj, int64_t by) {
     *n = static_cast<int32_t>(*n + by);
 }
 
+// ---------------------------------------------------------------- a finger on an arc
+
+// LVGL turns an arc to where the finger is, and has two things about its ends wrong.
+//
+// An end is as far as a drag goes, and LVGL means it to be. But a finger that goes on past it
+// is, on a full circle, over the other end at once, and once it has crossed the gap on any
+// other. The arc then turns all the way back to it, through every value. So the layer keeps
+// count of where along the ring the finger has gone. While that is past an end, it keeps the
+// finger from LVGL and turns the arc to that end itself.
+//
+// And LVGL turns an arc by the time since it last moved, which it counts from anew each time
+// it looks while the value is one of the ends. Where that is too little for half of the way
+// to the next value, the arc never leaves. See arc_save_time().
+//
+// There is one finger, so there is one of these. A press on an arc starts it over.
+static struct {
+  bool known;       // that the finger has been seen, and `at` says where
+  bool past;        // it has gone past an end
+  int32_t at;       // in degrees from the start of the ring, which go on past either end
+  bool turning;     // LVGL is looking at it, and had it turn the arc before
+  uint32_t since;   // the time it counts from
+} g_dial;
+
+// How much of the circle an arc has, in degrees. 0 for one that LVGL cannot turn.
+static int32_t arc_turn(const lv_arc_t *arc) {
+  const int32_t turn = static_cast<int32_t>(arc->bg_angle_end - arc->bg_angle_start) % 360;
+  return turn ? (turn + 360) % 360 : arc->bg_angle_end == arc->bg_angle_start ? 0 : 360;
+}
+
+static void arc_find_finger(lv_obj_t *obj) {
+  const lv_arc_t *arc = reinterpret_cast<lv_arc_t *>(obj);
+  const int32_t left = lv_obj_get_style_pad_left(obj, LV_PART_MAIN), top = lv_obj_get_style_pad_top(obj, LV_PART_MAIN);
+  const int32_t r = LV_MIN(lv_obj_get_width(obj) - left - lv_obj_get_style_pad_right(obj, LV_PART_MAIN),
+                           lv_obj_get_height(obj) - top - lv_obj_get_style_pad_bottom(obj, LV_PART_MAIN)) / 2;
+  lv_point_t p;
+  lv_indev_get_point(lv_indev_active(), &p);
+  const int64_t x = p.x - (obj->coords.x1 + r + left), y = p.y - (obj->coords.y1 + r + top);
+  const int32_t turn = arc_turn(arc);
+  // Nearer to the middle than to the ring it is on its way across, to any place on that.
+  if (!turn || 4 * (x * x + y * y) < static_cast<int64_t>(r) * r) {
+    g_dial.known = g_dial.past = false;
+    return;
+  }
+  const int32_t angle = lv_atan2(static_cast<int32_t>(y), static_cast<int32_t>(x)) - arc->rotation - arc->bg_angle_start;
+  const int32_t on_ring = (angle % 360 + 360) % 360;
+
+  if (!g_dial.known) {
+    // One that comes down past an end is only there if it has hold of a knob at or near that
+    // end. The reach is LVGL's own for an end, but no more than an eighth of the circle, which
+    // it would come to on a tiny arc.
+    const int32_t reach = static_cast<int32_t>(LV_MIN(45, 360 * lv_dpx(20) / (static_cast<int64_t>(r) * 628 / 100)));
+    const int32_t knob = arc->last_angle - arc->bg_angle_start;
+    const int32_t after = (on_ring - turn + 360) % 360, before = 360 - on_ring;
+    const bool at_last = turn + after - knob <= reach, at_first = knob + before <= reach;
+    g_dial.known = true;
+    g_dial.at = at_last ? turn + after : at_first ? -before : on_ring;
+    g_dial.past = at_last || at_first;
+    return;
+  }
+  const bool from_ring = g_dial.at <= turn;
+  const int32_t moved = ((on_ring - g_dial.at) % 360 + 540) % 360 - 180;
+  if (LV_ABS(moved) > 90) {  // across the middle, between two looks
+    g_dial.past = false;
+    g_dial.at = on_ring;
+    return;
+  }
+  g_dial.at += moved;
+  // A full circle begins where it ends, but that is its end for one that comes round to there.
+  const bool beyond = g_dial.at < 0 || g_dial.at > turn || g_dial.at >= 360;
+  g_dial.past = beyond && (g_dial.past || from_ring);
+  if (!g_dial.past) g_dial.at = on_ring;
+  // However often it goes round out there, it is back when it comes back over the end.
+  else if (g_dial.at > turn + 360) g_dial.at -= 360;
+  else if (g_dial.at < -360) g_dial.at += 360;
+}
+
+// An arc that rests at an end counts the time since `since`, but no more than it needs to
+// turn to the next value. That leaves a finger that has rested there for long no faster than
+// one that has not.
+static void arc_save_time(lv_arc_t *arc, uint32_t since) {
+  const int64_t span = static_cast<int64_t>(arc->max_value) - arc->min_value;
+  if (!span) return;  // since the "change" that has just been heard
+  // LVGL rounds to the nearest value, so half a step will do. The time until it looks again
+  // makes up for what it cuts off on the way.
+  const uint32_t enough = static_cast<uint32_t>(arc_turn(arc) * 500 / span / arc->chg_rate);
+  const uint32_t now = lv_tick_get();
+  arc->last_tick = now - LV_MIN(now - since, enough);
+}
+
+// Turns an arc to the end that the finger is past, as fast as LVGL turns one. May delete it.
+static void arc_turn_to_end(lv_obj_t *obj) {
+  lv_arc_t *arc = reinterpret_cast<lv_arc_t *>(obj);
+  const bool most = (g_dial.at > 0) == (arc->type != LV_ARC_MODE_REVERSE);
+  const int64_t left = static_cast<int64_t>(most ? arc->max_value : arc->min_value) - arc->value;
+  if (!left) {
+    arc_save_time(arc, arc->last_tick);
+    return;
+  }
+  const int64_t span = static_cast<int64_t>(arc->max_value) - arc->min_value;
+  const int64_t by = span * arc->chg_rate * lv_tick_elaps(arc->last_tick) / (1000 * arc_turn(arc));
+  if (!by) return;  // the time adds up
+  arc->last_tick = lv_tick_get();
+  lv_arc_set_value(obj, static_cast<int32_t>(arc->value + LV_CLAMP(-by, left, by)));
+  lv_obj_send_event(obj, LV_EVENT_VALUE_CHANGED, nullptr);
+}
+
+static void arc_before_lvgl(lv_obj_t *obj) {
+  const lv_arc_t *arc = reinterpret_cast<lv_arc_t *>(obj);
+  g_dial.turning = arc->dragging;
+  if (!arc->dragging) g_dial.known = g_dial.past = false;
+  arc_find_finger(obj);
+  g_dial.since = arc->last_tick;
+}
+
+static void arc_after_lvgl(lv_obj_t *obj) {
+  lv_arc_t *arc = reinterpret_cast<lv_arc_t *>(obj);
+  if (!g_dial.turning) return;
+  g_dial.turning = false;
+  if (g_dial.past) arc_turn_to_end(obj);
+  else if (arc->value == arc->min_value || arc->value == arc->max_value) arc_save_time(arc, g_dial.since);
+}
+
+// ---------------------------------------------------------------- before and after LVGL
+
+// Keeps the finger from LVGL while it handles one event.
+static void hide_finger() {
+  lv_indev_t *in = lv_indev_active();
+  if (!in || in->type != LV_INDEV_TYPE_POINTER) return;
+  g_hidden_finger = in;
+  in->type = LV_INDEV_TYPE_NONE;
+}
+
 // The events that LVGL divides in. It raises others in the middle of these, which are to
 // change nothing.
 static bool divides_in(lv_obj_t *obj, lv_event_code_t code) {
@@ -669,6 +801,9 @@ static void before_lvgl_cb(lv_event_t *e) {
     } else if (lv_obj_check_type(obj, &lv_slider_class)) {
       g_slider_start = reinterpret_cast<lv_bar_t *>(obj)->min_value;
       slider_move_range(obj, -static_cast<int64_t>(g_slider_start));
+    } else if (code == LV_EVENT_PRESSING && lv_obj_check_type(obj, &lv_arc_class)) {
+      arc_before_lvgl(obj);
+      if (g_dial.turning && g_dial.past) hide_finger();
     }
     return;
   }
@@ -681,10 +816,7 @@ static void before_lvgl_cb(lv_event_t *e) {
     chart->hdiv_cnt = chart->vdiv_cnt = 0;
     return;
   }
-  lv_indev_t *in = lv_indev_active();
-  if (!in || in->type != LV_INDEV_TYPE_POINTER) return;
-  g_hidden_finger = in;
-  in->type = LV_INDEV_TYPE_NONE;
+  hide_finger();
 }
 
 // A drag takes a slider's scroll chaining off, and only LVGL's own handling of a finger
@@ -710,10 +842,12 @@ static void after_lvgl_cb(lv_event_t *e) {
   }
   if (g_slider_start) slider_move_range(obj, g_slider_start);
   g_slider_start = 0;
-  if (!g_hidden_finger) return;
-  g_hidden_finger->type = LV_INDEV_TYPE_POINTER;
-  g_hidden_finger = nullptr;
-  if (code != LV_EVENT_PRESSING && lv_obj_check_type(obj, &lv_slider_class)) slider_chain_scroll(obj);
+  if (g_hidden_finger) {
+    g_hidden_finger->type = LV_INDEV_TYPE_POINTER;
+    g_hidden_finger = nullptr;
+    if (code != LV_EVENT_PRESSING && lv_obj_check_type(obj, &lv_slider_class)) slider_chain_scroll(obj);
+  }
+  if (code == LV_EVENT_PRESSING && lv_obj_check_type(obj, &lv_arc_class)) arc_after_lvgl(obj);  // may delete obj
 }
 
 // LVGL cuts a round corner with a table that it makes for the radius, and for some radii from
@@ -878,6 +1012,38 @@ static void guard_lvgl() {
   flex.get_min_size_cb = flex_min_size_cb;
 }
 
+// ---------------------------------------------------------------- a dropdown's list
+
+// LVGL picks the row nearest to where the finger lifts, and takes one above the list for the
+// last. Either way a finger that slides off the list, back onto the dropdown for one, would
+// pick something. So it picks nothing there, and the list stays open, as after a scroll.
+static void list_released_cb(lv_event_t *e) {
+  lv_obj_t *list = static_cast<lv_obj_t *>(lv_event_get_current_target(e));
+  lv_point_t p;
+  lv_indev_get_point(lv_indev_active(), &p);
+  if (p.y >= list->coords.y1 && p.y <= list->coords.y2) return;
+  // What LVGL does on any release, and what it forgets when a scroll begins.
+  lv_obj_remove_state(list, LV_STATE_PRESSED);
+  lv_obj_t *dropdown = reinterpret_cast<lv_dropdown_list_t *>(list)->dropdown;
+  reinterpret_cast<lv_dropdown_t *>(dropdown)->pr_opt_id = 0xFFFF;  // LV_DROPDOWN_PR_NONE, which is LVGL's own
+  lv_obj_invalidate(list);
+  lv_event_stop_processing(e);
+}
+
+// A list that has just been opened starts at the left edge of its dropdown, and can go off
+// the right of the screen, or off the bottom by the one pixel that LVGL is out. A drag on it
+// would then scroll the screen, app and all. It is no wider than the screen (see
+// postpone_event_cb()), so moving it is enough.
+static void list_hold_on_screen(lv_obj_t *dropdown) {
+  lv_obj_t *list = lv_dropdown_get_list(dropdown), *screen = lv_obj_get_screen(dropdown);
+  const int32_t right = list->coords.x2 - (screen->coords.x2 - lv_obj_get_style_space_right(screen, LV_PART_MAIN));
+  const int32_t below = list->coords.y2 - screen->coords.y2;
+  // One that is as wide as its content loses width while a finger scrolls that.
+  lv_obj_set_width(list, lv_obj_get_width(list));
+  if (right > 0) lv_obj_set_x(list, lv_obj_get_style_x(list, LV_PART_MAIN) - right);
+  if (below > 0) lv_obj_set_y(list, lv_obj_get_style_y(list, LV_PART_MAIN) - below);
+}
+
 // LVGL goes on using a dropdown after raising its "ready" and "cancel", and a slider
 // after the "change" of a release, without asking whether a handler has deleted it.
 // So those are taken off LVGL here and raised again from the event that LVGL was
@@ -902,6 +1068,14 @@ static void postpone_event_cb(lv_event_t *e) {
   const uintptr_t kept = reinterpret_cast<uintptr_t>(lv_obj_get_user_data(obj));
   if (too_early) {
     lv_event_stop_processing(e);
+    if (code == LV_EVENT_READY) {  // LVGL is about to size the list, less what it is scrolled past
+      lv_obj_t *list = lv_dropdown_get_list(obj);
+      lv_obj_scroll_to_x(list, 0, LV_ANIM_OFF);
+      lv_obj_set_style_max_width(list, LV_PCT(100), LV_PART_MAIN);
+    }
+    // The list has just been hidden. One that reached into the padding of the screen let a
+    // finger scroll that by as much.
+    if (code == LV_EVENT_CANCEL && (kept & kListOpen)) lv_obj_readjust_scroll(lv_obj_get_screen(obj), LV_ANIM_OFF);
     if (obj == g_muted || (code == LV_EVENT_CANCEL && !(kept & kListOpen))) return;
     lv_obj_set_user_data(obj, reinterpret_cast<void *>(code | (code == LV_EVENT_READY ? kListOpen : 0)));
     return;
@@ -924,6 +1098,7 @@ static void postpone_event_cb(lv_event_t *e) {
   const uintptr_t waiting = kept & ~kListOpen;
   if (!waiting) return;
   lv_obj_set_user_data(obj, reinterpret_cast<void *>(kept & kListOpen));
+  if (waiting == LV_EVENT_READY) list_hold_on_screen(obj);
   lv_obj_send_event(obj, static_cast<lv_event_code_t>(waiting), &again);  // may delete obj
 }
 
@@ -1329,7 +1504,7 @@ static void dropdown_set_options(lv_obj_t *obj, const char *options, const Prop<
   if (strcmp(options, old) == 0) return;  // any value has been applied to these already
 
   lv_obj_t *list = lv_dropdown_get_list(obj);
-  const int32_t scroll = lv_obj_get_scroll_y(list);
+  const int32_t scroll = lv_obj_get_scroll_y(list), across = lv_obj_get_scroll_x(list);
   const uint32_t selected = lv_dropdown_get_selected(obj);
   const int32_t row = value.given ? value.v.n : row_to_keep(old, selected, options);
   lv_label_set_text_static(lv_obj_get_child(list, 0), "");
@@ -1340,6 +1515,8 @@ static void dropdown_set_options(lv_obj_t *obj, const char *options, const Prop<
   g_muted = obj;
   lv_dropdown_open(obj);
   g_muted = nullptr;
+  list_hold_on_screen(obj);
+  lv_obj_scroll_to_x(list, across, LV_ANIM_OFF);
   if (!value.given || lv_dropdown_get_selected(obj) == selected)
     lv_obj_scroll_to_y(list, scroll, LV_ANIM_OFF);
 }
@@ -1957,6 +2134,9 @@ static JSValue js_lv_make(JSContext *ctx, JSValueConst, int argc, JSValueConst *
   }
   if (magic == W_DROPDOWN || magic == W_SLIDER)  // ahead of any handler too, for the same reason
     lv_obj_add_event_cb(obj, postpone_event_cb, LV_EVENT_ALL, nullptr);
+  if (magic == W_DROPDOWN)
+    lv_obj_add_event_cb(lv_dropdown_get_list(obj), list_released_cb,
+                        static_cast<lv_event_code_t>(LV_EVENT_RELEASED | LV_EVENT_PREPROCESS), nullptr);
   if (magic == W_LED) led_set(obj, true, 255);
   if (magic == W_BOX) {
     // For grouping: nothing to see, nothing for a finger, and as large as what is in it.
