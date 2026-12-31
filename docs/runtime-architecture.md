@@ -140,7 +140,18 @@ There is one task, so script that does not return takes the display, the touch p
 
 **What ends it.** `JS_SetInterruptHandler()` gives the engine a function to ask after every 10,000 calls or loop turns (`JS_INTERRUPT_COUNTER_INIT`), and as many steps of a regular expression. Once the time is up `is_overdue()` answers with an error that script cannot catch. The engine can: a `Promise` turns what its executor throws into a rejection, so a loop that makes promises whose executors never return would go on for ever. The function therefore also takes the stack limit down to nothing, after which any call throws, and a loop with no calls in it is ended by the next answer. The limit comes back when the outermost call is over, and for as long as `jsvm_report_exception()` puts the error into words, whose `toString()` can hang as well and is then ended by the next answer. Jobs that each queue the next can all be too short for the engine to ask, so `jsvm_pump()` looks at the clock between two jobs too. Time inside a native function is not seen until script goes on: the function is finished, and a loop of slow native calls can run on until its 10,000 are full.
 
-**Why 5 seconds.** It has to be longer than anything a working app does and short enough that somebody in front of a frozen panel is still there. MEASURED
+**Why 5 seconds.** It has to be longer than anything a working app does and short enough that somebody in front of a frozen panel is still there. Measured on the board, the longest call for each:
+
+| What ran | Longest call |
+|---|---|
+| Evaluating a shipped app, first render included | 0.24 to 0.35 s |
+| Anything else in one (`weather.js`, showing a forecast that has arrived) | 0.67 s |
+| Parsing 235 KB of JSON, nearly the most that `fs.read()` returns | 0.85 s |
+| Building that text | 1.9 s |
+| An empty loop of 1,000,000 turns | 2.4 s |
+| The top level of `app/selftest.js`, some 170 checks | 3.1 s |
+
+So 5 seconds are seven times what any shipped app needs, and 1.6 times the selftest, which is the tightest. Checks added there that take long belong in its timers. `app/ui-selftest.js` and `app/depth-probe.js` search for longer than that, so they pause for a frame between the steps.
 
 **What is over then.** The whole script, except for a line over serial. It was cut off at an arbitrary point, no `finally` ran, and what looped once will loop again: letting a timer go on would give a panel that freezes for 5 seconds at a time. So the destructor of the outermost `JsvmScriptCall` sets `jsvm_script_ended()` and drops a pending launch, `allowed()` is false from then on, and nothing of the script is called again. An LVGL pass that is under way goes on, with every trampoline returning at once. Nothing is torn down there, because LVGL, and possibly the engine, is still on the stack. The exit handlers are the exception. They run as part of the `jsvm_stop()` that follows, since what a person had not saved yet is worth 2 more seconds, and state that a call left half-way is no different from what a handler that threw leaves. If they hang, their own time ends them. A script that was ended while it evaluated is a script that failed to evaluate: `jsvm_start()` returns false, and the handlers are dropped.
 

@@ -663,7 +663,7 @@ It stays hidden for failures that retrying can still resolve: a dropped link, a 
 
 One task runs your script and does everything else as well: drawing, touch, the corner button, BOOT and the serial port. So each call into the script has 5 seconds, and a script that is still running after them is ended. Otherwise a `while (true)` would leave a board that only flashing it again, or taking the card out, can bring back.
 
-**A call** is the evaluation of the file, one event handler, one timer callback, one answer from `wifi.scan()`, or one turn of the promise queue, each with everything it calls. The queue runs until it is empty, so all promise work that is ready counts together. Each has its own 5 seconds, so an app may be busy for as long as it likes in shorter calls. It is meant to be out of the way: SLOWEST. If one of yours comes near it, the screen has stood still for seconds, and the work belongs in [pieces](#long-work-a-piece-at-a-time).
+**A call** is the evaluation of the file, one event handler, one timer callback, one answer from `wifi.scan()`, or one turn of the promise queue, each with everything it calls. The queue runs until it is empty, so all promise work that is ready counts together. Each has its own 5 seconds, so an app may be busy for as long as it likes in shorter calls. The apps in this repo stay far below it: the slowest call in one takes about 0.7 seconds, and starting one 0.25 to 0.35. If one of yours comes near it, the screen has stood still for seconds, and the work belongs in [pieces](#long-work-a-piece-at-a-time).
 
 What happens then:
 
