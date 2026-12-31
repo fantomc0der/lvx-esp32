@@ -30,7 +30,8 @@ $Libs = @(
     Join-Path $Firmware 'quickjs-ng'        # the JS engine
     Join-Path $Firmware 'lvgl-js-bindings'  # the LVGL bindings
 ) | ForEach-Object { '--library', $_ }
-$Sources = @("firmware/boards/$Board", 'firmware/quickjs-ng', 'firmware/lvgl-js-bindings')
+# What decides the binary and is in the repository: this script for the options below.
+$Sources = @("firmware/boards/$Board", 'firmware/quickjs-ng', 'firmware/lvgl-js-bindings', 'flash.ps1')
 $Stamp = Join-Path $Firmware 'lvgl-js-bindings/src/build_stamp.h'
 $Fqbn   = 'esp32:esp32:esp32s3:' + (@(
     'PSRAM=opi'                          # ESP32-S3R8 = OCTAL psram. Wrong value -> boot loop.
@@ -69,10 +70,10 @@ No serial port found. Check, in order:
 }
 
 # Which source a build is of: the short hash of the commit, with -dirty after it when
-# what gets compiled is not what that commit holds, untracked files included. Files
-# that are not compiled do not count, so an edited app leaves the firmware clean. Empty
-# without git, in a copy that is not a git checkout, and in one that sits somewhere
-# inside another repository, whose commit would say nothing about it.
+# $Sources are not what that commit holds, untracked files included. Nothing else counts,
+# so an edited app leaves the firmware clean. Empty without git, in a copy that is not a
+# git checkout, and in one that sits somewhere inside another repository, whose commit
+# would say nothing about it.
 function Get-BuildCommit {
     # Windows PowerShell makes an error of every line that git writes to stderr.
     $ErrorActionPreference = 'Continue'
@@ -93,12 +94,21 @@ function Get-BuildCommit {
 # build without the header does not have it on its list, and after this build it is
 # compiled again because the header is gone. No other file is: a define on the command
 # line would be a new build of everything.
+#
+# The header is held open meanwhile, which keeps another run in this folder from opening
+# it to write its own. One that a killed run left behind is held by nobody. Opening it for
+# nobody else ('None') is what makes that so on Linux too.
 function Write-BuildStamp([string]$Commit) {
     $time = [DateTime]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [Globalization.CultureInfo]::InvariantCulture)
     $lines = @('// Written by flash.ps1 for one build, and removed after it.')
     if ($Commit) { $lines += "#define JSVM_BUILD_COMMIT `"$Commit`"" }
     $lines += "#define JSVM_BUILD_TIME `"$time`"", ''
-    [IO.File]::WriteAllText($Stamp, ($lines -join "`n"))
+    $bytes = [Text.Encoding]::ASCII.GetBytes($lines -join "`n")
+    try { $file = [IO.File]::Open($Stamp, 'Create', 'Write', 'None') } catch [IO.IOException] {
+        throw "build_stamp.h is in use, so another build is running in this folder. Wait for it, or build in another git worktree."
+    }
+    try { $file.Write($bytes, 0, $bytes.Length) } finally { $file.Dispose() }
+    $script:Held = [IO.File]::Open($Stamp, 'Open', 'Read', 'Read')
     [IO.File]::SetLastWriteTimeUtc((Join-Path $Firmware 'lvgl-js-bindings/src/build_info.cpp'), [DateTime]::UtcNow)
 }
 
@@ -118,12 +128,13 @@ if ($Monitor) {
 Write-Host '--- compiling ---'
 $commit = Get-BuildCommit
 Write-Host "commit      : $(if ($commit) { $commit } else { 'unknown' })"
+$Held = $null
 try {
     Write-BuildStamp $commit
     & $cli compile @Libs -b $Fqbn $SketchPath
     $compiled = $LASTEXITCODE -eq 0
 } finally {
-    if (Test-Path $Stamp) { Remove-Item $Stamp }
+    if ($Held) { $Held.Dispose(); Remove-Item $Stamp }
 }
 if (-not $compiled) { throw 'Compile failed.' }
 Write-Host "compile OK`n"

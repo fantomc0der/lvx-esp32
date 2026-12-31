@@ -170,7 +170,7 @@ foreach(lib host_bindings host_bindings_wifi host_bindings_heap host_bindings_ar
   else()
     target_link_libraries(${lib} PUBLIC host_quickjs lvgl)
   endif()
-  target_compile_definitions(${lib} PUBLIC JSVM_WITH_SYS=1 JSVM_WITH_FS=1)
+  target_compile_definitions(${lib} PUBLIC JSVM_WITH_SYS=1 JSVM_WITH_FS=1 JSVM_NO_BUILD_STAMP)
   # fs_stub.cpp answers all but the last for the files of its filesystems, and host_stubs.cpp
   # that one from the clock that the tests move.
   target_link_options(${lib} INTERFACE -Wl,--wrap=open,--wrap=write,--wrap=close,--wrap=pread,--wrap=fstat
@@ -220,6 +220,15 @@ foreach(suite test_ownership test_props test_reentrancy test_reuse test_reload t
     target_sources(${suite} PRIVATE ${BINDINGS_DIR}/build_info.cpp)
     target_compile_definitions(${suite} PRIVATE
       JSVM_BUILD_COMMIT="abc1234-dirty" JSVM_BUILD_TIME="2026-12-30T21:06:05Z")
+  endif()
+  if(suite STREQUAL test_modules)
+    # Also in place of the library's own: a copy with a build_stamp.h beside it, as the
+    # source has while flash.ps1 compiles. This suite holds that no build is known.
+    set(STAMPED_DIR ${CMAKE_CURRENT_BINARY_DIR}/stamped)
+    configure_file(${BINDINGS_DIR}/build_info.cpp ${STAMPED_DIR}/build_info.cpp COPYONLY)
+    file(WRITE ${STAMPED_DIR}/build_stamp.h
+      "#define JSVM_BUILD_COMMIT \"1234567\"\n#define JSVM_BUILD_TIME \"2026-01-01T00:00:00Z\"\n")
+    target_sources(${suite} PRIVATE ${STAMPED_DIR}/build_info.cpp)
   endif()
   # The suites need the warning flags too: host_bindings sets them PRIVATE, so
   # they do not propagate, and test code that nothing checks is how a suite ends

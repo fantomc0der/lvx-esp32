@@ -337,7 +337,7 @@ export function makeSys(over = {}) {
       if (errors.length) throw errors[0];
     },
     info: () => ({ model: "ESP32-S3", rev: 0, cores: 2, mhz: 240, flashMB: 16,
-                   psramMB: 8, lvgl: "9.5.0", quickjs: "0.17.0", lvglFree: 300000,
+                   psramMB: 8, lvgl: "9.5", quickjs: "0.17.0", lvglFree: 300000,
                    commit: "abc1234", built: "2026-01-01T00:00:00Z" }),
     launch: () => true,
     pin: () => true,

@@ -945,6 +945,20 @@ it("sys has what the board's has, and its readings the same fields", () => {
   }
 });
 
+it("sys.info() has the versions as the board says them", () => {
+  const read = path => readFileSync(path, "utf8");
+  const c = read("firmware/lvgl-js-bindings/src/bindings_sys.cpp");
+  const [, format, args] = c.match(/snprintf\(lvgl_ver, sizeof\(lvgl_ver\), "([^"]+)", ([^)]+)\);/);
+  // The host build and the board's have the same LVGL, and only the former names it in a file.
+  const [, MAJOR, MINOR, PATCH] = read("firmware/host-test/CMakeLists.txt").match(/GIT_TAG v(\d+)\.(\d+)\.(\d+)/);
+  const lvgl = args.split(", ").reduce((s, name) => s.replace("%d", { MAJOR, MINOR, PATCH }[name.replace("LVGL_VERSION_", "")]), format);
+  const engine = read("firmware/quickjs-ng/src/quickjs.h");
+  const part = name => engine.match(new RegExp(`#define QJS_VERSION_${name} "?([^"\\s]*)`))[1];
+  const quickjs = [part("MAJOR"), part("MINOR"), part("PATCH")].join(".") + part("SUFFIX");
+  const info = makeSys().info();
+  eq([info.lvgl, info.quickjs], [lvgl, quickjs]);
+});
+
 it("the leak check in the binding reference counts what the rounds after the first one leave", async () => {
   for (const [left, want] of [[0, "0 bytes, 0 objects, 0 blocks"], [2, "320 bytes, 40 objects, 60 blocks"]]) {
     const { lv, advance, timers } = makeLv();

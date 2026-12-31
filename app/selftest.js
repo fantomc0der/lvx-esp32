@@ -1316,8 +1316,15 @@ check("sys.gc() frees cycles, and counts what is kept", () => {
     after.bytes - dropped.bytes > 50000 + 200 * 16 && after.blocks > dropped.blocks + 200 ||
     JSON.stringify([before, dropped, after]);
 });
-let collected;
-const collector = lv.timer(20, () => { collected = sys.gc(); }, { once: true });
+// Nothing but its own callback refers to this handle. The second run needs it to be there
+// after the first one has collected.
+const collected = [];
+(() => {
+  const own = lv.timer(20, () => {
+    collected.push(sys.gc().objects);
+    if (collected.length === 1) own.restart();
+  }, { once: true });
+})();
 // Some 94 with the stack kJsvmTaskStackBytes gives, and fewer on a board that gives less.
 check("a script can call 80 deep, and past the limit gets a RangeError", () => {
   let calls = 0;
@@ -1543,10 +1550,8 @@ const settled = lv.timer(900, () => {
     const [at, ...more] = fires.late;
     return (at >= lastRestart + 99 && at < lastRestart + 250 && more.length === 0) || `${seen("late")}, last put off at ${lastRestart}`;
   });
-  check("sys.gc() in a timer leaves its handle and what comes after it alone", () => {
-    collector.stop();
-    return collected && collected.objects > 100 || String(collected);
-  });
+  check("sys.gc() in a timer leaves a handle that only its callback has, which can restart it", () =>
+    collected.length === 2 && collected.every(n => n > 100) || String(collected));
   check("a one-shot timer may restart itself", () => fires.self.length === 3 || seen("self"));
   check("a one-shot timer stopped in time never fires", () => fires.stopped.length === 0 || seen("stopped"));
   check("a stopped one-shot that is restarted fires once", () => fires.revived.length === 1 || seen("revived"));
