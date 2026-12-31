@@ -42,7 +42,8 @@
 //     allows, in w.props, and an arc's `angles` are brought within a turn or two of the
 //     circle there.
 //   * The props that take "theme" have that in w.props once given it. What is no color, no
-//     `opacity`, or none of the names of a `textAlign` or a `longMode` leaves the last one.
+//     `opacity`, or none of the names of a `textAlign`, a `longMode` or a `keepDrag` leaves
+//     the last one.
 //   * .on() takes the names that the board takes, on any widget, and throws for another.
 //     fire() throws as well for an event that this kind of widget never raises (RAISES).
 //   * .index(n) counts a negative n from the end, and does nothing for one that is out
@@ -62,6 +63,8 @@
 //   * A finger reaches a widget that is clickable and is not hidden, nor inside one that
 //     is, and an arc needs its knob too. Most kinds are made clickable (MADE_WITHOUT has
 //     the rest). fire() of a touch, change() and goToTab() throw for one it cannot reach.
+//     What a drag scrolls is not modelled, so goToTab() takes a tap on the tab, and a
+//     `keepDrag` in the way of a swipe is only in w.props.
 //     A textarea is changed by a keyboard, which types into one however it is, unless it
 //     is disabled. `disabled` does nothing for a kind that is not in CAN_BE_DISABLED.
 //   * A `flexAlign` turns flex on, in a row, except for a widget that was told
@@ -388,7 +391,8 @@ function rowsOf(options) {
 export const READS = {
   "": { w: "size", h: "size", align: "word", x: "number", y: "number", text: "text", font: "number",
         range: "pair", value: "value", pad: "number", radius: "number", flex: "word",
-        border: "number", textAlign: "theme_word", gap: "theme_number", opacity: "theme_fraction" },
+        border: "number", textAlign: "theme_word", gap: "theme_number", opacity: "theme_fraction",
+        keepDrag: "word" },
   label: { longMode: "word" },
   arc: { rotation: "number", angles: "pair", arcWidth: "theme_number" },
   chart: { points: "held_number", divs: "pair" },
@@ -433,9 +437,10 @@ const MAX_GAP = 1000;
 // the app gave, color or not.
 const THEME_COLORS = ["bg", "indicatorColor", "knobColor", "trackColor"];
 
-// The names in kTextAligns[], with "theme", and in kLongModes[] in the C.
+// The names in kTextAligns[], with "theme", in kLongModes[] and in kKeptDrags[] in the C.
 export const WORDS = { textAlign: ["theme", "left", "center", "right"],
-                       longMode: ["wrap", "dots", "scroll", "circular", "clip"] };
+                       longMode: ["wrap", "dots", "scroll", "circular", "clip"],
+                       keepDrag: ["none", "horizontal", "vertical", "both"] };
 
 // The kinds that read_props() reads `disabled` for.
 export const CAN_BE_DISABLED = ["button", "row", "slider", "switch", "arc", "checkbox", "roller",

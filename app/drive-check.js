@@ -67,3 +67,14 @@ for (let i = 1; i <= 12; i++) {
   lv.label(row, { w: "45%", text: i % 2 ? "Focus" : "Long break" });
   lv.label(row, { w: "30%", textAlign: "right", fixedDigits: true, text: i % 2 ? "11:11" : "0:00" });
 }
+
+// Two pads side by side, one of which keeps every drag, and under them the same in a box that
+// scrolls, where one keeps only what goes up and down.
+const sixth = tabs.addTab("Drag").set({ pad: 0, scroll: false });
+const pad = { h: 60, pad: 0, scroll: false };
+listen(lv.obj(sixth, { ...pad, x: 4, y: 4, w: 150, keepDrag: "both" }), "kept", ...TOUCH);
+listen(lv.obj(sixth, { ...pad, x: 160, y: 4, w: 150 }), "free", ...TOUCH);
+const column = lv.box(sixth, { x: 4, y: 70, w: 250, h: 68, scroll: true, clickable: true });
+listen(lv.obj(column, { ...pad, x: 0, w: 120, keepDrag: "vertical" }), "upright", ...TOUCH);
+lv.obj(column, { ...pad, x: 124, w: 120 });
+lv.label(column, { y: 260, text: "the end" });

@@ -73,6 +73,7 @@ Accepted at creation and via `.set(props)`. Unknown keys are ignored (scripts sh
 | `border`, `borderColor` | border width (pixels) and color |
 | `scroll` | boolean: whether a drag scrolls what does not fit. [What it starts as](#touch-and-scrolling) depends on the widget |
 | `clickable` | boolean: whether the widget takes touches. Most do [until told otherwise](#touch-and-scrolling), a plain `lv.obj` included. An arc also needs [its knob](#an-arcs-knob) |
+| `keepDrag` | `"none"` until set, `"horizontal"`, `"vertical"` or `"both"`: which drags on the widget [scroll nothing around it](#what-a-drag-scrolls), such as the tabs or the list that it is in. A name that is none of these is ignored |
 | `disabled` | boolean, `false` until set: grays out a button, list row, slider, switch, arc, checkbox, roller, dropdown or textarea and [lets nobody use it](#disabled). Does nothing on the other kinds |
 | `hidden` | boolean, `false` until set. What is hidden is not drawn, nor is anything in it, and takes [no touches](#touch-and-scrolling) |
 | `placeholder`, `maxLength` | textarea only: what an empty field shows, and how many characters it holds, `0` for any number. Text from a script is cut to it, a password as well, and so is what the field holds when the limit is lowered |
@@ -560,6 +561,38 @@ A finger on a dropdown's open list counts as one on the dropdown, and one on a t
 A `disabled` widget takes no touches either, but [keeps them from what is behind it](#disabled).
 
 On firmware older than these rules, `scroll: true` does nothing once scrolling is off, `flex: "none"` is ignored, turning `oneLine` off loses the field's `h`, and only an arc's drag ends when it stops being clickable, while every other widget goes on hearing the finger until it lifts.
+
+### What a drag scrolls
+
+**A drag scrolls the first thing from the finger outwards that has more to show that way.** That is the widget under the finger if it has `scroll` and something in it is out of sight on that side, or else what it is in, and so on up to the screen. The pages of a tabview count as one row of content, so a sideways drag on almost anything in a page swipes the tabs. Something that is scrolled to its end passes the drag on. If nothing further out can go that way either, the outermost one that can go the opposite way is pulled past its edge and springs back. The first 10 pixels decide whether a drag is a horizontal or a vertical one, and it stays that until the finger lifts.
+
+Three kinds keep the drags that move them, and pass on the others:
+
+| A finger on | keeps | passes on |
+|---|---|---|
+| a slider | drags along it | drags across it, until its value has changed |
+| an arc or a spinner | all | none |
+| a roller | vertical drags | horizontal ones |
+| anything else | none | all |
+
+**`keepDrag` makes any widget keep them.** What is around the widget is then not scrolled by a drag of that direction which starts on the widget or on something in it:
+
+```js
+const tabs = lv.tabview(lv.screen(), { w: "100%", h: "100%" });
+const page = tabs.addTab("Draw");
+const pad = lv.obj(page, { w: "100%", h: "100%", scroll: false, keepDrag: "both" });
+pad.on("pressing", (w, x, y) => console.log(x, y));   // and the tabs stay where they are
+```
+
+`"horizontal"` is for something that is dragged sideways, such as a slider of your own. In a list that is in a tab, it leaves a vertical drag on it to the list. `"none"` is what every kind starts with, and takes nothing from a slider, an arc and a roller, which keep their own drags with any value.
+
+- **It is about what is around the widget, not about its own scrolling.** One that has `scroll` still scrolls, and stops at its end. So on a tabview it does not hold the pages, only what the tabview is in, while on a page (`page.set({ keepDrag: "horizontal" })`) it leaves the tabs to the bar.
+- **The finger has to be on the widget or on something in it that takes touches.** One that is not [`clickable`](#touch-and-scrolling), as a label and a box are not until they are told, lets a touch on itself through to what is behind, and the drag with it.
+- **A drag that scrolls nothing ends in a `"click"`**, as a drag along a slider does, and can raise a `"longpress"` on the way. [Where the finger is](#events) comes with each event, for a handler that has to tell a tap from a drag.
+- **It counts when a drag begins to scroll something.** Setting it from `"press"` is early enough. A scroll that is under way goes on, and `scroll: false` on what is scrolling is what ends one.
+- **A dropdown's open list has it from the dropdown.** On `lv.screen()`, which is in nothing, it does nothing.
+
+Firmware older than this ignores the prop.
 
 ### The filled part and the knob
 

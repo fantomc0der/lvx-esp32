@@ -237,6 +237,20 @@ check("a prop for some kinds is read by those and by no other", () => {
   return wrong.length === 0 || wrong.join();
 });
 
+check("every kind reads keepDrag, as a word", () => {
+  const wrong = [];
+  for (const tag of ["obj", "box", "button", "label", "slider", "bar", "arc", "switch", "spinner", "led", "checkbox", "roller",
+                     "dropdown", "textarea", "list", "chart", "tabview", "keyboard"]) {
+    let read = "";
+    const word = { toString() { read += "converted"; return "both"; } };
+    const w = lv[tag](scr, { hidden: true });
+    w.set({ get keepDrag() { read += "read, "; return word; } });
+    if (read !== "read, converted") wrong.push(`${tag}: ${read}`);
+    w.delete();
+  }
+  return wrong.length === 0 || wrong.join("; ");
+});
+
 check('"theme" takes a style off again, and makes none where there was none', () => {
   const wrong = [], free = () => sys.info().lvglFree;
   const any = ["obj"], themed = { ...PARTS, bg: any, opacity: any, gap: any, textAlign: any };
@@ -866,8 +880,9 @@ check("textarea round-trips its text", () => {
 });
 
 // `scroll`, `clickable` and `hidden` go both ways too, and end a press in progress, but
-// neither a flag nor a finger is something a script can see. test_props and test_ownership
-// in the host build cover those.
+// neither a flag nor a finger is something a script can see. Nor is what a `keepDrag` does to
+// a drag. test_props and test_ownership in the host build cover those, and
+// tools/drive-check.ps1 has a finger for that one.
 check("a textarea has its height again after oneLine", () => {
   const ta = lv.textarea(scr, { w: 80, h: 70 });
   const tall = () => ta.bounds().h;

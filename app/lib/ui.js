@@ -73,7 +73,7 @@ const RESET = { hidden: false, scroll: true, clickable: true, knob: true, flex: 
                 x: 0, y: 0, align: "top-left",
                 indicatorColor: "theme", knobColor: "theme", arcWidth: "theme", trackColor: "theme",
                 bg: "theme", opacity: "theme", gap: "theme", textAlign: "theme",
-                longMode: "wrap", disabled: false, fixedDigits: false };
+                longMode: "wrap", disabled: false, fixedDigits: false, keepDrag: "none" };
 
 // The props that take a word or a pair, which false is not, so there it is no value either
 // and flex={wrap && "row"} is safe to write for a wrap that is a boolean. Nor is it for one
@@ -81,7 +81,7 @@ const RESET = { hidden: false, scroll: true, clickable: true, knob: true, flex: 
 // number takes false for 0.
 const NEVER_FALSE = { flex: true, flexAlign: true, align: true, range: true, angles: true,
                       divs: true, indicatorColor: true, knobColor: true, arcWidth: true, trackColor: true,
-                      bg: true, opacity: true, gap: true, textAlign: true, longMode: true };
+                      bg: true, opacity: true, gap: true, textAlign: true, longMode: true, keepDrag: true };
 
 // The tags whose widget LVGL makes with one of those off, so that is what it goes back to.
 const MADE_WITHOUT = {

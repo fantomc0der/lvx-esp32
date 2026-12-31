@@ -1898,6 +1898,9 @@ const TwoWay kTwoWay[] = {
     {"scroll", nullptr, {"true", "false"}, nullptr},
     {"clickable", nullptr, {"true", "false"}, nullptr},
     {"hidden", nullptr, {"false", "true"}, "false"},
+    {"keepDrag", nullptr, {"'none'", "'both'"}, "'none'"},
+    {"keepDrag", "obj", {"'none'", "'horizontal'", "'vertical'"}, "'none'"},
+    {"keepDrag", "slider", {"'none'", "'horizontal'", "'vertical'"}, "'none'"},
     {"flex", "obj", {"'none'", "'row'", "'column-wrap'"}, "'none'"},
     {"flex", "button", {"'none'", "'row'"}, "'none'"},
     {"flex", "list", {"'column'", "'none'", "'row'"}, "'column'"},
@@ -2172,6 +2175,7 @@ std::string state_of(lv_obj_t *w) {
   out += numbers("a font of its own, and its digits",
                  {lv_obj_get_local_style_prop(w, LV_STYLE_TEXT_FONT, &v, LV_PART_MAIN) == LV_STYLE_RES_FOUND,
                   lv_font_get_glyph_width(font, '0', 0), lv_font_get_glyph_width(font, '1', 0)});
+  if (lv_obj_check_type(w, &lv_dropdown_class)) out += ", flags of its list " + std::to_string(lv_dropdown_get_list(w)->flags);
   if (lv_obj_check_type(w, &lv_label_class)) out += numbers("long mode", {lv_label_get_long_mode(w)});
   if (lv_obj_has_class(w, &lv_arc_class))  // a spinner too
     out += numbers("width", {lv_obj_get_style_arc_width(w, LV_PART_MAIN), lv_obj_get_style_arc_width(w, LV_PART_INDICATOR)});
@@ -2217,6 +2221,7 @@ const Reset kResets[] = {
     {"disabled", "arc", {"true", "false"}},      {"disabled", "checkbox", {"true", "false"}},
     {"disabled", "roller", {"true", "false"}},   {"disabled", "dropdown", {"true", "false"}},
     {"disabled", "textarea", {"true", "false"}},    {"fixedDigits", nullptr, {"true", "false"}},
+    {"keepDrag", nullptr, {"'both'", "'vertical'", "'horizontal'"}},
 };
 
 // What the runtime puts back when a prop goes from one render to the next, on every tag

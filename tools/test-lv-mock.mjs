@@ -1238,9 +1238,9 @@ it("the names an align can have are the ones in the C", () => {
   eq([...ALIGNS].sort(), names.sort());
 });
 
-it("the words that textAlign and longMode can have are the ones in the C", () => {
+it("the words that textAlign, longMode and keepDrag can have are the ones in the C", () => {
   const c = readFileSync("firmware/lvgl-js-bindings/src/bindings_lv.cpp", "utf8");
-  for (const [key, table] of [["textAlign", "kTextAligns"], ["longMode", "kLongModes"]]) {
+  for (const [key, table] of [["textAlign", "kTextAligns"], ["longMode", "kLongModes"], ["keepDrag", "kKeptDrags"]]) {
     const rows = c.match(new RegExp(` ${table}\\[\\] = \\{\\n([\\s\\S]*?)\\n\\};`))[1];
     const names = [...rows.matchAll(/\{"([^"]*)", \w+\}/g)].map(([, name]) => name);
     eq(names.length, rows.split("\n").length, `${key}: a name on each line of the table`);

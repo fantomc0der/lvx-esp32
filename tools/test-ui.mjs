@@ -501,7 +501,7 @@ const GONE = { "left out": () => ({}), "null": k => ({ [k]: null }), "undefined"
 
 const valuesOf = k => k === "flex" ? ["row", "column", "none"] : k === "flexAlign" ? ["center", ["end", "center"], "start"] :
   k === "align" ? ["center", "bottom-mid", "top-left"] : k === "arcWidth" || k === "gap" ? [5, 0, 20] :
-  k === "textAlign" ? ["center", "left"] : k === "longMode" ? ["dots", "clip"] : k === "opacity" ? [0.5, 0, 1] :
+  k === "textAlign" ? ["center", "left"] : k === "longMode" ? ["dots", "clip"] : k === "keepDrag" ? ["both", "vertical", "none"] : k === "opacity" ? [0.5, 0, 1] :
   k === "disabled" ? [true, false] :
   RESET[k] === "theme" ? ["#ff8800", 0x00ff00] :
   ({ boolean: [true, false], number: [2, 9], object: [[2, 9], [0, 40]] })[typeof RESET[k]];
@@ -573,7 +573,7 @@ it("false is no value for a prop that takes a word, a pair or \"theme\", and 0 f
     ["bar", "indicatorColor", "#ff8800", "theme"], ["switch", "knobColor", 0, "theme"],
     ["arc", "arcWidth", 0, "theme"], ["spinner", "trackColor", 0, "theme"], ["obj", "bg", "none", "theme"],
     ["box", "opacity", 0, "theme"], ["box", "gap", 0, "theme"], ["label", "textAlign", "left", "theme"],
-    ["label", "longMode", "dots", "wrap"],
+    ["label", "longMode", "dots", "wrap"], ["obj", "keepDrag", "both", "none"],
   ]) {
     const name = `${k} on ${tag}`;
     const { w, patches, update, flow } = mountTag(tag, { [k]: false });
