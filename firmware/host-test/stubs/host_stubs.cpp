@@ -6,6 +6,8 @@
 
 #include "Arduino.h"
 
+#include <sys/time.h>
+
 #include <map>
 #include <string>
 #include <vector>
@@ -291,6 +293,19 @@ void host_clock_advance(uint32_t ms) { g_micros += static_cast<int64_t>(ms) * 10
 void host_clock_set_us(int64_t us) { g_micros = us; }
 
 void host_clock_run(uint32_t ms) { g_micros_per_read = static_cast<int64_t>(ms) * 1000; }
+
+// The time of day, which starts at 1970 with the board. Linked in place of the C library's
+// (see CMakeLists.txt), so that the engine's Date reads it too.
+static int64_t g_wall_ahead_us = 0;
+
+void host_wall_clock_set_ms(int64_t ms) { g_wall_ahead_us = ms * 1000 - g_micros; }
+
+extern "C" int __wrap_gettimeofday(struct timeval *tv, void *) {
+  const int64_t us = g_wall_ahead_us + g_micros;
+  tv->tv_sec = us / 1000000;
+  tv->tv_usec = us % 1000000;
+  return 0;
+}
 
 // ---------------------------------------------------------------- the task's stack
 

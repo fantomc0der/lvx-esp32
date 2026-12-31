@@ -599,11 +599,164 @@ void fs_size_and_rename() {
                 "grew=0,0,0");
 }
 
+// ---- the clock --------------------------------------------------------------
+
+void sys_time_is_null_until_the_clock_is_set() {
+  const char kRead[] = "const t = sys.time(), d = Date.now(); console.log('time=' + [t, t === d, new Date().getUTCFullYear()]);";
+  expect_output("time: a board that was just switched on does not know it", kRead, "time=,false,1970");
+  host_clock_advance(30u * 24 * 3600 * 1000);
+  expect_output("time: nor does one that has been on for a month", kRead, "time=,false,1970");
+  host_wall_clock_set_ms(1767225599999);
+  expect_output("time: a clock before 2026 is not the time", kRead, "time=,false,2025");
+  host_wall_clock_set_ms(1767225600000);
+  expect_output("time: one from there on is, and Date reads the same", kRead, "time=1767225600000,true,2026");
+
+  host_wall_clock_set_ms(4102444800123);
+  size_t mark = host_serial_mark();
+  check("time: a script that keeps time evaluates", run_script("const from = [sys.time(), sys.uptime()];"));
+  host_clock_advance(5000);
+  jsvm_repl_line("console.log('went=' + [sys.time() - from[0], sys.uptime() - from[1], from[0]])");
+  check_printed("time: it goes on, and is right past 32 bits of seconds", mark, "went", "5000,5000,4102444800123");
+  host_wall_clock_set_ms(1798000000000);
+  mark = host_serial_mark();
+  jsvm_repl_line("console.log('set=' + [sys.time(), sys.uptime() - from[1]])");
+  check_printed("time: setting it moves no uptime", mark, "set", "1798000000000,5000");
+  jsvm_stop();
+  host_settle();
+}
+
+// Every zone that sys.timezone() has to take or refuse. tools/test-lv-mock.mjs tries them on
+// the mock.
+const struct { const char *zone; bool valid; } kZones[] = {
+    {"UTC0", true},
+    {"CET-1CEST,M3.5.0,M10.5.0/3", true},
+    {"EST5EDT,M3.2.0,M11.1.0", true},
+    {"<+0545>-5:45", true},
+    {"<+1030>-10:30<+11>-11,M10.1.0,M4.1.0", true},
+    {"IST-2IDT,M3.4.4/26,M10.5.0", true},
+    {"EET-2EEST,M3.4.4/50,M10.4.4/50", true},
+    {"ABCDEFGHIJ+24:59:59", true},
+    {"AAA0BBB,M1.1.0/0,M12.5.6/167:59:59", true},
+    {"", false},
+    {"UTC", false},
+    {"Europe/Berlin", false},
+    {"CET-1CEST", false},
+    {"CE-1", false},
+    {"ABCDEFGHIJK1", false},
+    {"<+05-5", false},
+    {"<+5>-5", false},
+    {"<+05:45>-5:45", false},
+    {"C1T-1", false},
+    {"CET-25", false},
+    {"CET--1", false},
+    {"CET-0001", false},
+    {"CET-1:60", false},
+    {"CET-1:", false},
+    {"CET-1:00:00:00", false},
+    {"CET-1 ", false},
+    {" CET-1", false},
+    {"CET-1CE,M3.5.0,M10.5.0", false},
+    {"CET-1CEST-25,M3.5.0,M10.5.0", false},
+    {"CET-1CEST,M3.5.0", false},
+    {"CET-1CEST,M3.5.0,M10.5.0,", false},
+    {"CET-1CEST;M3.5.0,M10.5.0", false},
+    {"CET-1CEST,J60,J300", false},
+    {"CET-1CEST,M0.5.0,M10.5.0", false},
+    {"CET-1CEST,M3.5.0,M13.5.0", false},
+    {"CET-1CEST,M3.0.0,M10.5.0", false},
+    {"CET-1CEST,M3.6.0,M10.5.0", false},
+    {"CET-1CEST,M3.5.7,M10.5.0", false},
+    {"CET-1CEST,M3-5.0,M10.5.0", false},
+    {"CET-1CEST,M3.5-0,M10.5.0", false},
+    {"CET-1CEST,M3.5.0/168,M10.5.0", false},
+    {"CET-1CEST,M3.5.0/-1,M10.5.0", false},
+    {"CET-1CEST,M3.5.0/,M10.5.0", false},
+    {"AAAAAAAAAA-10:00:00BBBBBBBBBB-11:00:00,M10.1.0/02:00:00,M4.1.0/3", false},
+};
+
+std::string stored_zone() {
+  Preferences p;
+  p.begin("jsvm-app", true);
+  return p.getString("timezone", "(none)").c_str();
+}
+
+void sys_timezone_is_read_before_the_first_script() {
+  Preferences::host_clear();
+  Preferences::host_seed("jsvm-app", "timezone", "EST5EDT,M3.2.0,M11.1.0");
+  expect_output("timezone: the first script has the one in storage",
+                "console.log('zone=' + [sys.timezone(), new Date(Date.UTC(2026, 6, 1, 12)).getHours()]);",
+                "zone=EST5EDT,M3.2.0,M11.1.0,8");
+  expect_output("timezone: null clears it, and local time is UTC",
+                "console.log('zone=' + [sys.timezone(null), sys.timezone() === null, new Date(Date.UTC(2026, 6, 1, 12)).getHours()]);",
+                "zone=true,true,12");
+  check("timezone: and so it is in storage", stored_zone() == "(none)");
+}
+
+void sys_timezone_takes_what_the_c_library_can_read() {
+  for (const auto &z : kZones) {
+    const std::string name = std::string("timezone: \"") + z.zone + "\" is " + (z.valid ? "taken" : "refused");
+    const std::string src = std::string("sys.timezone(null); let said; try { said = sys.timezone('") + z.zone +
+                            "'); } catch (e) { said = e.name; } console.log('zone=' + said + ' ' + sys.timezone());";
+    expect_output(name.c_str(), src.c_str(), z.valid ? (std::string("zone=true ") + z.zone).c_str() : "zone=TypeError null");
+    check((name + ", in storage too").c_str(), stored_zone() == (z.valid ? z.zone : "(none)"));
+  }
+  expect_output("timezone: what is not a string is refused, and nothing is converted",
+                R"JS(
+                  sys.timezone("UTC0");
+                  let ran = 0;
+                  const bad = [undefined, 0, true, {}, { toString() { ran++; return "CET-1"; } }, Symbol("CET-1"), "CET-1\0"];
+                  console.log('refused=' + [bad.every(v => { try { sys.timezone(v); } catch (e) { return e instanceof TypeError; } }),
+                    ran, sys.timezone()]);
+                )JS",
+                "refused=true,0,UTC0");
+  expect_output("timezone: it keeps nothing of what it was given",
+                R"JS(
+                  const calls = [() => sys.timezone("no" + "x".repeat(999)), () => { sys.timezone("CET-" + "1"); sys.timezone("EST" + "5"); }];
+                  const grew = calls.map(f => {
+                    const some = n => { while (n--) try { f(); } catch (e) {} return sys.gc().blocks; };
+                    return -some(50) + some(50);
+                  });
+                  console.log('grew=' + grew);
+                )JS",
+                "grew=0,0");
+}
+
+void sys_timezone_is_what_date_goes_by() {
+  expect_output("timezone: Date follows at once, summer time included",
+                R"JS(
+                  const at = [Date.UTC(2026, 0, 15, 12), Date.UTC(2026, 6, 15, 12)].map(t => new Date(t));
+                  const hours = zone => { sys.timezone(zone); return at.map(d => d.getHours() + ":" + d.getMinutes()); };
+                  console.log('hours=' + ["CET-1CEST,M3.5.0,M10.5.0/3", "EST5EDT,M3.2.0,M11.1.0", "<+0545>-5:45",
+                    "AEST-10AEDT,M10.1.0,M4.1.0/3", null].flatMap(hours));
+                )JS",
+                "hours=13:0,14:0,7:0,8:0,17:45,17:45,23:0,22:0,12:0,12:0");
+  expect_output("timezone: the next script has it too",
+                "sys.timezone('CET-1'); console.log('zone=set');", "zone=set");
+  expect_output("timezone: and Date with it",
+                "console.log('zone=' + [sys.timezone(), new Date(0).getHours()]);", "zone=CET-1,1");
+}
+
+void sys_timezone_says_when_it_is_not_stored() {
+  Preferences::host_refuse(true);
+  expect_output("timezone: one that is not stored is not in force either",
+                "console.log('zone=' + [sys.timezone('EST5'), sys.timezone(null), sys.timezone(), new Date(0).getHours()]);",
+                "zone=false,false,CET-1,1");
+  expect_output("timezone: the one there is needs no storing",
+                "console.log('zone=' + sys.timezone('CET-1'));", "zone=true");
+  Preferences::host_refuse(false);
+  expect_output("timezone: and it can still be cleared", "console.log('zone=' + sys.timezone(null));", "zone=true");
+}
+
 }  // namespace
 
 int main() {
   host_lvgl_begin();
 
+  sys_timezone_is_read_before_the_first_script();
+  sys_time_is_null_until_the_clock_is_set();
+  sys_timezone_takes_what_the_c_library_can_read();
+  sys_timezone_is_what_date_goes_by();
+  sys_timezone_says_when_it_is_not_stored();
   sys_backlight_reads_the_default_before_any_is_set();
   sys_reports_what_the_hooks_say();
   sys_backlight_clamps_and_reaches_the_host();

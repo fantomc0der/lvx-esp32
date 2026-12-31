@@ -208,6 +208,18 @@ const MAX_TIMER_MS = 2 ** 31 - 1;
 // The backlight level every app starts at: cfg.backlight in the board sketch.
 export const START_BACKLIGHT = 80;
 
+// What jsvm_time_zone::valid() takes, in time_zone.h, and fits in the 63 bytes there are.
+function isTimeZone(tz) {
+  const name = "(?:[A-Za-z]{3,10}|<[A-Za-z0-9+-]{3,10}>)", time = "(\\d{1,3})(?::(\\d{1,3}))?(?::(\\d{1,3}))?";
+  const rule = `,M(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})(?:/${time})?`;
+  const parts = typeof tz === "string" && tz.length < 64 &&
+    new RegExp(`^${name}[+-]?${time}(?:${name}(?:[+-]?${time})?${rule}${rule})?$`).exec(tz);
+  if (!parts) return false;
+  const limits = [[0, 24], [0, 59], [0, 59]], ofRule = [[1, 12], [1, 5], [0, 6], [0, 167], [0, 59], [0, 59]];
+  return [...limits, ...limits, ...ofRule, ...ofRule].every(([min, max], i) =>
+    parts[i + 1] === undefined || (+parts[i + 1] >= min && +parts[i + 1] <= max));
+}
+
 // `sys` and `wifi`, fixed so two runs are comparable. The readings are frozen
 // rather than live: a parity test between two versions of an app needs both to
 // see the same numbers, or every label differs for reasons that have nothing to
@@ -220,9 +232,15 @@ export const START_BACKLIGHT = 80;
 // `lv` of its own, since the timers and widgets of this one stay in the old. As in any
 // callback here, an exception reaches the test, once the other handlers have run. The
 // board also stops handlers that take too long, which nothing here does.
+//
+// time() is null, as on a board that no time server has answered yet. clockSet(ms) is the
+// answer, ms since 1970, and time() goes on from there with `uptime`. `Date` is Node's own
+// throughout, so an app that is to be tested takes the time from sys.time(), and local time
+// is the zone of the machine whatever timezone() was given.
 export function makeSys(over = {}) {
   let level = START_BACKLIGHT;
   let leaving = false;
+  let ahead = null, zone = null;
   const exits = [];
   const sys = {
     heap: () => ({ internal: 210 * 1024, psram: 7900 * 1024, internalLargest: 120 * 1024,
@@ -230,6 +248,14 @@ export function makeSys(over = {}) {
     gc: () => ({ bytes: 160000, objects: 1500, blocks: 3000 }),
     fps: () => 27,
     uptime: () => BOOT_UPTIME,
+    time: () => ahead === null ? null : sys.uptime() + ahead,
+    clockSet: ms => { ahead = ms - sys.uptime(); },
+    timezone: (...args) => {
+      if (!args.length) return zone;
+      if (args[0] !== null && !isTimeZone(args[0])) throw new TypeError("timezone(tz) needs a POSIX time zone");
+      zone = args[0];
+      return true;
+    },
     battery: () => 4.02,
     backlight: (...args) => {
       if (!args.length) return level;
