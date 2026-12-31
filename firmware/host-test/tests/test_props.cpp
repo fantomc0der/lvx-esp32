@@ -1685,8 +1685,11 @@ void digits_can_have_one_width() {
     lv_font_get_glyph_dsc(fixed, &is, digit, '.');  // which a 7 is kerned to
     const std::string name = std::string("digits: ") + static_cast<char>(digit);
     check_eq((name + " is moved by half of what it is given").c_str(), is.ofs_x - was.ofs_x, (is.adv_w - was.adv_w) / 2);
+    // These fonts have no static bitmaps, so the raw one is asked for, which needs no buffer.
+    is.req_raw_bitmap = was.req_raw_bitmap = 1;
+    const void *picture = is.resolved_font->get_glyph_bitmap(&is, nullptr);
     check((name + " has the same picture").c_str(), is.gid.index == was.gid.index && is.box_w == was.box_w &&
-          lv_font_get_glyph_static_bitmap(&is) == lv_font_get_glyph_static_bitmap(&was));
+          picture != nullptr && picture == was.resolved_font->get_glyph_bitmap(&was, nullptr));
   }
   check("digits: and lines as high", plain->line_height == fixed->line_height && plain->base_line == fixed->base_line);
   jsvm_stop();

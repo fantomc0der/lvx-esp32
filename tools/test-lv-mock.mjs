@@ -370,7 +370,7 @@ it("textWidth() takes what the board takes, and estimates", () => {
   const { lv } = makeLv();
   eq([lv.textWidth(""), lv.textWidth("ab"), lv.textWidth(12), lv.textWidth("a\nabcd\r\nab")], [0, 16, 16, 32]);
   eq([lv.textWidth("a", { font: 40 }), lv.textWidth("a", { font: 99 }), lv.textWidth("a", { font: "28" }), lv.textWidth("a", { font: null })], [24, 8, 17, 8]);
-  eq(lv.textWidth("11:11", { fixedDigits: true }), lv.textWidth("00:00"), "a digit is as wide as any other");
+  eq(lv.textWidth("11:11", { fixedDigits: true }), lv.textWidth("00:00"), "fixedDigits is taken, and every character is as wide here anyway");
   throws(() => lv.textWidth(), TypeError, "textWidth(text, props) needs a text");
   for (const props of [40, null, "28", true]) throws(() => lv.textWidth("a", props), TypeError, "needs an object, as in { font: 28 }");
   throws(() => lv.textWidth(Symbol("s")), TypeError, "Symbol");
@@ -806,7 +806,7 @@ it("a heading that is not in the document, or has no such block, is named", () =
   eq(docBlocks("docs/binding-api.md", "### What a write promises", "js").length, 1, "those of the next section are not in it");
 });
 
-it("the clock in the binding reference shows every second as the same width", async () => {
+it("the clock in the binding reference shows five characters every second and has fixedDigits", async () => {
   const { lv, screen, timers, advance } = makeLv();
   new Function("lv", docExample("### A number that changes"))(lv);
   const [clock] = screen.kids, shown = [clock.props.text];
