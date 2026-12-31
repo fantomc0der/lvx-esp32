@@ -49,7 +49,7 @@ node tools/build-app.mjs counter     # app/src/counter.jsx -> app/apps/counter.j
 
 ## What it costs
 
-About 20 KB of source bundled into every app that uses it, and a build step. Renders happen one frame later than an imperative `.set()` would, which is invisible at UI rates and is the price of the batching above. And there is now a generated file in the tree: `app/apps/*.js` built from `app/src/*.jsx`, committed because it is what the card holds.
+About 22 KB of source bundled into every app that uses it, and a build step. Renders happen one frame later than an imperative `.set()` would, which is invisible at UI rates and is the price of the batching above. And there is now a generated file in the tree: `app/apps/*.js` built from `app/src/*.jsx`, committed because it is what the card holds.
 
 It is not free of the panel, either. Fonts do not scale, the corner button still occupies the bottom-right 40 pixels, and `lv.size()` is still how you find out how tall the display is. Everything in [binding-api.md's layout guidance](binding-api.md#writing-for-more-than-one-screen) applies unchanged; components change how a layout is expressed, not what a layout has to reckon with.
 
@@ -171,7 +171,7 @@ const BigButton = props => <button h={48} font={20} {...props} />;
 <BigButton ref={go} onClick={start}>Start</BigButton>   // go.current is the button
 ```
 
-`{...spread}` works on tags and components as it does in React. Of two attributes with one name the later wins, what is written between the tags wins over `children` in a spread, and a `key` or a `ref` in one counts. Since `key` is among the props, spreading them onto two siblings of the same type gives both the same key, and [that has to be avoided](#children-that-come-and-go).
+`{...spread}` works on tags and components as it does in React. Of two attributes with one name the later wins, what is written between the tags wins over `children` in a spread, and a `key` or a `ref` in one counts. Since `key` is among the props, spreading them onto two siblings of the same type gives both the same key, which is [reported](#children-that-come-and-go).
 
 ### Children that come and go
 
@@ -186,7 +186,7 @@ The example says `error ? … : null` and not `error && …` because an `error` 
 
 **An array does not hold a place either.** Its entries become siblings of whatever stands beside it, and so do those of `{children}` in a wrapper, where React gives an array one place and keys of its own. What comes after a list without keys is therefore matched against something else when the list changes length, and two lists side by side share one set of keys. A fragment or a component does hold one place, whatever it renders and even when that is nothing, and the keys inside it are its own. So `<>{rows}</>` keeps a list apart from its neighbours, for one more [level of nesting](#how-deep-a-tree-can-nest).
 
-**A key has to be unique among siblings of one type.** Nothing warns about one that is not, as React does in development. All of those siblings are shown, but on every render the first takes over the widget and the state of the last, and the others are mounted again. The same key on two different types is no clash.
+**A key has to be unique among siblings of one type.** One that is not is reported over serial, `[ui] <list> has more than one <row> with the key "7"`, with the tag or the component that they are the children of (`the root` for what `render()` or `.update()` was given). There is one such line for each type and key in a parent, however many share it, and again each time that parent is rendered, as React's development build repeats its warning. The siblings are all shown, and matched by position among those with that type and key. So each keeps its widget and its state while there are as many of them in the same order, as in React, but when one goes it is the state of the last that goes, and two that change places do not take theirs along. The same key on two different types is no clash.
 
 Switching between screens is where this matters most:
 
@@ -278,7 +278,7 @@ The scanner tells a regular expression from a division, and an element from a co
 
 ## How the reconciler works, and where it stops
 
-Each element becomes an instance holding its widget. On re-render, an instance is reused when its type and `key` match, which means a `.set()` with the changed props; otherwise it is deleted and replaced. Children are matched by position when nothing carries a key, and by key when anything does, with those that have none still matched by position among each other. [Children that come and go](#children-that-come-and-go) says what has a position.
+Each element becomes an instance holding its widget. On re-render, an instance is reused when its type and `key` match, which means a `.set()` with the changed props; otherwise it is deleted and replaced. Children are matched by position when nothing carries a key, and by key when anything does, with those that have none, and those that share one, still matched by position among each other. [Children that come and go](#children-that-come-and-go) says what has a position.
 
 Anything created, removed or replaced lands at the end of its parent's child list rather than where the tree says it belongs, so a structural change is followed by a pass that walks the container's widgets and assigns `.index()`. That is why **`render()` empties the parent it is given**: the ordering pass assumes every child under it came from this tree. The one that does not is [a dropdown's list](binding-api.md#a-dropdowns-list), which LVGL keeps on the screen. The pass moves it behind the widgets of the tree, so an open list stays over what a render adds.
 
@@ -340,11 +340,12 @@ Five limits are real and worth reading before you hit them:
 | `points`, `divs` | `10` and `[3, 5]`. Going back to fewer points drops the values that do not fit, as setting `points` does |
 | `duration`, `sweep` | `1000` and `200` |
 | `x`, `y` | `0`, each without moving the other |
+| `align` | `"top-left"`, or `"bottom-mid"` for a `<keyboard>`, which is where each is without one. `x` and `y` stay, as offsets from there |
 
 Every other prop stays as it was last given. For those, pass a value both ways: `bg={active ? BLUE : GREY}`, not `bg={active ? BLUE : null}`. They are:
 
 - **`bg`, `color`, `font`, `pad`, `radius`, `border`, `borderColor`.** What a widget starts with there comes from the theme, and `.set()` has nothing that takes a style back.
-- **`w`, `h`, `align`, `visibleRows` and a tabview's `bar`.** What they start as depends on the kind of widget or on the display, and no value stands for it.
+- **`w`, `h`, `visibleRows` and a tabview's `bar`.** What they start as depends on the kind of widget or on the display, and no value stands for it.
 - **`value` and `options`.** They are what the widget holds and not how it is set up, and [an input keeps what it holds](#controlled-inputs).
 
 **`false` is a value, except where a prop takes a word or a pair.** For `flex`, `flexAlign`, `align`, `range`, `angles` and `divs` it is the same as `null`, so `flex={wrap && "row"}` is safe to write when `wrap` is a boolean. With a number or a string there, `0`, `NaN` or `""` goes to the board instead: a `flex` or an `align` then keeps its last value, a pair is read as `[0, 0]`, and a `flexAlign` turns flex on. So write `count > 0 && "row"`, not `count && "row"`. A prop that is a number takes it as 0, so `border={outlined && 2}` has no border when it is off, and `brightness={on && 200}` is dark and not back at 255. A colour, a `font` or `options` of `false` is ignored, which leaves the last one.
@@ -373,7 +374,7 @@ Part of the gain is the runtime using fewer calls per level, which on the old st
 
 ## Testing without a board
 
-The reconciler is pure bookkeeping over `lv` calls, so a fake `lv` proves the bookkeeping. [`tools/lv-mock.mjs`](../tools/lv-mock.mjs) is that fake, and it mirrors the C layer where the behaviour is load-bearing: a handle to a deleted widget throws the way `jsvm_arg_widget()` does, `lv.screen()` returns a new handle on every call, `.set()` ignores `undefined` and `null`, `.on()` throws for a name that is no event, a button or list row given `text` puts it in the first label inside it or grows one, a label or checkbox given none shows LVGL's placeholder, a roller, a textarea and a tabview refuse a widget made inside them, a picker given new options keeps the option it has selected, `.value()` returns a number held to the range, a boolean or a string whatever was written, `.index(n)` ignores a position that is out of range, a deleted tab page takes its tab along, a `flexAlign` turns flex on unless the widget was told `"none"`, a tabview's `value` past its last tab waits for the tab, a field's text is cut to `maxLength`, and nothing done from code raises `change`.
+The reconciler is pure bookkeeping over `lv` calls, so a fake `lv` proves the bookkeeping. [`tools/lv-mock.mjs`](../tools/lv-mock.mjs) is that fake, and it mirrors the C layer where the behaviour is load-bearing: a handle to a deleted widget throws the way `jsvm_arg_widget()` does, `lv.screen()` returns a new handle on every call, `.set()` ignores `undefined` and `null` and an `align` that is no name the board has, `.on()` throws for a name that is no event, a button or list row given `text` puts it in the first label inside it or grows one, a label or checkbox given none shows LVGL's placeholder, a roller, a textarea and a tabview refuse a widget made inside them, a picker given new options keeps the option it has selected, `.value()` returns a number held to the range, a boolean or a string whatever was written, `.index(n)` ignores a position that is out of range, a deleted tab page takes its tab along, a `flexAlign` turns flex on unless the widget was told `"none"`, a tabview's `value` past its last tab waits for the tab, a field's text is cut to `maxLength`, and nothing done from code raises `change`.
 
 ```powershell
 node tools/test-jsx.mjs     # the transform
@@ -401,7 +402,7 @@ This does not replace [`app/selftest.js`](../app/selftest.js), which is still th
 
 ## When not to use it
 
-A screen built once and never updated gains nothing from a reconciler, and pays 20 KB and a build step for it. [`app/selftest.js`](../app/selftest.js) is that shape, and stays imperative for a second reason: it is the test of the binding surface, so putting a layer between it and the bindings would weaken exactly what it checks.
+A screen built once and never updated gains nothing from a reconciler, and pays 22 KB and a build step for it. [`app/selftest.js`](../app/selftest.js) is that shape, and stays imperative for a second reason: it is the test of the binding surface, so putting a layer between it and the bindings would weaken exactly what it checks.
 
 Parts of an app can opt out too, and two do. The touch dot in the dashboard follows a finger, which through the reconciler would mean a render per pointer move to move one widget; it uses a `ref` and two `.set()` calls instead. The chart is fed with `chart.push(n)`, because appending a sample is not a change to the tree. Both sit inside components that are otherwise declarative, which is the intended way to use the escape hatch rather than an admission against it.
 
