@@ -612,6 +612,51 @@ it("the debounce in the binding reference saves at the exit what it has yet to s
   }
 });
 
+// The `nth` block of JavaScript under a heading of the binding reference.
+function docExample(heading, nth = 0) {
+  const doc = readFileSync("docs/binding-api.md", "utf8");
+  const section = doc.slice(doc.indexOf(`\n${heading}\n`) + 1);
+  return [...section.matchAll(/```js\r?\n([^]*?)```/g)][nth][1];
+}
+
+it("the tap-or-hold example in the binding reference does one or the other", () => {
+  const { lv, fire, screen } = makeLv();
+  const said = [];
+  new Function("lv", "console", docExample("### Tapping or holding"))(lv, { log: text => said.push(text) });
+  const [row] = screen.kids;
+  const touch = (...events) => { said.length = 0; for (const e of events) fire(row, e); return said.join(); };
+  eq(touch("press", "release", "click"), "tapped");
+  eq(touch("press", "longpress", "release", "click"), "held");
+  eq(touch("press", "longpress", "release"), "held", "one that goes on to scroll");
+  eq(touch("press", "release", "click"), "tapped", "and the next tap counts");
+});
+
+it("the long hold in the binding reference wants the finger down and in place all the way", async () => {
+  const { lv, fire, screen, advance } = makeLv();
+  new Function("lv", docExample("### Tapping or holding", 1))(lv);
+  const [button] = screen.kids;
+  const erased = () => button.props.text === "Erased";
+  await advance(5000);
+  eq(erased(), false, "nothing is held yet");
+  fire(button, "press", 50, 50);
+  await advance(1400);
+  fire(button, "release", 50, 50);
+  await advance(5000);
+  eq(erased(), false, "let go too early");
+  fire(button, "press", 50, 50);
+  await advance(1000);
+  fire(button, "pressing", 50, 90);
+  await advance(5000);
+  eq(erased(), false, "slid away");
+  fire(button, "release", 50, 90);
+  fire(button, "press", 150, 90);
+  fire(button, "pressing", 160, 95);
+  await advance(1499);
+  eq(erased(), false, "not yet");
+  await advance(1);
+  eq(erased(), true, "held");
+});
+
 it("promises run between one timer pass and the next", async () => {
   const { lv, advance } = makeLv();
   const log = [];
@@ -1166,6 +1211,84 @@ it("writing into a missing directory returns false until mkdir() makes it", () =
   eq([fs.write("/d/a", "1"), fs.append("/d/b", "2"), fs.append("/d/b", "3")], [true, true, true], "once it exists");
   eq(fs.files, { "/d/a": "1", "/d/b": "23" }, "append() created its file");
   eq([fs.write("/top", "4"), fs.write("flash:/top", "5")], [true, true], "either root is always there");
+});
+
+it("directories are made one level at a time and removed when they are empty, as on the board", () => {
+  const fs = makeFs({ "/f": "1" });
+  eq([fs.mkdir("/d/e"), fs.dirs], [false, {}], "the one above is missing");
+  eq([fs.mkdir("/d"), fs.mkdir("/d/e"), fs.mkdir("/d")], [true, true, true], "one after the other, and again");
+  eq([fs.list("/d"), fs.exists("/d"), fs.isDir("/")], [["e"], true, true]);
+  eq([fs.mkdir("/f"), fs.write("/d", "x"), fs.append("/d", "x")], [false, false, false], "a file is no directory, nor the other way round");
+  eq([fs.remove("/d"), fs.remove("/d/e"), fs.list("/d"), fs.remove("/d"), fs.exists("/d")], [false, true, [], true, false]);
+});
+
+it("the two copies in the binding reference always leave one to load", () => {
+  const files = {};
+  const make = write => new Function("fs", docExample("### What a write promises") + "\nreturn { save, load };")({ ...makeFs(files), write });
+  const whole = (path, text) => { files[path] = text; return true; };
+  eq(make(whole).load(), null, "nothing saved yet");
+  make(whole).save({ n: 1 });
+  // The power goes in the middle of the first write, and then of the second.
+  for (const [cut, want] of [[1, 1], [2, 3]]) {
+    let writes = 0;
+    const { save } = make((path, text) => {
+      if (++writes < cut) return whole(path, text);
+      files[path] = text.slice(0, 4);
+      throw new Error("power cut");
+    });
+    throws(() => save({ n: cut + 1 }), Error, "power cut");
+    eq(make(whole).load(), { n: want }, `cut short in write ${cut}`);
+    make(whole).save({ n: 1 });
+  }
+  eq(make(() => false).save({ n: 1 }), false, "a write that is refused");
+});
+
+it("the log in the binding reference stays small and keeps the latest lines", () => {
+  const code = docExample("### A log that stays small") + "\nreturn { log, history };";
+  const fs = makeFs();
+  const start = () => new Function("fs", code)(fs);
+  let { log, history } = start();
+  eq(history(), [], "nothing logged yet");
+  const line = i => String(i).padStart(99, "0");
+  for (let i = 0; i < 1000; i++) {
+    if (i % 70 === 0) ({ log, history } = start());   // the app is started again now and then
+    eq(log(line(i)), true);
+    const sizes = Object.values(fs.files).map(text => text.length);
+    eq(sizes.every(n => n <= 16 * 1024), true, `${sizes} after ${i}`);
+    const got = history();
+    eq(got.length >= Math.min(i + 1, 160), true, `only ${got.length} lines after ${i}`);
+    eq(got, Array.from(got, (_, k) => line(i - got.length + 1 + k)), "the latest, in order");
+  }
+  eq([log("x".repeat(20000)), log("next"), history().slice(-2).map(l => l.length)], [true, true, [20000, 4]], "a line over the limit");
+  const undo = fs.fail("append");
+  eq(log("refused"), false);
+  undo();
+  fs.fail("write");
+  eq([log("y".repeat(17000)), history().at(-1)], [false, "next"], "the old file cannot be written");
+});
+
+it("the clock in the binding reference is null until a server has answered", async () => {
+  const env = makeLv();
+  const replies = [];
+  // As the board does: a throw with no connection, and an answer with nothing but these three.
+  const fetch = () => {
+    const body = replies.shift();
+    if (body === undefined) throw new Error("not connected to wifi");
+    return Promise.resolve({ status: 200, ok: true, body });
+  };
+  const code = docExample("### What time it is") + "\nreturn now;";
+  const now = new Function("lv", "sys", "fetch", code)(env.lv, makeSys({ uptime: env.uptime }), fetch);
+  await env.advance(9000);
+  eq(now(), null, "no connection");
+  replies.push("<html>sign in</html>");
+  await env.advance(10000);
+  eq([now(), replies], [null, []], "an answer without the time");
+  replies.push("h=example\nts=1767139200.250\nvisit_scheme=https\n");
+  await env.advance(10000);
+  const at = +now();
+  eq(Math.abs(at - 1767139200250) < 10000, true, `${at}`);
+  await env.advance(60000);
+  eq([now() - at, env.timers.size], [60000, 0], "it goes on by itself");
 });
 
 it("a file the test starts with has its directories, and they outlive it", () => {

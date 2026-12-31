@@ -3762,6 +3762,28 @@ void a_prop_of_the_runtime_ends_a_press() {
   }
 }
 
+// "longpress" as docs/binding-api.md has it under "Holding a widget": once per press,
+// 400 ms after it, give or take a read of the touch panel, with the click after all.
+void a_long_press_comes_once_after_400_ms() {
+  check("longpress: script evaluates", run_script(R"JS(
+    globalThis.said = [];
+    const w = lv.button(lv.screen(), { w: 100, h: 60 });
+    let from = 0;
+    w.on("press", () => { from = sys.uptime(); said = []; });
+    w.on("longpress", () => { const ms = sys.uptime() - from; said.push(ms >= 400 && ms < 440 ? "longpress" : ms); });
+    w.on("release", () => said.push("release"));
+    w.on("click", () => said.push("click"));
+  )JS"));
+  lv_obj_t *w = lv_obj_get_child(lv_screen_active(), 0);
+  Finger finger;
+  finger.tap_middle(w, 390);
+  check_js("longpress: none before its time", "said.join(' ')", "release click");
+  finger.tap_middle(w, 480);
+  check_js("longpress: then one", "said.join(' ')", "longpress release click");
+  finger.tap_middle(w, 3000);
+  check_js("longpress: and no more, however long it is held", "said.join(' ')", "longpress release click");
+}
+
 }  // namespace
 
 int main() {
@@ -3829,6 +3851,7 @@ int main() {
   a_scrolled_textarea_may_be_deleted();
   a_release_goes_to_what_was_pressed();
   an_ended_press_has_a_release_like_any_other();
+  a_long_press_comes_once_after_400_ms();
   a_press_passed_on_is_the_childs();
   a_controlled_input_shows_its_prop();
   typing_in_the_middle_of_a_controlled_field();

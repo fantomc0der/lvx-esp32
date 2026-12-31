@@ -4717,6 +4717,45 @@ it("the debounced save in the docs saves once, and when the component or the app
   }
 });
 
+it("the tap-or-hold components in the docs do as the docs say", async () => {
+  const doc = readFileSync("docs/ui-runtime.md", "utf8");
+  const section = doc.slice(doc.indexOf("#### Tapping or holding\n"));
+  const blocks = [...section.matchAll(/```jsx\r?\n([^]*?)```/g)].slice(0, 2).map(m => transformJsx(m[1]));
+  const { ui, lv, screen, fire, advance } = leavable();
+  const { Row, HoldButton } = new Function("lv", ...Object.keys(ui), blocks.join("\n") + "\nreturn { Row, HoldButton };")(lv, ...Object.values(ui));
+  const log = [];
+
+  const list = ui.render(ui.h(Row, { name: "a", onOpen: () => log.push("open"), onHold: () => log.push("hold") }));
+  const touch = (...events) => { log.length = 0; for (const e of events) fire(screen.kids[0], e); return log.join(); };
+  eq(touch("press", "release", "click"), "open");
+  eq(touch("press", "longpress", "release", "click"), "hold");
+  eq(touch("press", "release", "click"), "open", "the tap after it");
+  list.unmount();
+
+  log.length = 0;
+  const tree = ui.render(ui.h(HoldButton, { ms: 1500, onHold: () => log.push("erase"), text: "Hold" }));
+  const [button] = screen.kids;
+  eq(button.props.text, "Hold", "the other props go to the button");
+  fire(button, "press", 10, 10);
+  await advance(1400);
+  fire(button, "release", 10, 10);
+  await advance(3000);
+  fire(button, "press", 10, 10);
+  fire(button, "pressing", 10, 60);
+  await advance(3000);
+  fire(button, "release", 10, 60);
+  eq(log, [], "let go too early, and slid away");
+  fire(button, "press", 90, 10);
+  fire(button, "pressing", 95, 10);
+  await advance(1500);
+  eq(log, ["erase"]);
+  fire(button, "release", 95, 10);
+  fire(button, "press", 10, 10);
+  tree.unmount();
+  await advance(3000);
+  eq(log, ["erase"], "taken away under the finger");
+});
+
 it("the built tasks app renders, reorders and persists", async () => {
   const { screen, dump, fire, stats, fs } = runBuiltApp("app/apps/tasks.js", {});
 
