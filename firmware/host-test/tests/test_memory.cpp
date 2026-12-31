@@ -130,6 +130,9 @@ void large_garbage_is_collected_in_time() {
     kept.push(ring(10));
     console.log("got=" + [early, gone()]);
   )JS").c_str(), "got=false,true");
+  // Under ASan the engine also makes a small thing after a buffer, and the hook for that
+  // sees how much is free. So what holds the one for calloc is the buffer that did not fit.
+  //
   // Each does it small first, so that the engine has the small things about it already and
   // asks for nothing but the large one.
   expect_output("large: a text that grew counts", (kWatched + R"JS(
@@ -153,6 +156,41 @@ void large_garbage_is_collected_in_time() {
     texts = null;
     watch(); kept.push(ring(35)); const early = gone();
     kept.push(ring(10));
+    console.log("got=" + [early, gone()]);
+  )JS").c_str(), "got=false,true");
+
+  // Every collection has to be noticed, or the next is asked for by what an older one left,
+  // and comes for nothing. Each round here is like the one before, so the engine's threshold
+  // is the same after each. `spare` goes without a new object, which leaves only the array
+  // for a second collection to come with.
+  expect_output("large: a collection that ends like the last one is not followed by another", (kWatched + R"JS(
+    const shapes = [{}, { texts: 0 }, ring(0)];  // or the engine makes them anew now and then
+    let big, collected = 0, again = 0;
+    for (let i = 0; i < 10; i++) {
+      big = null; watch();
+      let spare = ring(0);
+      const ref = new WeakRef(spare);
+      big = text.repeat(44); if (gone()) collected++;
+      spare = null; [];
+      if (ref.deref() === undefined) again++;
+    }
+    console.log("got=" + [collected, again]);
+  )JS").c_str(), "got=10,0");
+  expect_output("large: nor is one that small things brought about", (kWatched + R"JS(
+    const litter = () => { for (let i = 0; i < 3000; i++) { const o = []; o.push(o); } };
+    let big, more, early = 0;
+    for (let i = 0; i < 10; i++) {
+      big = more = null; big = "ab".repeat(2); litter();
+      big = text.repeat(35); litter();
+      watch(); more = text.repeat(8); if (gone()) early++;
+    }
+    kept.push(ring(16));
+    console.log("got=" + [early, gone()]);
+  )JS").c_str(), "got=0,true");
+  expect_output("large: nor is one that the script asks for", (kWatched + R"JS(
+    kept.push(ring(35)); sys.gc();
+    watch(); kept.push(ring(10)); const early = gone();
+    kept.push(ring(15));
     console.log("got=" + [early, gone()]);
   )JS").c_str(), "got=false,true");
 }

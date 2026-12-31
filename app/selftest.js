@@ -1239,6 +1239,18 @@ check("so are buffers", () => {
   for (let i = 0; i < 90; i++) { const o = { buffer: new Uint8Array(100 * 1024) }; o.o = o; }
   return true;
 });
+// One comes once half of what the last one left is used. So 57% of what is free now brings
+// one, unless a collection after the first 42% counts.
+check("sys.gc() counts as a collection, and no other follows for nothing", () => {
+  sys.gc();
+  const free = sys.heap().psram;
+  const take = part => Array.from({ length: free * part / 102400 | 0 }, () => new Uint8Array(100 * 1024));
+  const held = [take(0.42)];
+  sys.gc();
+  const dropped = new WeakRef((() => { const o = {}; o.o = o; return o; })());
+  held.push(take(0.15));
+  return dropped.deref() !== undefined || `collected with ${sys.heap().psram} of ${free} free`;
+});
 
 await pause();
 

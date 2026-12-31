@@ -91,8 +91,11 @@ static size_t set_stack_limit() {
 // They ask by taking the threshold down, and the engine then collects when it next makes
 // an object, as it always does. A hook must never collect itself, or try again after that:
 // it is called while the engine is in the middle of changing what a collection goes over.
-static size_t g_most_free = 0;       // since the last collection
-static size_t g_seen_threshold = 0;  // the engine sets another after each collection
+//
+// After each collection the engine sets the threshold to one and a half times what is
+// left. Two that leave the same set the same, so once a hook has seen a threshold it makes
+// it odd. The engine's own never is, because it counts in steps of 8 bytes.
+static size_t g_most_free = 0;  // since the last collection
 
 static void *watch_free(void *p) {
   if (!g_rt) return p;  // still being made
@@ -103,13 +106,21 @@ static void *watch_free(void *p) {
   }
   const size_t threshold = JS_GetGCThreshold(g_rt);
   const size_t free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
-  if (threshold != g_seen_threshold || free > g_most_free) {
-    g_seen_threshold = threshold;
+  if (threshold % 2 == 0) {
+    JS_SetGCThreshold(g_rt, threshold + 1);
+    g_most_free = free;
+  } else if (free > g_most_free) {
     g_most_free = free;
   } else if (free < g_most_free / 2) {
     JS_SetGCThreshold(g_rt, 0);
   }
   return p;
+}
+
+void jsvm_collect() {
+  JS_RunGC(g_rt);
+  // The engine leaves the threshold alone here, so make it one that no hook has seen.
+  JS_SetGCThreshold(g_rt, JS_GetGCThreshold(g_rt) & ~static_cast<size_t>(1));
 }
 
 static void *qjs_calloc(void *, size_t n, size_t sz) { return watch_free(heap_caps_calloc(n, sz, MALLOC_CAP_SPIRAM)); }

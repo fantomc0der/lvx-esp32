@@ -44,7 +44,7 @@ static JSValue js_sys_heap(JSContext *ctx, JSValueConst, int, JSValueConst *) {
 // in jsvm_core.cpp), so a script's largest strings and arrays would be missing.
 static JSValue js_sys_gc(JSContext *ctx, JSValueConst, int, JSValueConst *) {
   JSRuntime *rt = JS_GetRuntime(ctx);
-  JS_RunGC(rt);
+  jsvm_collect();
   JSMemoryUsage use;
   JS_ComputeMemoryUsage(rt, &use);
   JSValue o = JS_NewObject(ctx);
