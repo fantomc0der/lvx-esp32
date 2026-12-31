@@ -415,7 +415,7 @@ There is no event loop in the usual sense. Two mechanisms cover what scripts nee
 | PSRAM | the entire JS heap, ~80 KB at rest, via the custom `JSMallocFunctions`; the `app.js` source buffer while loading; 256 KB more of LVGL's heap, which it uses once the first 48 KB are full |
 | `loopTask` stack | 48 KB of internal SRAM via `SET_LOOP_TASK_STACK_SIZE(kJsvmTaskStackBytes)`. `set_stack_limit()` in `jsvm_core.cpp` reads how much of it is left when a script starts and gives QuickJS that less 10 KB, which is 37 KB here, so the interpreter hits its own guard before smashing the task stack. The 10 KB are for what a native function does after the engine's last check, and for interrupts. It cannot be PSRAM, which is out of reach while flash is being written |
 
-The allocator has one non-negotiable rule, learned by crashing: `js_malloc_usable_size` must report 0. See [`engine-notes.md`](engine-notes.md).
+The allocator has one non-negotiable rule, learned by crashing: `js_malloc_usable_size` must report 0. See [`engine-notes.md`](engine-notes.md). The hooks also see to it that [large garbage is collected in time](engine-notes.md#trap-6-large-blocks-do-not-count-toward-a-collection), which that 0 hides from the engine.
 
 ## Extending it
 

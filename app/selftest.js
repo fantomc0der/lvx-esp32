@@ -1247,6 +1247,40 @@ check("console.log accepts many args", () => { console.log("  (console ok)", 1, 
 
 await pause();
 
+// 9 MB of each, and there are 8. The engine counts neither texts nor buffers of this size
+// when it decides whether to collect.
+check("texts of 100 KB in cycles are collected before memory runs out", () => {
+  const text = "x".repeat(100 * 1024);
+  for (let i = 0; i < 90; i++) { const o = { text: ["", text].join("y") }; o.o = o; }
+  return true;
+});
+check("so are buffers", () => {
+  for (let i = 0; i < 90; i++) { const o = { buffer: new Uint8Array(100 * 1024) }; o.o = o; }
+  return true;
+});
+// The engine takes its small pieces from pages it has already, so the first call of a hook
+// after a collection can be the one for the next large piece.
+check("and pieces of a third of what is free", () => {
+  sys.gc();
+  const size = sys.heap().psram * 0.35 | 0;
+  for (let i = 0; i < 8; i++) { const o = { buffer: new Uint8Array(size) }; o.o = o; }
+  return true;
+});
+// One comes once half of what the last one left is used. So 57% of what is free now brings
+// one, unless a collection after the first 42% counts.
+check("sys.gc() counts as a collection, and no other follows for nothing", () => {
+  sys.gc();
+  const free = sys.heap().psram;
+  const take = part => Array.from({ length: free * part / 102400 | 0 }, () => new Uint8Array(100 * 1024));
+  const held = [take(0.42)];
+  sys.gc();
+  const dropped = new WeakRef((() => { const o = {}; o.o = o; return o; })());
+  held.push(take(0.15));
+  return dropped.deref() !== undefined || `collected with ${sys.heap().psram} of ${free} free`;
+});
+
+await pause();
+
 // ---------------------------------------------------------------- LVGL's memory
 //
 // Firmware that does not stop a script in time halts or restarts in one of these.
