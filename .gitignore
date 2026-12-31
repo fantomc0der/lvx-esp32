@@ -12,6 +12,8 @@ build/
 
 # Which commit a build is of, which flash.ps1 writes for as long as the build runs.
 /firmware/lvgl-js-bindings/src/build_stamp.h
+# What keeps a second flash.ps1 in the same checkout out meanwhile.
+/firmware/flash.lock
 
 # The host test build tree. Holds the fetched LVGL checkout as well as objects,
 # so it is large and entirely reproducible. Anchored, unlike build/ above: that
