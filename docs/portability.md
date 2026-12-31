@@ -6,7 +6,7 @@ Answering "would this run on anything other than this board?" The short answer i
 
 | Component | Lines | Board-specific? |
 |---|---|---|
-| `lvgl-js-bindings/src/` | 5522 | **0%** — knows LVGL, QuickJS and the Arduino ESP32 core. No pins, no panel, no resolution. The `sys` and `wifi` modules compile out via `-DJSVM_WITH_SYS=0` / `-DJSVM_WITH_WIFI=0`, and the supervisor (`jsvm_app.cpp`, 687 lines) is optional. |
+| `lvgl-js-bindings/src/` | 5653 | **0%** — knows LVGL, QuickJS and the Arduino ESP32 core. No pins, no panel, no resolution. The `sys` and `wifi` modules compile out via `-DJSVM_WITH_SYS=0` / `-DJSVM_WITH_WIFI=0`, and the supervisor (`jsvm_app.cpp`, 687 lines) is optional. |
 | `quickjs-ng/src/` | vendored | **0%** — plain C, unmodified upstream, copied in by `tools/vendor-quickjs.ps1`. |
 | `boards/<name>/<name>.ino` | 193 | **~95%** — display construction, pin use, SD_MMC wiring, the three host hooks, and a config struct. Almost nothing here is reusable, which is the point: everything that was got moved. |
 | `boards/<name>/` hardware headers | — | **Mostly 100%** — this is the board, by definition. Broken down file by file [below](#inside-the-hardware-headers). |
@@ -31,7 +31,7 @@ This excludes the **ESP32-C3 and C6** (no PSRAM at all) as written. It includes 
 
 **Flash: 4 MB realistically, 8–16 MB comfortably.** The engine alone is ~429 KB, plus LVGL, plus the Arduino core and WiFi stack. This project's firmware is 1.98 MB, 66% of its 3 MB app partition. The default 4 MB partition scheme gives roughly 1.2 MB of app space, which is not enough, so a custom partition scheme is part of any port.
 
-**LVGL 9.x and the Arduino ESP32 core.** The bindings call LVGL 9 APIs directly (`lv_obj_remove_flag`, `lv_chart_set_axis_range`, and other names that changed from v8), `WiFi.*` for `wifi.scan()`, `ESP.get*` and `getCpuFrequencyMhz()` for `sys.info()`, `esp_heap_caps.h` for the allocator, `esp_timer.h` for the clock behind `sys.uptime()`, `esp_sntp.h`, `gettimeofday()` and `setenv("TZ")` for the time of day, and `esp_system.h` and `esp_attr.h` for the restart when LVGL fails. That set is the entire platform surface.
+**LVGL 9.x and the Arduino ESP32 core.** The bindings call LVGL 9 APIs directly (`lv_obj_remove_flag`, `lv_chart_set_axis_range`, and other names that changed from v8), `WiFi.*` for `wifi.scan()`, `ESP.get*` and `getCpuFrequencyMhz()` for `sys.info()`, `esp_heap_caps.h` for the allocator, `esp_timer.h` for the clock behind `sys.uptime()`, `esp_sntp.h`, `gettimeofday()`, `setenv("TZ")` and newlib's `sys/_tz_structs.h` for the time of day, and `esp_system.h` and `esp_attr.h` for the restart when LVGL fails. That set is the entire platform surface.
 
 ## What is *not* a requirement
 
@@ -101,7 +101,7 @@ cfg.sd = &SD_MMC;                 // or null
 cfg.flash = &FFat;                // or null
 cfg.launcher = "/app.js";
 cfg.wifi_app = "/apps/wifi.js";   // null to not offer setup
-cfg.time_server = "pool.ntp.org"; // asked for the time while on a network; null to ask none; this one if you leave it out
+cfg.time_server = "time.google.com"; // asked for the time while on a network; null to ask none; this one if you leave it out
 cfg.home_button_pin = 0;          // active low, long-press opens the launcher; -1 for none
 cfg.backlight = 80;               // 0-100, the level every script starts at; 80 if you leave it out
 jsvm_app_begin(cfg);              // in setup(), after LVGL and storage
@@ -112,10 +112,20 @@ The supervisor sets `cfg.backlight` through `jsvm_host_backlight()` before every
 
 One rule about that struct: everything in it is borrowed. `jsvm_app_begin()` copies the struct and keeps it forever, but not what the pointers point at, so the two paths and the time server have to be literals or other storage that outlives the call — a `String`'s `c_str()` dangles the moment the `String` does, and the supervisor reads through those pointers on every service pass.
 
-The time server is what `sys.time()` and `Date` get [the time](binding-api.md#what-time-it-is) from. A board with a clock chip can set the system clock itself, with `settimeofday()` in `setup()`, and needs no network for it: `sys.time()` looks at the clock and not at who set it. Without the supervisor, `jsvm_set_time_server()` changes the server.
-
 So a whole board sketch is: bring LVGL up however the hardware requires, implement three hooks, fill in that struct, and call two functions. This board's is 193 lines, and roughly 70 of them are the display stack.
 
 The supervisor is opt-in. A product that wants its own boot rules, no corner button, or a different serial protocol skips `jsvm_app_begin()` entirely and drives `jsvm_start()`, `jsvm_stop()` and `jsvm_pump()` itself, turning the panel on with `jsvm_set_backlight()`, since nothing else will, and replacing a script that hung once `jsvm_script_ended()` says so; that is the interface the supervisor is written against, with no privileged access.
 
 Worth knowing why it exists at all, since it reads like premature generality: it was in the sketch first. A port attempt to a different board copied those 388 lines, both copies then acquired separate bugs, and the port was abandoned partly because of the divergence. Policy that gets copied per board is policy that drifts, so it lives on the library side of the seam.
+
+### The time server
+
+The time server is what `sys.time()` and `Date` get [the time](binding-api.md#what-time-it-is) from. A board with a clock chip can set the system clock itself, with `settimeofday()` in `setup()`, and needs no network for it: `sys.time()` looks at the clock and not at who set it. Without the supervisor, `jsvm_set_time_server()` changes the server.
+
+**What the board contacts, and how often.** With nothing in `cfg.time_server`, that is `time.google.com`, Google Public NTP, with one small UDP request (SNTP, port 123) when the board joins a network and one every 3 hours while it stays on it. Until there is an answer it asks again after 15 seconds, and then ever less often. This happens on every board with a saved network, whatever app it runs, because [the board joins at every boot](binding-api.md#wifi).
+
+**To change it or turn it off**, set `cfg.time_server` before `jsvm_app_begin()`: `"ntp.example.com"` or an address asks that one, and `nullptr` asks nobody, so that `sys.time()` stays `null` unless the sketch sets the clock.
+
+**Why this one.** A default is in every copy of a firmware, so it has to be a server whose operator allows that. [Google says](https://developers.google.com/time/faq) that its service "can be used on any device that supports NTP or SNTP", that it can "accept traffic from any number of NTP clients", and to whether it may be used in products, "Yes, subject to our terms of service", which are the [Google APIs Terms of Service](https://developers.google.com/terms/). They hold for whoever distributes or runs a board with this default, and they ask that users are told what the service learns from them: that is the address the board's requests come from, which [Google keeps for up to 30 days](https://developers.google.com/time/privacy). `pool.ntp.org`, the usual choice, is not free to take here: [the pool](https://www.ntppool.org/en/vendors.html) asks every project that ships it as a default, open source included, to get a zone of its own first. An owner may set any server that they may use, the pool's too.
+
+**A sketch that asks by itself**, by calling `configTime()` or `esp_sntp_init()`, is left alone. There is one SNTP client on the chip, so while the sketch's runs the library starts none, does not stop it, and does not use `cfg.time_server`. The zone is another matter: every script starts with the one from `sys.timezone()`, or UTC, whatever `configTime()` or `configTzTime()` was given.
