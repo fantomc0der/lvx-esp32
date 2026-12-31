@@ -14,7 +14,6 @@
 // failing cleanly (see docs/runtime-architecture.md).
 #pragma once
 
-#include <esp_timer.h>
 #include <lvgl.h>
 
 #include "js_bindings.h"
@@ -23,13 +22,6 @@
 // ---------------------------------------------------------------- live context
 // Valid only between jsvm_start() and jsvm_stop(); null otherwise.
 extern JSContext *jsvm_ctx;
-
-// ---------------------------------------------------------------- time
-// Milliseconds since boot, in 64 bits. millis() is the same clock cut to 32 bits,
-// which returns to zero every 49.7 days. Subtracting two millis() readings is
-// right across that for a span shorter than one wrap; comparing two, or keeping
-// one as a deadline, is not. Anything stored to be compared later uses this.
-static inline int64_t jsvm_uptime_ms() { return esp_timer_get_time() / 1000; }
 
 // ---------------------------------------------------------------- how long script may run
 // On the stack of every C function that starts script, for as long as script can run: a

@@ -306,6 +306,7 @@ function Going() {
       <textarea ref={hold("maxLength")} value="three" {...prop("maxLength", 2)} />
       <label ref={hold("x")} text="x" {...prop("x", 30)} />
       <label ref={hold("y")} text="y" {...prop("y", 30)} />
+      <label ref={hold("align")} text="align" {...prop("align", "bottom-mid")} />
     </obj>
   );
 }
@@ -314,7 +315,24 @@ const goingAre = () => ({
   flexAlign: going.flexAlign.bounds().x, slider: going.slider.value(), arc: going.arc.value(), bar: going.bar.value(),
   oneLine: going.oneLine.bounds().h, maxLength: going.maxLength.value(),
   x: going.x.bounds().x, y: going.y.bounds().y,
+  align: going.align.bounds().y,
 });
+
+// On its own, because LVGL's heap has no room for a keyboard beside all of those.
+const keys = {};
+function Keys() {
+  const [props, set] = useState({});
+  keys.set = set;
+  return <keyboard ref={w => { if (w) keys.w = w; }} w={60} h={40} pad={0} border={0} {...props} />;
+}
+
+// Three siblings with one key.
+const twins = { refs: [], set: null };
+function Twins() {
+  const [text, set] = useState("a");
+  twins.set = set;
+  return [0, 1, 2].map(i => <label key="same" ref={w => { if (w) twins.refs[i] = w; }} text={text} />);
+}
 
 const placed = {};
 function Placed() {
@@ -737,6 +755,27 @@ async function run() {
   }
   check("a render that changes one of x, y and align, or leaves x or y out, keeps the rest", () =>
     places.join(" ") === "9,20 9,7 59,32 50,32 59,25" || places.join(" "));
+
+  render(<Keys />, stage);
+  const stands = [];
+  for (const props of [{}, { align: "top-left" }, {}]) {
+    keys.set(props);
+    await frame();
+    stands.push(keys.w.bounds().y - stage.bounds().y);
+  }
+  check("a keyboard whose align goes is at the bottom again", () => stands.join() === "60,0,60" || stands.join());
+
+  const said = [], { error: say } = console;
+  console.error = (...args) => { said.push(args.join(" ")); };
+  render(<Twins />, stage);
+  const each = [...twins.refs];
+  twins.set("b");
+  await frame();
+  console.error = say;
+  check("siblings that share a key keep their widgets, in order", () =>
+    each.every((w, i) => w === twins.refs[i] && w.index() === i) && count(stage) === 3 || `${count(stage)} widgets`);
+  check("and each render says so, once", () =>
+    said.join() === Array(2).fill('[ui] <Twins> has more than one <label> with the key "same"').join() || said.join());
 
   render(<Lines />, stage);
   const texts = [lines.w.value()];

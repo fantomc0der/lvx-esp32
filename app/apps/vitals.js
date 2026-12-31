@@ -125,7 +125,7 @@ h("label", {align: "top-left", x: SCAN_W + 8, y: 8, font: 14, text: status}),
 
 h("list", {w: S.w - 48, h: TAB_H - 36, align: "bottom-left"},
 nets.map(n => (
-          h("row", {key: n.ssid + " " + n.rssi, text: `${n.ssid}  ${n.rssi}dBm`})
+          h("row", {text: `${n.ssid}  ${n.rssi}dBm`})
         )))
 )
 
@@ -201,9 +201,10 @@ const TEXT_PROP = { label: true, button: true, row: true, checkbox: true }; cons
 onClick: "click", onChange: "change", onPress: "press", onPressing: "pressing", onLongPress: "longpress", onRelease: "release", onReady: "ready", onCancel: "cancel", };
 const CREATE_ONLY = { seriesColor: true, name: true }; const RESET = { hidden: false, scroll: true, clickable: true, knob: true, flex: "none",
 flexAlign: "start", password: false, oneLine: false, infinite: false, maxLength: 0, brightness: 255, range: [0, 100], rotation: 0,
-angles: [135, 45], points: 10, divs: [3, 5], duration: 1000, sweep: 200, x: 0, y: 0 }; const NEVER_FALSE = { flex: true, flexAlign: true, align: true, range: true, angles: true,
-divs: true }; const MADE_WITHOUT = { scroll: { button: true, row: true, slider: true, bar: true, switch: true, arc: true, spinner: true, checkbox: true, roller: true },
-clickable: { label: true, spinner: true }, }; const MADE_FLEX = { list: "column", tabview: "column", row: "row" };
+angles: [135, 45], points: 10, divs: [3, 5], duration: 1000, sweep: 200, x: 0, y: 0, align: "top-left" };
+const NEVER_FALSE = { flex: true, flexAlign: true, align: true, range: true, angles: true, divs: true }; const MADE_WITHOUT = {
+scroll: { button: true, row: true, slider: true, bar: true, switch: true, arc: true, spinner: true, checkbox: true, roller: true }, clickable: { label: true, spinner: true }, };
+const MADE_FLEX = { list: "column", tabview: "column", row: "row" }; const MADE_ALIGN = { keyboard: "bottom-mid" };
 const INPUT = { slider: true, switch: true, arc: true, checkbox: true, roller: true, dropdown: true, textarea: true, tabview: true };
 const NOT_A_PROP = { key: true, ref: true, children: true, defaultValue: true }; const AS_TEXT = { text: true, placeholder: true }; function h(type, props, ...kids) { const p = {};
 for (const k in props) p[k] = props[k]; if (kids.length) p.children = kids.length === 1 ? kids[0] : kids; return { type,
@@ -224,12 +225,12 @@ inst.pending.push(s, fn, s.deps); s.deps = deps; s.first = false; } } function u
 useEffect(() => { if (ms === null || ms === undefined || ms === false) return undefined; const t = lv.timer(ms, () => held.current()); return () => t.stop(); }, [ms]); }
 function sameDeps(a, b) { if (!a || !b || a.length !== b.length) return false; for (let i = 0; i < a.length; i++) if (!Object.is(a[i], b[i])) return false; return true; }
 const dirty = []; const effectQueue = []; let scheduled = false; const LIMIT = 50; const NEST = 10; let round = 0; let acting = null; let working = null; let passing = false;
-function joinRound(inst) { if (inst.round === round) return; inst.round = round; inst.depth = inst.own = inst.fed = 0; inst.stopped = false; } function nameOf(fn) {
-return fn ? "<" + (fn.name || "anonymous") + ">" : "the root"; } function invalidate(inst) { if (inst.gone) return; if (!inst.dirty || acting !== inst) {
-inst.outside = acting !== inst; inst.by = acting && nameOf(acting.fn); } if (inst.dirty) return; schedule(); dirty.push(inst); inst.dirty = true; } function schedule() {
-if (scheduled) return; Promise.resolve().then(flush); scheduled = true; } function flush() { scheduled = false; while (dirty.length) { const inst = dirty.shift();
-if (!inst.dirty || inst.gone) continue; inst.dirty = false; joinRound(inst); if (inst.stopped) continue; if (inst.outside) { inst.fed++; inst.own = 0; } else inst.own++;
-const nested = inst.depth >= NEST; if (nested || (inst.outside ? inst.fed / 2 : inst.own) > LIMIT) { inst.stopped = true;
+function joinRound(inst) { if (inst.round === round) return; inst.round = round; inst.depth = inst.own = inst.fed = 0; inst.stopped = false; } function nameOf(type) {
+return type ? "<" + (typeof type === "string" ? type : type.name || "anonymous") + ">" : "the root"; } function invalidate(inst) { if (inst.gone) return;
+if (!inst.dirty || acting !== inst) { inst.outside = acting !== inst; inst.by = acting && nameOf(acting.fn); } if (inst.dirty) return; schedule(); dirty.push(inst);
+inst.dirty = true; } function schedule() { if (scheduled) return; Promise.resolve().then(flush); scheduled = true; } function flush() { scheduled = false; while (dirty.length) {
+const inst = dirty.shift(); if (!inst.dirty || inst.gone) continue; inst.dirty = false; joinRound(inst); if (inst.stopped) continue; if (inst.outside) { inst.fed++; inst.own = 0; }
+else inst.own++; const nested = inst.depth >= NEST; if (nested || (inst.outside ? inst.fed / 2 : inst.own) > LIMIT) { inst.stopped = true;
 console.error("[ui] runaway render: " + nameOf(inst.fn) + " stopped after " + (nested ? NEST + " components each mounted by the last" :
 (inst.outside ? 2 * LIMIT : LIMIT) + " renders in a row") + (inst.by ? ", its state set by " + inst.by : "")); continue; } passing = !inst.outside; const root = rootOf(inst);
 root.busy = true; root.over = false; working = root; try { renderComponent(inst); } catch (e) { acting = null; console.error("[ui] " + nameOf(inst.fn) + " failed to render:", e);
@@ -255,11 +256,11 @@ const parentMade = !!PARENT_MADE[tag]; if (parentMade) { if (!owner || owner.tag
 throw new Error("<" + tag + "> must be a direct child of <" + PARENT_MADE[tag] + ">"); if (tag === "row") { inst.w = owner.w.add(create.text || ""); delete create.text; } else {
 inst.w = owner.w.addTab(noText(props.name) ? "" : String(props.name)); delete create.name; } } else {
 if (HOST_TAGS.indexOf(tag) < 0) throw new Error("unknown element <" + tag + ">"); inst.w = lv[tag](box, create); } try {
-if (parentMade && Object.keys(create).length) inst.w.set(create); bindEvents(inst, props); moveRef(inst, props.ref);
-if (text === null) for (const k of vnode.kids) if (!working.over) inst.kids.push(mount(k, inst.w, inst)); } catch (e) { unmount(inst); throw e; } return inst; }
-function renderComponent(inst) { const outer = acting; joinRound(inst); if (!inst.mounted) inst.depth = outer.depth + (outer.mounted ? 1 : 0); acting = inst; try {
-const prevInst = current, prevHook = hookAt; current = inst; hookAt = 0; let out; try { out = inst.fn(inst.vnode.props); } finally { current = prevInst; hookAt = prevHook; }
-const kids = flatten(out); if (working.over) { forgetEffects(inst); } else if (inst.mounted) { diffKids(inst, kids); } else {
+if (parentMade && Object.keys(create).length) inst.w.set(create); bindEvents(inst, props); moveRef(inst, props.ref); if (text === null) { checkKeys(vnode.kids, inst);
+for (const k of vnode.kids) if (!working.over) inst.kids.push(mount(k, inst.w, inst)); } } catch (e) { unmount(inst); throw e; } return inst; } function renderComponent(inst) {
+const outer = acting; joinRound(inst); if (!inst.mounted) inst.depth = outer.depth + (outer.mounted ? 1 : 0); acting = inst; try { const prevInst = current, prevHook = hookAt;
+current = inst; hookAt = 0; let out; try { out = inst.fn(inst.vnode.props); } finally { current = prevInst; hookAt = prevHook; } const kids = flatten(out); if (working.over) {
+forgetEffects(inst); } else if (inst.mounted) { diffKids(inst, kids); } else { checkKeys(kids, inst);
 for (const k of kids) if (!working.over) inst.kids.push(mount(k, inst.box, inst.owner)); inst.mounted = true; } } catch (e) { forgetEffects(inst); throw e; }
 inst.asked = inst.pending.length; acting = outer; if (inst.pending.length) effectQueue.push(inst); } function unmount(top, bare) { const todo = [top, false, bare];
 while (todo.length) { const leave = todo.pop(), left = todo.pop(), inst = todo.pop(); if (left) { if (inst.kind === "frag") { roots.delete(inst.at); continue; }
@@ -282,36 +283,39 @@ return at === (typeof at === "number" ? v | 0 : typeof at === "boolean" ? !!v : 
 const fn = props[prop]; inst.handlers[prop] = typeof fn === "function" ? fn : null; } bindEvents(inst, props); } function textOf(vnode) { if (!TEXT_PROP[vnode.type]) return null;
 if (!noText(vnode.props.text)) return String(vnode.props.text); if (!vnode.kids.length) return null; if (!vnode.kids.every(isText)) return null; return vnode.kids.join(""); }
 function madeWith(k, tag, props) { if (k === "flex") return MADE_FLEX[tag] || (has(props, "flexAlign") ? "row" : RESET.flex);
-return MADE_WITHOUT[k] && MADE_WITHOUT[k][tag] ? false : RESET[k]; } function diffProps(inst, oldVnode, newVnode) { const oldProps = oldVnode.props, newProps = newVnode.props;
-const patchProps = {}; let any = false; for (const k in newProps) { if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k] || AS_TEXT[k]) continue;
-if (!has(newProps, k) || eq(newProps[k], oldProps[k])) continue; if (k === "value" && INPUT[inst.tag]) { inst.touched = false; if (shows(inst.w, newProps.value)) continue; }
-patchProps[k] = newProps[k]; any = true; } for (const k in oldProps) { if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k]) continue;
-if (has(newProps, k) || !has(oldProps, k) || !(k in RESET)) continue; patchProps[k] = madeWith(k, inst.tag, newProps); any = true; }
-if (patchProps.flexAlign != null && !has(newProps, "flex")) patchProps.flex = madeWith("flex", inst.tag, newProps);
+if (k === "align") return MADE_ALIGN[tag] || RESET.align; return MADE_WITHOUT[k] && MADE_WITHOUT[k][tag] ? false : RESET[k]; } function diffProps(inst, oldVnode, newVnode) {
+const oldProps = oldVnode.props, newProps = newVnode.props; const patchProps = {}; let any = false; for (const k in newProps) {
+if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k] || AS_TEXT[k]) continue; if (!has(newProps, k) || eq(newProps[k], oldProps[k])) continue; if (k === "value" && INPUT[inst.tag]) {
+inst.touched = false; if (shows(inst.w, newProps.value)) continue; } patchProps[k] = newProps[k]; any = true; } for (const k in oldProps) {
+if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k]) continue; if (has(newProps, k) || !has(oldProps, k) || !(k in RESET)) continue; patchProps[k] = madeWith(k, inst.tag, newProps);
+any = true; } if (patchProps.flexAlign != null && !has(newProps, "flex")) patchProps.flex = madeWith("flex", inst.tag, newProps);
 if (patchProps.options) patchProps.options = rowsOf(patchProps.options); if ((patchProps.options != null || patchProps.range != null) && newProps.value != null)
 patchProps.value = newProps.value; if ((patchProps.maxLength != null || patchProps.oneLine != null) && newProps.value != null && !shows(inst.w, newProps.value))
 patchProps.value = newProps.value; const oldText = textOf(oldVnode), newText = textOf(newVnode); if (newText !== oldText) { patchProps.text = newText || ""; any = true; }
 if (hintOf(newProps) !== hintOf(oldProps)) { patchProps.placeholder = hintOf(newProps) || ""; any = true; } if (any) inst.w.set(patchProps); } function eq(a, b) {
 if (Object.is(a, b)) return true; if (Array.isArray(a) && Array.isArray(b)) { if (a.length !== b.length) return false;
 for (let i = 0; i < a.length; i++) if (!Object.is(a[i], b[i])) return false; return true; } return false; } function compatible(inst, vnode) {
-if (isText(vnode)) return inst.kind === "host" && inst.autoLabel; if (vnode.key !== inst.key) return false;
-if (typeof vnode.type === "function") return inst.kind === "comp" && inst.fn === vnode.type; if (inst.kind !== "host" || inst.tag !== vnode.type || inst.autoLabel) return false;
-if (FIXED_ORDER[vnode.type]) return onlyAppends(inst.kids, vnode.kids); if (inst.tag === "tab") return tabName(inst.vnode.props) === tabName(vnode.props); return true; }
-function onlyAppends(old, newKids) { let at = -1; for (const inst of matchKids(old, newKids)) { const was = inst.gone ? old.length : old.indexOf(inst); if (was < at) return false;
-at = was; } return true; } function patch(inst, vnode) { if (isText(vnode)) vnode = h("label", { text: String(vnode) }); const text = textOf(vnode);
-if (text !== null) diffKids(inst, []); if (working.over) return; diffProps(inst, inst.vnode, vnode); inst.vnode = vnode; updateEvents(inst, vnode.props);
-moveRef(inst, vnode.props.ref); if (text === null && !working.over) diffKids(inst, vnode.kids); } function diffKids(ownerInst, newKids) { const old = ownerInst.kids;
-const box = ownerInst.kind === "host" ? ownerInst.w : ownerInst.box; const owner = ownerInst.kind === "host" ? ownerInst : ownerInst.owner; const next = matchKids(old, newKids);
-const structural = next.some((k, i) => k.gone || k !== old[i]); room(); try { for (const o of old) { if (next.indexOf(o) < 0) unmount(o); if (working.over) return; }
-ownerInst.kids = next; for (let i = 0; i < next.length && !working.over; i++) { const inst = next[i]; if (inst.gone) { next[i] = mount(newKids[i], box, owner);
-if (working.over) unmount(next[i]); } else if (inst.kind === "comp") { inst.vnode = newKids[i]; inst.dirty = false; if (passing) inst.own = 0; renderComponent(inst);
-} else patch(inst, newKids[i]); } } finally { if ((structural || working.over) && owner && !owner.gone) putInOrder(owner); } } function matchKids(old, newKids) {
-const keyed = old.some(i => i.key !== null) || newKids.some(v => !isText(v) && v.key !== null); const next = []; const reused = new Set(); if (!keyed) {
-for (let i = 0; i < newKids.length; i++) { const o = old[i]; if (o && compatible(o, newKids[i])) { reused.add(o); next.push(o); } else { next.push(vacancy(null)); } } } else {
-const pool = new Map(); for (const o of old) { if (o.key === null) continue; const type = tagOf(o); let byKey = pool.get(type); if (!byKey) pool.set(type, byKey = new Map());
-byKey.set(o.key, o); } let unkeyedAt = 0; for (const v of newKids) { const key = isText(v) ? null : v.key; let o = null; if (key !== null) { const byKey = pool.get(typeOf(v));
-o = (byKey && byKey.get(key)) || null; } else { while (unkeyedAt < old.length && old[unkeyedAt].key !== null) unkeyedAt++; o = old[unkeyedAt] || null; unkeyedAt++; }
-if (o && !reused.has(o) && compatible(o, v)) { reused.add(o); next.push(o); } else { next.push(vacancy(key)); } } } return next; }
+if (isText(vnode)) return inst.kind === "host" && inst.autoLabel; if (typeof vnode.type === "function") return inst.kind === "comp" && inst.fn === vnode.type;
+if (inst.kind !== "host" || inst.tag !== vnode.type || inst.autoLabel) return false; if (FIXED_ORDER[vnode.type]) return onlyAppends(inst.kids, vnode.kids);
+if (inst.tag === "tab") return tabName(inst.vnode.props) === tabName(vnode.props); return true; } function onlyAppends(old, newKids) { let at = -1;
+for (const inst of matchKids(old, newKids)) { const was = inst.gone ? old.length : old.indexOf(inst); if (was < at) return false; at = was; } return true; }
+function patch(inst, vnode) { if (isText(vnode)) vnode = h("label", { text: String(vnode) }); const text = textOf(vnode); if (text !== null) diffKids(inst, []);
+if (working.over) return; diffProps(inst, inst.vnode, vnode); inst.vnode = vnode; updateEvents(inst, vnode.props); moveRef(inst, vnode.props.ref);
+if (text === null && !working.over) diffKids(inst, vnode.kids); } function diffKids(ownerInst, newKids) { checkKeys(newKids, ownerInst); if (working.over) return;
+const old = ownerInst.kids; const box = ownerInst.kind === "host" ? ownerInst.w : ownerInst.box; const owner = ownerInst.kind === "host" ? ownerInst : ownerInst.owner;
+const next = matchKids(old, newKids); const structural = next.some((k, i) => k.gone || k !== old[i]); room(); try { for (const o of old) { if (next.indexOf(o) < 0) unmount(o);
+if (working.over) return; } ownerInst.kids = next; for (let i = 0; i < next.length && !working.over; i++) { const inst = next[i]; if (inst.gone) {
+next[i] = mount(newKids[i], box, owner); if (working.over) unmount(next[i]); } else if (inst.kind === "comp") { inst.vnode = newKids[i]; inst.dirty = false;
+if (passing) inst.own = 0; renderComponent(inst); } else patch(inst, newKids[i]); } } finally { if ((structural || working.over) && owner && !owner.gone) putInOrder(owner); } }
+function matchKids(old, newKids) { const keyed = old.some(i => i.key !== null) || newKids.some(v => !isText(v) && v.key !== null); const next = []; if (!keyed) {
+for (let i = 0; i < newKids.length; i++) { const o = old[i]; next.push(o && compatible(o, newKids[i]) ? o : vacancy(null)); } } else { const pool = new Map();
+for (const o of old) { if (o.key === null) continue; const type = tagOf(o); let byKey = pool.get(type); if (!byKey) pool.set(type, byKey = new Map());
+const same = byKey.get(o.key); if (same) same.push(o); else byKey.set(o.key, [o]); } let unkeyedAt = 0; for (const v of newKids) { const key = isText(v) ? null : v.key;
+let o = null; if (key !== null) { const byKey = pool.get(typeOf(v)), same = byKey && byKey.get(key); o = (same && same.shift()) || null; } else {
+while (unkeyedAt < old.length && old[unkeyedAt].key !== null) unkeyedAt++; o = old[unkeyedAt] || null; unkeyedAt++; } next.push(o && compatible(o, v) ? o : vacancy(key)); } }
+return next; } function checkKeys(kids, inst) { let seen = null; for (const v of kids) { if (v.key == null) continue; if (!seen) seen = new Map(); let keys = seen.get(v.type);
+if (!keys) seen.set(v.type, keys = new Map()); const before = keys.get(v.key) || 0; keys.set(v.key, before + 1); if (before === 1)
+console.error("[ui] " + nameOf(tagOf(inst)) + " has more than one " + nameOf(v.type) + " with the key \"" + v.key + "\""); } }
 function vacancy(key) { return { kind: "vacant", key, kids: [], gone: true }; } function tagOf(inst) { return inst.kind === "comp" ? inst.fn : inst.tag; }
 function typeOf(vnode) { return isText(vnode) ? "label" : vnode.type; } function putInOrder(owner) { if (FIXED_ORDER[owner.tag]) return showProp(owner); reorder(owner);
 const text = owner === working ? null : textOf(owner.vnode); if (text !== null) owner.w.set({ text }); } function reorder(owner) { const widgets = collect(owner);
@@ -325,9 +329,10 @@ unmountLost(); } function unmountLost() { for (const root of roots.values()) { t
 if (root.busy) root.lost = true; else unmount(root, true); } } } function doneWith(root, was) { root.busy = was; if (root.lost) unmount(root, true); }
 function render(tree, parent) { const box = parent || lv.screen(); const root = { kind: "frag", key: null, vnode: null, kids: [], box, owner: null,
 gone: false, round, depth: acting ? acting.depth : 0, own: 0, fed: 0, mounted: !!acting, at: undefined, busy: false, over: false, leaving: false, lost: false }; root.owner = root;
-const outer = enter(root); try { takeOver(root); for (const k of flatten(tree)) root.kids.push(mount(k, box, root)); reorder(root); } catch (e) { unmount(root, root.lost); throw e;
-} finally { doneWith(root, false); leave(outer); } const replaced = () => root.gone || (roots.has(root.at) && roots.get(root.at) !== root); return { update(next) {
-if (replaced() || root.leaving) return; const outer = enter(root), was = root.busy; root.busy = true; root.over = false; roots.set(root.at, root);
+const outer = enter(root); try { takeOver(root); const kids = flatten(tree); checkKeys(kids, root); for (const k of kids) root.kids.push(mount(k, box, root)); reorder(root);
+} catch (e) { unmount(root, root.lost); throw e; } finally { doneWith(root, false); leave(outer); }
+const replaced = () => root.gone || (roots.has(root.at) && roots.get(root.at) !== root); return { update(next) { if (replaced() || root.leaving) return;
+const outer = enter(root), was = root.busy; root.busy = true; root.over = false; roots.set(root.at, root);
 try { diffKids(root, flatten(next)); } finally { root.over = true; doneWith(root, was); leave(outer); } }, unmount() { if (replaced()) return; room();
 const was = root.busy, leaving = root.leaving; root.busy = root.leaving = true; for (const k of root.kids) unmount(k); root.busy = was; root.over = true; root.leaving = leaving;
 if (was) return; root.kids = []; roots.delete(root.at); }, }; } if (typeof sys === "object" && sys.onExit) sys.onExit(() => {
