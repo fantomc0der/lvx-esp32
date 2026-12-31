@@ -523,6 +523,7 @@ it("the idle ring is a dial, and geom() follows the ring through a start and a s
 
   const dial = b.find("arc")[0];
   eq([dial.props.value, dial.props.range], [25, [1, 60]], "the dial shows the focus length");
+  ok(!("indicatorColor" in dial.props) || dial.props.indicatorColor === "theme", "in the theme's colour");
   b.env.change(dial, 22);
   await settle();
   eq(b.hook.dump().time, "22:00", "dragging it sets whole minutes");
@@ -537,6 +538,7 @@ it("the idle ring is a dial, and geom() follows the ring through a start and a s
     const ring = b.find("arc")[0];
     ok(ring.id === dial.id && ring.props.knob === false, "a block shows the same arc with no knob");
     eq(ring.props.range, [0, 1000], "counting the block down");
+    eq(ring.props.indicatorColor, "#FF7043", "in the colour of a focus block");
     let refused = false;
     try { b.env.change(ring, 500); } catch { refused = true; }
     ok(refused, "which a finger cannot move");
@@ -547,6 +549,7 @@ it("the idle ring is a dial, and geom() follows the ring through a start and a s
     const back = b.find("arc")[0];
     ok(back.id === dial.id && back.props.knob === true, "the knob is back");
     eq([back.props.value, back.props.range], [22, [1, 60]], "on the length that was dialled");
+    eq(back.props.indicatorColor, "theme", "and the theme's colour");
     eq(parts().length, 6, "ring and digits measured once the dial is back, round " + round);
   }
 });

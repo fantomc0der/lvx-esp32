@@ -2,7 +2,7 @@
 
 An offline work/break interval timer for the desk. Three peer screens share one running countdown, so a block keeps counting whichever of them is showing.
 
-- **Timer.** A ring with `mm:ss` inside it, a phase lamp, an "n of 4 done" bar and one button: tap to start, pause and resume, hold for a second to abandon the block. While idle the ring is a dial, and dragging it sets the focus length from 1 to 60 minutes. The board has no speaker, so a block ends with three flashes of the backlight.
+- **Timer.** A ring with `mm:ss` inside it that takes the colour of the phase, a phase lamp, an "n of 4 done" bar and one button: tap to start, pause and resume, hold for a second to abandon the block. While idle the ring is a dial, and dragging it sets the focus length from 1 to 60 minutes. The board has no speaker, so a block ends with three flashes of the backlight.
 - **Log.** Finished and abandoned blocks, newest first, with a confirmed clear.
 - **Settings.** Focus length, break length, whether the break starts by itself, whether the panel dims while a block runs, and brightness.
 

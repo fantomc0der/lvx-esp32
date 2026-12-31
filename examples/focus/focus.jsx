@@ -24,6 +24,9 @@ const CORNER = 40;
 const NAV_W = 40;
 const BODY_W = S.w - NAV_W;
 const RING = Math.min(S.h - 16, 156);
+// The ring's line. Inside it the time has a circle of RING less twice this, and
+// 10 less again while the dial's knob is there.
+const LINE = 10;
 const COL_W = BODY_W - RING - 18;
 
 const GOAL = 4;
@@ -630,8 +633,9 @@ function TimerScreen({ s, left }) {
       {/* While nothing is running the ring is a dial: one turn is an hour, and
           dragging the knob sets the focus length in whole minutes. Starting a
           block takes the knob away, which also stops the arc answering touch,
-          and the same arc shows the time left. */}
+          and the same arc shows the time left in the colour of the phase. */}
       <arc ref={mark.ring} w={RING} h={RING} align="left-mid" x={6} knob={idle}
+           arcWidth={LINE} indicatorColor={idle ? null : PHASE_COLOR[s.phase]}
            range={idle ? [DIAL_MIN, DIAL_MAX] : [0, 1000]} rotation={270} angles={[0, 360]}
            value={idle ? Math.min(DIAL_MAX, Math.max(DIAL_MIN, Math.round(s.cfg.focusMs / 60000)))
                        : Math.round((left * 1000) / s.total)}

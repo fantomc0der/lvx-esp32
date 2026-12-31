@@ -27,6 +27,9 @@ const CORNER = 40;
 const NAV_W = 40;
 const BODY_W = S.w - NAV_W;
 const RING = Math.min(S.h - 16, 156);
+// The ring's line. Inside it the time has a circle of RING less twice this, and
+// 10 less again while the dial's knob is there.
+const LINE = 10;
 const COL_W = BODY_W - RING - 18;
 
 const GOAL = 4;
@@ -635,6 +638,7 @@ function TimerScreen({ s, left }) {
 
 
 h("arc", {ref: mark.ring, w: RING, h: RING, align: "left-mid", x: 6, knob: idle,
+arcWidth: LINE, indicatorColor: idle ? null : PHASE_COLOR[s.phase],
 range: idle ? [DIAL_MIN, DIAL_MAX] : [0, 1000], rotation: 270, angles: [0, 360],
 value: idle ? Math.min(DIAL_MAX, Math.max(DIAL_MIN, Math.round(s.cfg.focusMs / 60000)))
                        : Math.round((left * 1000) / s.total),
@@ -813,8 +817,8 @@ const TEXT_PROP = { label: true, button: true, row: true, checkbox: true }; cons
 onClick: "click", onChange: "change", onPress: "press", onPressing: "pressing", onLongPress: "longpress", onRelease: "release", onReady: "ready", onCancel: "cancel", };
 const CREATE_ONLY = { seriesColor: true, name: true }; const RESET = { hidden: false, scroll: true, clickable: true, knob: true, flex: "none",
 flexAlign: "start", password: false, oneLine: false, infinite: false, maxLength: 0, brightness: 255, range: [0, 100], rotation: 0,
-angles: [135, 45], points: 10, divs: [3, 5], duration: 1000, sweep: 200, x: 0, y: 0, align: "top-left" };
-const NEVER_FALSE = { flex: true, flexAlign: true, align: true, range: true, angles: true, divs: true }; const MADE_WITHOUT = {
+angles: [135, 45], points: 10, divs: [3, 5], duration: 1000, sweep: 200, x: 0, y: 0, align: "top-left", indicatorColor: "theme", knobColor: "theme", arcWidth: "theme" };
+const NEVER_FALSE = { flex: true, flexAlign: true, align: true, range: true, angles: true, divs: true, indicatorColor: true, knobColor: true }; const MADE_WITHOUT = {
 scroll: { button: true, row: true, slider: true, bar: true, switch: true, arc: true, spinner: true, checkbox: true, roller: true }, clickable: { label: true, spinner: true }, };
 const MADE_FLEX = { list: "column", tabview: "column", row: "row" }; const MADE_ALIGN = { keyboard: "bottom-mid" };
 const INPUT = { slider: true, switch: true, arc: true, checkbox: true, roller: true, dropdown: true, textarea: true, tabview: true };
