@@ -158,13 +158,18 @@ bool jsvm_wifi_autoconnect();
 // Cheap enough to poll from loop().
 bool jsvm_network_setup_needed();
 
-// Where the time comes from while a host does not say.
-constexpr const char *kJsvmDefaultTimeServer = "pool.ntp.org";
+// Where the time comes from while a host does not say: Google Public NTP, whose operator lets
+// any device and any product use it, subject to its terms. Not every time server is free to be
+// named by default: pool.ntp.org wants to be asked first. docs/portability.md has both.
+constexpr const char *kJsvmDefaultTimeServer = "time.google.com";
 
 // The time server (SNTP) to ask while the board is on a network that jsvm_wifi_autoconnect()
 // or a script joined: a name or an address, or null to ask none. Its answer sets the system
 // clock, which Date and sys.time() read. The pointer is borrowed for good, so give it a
 // string literal. Without the supervisor below, call this before jsvm_wifi_autoconnect().
+//
+// Nothing is asked for as long as a sketch runs lwIP's SNTP client itself, with
+// configTime() for instance, and that client is never stopped from here.
 void jsvm_set_time_server(const char *server);
 #endif
 

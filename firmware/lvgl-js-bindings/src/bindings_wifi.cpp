@@ -116,14 +116,21 @@ static bool g_asking_time = false;
 
 // Stopped along with the network, so that a board that joins again asks at once and not
 // when lwIP's next try is due.
+//
+// There is one client, and a sketch may run it itself, with configTime() for instance. It
+// is left alone then: lwIP asserts when a client that runs is set up, and one that has been
+// given another server since is not this module's to stop. One with the same server is as
+// good as its own, and starts again with the network.
 static void ask_time(bool on) {
   if (!g_time_server) on = false;
   if (on == g_asking_time) return;
-  g_asking_time = on;
   if (!on) {
-    esp_sntp_stop();
+    g_asking_time = false;
+    if (esp_sntp_getservername(0) == g_time_server) esp_sntp_stop();
     return;
   }
+  if (esp_sntp_enabled()) return;  // looked at again in a second
+  g_asking_time = true;
   esp_sntp_setoperatingmode(ESP_SNTP_OPMODE_POLL);
   esp_sntp_setservername(0, g_time_server);
   esp_sntp_init();
