@@ -73,7 +73,7 @@
 
     /** Size of the memory expand for `lv_malloc()` in bytes.
      *  The binding layer takes it from PSRAM, and LVGL uses it once the 48 KB above are full. */
-    #define LV_MEM_POOL_EXPAND_SIZE (512 * 1024U)
+    #define LV_MEM_POOL_EXPAND_SIZE (256 * 1024U)
 
     /** Set an address for the memory pool instead of allocating it as a normal array. Can be in external SRAM too. */
     #define LV_MEM_ADR 0     /**< 0: unused*/

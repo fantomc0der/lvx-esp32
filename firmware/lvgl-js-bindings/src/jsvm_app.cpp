@@ -531,7 +531,8 @@ void jsvm_app_begin(const JsvmAppConfig &cfg) {
   const char *pinned = pinnedApp();
   if (pinned) Serial.printf("[app] %s is pinned — skipping the launcher\n", pinned);
 
-  // Not the one that LVGL failed under, or the board would restart for ever.
+  // Not the one that LVGL failed under, or the board would restart for ever. After the
+  // launcher not the pinned app either, since those two could take turns.
   const char *failed = jsvm_failed_script();
   if (failed && strcmp(failed, g_cfg.launcher) == 0) {
     Serial.printf("[app] LVGL failed while %s ran, using the built-in screen\n", failed);

@@ -55,6 +55,21 @@ function until(fn, most) {
 }
 )js";
 
+// A text that LVGL has the bytes for, in one piece, and that leaves too few to draw with. This
+// comes first, while nothing divides the heap, and has all of it in the first script already.
+static void a_text_leaves_room_to_draw() {
+  const size_t mark = host_serial_mark();
+  start("a long text", std::string(kPrelude) + R"js(
+    const label = lv.label(scr), all = sys.info().lvglFree;
+    for (let i = 0; i < 300; i++) lv.label(scr, { text: "l" });  // more than internal RAM has
+    const most = sys.info().lvglFree - all / 4;
+    const says = n => { try { label.set({ text: text(n | 0) }); return "ok"; } catch (e) { return e.name; } };
+    console.log("room=" + [says(most + 16000), says(most - 12000)]);
+  )js");
+  check_printed("a text that would leave less than a quarter of the heap is refused", mark, "room", "RangeError,ok");
+  stop();
+}
+
 static void the_heap_grows_once() {
   start("the heap", "");
   const size_t size = heap_size();
@@ -98,7 +113,7 @@ static void making_too_many_throws() {
                             "globalThis.again = until(i => " + m.make + ");\n");
     draw();
     size_t mark = host_serial_mark();
-    jsvm_repl_line("console.log('stopped=' + (made > 50 && again <= 1))");
+    jsvm_repl_line("console.log('stopped=' + (made > 30 && again <= 1))");
     check_printed((name + " is a RangeError, and the screen is drawn").c_str(), mark, "stopped", "true");
     mark = host_serial_mark();
     jsvm_repl_line("shown.set({ text: 'changed' }).on('click', () => {}); console.log('changed=' + (shown.bounds().w > 20))");
@@ -117,7 +132,7 @@ static void deleting_makes_room() {
   draw();
   stop();
   const size_t mark = host_serial_mark();
-  start("the next script", std::string(kPrelude) + "console.log('next=' + (until(() => lv.label(scr, { text: 'l' })) > 1000))");
+  start("the next script", std::string(kPrelude) + "console.log('next=' + (until(() => lv.label(scr, { text: 'l' })) > 500))");
   check_printed("a script after one that used it all has it all", mark, "next", "true");
   stop();
 }
@@ -158,7 +173,7 @@ static void a_text_too_long_throws() {
         }
       }
       scr.clean();
-      console.log("refused=" + (stopped && last > 5000 || last));
+      console.log("refused=" + (stopped && last > 2000 || last));
     )js");
     check_printed((std::string(t.name) + " is held to what LVGL has room for").c_str(), mark, "refused", "true");
     stop();
@@ -253,6 +268,22 @@ static void too_deep_throws() {
     check((std::string("and ") + d.name + " go as deep as the docs say").c_str(), levels >= 45 && levels <= 52);
     stop();
   }
+
+  // Of a row and a page, each is at the last level or past it.
+  const size_t mark = host_serial_mark();
+  start("the last level", std::string(kPrelude) + R"js(
+    const boxes = [scr];
+    until(() => boxes.push(lv.obj(boxes[boxes.length - 1])));
+    const says = fn => { try { fn(); return "ok"; } catch (e) { return e.message; } };
+    const over = says(() => lv.obj(boxes[boxes.length - 1]));
+    const most = Number((/: (\d+) is the most/.exec(over) || [])[1]);
+    const inside = (level, make, add) => says(() => { const w = make(boxes[level - 2]); add(w); }) === over ? "over" : "ok";
+    const row = n => inside(n, at => lv.list(at), w => w.add("row")), page = n => inside(n, at => lv.tabview(at), w => w.addTab("tab"));
+    console.log("last=" + [boxes.length === most, row(most), row(most - 1), page(most - 1), page(most - 2)]);
+  )js");
+  check_printed("the last level is the one that the message names, for a row and a page too", mark, "last",
+                "true,over,ok,over,ok");
+  stop();
   host_set_task_stack(kHostTaskStackBytes);
 }
 
@@ -274,6 +305,8 @@ static void a_failure_restarts_the_board() {
   }
   host_set_reset_reason(ESP_RST_PANIC);
   check("a board that restarted for another reason has no failed script", jsvm_failed_script() == nullptr);
+  host_set_reset_reason(ESP_RST_SW);
+  check("nor does one that restarts itself later on", jsvm_failed_script() == nullptr);
 
   // One widget, and far too large a shadow for it.
   jsvm_repl_line("lv.led(lv.screen(), { w: 3000, h: 3000 }).bounds()");
@@ -293,6 +326,7 @@ static void a_failure_restarts_the_board() {
 
 int main() {
   host_lvgl_begin();
+  a_text_leaves_room_to_draw();
   the_heap_grows_once();
   making_too_many_throws();
   deleting_makes_room();

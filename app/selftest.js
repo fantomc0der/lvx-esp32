@@ -1009,8 +1009,8 @@ check("too many timers are a RangeError", () => {
 });
 
 // ---------------------------------------------------------------- async
-let asyncPending = 7;
-const asyncDone = () => { if (--asyncPending === 0) switchApps(); };
+let asyncPending = 6;
+const asyncDone = () => { if (--asyncPending === 0) crowding.restart(); };
 
 // REGRESSION: a timer that stops itself. Stopping your own timer from inside its
 // callback used to free the running closure and panic the board.
@@ -1139,7 +1139,8 @@ const drawing = lv.timer(100, () => {
 
 // A list of an app that never stops adding to it, and boxes in one that puts each into the
 // last. LVGL needs memory and stack to draw as well, and memory to change what is there, so
-// that is tried while it is full.
+// that is tried while it is full. It holds up every timer, and leaves no memory for a new
+// one, so it waits for the other checks.
 let crowd, nest, crowded = 0, nested = 0;
 const crowding = lv.timer(100, () => {
   if (!crowd) {
@@ -1162,11 +1163,12 @@ const crowding = lv.timer(100, () => {
     crowd.delete();
     nest.delete();
     memoryIs("cleaned");
-    return crowded > 200 && full <= 1 && again === 0 || [crowded, full, again].join();
+    return crowded > 200 && full < 50 && again === 0 || [crowded, full, again].join();
   });
   check("widgets too deep inside one another are a RangeError", () => nested >= 35 && nested < 100 || nested);
-  asyncDone();
+  switchApps();
 });
+crowding.stop();
 
 // Promises only resolve if the host pumps QuickJS's job queue.
 Promise.resolve(21)

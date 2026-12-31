@@ -186,7 +186,7 @@ bool jsvm_lvgl_room(JSContext *, JsvmLvglUse, size_t) { return true; }
 #endif
 
 // LVGL goes down into a widget's children by calling itself, to lay them out and to draw them.
-// A plain container in another takes some 500 bytes of the task's stack a level, and what is at
+// A plain container in another takes some 600 bytes of the task's stack a level, and what is at
 // the bottom has to be drawn on what is left.
 static const size_t kStackPerLevel = 768;
 
