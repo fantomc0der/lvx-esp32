@@ -121,6 +121,7 @@ set(HOST_BINDINGS_SOURCES
   ${BINDINGS_DIR}/bindings_lv.cpp
   ${BINDINGS_DIR}/bindings_sys.cpp
   ${BINDINGS_DIR}/bindings_fs.cpp
+  ${BINDINGS_DIR}/build_info.cpp
   stubs/host_stubs.cpp
   stubs/fs_stub.cpp
   stubs/preferences_stub.cpp
@@ -168,7 +169,7 @@ enable_testing()
 # One binary per suite: a crash under ASan takes the process down, so separate
 # binaries mean one failing suite still lets the others report.
 foreach(suite test_ownership test_props test_reentrancy test_reuse test_reload test_exit test_modules test_wifi
-        test_wifi_retry test_depth test_degenerate test_lvgl_memory)
+        test_wifi_retry test_depth test_degenerate test_lvgl_memory test_memory)
   add_executable(${suite} tests/${suite}.cpp)
   if(suite STREQUAL test_wifi)
     target_link_libraries(${suite} PRIVATE host_bindings_wifi)
@@ -177,12 +178,19 @@ foreach(suite test_ownership test_props test_reentrancy test_reuse test_reload t
   else()
     target_link_libraries(${suite} PRIVATE host_bindings)
   endif()
+  if(suite STREQUAL test_memory)
+    # Linked in place of the library's own, which knows of no build.
+    target_sources(${suite} PRIVATE ${BINDINGS_DIR}/build_info.cpp)
+    target_compile_definitions(${suite} PRIVATE
+      JSVM_BUILD_COMMIT="abc1234-dirty" JSVM_BUILD_TIME="2026-12-30T21:06:05Z")
+  endif()
   # The suites need the warning flags too: host_bindings sets them PRIVATE, so
   # they do not propagate, and test code that nothing checks is how a suite ends
   # up asserting something other than what it reads as asserting.
   target_compile_options(${suite} PRIVATE -Wall -Wextra -Wno-unused-parameter)
   target_compile_definitions(${suite} PRIVATE
     UI_RUNTIME_PATH="${FIRMWARE_DIR}/../app/lib/ui.js"
+    BINDING_API_PATH="${FIRMWARE_DIR}/../docs/binding-api.md"
     DEPTH_PROBE_PATH="${FIRMWARE_DIR}/../app/depth-probe.js")
   add_test(NAME ${suite} COMMAND ${suite})
   # halt_on_error keeps the first report as the failure rather than letting a

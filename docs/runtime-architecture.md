@@ -34,6 +34,7 @@ Inside the binding library, one file owns correctness and the rest own vocabular
 | `bindings_sys.cpp` | the `sys` global |
 | `bindings_fs.cpp` | the `fs` global |
 | `bindings_wifi.cpp` | the `wifi` global and `fetch` |
+| `build_info.cpp` | [which source the firmware was built from](build-and-deploy.md#which-build-a-board-runs), in a file by itself because it is compiled again for every build |
 | `wifi_retry.h` | when the Wi-Fi supervisor retries, and after how many attempts the network counts as gone; no radio in it, so the host build tests it |
 
 The rule that keeps the split honest: **a module hands its callbacks to the core rather than owning them.** Anything that must outlive a call goes through `jsvm_bind_event()` or `jsvm_create_timer()`, which dup it and free it at one place, so the ownership rules for every event handler and every timer can be reasoned about by reading `jsvm_core.cpp` alone.
