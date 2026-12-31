@@ -475,6 +475,9 @@ void whose_line_it_is() {
   host_serial_type("reload\n");
   turn(5);
   check_done("replaced under a finger whose widget is gone: it works", "tap 5 5");
+  boot("const b = lv.button(lv.screen(), { w: 200, h: 172 }); b.on('press', () => { b.delete(); sys.launch('/app.js'); });");
+  check_text("replaced by a press that deletes the widget too", answer("touch tap 5 5"), "[touch] stopped tap 5 5: the script it was for is gone");
+  check_done("replaced by a press that deletes the widget too: it works", "tap 5 5");
   boot(std::string(kListen) + "lv.button(lv.screen(), { w: 200, h: 172 }).on('press', () => sys.launch('/app.js'));");
   check_text("replaced by its own press", answer("touch tap 5 5"), "[touch] stopped tap 5 5: the script it was for is gone");
   boot(std::string(kListen) + "lv.button(lv.screen(), { w: 200, h: 172 }).on('click', () => sys.launch('/app.js'));");

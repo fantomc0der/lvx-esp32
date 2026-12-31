@@ -137,6 +137,7 @@ Test-Drive 'touch alone' @('touch') @{ 'touch ' = { Say refused '' usage } } 3 '
 Test-Drive 'one that is longer than the board quotes' @("touch $('9' * 60)") @{} 0 "[touch] done $('9' * $MaxQuoted)"
 Test-Drive 'a long hold is waited for' @('touch hold 5 6 1500') @{ late = 1500 } 0 '[touch] done' -TimeoutSec 1
 Test-Drive 'JavaScript that throws' @('nope') @{ nope = { Say error 'ReferenceError: nope' } } 3 'ReferenceError', 'NOT DONE'
+Test-Drive 'and leaves its stack with no end' @('nope') @{ nope = { Say error 'ReferenceError: nope'; '    at <repl>:1:1' } } 3 'at <repl>:1:1', 'NOT DONE'
 Test-Drive 'no script to run it' @('1') @{ '1' = { Say noVm } } 3 'no VM running'
 Test-Drive 'a command with no answer' @('home', 'tree') @{ home = { } } 0 '[tree] end 2 of 2'
 Test-Drive 'a tree that is refused' @('tree x') @{ 'tree x' = { Say badTree } } 3 '[tree] refused: '
