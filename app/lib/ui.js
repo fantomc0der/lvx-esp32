@@ -601,7 +601,9 @@ function make(inst, create) {
       inst.w = "text" in create ? owner.w.add(create.text) : owner.w.add();
       delete create.text;
     } else {
-      inst.w = owner.w.addTab(noText(create.name) ? "" : `${guarded(create.name)}`);
+      const name = tabName(create);
+      if (working.over) return;
+      inst.w = owner.w.addTab(name);
       delete create.name;
     }
     inst.gone = false;
@@ -620,11 +622,14 @@ function make(inst, create) {
 // OVER of another render. So a getter in the app's object is called on that object itself, and
 // so is one that the app has put on Array.prototype. The C layer asks the props for every key
 // it knows, so what holds them has no prototype, where it could come to such a getter as well.
+// Nor may a builtin have it, which an app can replace, and to QuickJS a template literal is a
+// call of String.prototype.concat(). guard() itself runs nothing of the app's, not even a
+// getter on Object.prototype that for...in would come to, because untilOver() has looked.
 const OVER = {};
 
 function guard(props) {
-  const all = { __proto__: null };
-  for (const k in props) all[k] = guarded(props[k]);
+  const all = { __proto__: null, ...props };
+  for (const k in all) all[k] = guarded(all[k]);
   return all;
 }
 

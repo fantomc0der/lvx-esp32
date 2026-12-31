@@ -750,6 +750,25 @@ async function run() {
     try { render(<slider range={[end]} value={3} />, hall); } finally { delete proto[key]; }
     render(null, hall);
   }
+  // To this engine a template literal is a call of concat(), which an app can replace. The
+  // name is converted once by the runtime, and calls .update() as it is.
+  const joined = [], concat = String.prototype.concat;
+  let named = 0, symbolTab = null;
+  const tabName = { toString() { if (!named++) quitting.tree.update(<label text="inner" />); return "a"; } };
+  quitting.tree = render(null, hall);
+  String.prototype.concat = function (...parts) {
+    for (const part of parts) if (Object(part) === part) joined.push(part === tabName);
+    return concat.apply(this, parts);
+  };
+  try {
+    quitting.tree.update(<tabview><tab name={tabName} /></tabview>);
+  } finally {
+    String.prototype.concat = concat;
+  }
+  const namedLeft = count(hall);
+  render(null, hall);
+  try { render(<tabview><tab ref={w => { if (w) symbolTab = w; }} name={Symbol("s")} /></tabview>, hall); } catch (e) { symbolTab = String(e); }
+  render(null, hall);
   const objects = {};
   const word = { toString: () => "two" }, n = { valueOf: () => 1 };
   const keepIn = name => w => { if (w) objects[name] = w; };
@@ -795,6 +814,9 @@ async function run() {
     later.join() === "true,7" || later.join());
   check("a getter on a prototype is not given what a prop is sent as", () =>
     taken[1].length > 0 && taken[1].every(own => own) && taken.pad.length === 0 || JSON.stringify(taken));
+  check("the name of a tab is not given to a builtin as anything but itself, and has the last word", () =>
+    named > 0 && namedLeft === 1 && joined.every(own => own) || `${named} ${namedLeft} ${joined}`);
+  check("a Symbol can be the name of a tab", () => typeof symbolTab === "object" && symbolTab !== null || String(symbolTab));
   check("an object for a prop is what it is converted to", () => objectsAre === "5,6,1,two" || objectsAre);
   check("useReducer reduces at once and renders within a frame", () =>
     beforeFrame === "2 1" && counted === 6 || `${beforeFrame} ${counted}`);

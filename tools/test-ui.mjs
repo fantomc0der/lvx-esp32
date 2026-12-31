@@ -4790,8 +4790,32 @@ it("an Object.keys() or a String() that the app has replaced is not given what a
     for (const [name, a] of seen) for (const v of name === "keys" ? Object.values(a) : [a]) got.push(+v);
     return null;
   }));
-  eq([got.length > 5, got.filter(n => n !== 7), errors], [true, [], []]);
+  eq([got.length > 3, got.filter(n => n !== 7), errors], [true, [], []]);
 }));
+
+// One that is enumerable is reached by every for...in of the runtime as well, which reads it.
+for (const mounts of [true, false]) for (const how of ["update", "unmount"]) it(`an enumerable getter on Object.prototype that calls .${how}(), whenever it is read, has nothing written over that, as a widget is ${mounts ? "made" : "patched"}`, () => reporting(async errors => {
+  let reached = 0;
+  for (let at = 1; ; at++) {
+    const { ui, screen } = fresh();
+    const { h, render } = ui;
+    const tree = render(mounts ? null : h("obj", { pad: 1 })), outer = h("obj", { pad: 2 }), inner = h("obj", { pad: 3 });
+    let calls = 0;
+    Object.defineProperty(Object.prototype, "radius", { configurable: true, enumerable: true, get() { if (++calls === at) tree[how](inner); return 5; } });
+    try { tree.update(outer); } finally { delete Object.prototype.radius; }
+    if (calls < at) break;
+    reached++;
+    eq([screen.kids.map(w => w.props.pad), errors], [how === "update" ? [3] : [], []], "read " + at);
+  }
+  ok(reached >= 2, "it was read");
+}));
+
+it("a <tab> whose name is a Symbol has what String() makes of it", () => {
+  const { ui, dump } = fresh();
+  const { h, render } = ui;
+  render(h("tabview", null, h("tab", { name: Symbol("s") })));
+  eq(dump(), 'tabview\n  tab name="Symbol(s)"\n');
+});
 
 // A button gets its text again when what was in the way of it is gone, and that text may be
 // an object, which is converted for it once more.

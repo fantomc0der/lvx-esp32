@@ -7,7 +7,7 @@
 // `change`, how storage fails) are pinned down here.
 
 import { readFileSync } from "node:fs";
-import { makeLv, makeFs, makeSys, makeWifi, MADE_OF_PARTS, ALIGNS, RAISES, READS, START_BACKLIGHT, WORDS } from "./lv-mock.mjs";
+import { makeLv, makeFs, makeSys, makeWifi, MADE_OF_PARTS, ALIGNS, RAISES, READS, PLAIN, START_BACKLIGHT, WORDS } from "./lv-mock.mjs";
 import { docBlocks } from "./doc-blocks.mjs";
 import { deriveModel } from "./widget-methods.mjs";
 
@@ -282,6 +282,7 @@ const conversions = () => {
   const inside = { pair: v => [0, v], options: v => ["a", v],
                    flex_align: v => ({ 0: "end", get 1() { return `${v}`; } }) };   // an entry is not converted
   for (const [kind, props] of Object.entries(READS)) for (const [key, how] of Object.entries(props)) {
+    if (PLAIN.includes(how)) continue;
     for (const tag of Object.keys(lv).filter(t => t === kind || (!kind && !["screen", "size", "textWidth", "timer", "symbol"].includes(t)))) {
       if (key === "value" && !["slider", "bar", "arc", "roller", "dropdown", "tabview", "textarea"].includes(tag)) continue;
       out.push([tag, key, inside[how] ?? (v => v)]);
@@ -359,6 +360,8 @@ it("a prop that is not in the props is looked for in what they inherit from", ()
   eq(lv.obj(screen, props).props.pad, 4, "made");
   eq(lv.obj(screen).set(props).props.pad, 4, "and set");
   const turned = Object.create(Object.defineProperty({}, "rotation", { value: 90 }));
+  const hidden = Object.create(Object.defineProperty({}, "hidden", { value: true }));
+  eq(lv.obj(screen, hidden).props.hidden, true, "one that is not converted");
   eq([lv.arc(screen, turned).props.rotation, "rotation" in lv.obj(screen, turned).props], [90, false], "one of an arc's");
   eq(lv.obj(screen, Object.assign(Object.create(null), { w: 5 })).props, { w: 5 }, "or nowhere");
 });
@@ -403,17 +406,18 @@ it("textWidth() takes what the board takes, and estimates", () => {
   for (const says of ["textWidth(text, props) needs a text", "textWidth(text, props) needs an object, as in { font: 28 }"]) eq(c.includes(says), true, says);
 });
 
-it("the props that are converted are the ones in the C, each read the same way", () => {
+it("the props that are asked for are the ones in the C, each read the same way", () => {
   const c = readFileSync("firmware/lvgl-js-bindings/src/bindings_lv.cpp", "utf8");
   const body = c.match(/static bool read_props\([^]*?\n\}\n/)[0];
   const found = {};
   let tags = [""];
   for (const line of body.split("\n")) {
-    if (line.startsWith("  if (cls ==")) tags = [...line.matchAll(/&lv_(\w+)_class/g)].map(([, tag]) => tag);
+    const kinds = [...line.matchAll(/&lv_(\w+)_class/g)].map(([, tag]) => tag === "list_button" ? "row" : tag);
+    if (line.startsWith("  if (cls ==")) tags = kinds;
+    else if (line.startsWith("      cls ==")) tags.push(...kinds);
     else if (line.startsWith("  in.") || line === "  }") tags = [""];
     const read = line.match(/\bin\.(\w+)\("(\w+)"/);
-    // Those never run script: an object is true, or no color.
-    if (read && !["flag", "color", "theme_color", "theme_fill"].includes(read[1])) for (const tag of tags) (found[tag] ??= {})[read[2]] = read[1];
+    if (read) for (const tag of tags) (found[tag] ??= {})[read[2]] = read[1];
   }
   const sorted = o => Object.keys(o).sort().map(k => [k, typeof o[k] === "object" ? sorted(o[k]) : o[k]]);
   eq(sorted(READS), sorted(found));
