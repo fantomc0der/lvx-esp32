@@ -51,6 +51,7 @@ What you can delete, and which CI check reads each file:
 | `app/ui-selftest.js` and `src/ui-selftest.jsx` | On-board test of the JSX runtime | Only if you change the runtime. | `build-app.mjs --check`, if only one of the pair goes |
 | `app/depth-probe.js` and `src/depth-probe.jsx` | Measures how deep a component tree can nest | Only if you change the runtime or the firmware. | `test_depth` in the host build |
 | `app/selftest.js`, `app/engine-probe.js` | On-board tests of the bindings and the engine | Only if you change the firmware. | Nothing beyond the syntax and binding checks every script gets |
+| `app/drive-check.js` | The widgets that [`tools/drive-check.ps1`](docs/build-and-deploy.md#checking-what-a-finger-does) touches on a board | Only if you change the firmware. | The same |
 
 So deleting or replacing a file means changing the check that reads it in the same commit, or CI fails: drop its entries from [`tools/test-parity.mjs`](tools/test-parity.mjs) along with the fixture they compare against in `tools/fixtures/`, drop its cases from [`tools/test-ui.mjs`](tools/test-ui.mjs), and delete a `src/*.jsx` together with its built output. Nothing in the table depends on [`examples/`](examples/README.md): delete one folder or all of it, along with the links to it in the docs, which CI checks.
 

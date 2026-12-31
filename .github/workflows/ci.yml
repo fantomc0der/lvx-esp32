@@ -91,6 +91,10 @@ jobs:
       - name: Test push.ps1
         run: pwsh -NoProfile -File tools/test-push.ps1
 
+      # The same for what reads the screen and touches it.
+      - name: Test drive.ps1
+        run: pwsh -NoProfile -File tools/test-drive.ps1
+
       # In small repositories of its own, with an arduino-cli that compiles nothing.
       - name: Test what flash.ps1 tells a build about its source
         run: pwsh -NoProfile -File tools/test-flash.ps1
