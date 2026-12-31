@@ -4499,6 +4499,9 @@ const CONVERTED = {
   "a number": ["obj", v => ({ w: v })],
   "a word": ["obj", v => ({ align: v })],
   "an end of a range": ["bar", v => ({ range: [0, v] })],
+  "an end of a range that is no array": ["bar", v => ({ range: { 0: 0, 1: v } })],
+  "a getter of a range that is no array": ["bar", v => ({ range: { 0: 0, get 1() { return +v; } } })],
+  "a getter of a range that is an array": ["bar", v => ({ range: Object.defineProperty([0, 0], 1, { get: () => +v }) })],
   "an option": ["dropdown", v => ({ options: ["a", v] })],
   "options that are no array": ["dropdown", v => ({ options: { length: 2, 0: "a", 1: v } })],
   "a text": ["label", v => ({ text: v })],
@@ -4610,14 +4613,15 @@ it("an object reaches the board as what it is converted to", () => {
     h("dropdown", { options: { length: 2, 0: "a", 1: word("b") }, value: number(1) }),
     h("dropdown", { options: ["a", word("b"), null], value: 1 }),
     h("switch", { value: {} }),
+    h("bar", { range: Object.freeze({ 0: number(6), 1: number(9) }) }),
   ];
   const tree = render(null);
   for (const how of ["made", "patched"]) {
     if (how === "patched") { tree.update(all.map(v => h(v.type))); }
     tree.update(all);
-    const [obj, typed, pair, like, list, on] = screen.kids;
+    const [obj, typed, pair, like, list, on, frozen] = screen.kids;
     eq([obj.props.align, flow(obj), obj.props.pad, obj.props.w], ["center", "column", 4, 9], how);
-    eq([typed.value(), pair.value()], [7, 5], how + ": ranges");
+    eq([typed.value(), pair.value(), frozen.value()], [7, 5, 6], how + ": ranges");
     eq([like.rows, like.value(), list.rows, on.value()], [["a", "b"], 1, ["a", "b", ""], true], how + ": the rest");
   }
 });
@@ -4630,6 +4634,80 @@ it("an object that a prop was sent as can be converted once the render is done",
   const range = { 0: 5, get 1() { kept = this; return 9; }, valueOf: () => 7 };
   render([h("obj", { color: { toString: () => "#ff0000" } }), h("bar", { range, value: 8 })]);
   eq([String(screen.kids[0].props.color), +kept, screen.kids[1].value()], ["#ff0000", 7, 8]);
+});
+
+// What gives the app a hold of the object that a prop is read from: a getter, which is called
+// on it. Each takes `keep` and gives the props of a <tag>.
+const KEPT = {
+  "an end of a range": ["bar", keep => ({ range: { 0: 5, get 1() { keep(this); return 9; }, valueOf: () => 7 } })],
+  "an end of angles": ["arc", keep => ({ angles: { get 0() { keep(this); return 5; }, 1: 9, valueOf: () => 7 } })],
+  "the length of options": ["dropdown", keep => ({ options: { get length() { keep(this); }, valueOf: () => 7 } })],
+  "the valueOf of an end": ["bar", keep => ({ range: [0, { get valueOf() { keep(this); return () => 7; } }] })],
+  "an end that is an object in one": ["bar", keep => ({ range: { 0: 0, 1: { get valueOf() { keep(this); return () => 7; } } } })],
+};
+
+// Where the app converts it later, each with a render on its way out in which something has
+// called .update() or .unmount(). `act` is that call, on the tree that is rendering.
+const CONVERTS = {
+  "a body": (ui, act, use) => ui.h(() => { act(); use(); return null; }),
+  "a function ref": (ui, act, use) => ui.h("label", { ref: w => { if (w) { act(); use(); } } }),
+  "a prop": (ui, act, use) => ui.h("obj", { pad: { valueOf() { act(); use(); return 1; } } }),
+  "a getter in a prop": (ui, act, use) => ui.h("bar", { range: { get 0() { act(); use(); return 1; }, 1: 5 } }),
+};
+
+for (const [what, [tag, props]] of Object.entries(KEPT)) for (const how of ["update", "unmount"]) for (const [where, el] of Object.entries(CONVERTS)) for (const which of ["its own tree", "another tree"]) {
+  it(`the object with ${what} is a number to ${where} after an .${how}() of ${which}`, () => reporting(async errors => {
+    const { ui, lv } = fresh();
+    const { h, render } = ui;
+    let kept, calls = 0;
+    const got = [];
+    const own = render(h(tag, props(o => { kept = o; })), lv.obj(lv.screen()));
+    ok(kept, "the app has it");
+    const tree = which === "its own tree" ? own : render(null, lv.obj(lv.screen()));
+    const act = () => { if (!calls++) tree[how](null); };
+    tree.update(el(ui, act, () => { if (!got.length) got.push(+kept, +kept); }));
+    eq([got, errors], [[7, 7], []]);
+  }));
+}
+
+for (const how of ["update", "unmount"]) it(`an object that a prop is being read from is a number to its own getter after an .${how}()`, () => reporting(async errors => {
+  for (const mounts of [true, false]) {
+    const { ui, screen } = fresh();
+    const { h, render } = ui;
+    const got = [];
+    const range = { 0: 5, get 1() { if (!got.length) { tree[how](h("bar", { value: 3 })); got.push(+this, this === range); } return 9; }, valueOf: () => 7 };
+    const tree = render(mounts ? null : h("bar"));
+    tree.update(h("bar", { range, value: 8 }));
+    eq([got, screen.kids.map(w => w.value()), errors], [[7, true], how === "update" ? [3] : [], []], mounts ? "made" : "patched");
+  }
+}));
+
+it("an object that a prop was read from is a number to a cleanup, an effect, a handler and a timer", () => reporting(async errors => {
+  const { ui, lv, screen, advance } = fresh();
+  const { h, render, useEffect, useInterval } = ui;
+  let kept, calls = 0;
+  const got = {}, range = { 0: 5, get 1() { kept = this; return 9; }, valueOf: () => 7 };
+  const take = name => { got[name] = [+kept, +kept]; };
+  const Child = () => {
+    useEffect(() => { take("effect"); return () => { if (!calls++) tree.update(null); take("cleanup"); }; }, []);
+    useInterval(() => take("timer"), 100);
+    return h("bar", { range, onClick: () => take("handler") });
+  };
+  const tree = render(h(Child));
+  screen.kids[0].handlers.click[0](screen.kids[0], 0, 0);
+  await advance(150);
+  tree.update(h("label"));
+  eq([got, calls, errors], [{ effect: [7, 7], handler: [7, 7], timer: [7, 7], cleanup: [7, 7] }, 1, []]);
+}));
+
+it("an object that a prop was read from can be a prop again", () => {
+  const { ui, screen } = fresh();
+  const { h, render } = ui;
+  let kept;
+  const range = { 0: 5, get 1() { kept = this; return 9; }, valueOf: () => 7 };
+  const tree = render(h("bar", { range }));
+  tree.update(h("bar", { range: kept, value: kept, pad: kept }));
+  eq([screen.kids[0].value(), screen.kids[0].props.pad], [7, 7]);
 });
 
 // A button gets its text again when what was in the way of it is gone, and that text may be
