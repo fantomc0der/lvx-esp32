@@ -233,7 +233,7 @@ function Test-Push([string]$Name, [hashtable]$Does, [int]$Code, [string[]]$Print
     if ($board.Opened -and -not $board.Closed) { $wrong += 'left the port open' }
     if ($board.Hung) { $wrong += "set no timeout for $($board.Hung) that hangs" }
     if ($board.MaxBurst -gt 256) { $wrong += "sent $($board.MaxBurst) bytes with no gap" }
-    if ($clock.Elapsed.TotalSeconds -gt ($given.TimeoutSec -as [int]) + 5) { $wrong += "took $($clock.Elapsed.TotalSeconds) s" }
+    if ($clock.Elapsed.TotalSeconds -gt ($given.TimeoutSec -as [int]) + 15) { $wrong += "took $($clock.Elapsed.TotalSeconds) s" }
     if ($board.Opened -and ($board.RtsEnable -or -not $board.DtrEnable)) { $wrong += 'set RTS or cleared DTR' }
     if ($wrong) {
         $script:fail++
@@ -258,7 +258,8 @@ try {
     Test-Push 'and so is the checksum' @{ sum = { param($b) $b.Quiet = 3000; "PASS late SUM 1 1`n", (& $Sum $b) } } 0 'PASS late', 'verified: ' $Whole
     Test-Push 'a line that starts like the checksum is not it' @{ sum = { param($b) "[repl] SUM 1 1 more`n", (& $Sum $b) } } 0 'SUM 1 1 more', 'verified: ' $Whole
     Test-Push '-NoVerify does not ask for the checksum' @{} 0 'eval ok', 'NoVerify set' 'app-begin app-end' @{ NoVerify = $true } 'verified'
-    Test-Push 'the time before app-begin and the upload do not count' @{ settle = { [Threading.Thread]::Sleep(1100) }; upload = { [Threading.Thread]::Sleep(1100) } } 0 'verified: ' $Whole $Quick
+    # Everything else has to fit into the time that is given, on a PC with other work too.
+    Test-Push 'the time before app-begin and the upload do not count' @{ settle = { [Threading.Thread]::Sleep(4100) }; upload = { [Threading.Thread]::Sleep(4100) } } 0 'verified: ' $Whole @{ TimeoutSec = 4 }
 
     Test-Push 'what the board says during the upload is read as it comes' @{ upload = { "chat`n" }; write = { param($b) if ($b.Out) { "unread`n" }; Say wrote 1 $b.Dest } } 0 'chat', 'verified: ' $Whole @{} 'unread'
     Test-Push 'a path with regex characters in it' @{} 0 'verified: ' $Whole @{ Dest = '/apps/x+(1).js' }
@@ -371,7 +372,7 @@ try {
         @('a CR before a CRLF', "foo();`r`r`n", ':1:7: line break U+000D', 'or write \u000D in a string'),
         @('U+2028', "`n// c$([char]0x2028)foo();", ':2:5: line break U+2028', 'QuickJS takes one that ends a // comment'),
         @('U+2029 at the very start', "$([char]0x2029)foo();`r", ':1:1: line break U+2029', 'or write \u2029 in a string'),
-        @('a NUL', "foo();`n'$([char]0)'", ':2:2: control character U+0000', 'takes it for the end of the script'),
+        @('a NUL', "foo();`n'$([char]0)'", ':2:2: control character U+0000', 'can take it for the end of the script'),
         @('app-end on a line of its own', "/*`r`napp-end`r`n*/", ":2: the board takes a line that is 'app-end' as a command", 'Indent the line'),
         @('app-begin with a path', "/*`napp-begin /x.js`n*/", ":2: the board takes a line that is 'app-begin /x.js'", 'Indent the line'),
         @('app-begin alone', 'app-begin', ":1: the board takes a line that is 'app-begin'", 'Indent the line'))

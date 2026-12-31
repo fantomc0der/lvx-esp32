@@ -213,11 +213,11 @@ function findSources() {
   return found;
 }
 
-// Control characters are the one thing `node --check` will not catch for us.
-// Node accepts a raw NUL inside a string literal; QuickJS's tokenizer rejects
-// it, so the file parses on the PC, survives the checksummed push intact, and
-// then fails to evaluate on the panel with a syntax error pointing at a line
-// that looks perfectly fine. Found exactly that way, once.
+// A control character is invisible in an editor, and `node --check` takes one in a
+// string or a comment. Most reach the script on the board too. A NUL does not always:
+// QuickJS looks past some comments for the next word, and that look ends at a NUL,
+// which is a syntax error on a line that looks perfectly fine. Firmware that goes by
+// the first NUL for the length of a script ends it there, in a comment with no error.
 function checkCharacters(path, text) {
   for (let i = 0; i < text.length; i++) {
     const c = text.charCodeAt(i);
@@ -226,7 +226,7 @@ function checkCharacters(path, text) {
     const col = i - text.lastIndexOf("\n", i - 1);
     throw new Error(
       `${path}:${line}:${col}: control character U+${c.toString(16).padStart(4, "0")} in the source.\n` +
-      `  Node accepts it, QuickJS does not — this would fail only on the board.`);
+      `  Node accepts it, and a NUL can end the script on the board. Write \\u${c.toString(16).padStart(4, "0")} in a string.`);
   }
 }
 

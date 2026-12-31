@@ -12,8 +12,9 @@
 //
 // write_file.cpp writes with open(), write() and close(), so the linker sends those
 // three here (see CMakeLists.txt) and they act on the same files. They can be told to
-// fail as a full card and a broken one do. Corruption, a re-mount and a card that is
-// pulled mid-read are not modelled, and stay the board's business.
+// fail as a full card and a broken one do, and the power can go between any two changes.
+// Corruption, a re-mount and a card that is pulled mid-read are not modelled, and stay the
+// board's business. So does a power cut in the middle of one change.
 #pragma once
 
 #include <stddef.h>
@@ -21,6 +22,7 @@
 
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "WString.h"
@@ -55,6 +57,9 @@ class File {
 
   // Directory iteration, as used by fs.list().
   File openNextFile();
+  // The path of the next one, without opening it, or "" after the last. Moves on by itself,
+  // as openNextFile() does.
+  String getNextFileName(bool *is_dir);
 
  private:
   FS *owner_ = nullptr;
@@ -71,10 +76,11 @@ class FS {
  public:
   File open(const char *path, const char *mode = FILE_READ);
   bool exists(const char *path);
+  // Takes a directory too, if it is empty.
   bool remove(const char *path);
   bool mkdir(const char *path);
-  // As FAT does it: nothing is replaced, and a directory takes what is in it along,
-  // even into itself.
+  // As FAT does it: nothing is replaced, the directory it goes to has to be there, and a
+  // directory takes what is in it along, even into itself.
   bool rename(const char *from, const char *to);
   const char *mountpoint();
 
@@ -82,12 +88,19 @@ class FS {
   // There is deliberately no host-side write helper: tests lay files down through
   // fs.write(), which exercises the binding on the way in rather than bypassing
   // the code under test.
-  // Also takes back the three below.
+  // Also takes back the ones below.
   void host_clear();
   // The most bytes that all files together can hold.
   void host_set_capacity(size_t bytes) { capacity_ = bytes; }
   // The next close() of a file that was written fails, as when the card is gone by then.
   void host_fail_close() { fail_close_ = true; }
+  // The next remove() or rename() fails and changes nothing.
+  void host_fail_remove() { fail_remove_ = true; }
+  void host_fail_rename() { fail_rename_ = true; }
+  // Only this many changes still happen, as when the power goes after them: a file made or
+  // emptied, a piece of a text written, a file removed or renamed, a directory made. Says
+  // how many were left.
+  size_t host_cut_after(size_t changes) { std::swap(changes, changes_left_); return changes; }
   // mountpoint() is null, as before the core's begin() and after its end().
   void host_unmount() { unmounted_ = true; }
 
@@ -107,6 +120,9 @@ class FS {
   std::string mountpoint_;
   size_t capacity_ = SIZE_MAX;
   bool fail_close_ = false;
+  bool fail_remove_ = false;
+  bool fail_rename_ = false;
+  size_t changes_left_ = SIZE_MAX;
   bool unmounted_ = false;
 
   // Path -> contents. A directory is any prefix of a stored path, plus any
@@ -114,6 +130,7 @@ class FS {
   std::map<std::string, std::vector<uint8_t>> files_;
   std::vector<std::string> dirs_;
 
+  bool may_change();
   bool is_directory(const std::string &path) const;
   std::vector<std::string> children_of(const std::string &path) const;
 };

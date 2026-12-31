@@ -33,7 +33,7 @@ Inside the binding library, one file owns correctness and the rest own vocabular
 | `bindings_lv.cpp` | the `lv` global: widget constructors, props, widget methods |
 | `bindings_sys.cpp` | the `sys` global |
 | `bindings_fs.cpp` | the `fs` global |
-| `write_file.h`, `write_file.cpp` | writing a file for `fs.write()`, `fs.append()` and an upload, which goes past the core's `File` because that says nothing about an error in what it writes last |
+| `write_file.h`, `write_file.cpp` | writing a file for `fs.write()`, `fs.append()` and an upload, which goes past the core's `File` because that says nothing about an error in what it writes last; for an upload also putting it in the place of the old file, and finishing that after a power cut |
 | `bindings_wifi.cpp` | the `wifi` global and `fetch` |
 | `build_info.cpp` | [which source the firmware was built from](build-and-deploy.md#which-build-a-board-runs), in a file by itself because it is compiled again for every build |
 | `wifi_retry.h` | when the Wi-Fi supervisor retries, and after how many attempts the network counts as gone; no radio in it, so the host build tests it |
@@ -102,9 +102,11 @@ loop()  (forever)
 3. `/app.js` on the 9.9 MB FATFS partition.
 4. `kFallbackScript`, compiled into `jsvm_app.cpp`.
 
+Before the first of these, `finishUploads()` looks for [an upload that was cut off](build-and-deploy.md#when-an-upload-is-cut-off) and finishes or removes it, so the search finds a whole launcher.
+
 Both filesystems are mounted once by the sketch and handed to `jsvm_app_begin()`, which is what lets scripts have a real `fs` API. The tradeoff is hot-swapping: changing cards needs a reset.
 
-The script source is read into a PSRAM buffer, evaluated, and freed; QuickJS copies what it needs during compilation. A script that throws during its top-level evaluation is reported with its stack, torn down, and replaced by the launcher, or by the fallback screen if it is the launcher, so a syntax error in `app.js` cannot leave the board dark or wedged. One that [does not return](#script-that-does-not-return) is treated the same.
+The script source is read into a PSRAM buffer, evaluated with the length that was read, and freed; QuickJS copies what it needs during compilation. A script that throws during its top-level evaluation is reported with its stack, torn down, and replaced by the launcher, or by the fallback screen if it is the launcher, so a syntax error in `app.js` cannot leave the board dark or wedged. One that [does not return](#script-that-does-not-return) is treated the same.
 
 ## Anatomy of a call, JavaScript into C
 
