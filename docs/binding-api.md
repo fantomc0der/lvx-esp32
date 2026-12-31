@@ -933,13 +933,36 @@ Everything but `list`, `read` and `size` returns a boolean, and `false` comes wi
 
 ### What a write promises
 
-**`fs.write()` is not atomic.** It empties the file first and then fills it, so a reset or a power cut in between leaves it empty or cut short. (An upload over serial [does it another way](build-and-deploy.md#when-an-upload-is-cut-off).) `fs.append()` leaves what was there alone, and only what it adds can be cut short.
+**`fs.write()` is not atomic.** What a reset or a power cut in the middle of it leaves depends on the size, and is never the front of the new text with the end of the old one behind it:
 
-**`true` means that the filesystem took all of the text and closed the file without an error.** `false` can come from a full card or one that is no longer there, and then a part of the text may be in the file: after `fs.write()` what was there before is gone, and after `fs.append()` it is still there, with whatever did fit behind it. So writing once more is right after `fs.write()`, and can leave half a line in front of the new one after `fs.append()`.
+- **When the old text and the new one both fit into the first sector of the file** (4096 bytes in flash, 512 on a card), the new one goes over the old one. The file then has the old text, or the new one, or the new one with spaces behind it if it is the shorter, or cut to the old length if it is the longer. `JSON.parse()` does not mind the spaces. If the power goes in the very moment in which that sector is written, about 40 ms in flash, the text can also be damaged: cut short with characters behind it that make no sense, or with wrong characters in it.
+- **Otherwise** the file is emptied first and then filled, so it is left empty or cut short.
 
-**Flash is much slower than a card.** On this board a small `fs.write()` took about 20 ms on the card and 300 ms in flash, a small `fs.append()` 6 ms and 80 ms, and an `fs.rename()` 6 ms and 45 ms. `fs.size()` took 1 to 2 ms on either. Nothing is drawn meanwhile, so an app that may run without a card should not write while something moves.
+An upload over serial [does it another way](build-and-deploy.md#when-an-upload-is-cut-off). `fs.append()` leaves what was there alone, and what it adds can be cut short. But the sector that the file ends in is written again with it, so in flash the same moment can damage up to 4095 bytes before it.
 
-For a file that must survive a power cut, such as settings, keep two and write them one after the other. One of them is whole at any moment, and half an object does not parse:
+**`true` means that the filesystem took all of the text and closed the file without an error**, or, for a small `fs.write()`, that the file held just this text already, and then nothing is written. `false` can come from a full card or one that is no longer there, and then a part of the text may be in the file: after `fs.write()` what was there before may be gone, and after `fs.append()` it is still there, with whatever did fit behind it. So writing once more is right after `fs.write()`, and can leave half a line in front of the new one after `fs.append()`.
+
+**Flash is much slower than a card, and nothing is drawn and no touch is read while a call runs.** These are medians on this board, in milliseconds:
+
+| | Card | Flash | Sectors in flash |
+|---|---|---|---|
+| `fs.write()`, old and new text in the first sector | 8 | 78 | 2 |
+| `fs.write()` of the text that is there already, in the first sector | 2 | 2 | 0 |
+| `fs.write()` of 100 bytes to a new file | 15 | 214 | 5 |
+| `fs.write()` of 5,000 bytes over 5,000 | 24 | 332 | 8 |
+| `fs.write()` of 64 KB over 64 KB | 46 | 840 | 22 |
+| `fs.append()` of 60 bytes | 6 | 76 | 2 |
+| `fs.append()` of 60 bytes past the end of a sector | 8 | 200 | 5 |
+| `fs.rename()` | 5 | 49 | 1 |
+| `fs.remove()` of a small file | 9 | 132 | 3 |
+
+The time in flash is that of its sectors. Whatever changes in one, all 4096 bytes are erased and written again, which takes 30 to 45 ms. The filesystem changes the sector with the text, the one with the directory entry and, when a file gets longer by a sector, shorter by one, or is new, both copies of its table of sectors. Every 16th sector takes twice as long, because wear levelling moves one. So in an app that may run without a card:
+
+- **Keep state in one small file and write all of it with `fs.write()`.** Up to 4096 bytes that costs what an `fs.append()` does, and a file that is appended to grows, costs more each time it enters a new sector, and has to be emptied some day. `fs.append()` is for a log.
+- **Leave the file there.** Removing it and making it again takes 350 ms in place of 80. There is no need to compare the text with what is in the file first, since `fs.write()` does.
+- **Do not write while something moves.** [Wait until a person has stopped changing the value](#doing-something-once-a-person-stops-changing-it), and write what is still waiting [when the app is left](#when-the-app-is-left). The handlers have 2 seconds for that, which is enough in flash for some twenty small writes, or for two files of 64 KB.
+
+For a file that must survive a power cut, such as settings, keep two and write them one after the other. One of them is whole at any moment, and half an object does not parse. What this does not cover is a cut in the moment in which flash writes the sector with the names of the files, which can cost all the files of that directory:
 
 ```js
 const FILES = ["/settings.bak", "/settings.json"];
