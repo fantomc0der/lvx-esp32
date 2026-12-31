@@ -392,32 +392,48 @@ function rowsOf(options) {
   return (typeof options === "string" ? options : options.join("\n")).split("\n");
 }
 
-// The props whose conversion can run script or throw, each with the PropReader method that
+// The props that the board asks a props object for, each with the PropReader method that
 // reads it in read_props() in the C: "" has those of every kind, and the rest are by tag.
 export const READS = {
   "": { w: "size", h: "size", align: "word", x: "number", y: "number", text: "text", font: "number",
         range: "pair", value: "value", pad: "number", radius: "number", flex: "word",
-        border: "number", textAlign: "theme_word", gap: "theme_number", opacity: "theme_fraction" },
+        flexAlign: "flex_align", border: "number", textAlign: "theme_word", gap: "theme_number", opacity: "theme_fraction",
+        bg: "theme_fill", color: "color", borderColor: "color", fixedDigits: "flag", scroll: "flag", hidden: "flag",
+        clickable: "flag" },
   label: { longMode: "word" },
-  arc: { rotation: "number", angles: "pair", arcWidth: "theme_number" },
+  button: { disabled: "flag" },
+  row: { disabled: "flag" },
+  checkbox: { disabled: "flag" },
+  slider: { disabled: "flag", indicatorColor: "theme_color", knobColor: "theme_color" },
+  switch: { disabled: "flag", indicatorColor: "theme_color", knobColor: "theme_color" },
+  bar: { indicatorColor: "theme_color" },
+  arc: { rotation: "number", angles: "pair", arcWidth: "theme_number", disabled: "flag", knob: "flag",
+         trackColor: "theme_color", indicatorColor: "theme_color", knobColor: "theme_color" },
   chart: { points: "held_number", divs: "pair" },
   tabview: { bar: "number" },
-  roller: { options: "options", visibleRows: "number" },
-  dropdown: { options: "options" },
+  roller: { options: "options", visibleRows: "number", disabled: "flag", infinite: "flag" },
+  dropdown: { options: "options", disabled: "flag" },
   led: { brightness: "held_number" },
-  spinner: { duration: "number", sweep: "number", arcWidth: "theme_number" },
-  textarea: { placeholder: "text", maxLength: "number" },
+  spinner: { duration: "number", sweep: "number", arcWidth: "theme_number", trackColor: "theme_color",
+             indicatorColor: "theme_color" },
+  textarea: { placeholder: "text", maxLength: "number", disabled: "flag", password: "flag", oneLine: "flag" },
 };
+
+// The methods that never run script and never throw: an object is true, or no color.
+export const PLAIN = ["flag", "color", "theme_color", "theme_fill"];
 
 // A value as the board converts it, before it looks at the widget. What cannot run script is
 // returned as it was given, so that w.props has what the app wrote, but for a pair: the board
 // reads entries 0 and 1 of anything, and a number, a boolean or a Symbol has none, which is 0.
+// Those of a `flexAlign` that is no string are read as well, and not converted.
 function convert(tag, how, v) {
   if (how === "value")
     how = tag === "textarea" ? "text" : [...RANGED, "roller", "dropdown", "tabview"].includes(tag) ? "number" : null;
   let to = v;
+  if (PLAIN.includes(how)) return v;
   if (how === "text" || how === "word" || how === "theme_word") to = `${v}`;
   else if (how === "pair") return [+v[0], +v[1]];
+  else if (how === "flex_align") return typeof v === "string" ? v : [v[0], v[1]];
   else if (how === "options") {
     const { length } = v;
     if (length !== undefined) to = Array.from({ length }, (_, i) => `${v[i]}`);
@@ -531,10 +547,13 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
 
   const die = () => { throw new TypeError("widget has been deleted"); };
 
-  // The C layer's `has()` check: undefined and null mean "not given".
+  // The C layer's `has()` check: undefined and null mean "not given". It asks for all
+  // of READS, so one that p does not have is looked for in what p inherits from.
   function readProps(tag, p) {
-    const given = [];
-    for (const k in p) {
+    const given = [], keys = new Set();
+    for (const k in p) keys.add(k);
+    for (const k in { ...READS[""], ...READS[tag] }) keys.add(k);
+    for (const k of keys) {
       const v = p[k];
       if (v !== undefined && v !== null) given.push([k, convert(tag, READS[""][k] ?? READS[tag]?.[k], v)]);
     }
