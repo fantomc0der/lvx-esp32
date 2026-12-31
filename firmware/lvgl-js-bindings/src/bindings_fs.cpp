@@ -43,7 +43,8 @@ static fs::FS *resolve(const char *path, const char **out_path) {
   return g_sd ? g_sd : g_flash;
 }
 
-// Every entry point needs the same unwrap-and-resolve, so it lives here.
+// Every entry point needs the same unwrap-and-resolve, so it lives here, and with it the
+// question whether there is time left for it.
 // Leaves a JS exception pending and returns false when it fails.
 static bool arg_path(JSContext *ctx, JSValueConst v, fs::FS **out_fs,
                      const char **out_path, const char **out_cstr) {
@@ -58,6 +59,10 @@ static bool arg_path(JSContext *ctx, JSValueConst v, fs::FS **out_fs,
   if (**out_path != '/') {
     JS_FreeCString(ctx, raw);
     JS_ThrowTypeError(ctx, "path must be absolute, e.g. \"/apps/clock.js\"");
+    return false;
+  }
+  if (!jsvm_in_time(ctx)) {
+    JS_FreeCString(ctx, raw);
     return false;
   }
   *out_fs = fs_ptr;

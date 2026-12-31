@@ -68,7 +68,7 @@ void setup() {
 
 void loop() {
   lv_timer_handler();
-  jsvm_pump();          // promise reactions; without this .then() never fires
+  jsvm_pump();          // promise reactions, and the timers' next turn; without this neither goes on
   if (jsvm_script_ended()) jsvm_stop();  // it hung; start another here if you have one
   delay(5);
 }

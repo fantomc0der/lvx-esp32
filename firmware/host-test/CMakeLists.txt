@@ -130,6 +130,7 @@ set(HOST_BINDINGS_SOURCES
   stubs/host_stubs.cpp
   stubs/fs_stub.cpp
   stubs/preferences_stub.cpp
+  stubs/script_call_watch.cpp
   host_harness.cpp
 )
 add_library(host_bindings STATIC ${HOST_BINDINGS_SOURCES})
@@ -173,6 +174,11 @@ foreach(lib host_bindings host_bindings_wifi host_bindings_heap host_bindings_ar
   # fs_stub.cpp answers the first three for the paths of its filesystems, and host_stubs.cpp
   # the last from the clock that the tests move.
   target_link_options(${lib} INTERFACE -Wl,--wrap=open,--wrap=write,--wrap=close,--wrap=gettimeofday)
+  # What the layer uses of the engine that can run script: see stubs/script_call_watch.cpp.
+  foreach(fn NewContext Eval Call ExecutePendingJob GetPropertyStr GetPropertyUint32
+          SetPropertyStr SetPropertyUint32 ToCStringLen2 ToInt32 ToInt64 ToFloat64)
+    target_link_options(${lib} INTERFACE -Wl,--wrap=JS_${fn})
+  endforeach()
 endforeach()
 
 # ---- tests ------------------------------------------------------------------
@@ -180,10 +186,20 @@ enable_testing()
 
 # One binary per suite: a crash under ASan takes the process down, so separate
 # binaries mean one failing suite still lets the others report.
-foreach(suite test_ownership test_props test_reentrancy test_reuse test_reload test_exit test_runaway test_app test_remote
+#
+# test_runaway_arenas is test_runaway once more, with the engine that has its own pages.
+# Under ASan every small allocation goes through a hook that looks at the time, which would
+# hide a native function that does not ask for it.
+foreach(suite test_ownership test_props test_reentrancy test_reuse test_reload test_exit test_runaway
+        test_runaway_arenas test_timers test_app test_remote
         test_modules test_wifi test_wifi_retry test_depth test_degenerate test_lvgl_memory
         test_memory test_memory_arenas)
-  add_executable(${suite} tests/${suite}.cpp)
+  if(suite STREQUAL test_runaway_arenas)
+    add_executable(${suite} tests/test_runaway.cpp)
+    target_compile_definitions(${suite} PRIVATE SUITE="test_runaway_arenas")
+  else()
+    add_executable(${suite} tests/${suite}.cpp)
+  endif()
   if(suite STREQUAL test_app OR suite STREQUAL test_remote OR suite STREQUAL test_wifi)
     target_sources(${suite} PRIVATE ${BINDINGS_DIR}/jsvm_app.cpp)
   endif()
@@ -191,7 +207,7 @@ foreach(suite test_ownership test_props test_reentrancy test_reuse test_reload t
     target_link_libraries(${suite} PRIVATE host_bindings_wifi)
   elseif(suite STREQUAL test_lvgl_memory)
     target_link_libraries(${suite} PRIVATE host_bindings_heap)
-  elseif(suite STREQUAL test_memory_arenas)
+  elseif(suite MATCHES "_arenas$")
     target_link_libraries(${suite} PRIVATE host_bindings_arenas)
   else()
     target_link_libraries(${suite} PRIVATE host_bindings)
@@ -207,6 +223,7 @@ foreach(suite test_ownership test_props test_reentrancy test_reuse test_reload t
   # up asserting something other than what it reads as asserting.
   target_compile_options(${suite} PRIVATE -Wall -Wextra -Wno-unused-parameter)
   target_compile_definitions(${suite} PRIVATE
+    BINDINGS_PATH="${BINDINGS_DIR}"
     UI_RUNTIME_PATH="${FIRMWARE_DIR}/../app/lib/ui.js"
     BINDING_API_PATH="${FIRMWARE_DIR}/../docs/binding-api.md"
     DEPTH_PROBE_PATH="${FIRMWARE_DIR}/../app/depth-probe.js")
