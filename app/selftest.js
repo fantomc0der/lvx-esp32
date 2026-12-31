@@ -464,16 +464,14 @@ check("a field holds maxLength characters, a password too", () => {
   return got.every(g => g === "long,othe,°•°•,°•,longer,lon") || got.join(" / ");
 });
 
-// Its button cannot be seen from here. What can is that LVGL's 48 KB pool does not fill
-// up with them: firmware that leaves the button halts in this check, out of memory.
+// Its button cannot be seen from here. What can is that it takes no memory of LVGL's.
 check("a deleted tab page takes its button along", () => {
   const tabs = lv.tabview(scr, { w: 100, h: 60, bar: 20, hidden: true });
-  // check() prints once this returns, so a board that halts here would only fall silent.
-  console.log("next: a deleted tab page takes its button along (a halt here means it did not)");
-  for (let i = 0; i < 300; i++) tabs.addTab("tab " + i).delete();
+  const addAndDelete = n => { for (let i = 0; i < n; i++) tabs.addTab("tab " + i).delete(); return sys.info().lvglFree; };
+  const taken = addAndDelete(10) - addAndDelete(100);
   const at = tabs.addTab("last").index();
   tabs.delete();
-  return at === 0;
+  return at === 0 && taken < 1000 || `index ${at}, ${taken} bytes taken`;
 });
 
 // A deleted widget's event binding must be released by the LV_EVENT_DELETE
@@ -972,8 +970,46 @@ check("sys.backlight still accepts 0 deliberately", () => {
 });
 check("console.log accepts many args", () => { console.log("  (console ok)", 1, true); return true; });
 
+// ---------------------------------------------------------------- LVGL's memory
+//
+// Firmware that does not stop a script in time halts or restarts in one of these.
+
+// Runs fn until it throws a RangeError, and answers how often it did not.
+const untilFull = fn => {
+  for (let n = 0; n < 1e5; n++) {
+    try { fn(n); } catch (e) { if (e instanceof RangeError) return n; throw e; }
+  }
+  throw new Error("it never threw");
+};
+const memoryIs = what => console.log(`  (${what}: ${sys.info().lvglFree} bytes of LVGL's memory free)`);
+
+check("sys.info() reads LVGL's free memory, and a widget takes some", () => {
+  const before = sys.info().lvglFree, w = lv.keyboard(scr, { hidden: true }), during = sys.info().lvglFree;
+  w.delete();
+  const after = sys.info().lvglFree;
+  return during < before - 1000 && after > before - 500 || [before, during, after].join();
+});
+check("a text too long for LVGL is a RangeError that changes nothing", () => {
+  const field = lv.textarea(scr, { hidden: true, password: true, value: "was" });
+  const roller = lv.roller(scr, { hidden: true, infinite: true, options: ["was"], value: 0 }), list = lv.list(scr, { hidden: true });
+  const long = "a".repeat(9e5), some = "a".repeat(9e4);  // one that fits in no way, and one that does not fit as often as it is copied
+  const seen = [() => lv.label(scr, { text: long }), () => list.add(long), () => field.set({ placeholder: long }),
+                () => field.value(some), () => field.set({ value: some }), () => roller.set({ options: [some] })]
+    .map(fn => { try { fn(); return "nothing"; } catch (e) { return e.name; } });
+  seen.push(field.value(), list.add("fits").index());
+  for (const w of [field, roller, list]) w.delete();
+  return String(seen) === "RangeError,".repeat(6) + "was,0" || String(seen);
+});
+check("too many timers are a RangeError", () => {
+  const timers = [];
+  const n = untilFull(() => timers.push(lv.timer(1e6, () => {})));
+  for (const t of timers) t.stop();
+  lv.timer(1e6, () => {}).stop();
+  return n > 1000 || n;
+});
+
 // ---------------------------------------------------------------- async
-let asyncPending = 6;
+let asyncPending = 7;
 const asyncDone = () => { if (--asyncPending === 0) switchApps(); };
 
 // REGRESSION: a timer that stops itself. Stopping your own timer from inside its
@@ -1098,6 +1134,37 @@ const drawing = lv.timer(100, () => {
     crampedBox.delete();
     return boxes.every(b => b.w === 60 && b.h === 60) || JSON.stringify(boxes);
   });
+  asyncDone();
+});
+
+// A list of an app that never stops adding to it, and boxes in one that puts each into the
+// last. LVGL needs memory and stack to draw as well, and memory to change what is there, so
+// that is tried while it is full.
+let crowd, nest, crowded = 0, nested = 0;
+const crowding = lv.timer(100, () => {
+  if (!crowd) {
+    nest = lv.obj(scr, { w: 100, h: 60 });
+    let inner = nest;
+    nested = untilFull(() => { inner = lv.obj(inner, { w: "100%", h: "100%", pad: 0, border: 0 }); });
+    console.log(`  (${nested} boxes inside one another)`);
+    crowd = lv.list(scr, { w: 200, h: 172 });
+    crowded = untilFull(i => crowd.add("row " + i));
+    memoryIs(`${crowded} rows`);
+    console.log("next: drawing them (a halt or a restart here means that LVGL had no memory or stack left)");
+    return;
+  }
+  crowding.stop();
+  check("a script that makes too many widgets gets a RangeError, and the board goes on", () => {
+    const full = untilFull(() => crowd.add("one more"));
+    crowd.set({ pad: 2, bg: "#203040" }).on("click", () => {});
+    crowd.clean();
+    const again = crowd.add("room again").index();
+    crowd.delete();
+    nest.delete();
+    memoryIs("cleaned");
+    return crowded > 200 && full <= 1 && again === 0 || [crowded, full, again].join();
+  });
+  check("widgets too deep inside one another are a RangeError", () => nested >= 35 && nested < 100 || nested);
   asyncDone();
 });
 

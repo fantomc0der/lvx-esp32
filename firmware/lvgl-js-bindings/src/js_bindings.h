@@ -77,6 +77,18 @@ void jsvm_repl_line(const char *src);
 // was ended. Call once per loop(), after lv_timer_handler().
 void jsvm_pump();
 
+// ---- when LVGL fails --------------------------------------------------------
+
+// What a board's lv_conf.h gives LV_ASSERT_HANDLER, in place of LVGL's endless loop. Says
+// so on Serial and restarts the board. A script that makes too many widgets gets a
+// RangeError long before this. What is left for it is a single thing too large to draw.
+extern "C" void jsvm_lvgl_failed(void);
+
+// The script that ran when jsvm_lvgl_failed() last restarted the board, if that is what
+// started it this time, or null. Starting it again would most likely end the same way.
+// The supervisor asks this. It has an answer from boot on.
+const char *jsvm_failed_script();
+
 // ---- storage ---------------------------------------------------------------
 
 // Registers the filesystems the fs.* bindings operate on. Paths are relative

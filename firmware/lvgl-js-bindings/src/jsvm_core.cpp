@@ -30,12 +30,14 @@
 //
 // Reasoning and the teardown-order rationale: docs/runtime-architecture.md.
 
+#include <esp_attr.h>
 #include <esp_heap_caps.h>
+#include <esp_system.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
 #include "jsvm_internal.h"
-#include <lvgl_private.h>  // whether a press is still in progress
+#include <lvgl_private.h>  // whether a press is still in progress, and how layers are allocated
 
 // ---------------------------------------------------------------- VM state
 
@@ -120,6 +122,121 @@ void jsvm_call_reporting(JSValue fn, int argc, JSValueConst *argv) {
   JSValue r = JS_Call(jsvm_ctx, fn, JS_UNDEFINED, argc, argv);
   if (JS_IsException(r)) jsvm_report_exception();
   JS_FreeValue(jsvm_ctx, r);
+}
+
+// ---------------------------------------------------------------- LVGL's memory
+
+// LVGL keeps every widget, style and text in a heap of its own, and draws with what is
+// left of it. An allocation that fails there comes back as no error: LVGL runs
+// LV_ASSERT_HANDLER, or goes on with a null pointer. So a script is stopped before that,
+// while there is still room to draw.
+//
+// The first LV_MEM_SIZE bytes are LVGL's own, in internal RAM. LV_MEM_POOL_EXPAND_SIZE
+// more come from PSRAM, if a board's lv_conf.h gives a size there. LVGL takes the smallest
+// free block that is large enough, so PSRAM is used once internal RAM has none.
+
+#if LV_USE_STDLIB_MALLOC == LV_STDLIB_BUILTIN
+
+// All of it, or 0 before the first script.
+static size_t g_lvgl_heap = 0;
+
+static size_t lvgl_heap_size() {
+  lv_mem_monitor_t mon;
+  lv_mem_monitor(&mon);
+  return mon.total_size;
+}
+
+static void grow_lvgl_heap() {
+  g_lvgl_heap = lvgl_heap_size();
+#if LV_MEM_POOL_EXPAND_SIZE > 0
+  if (g_lvgl_heap > LV_MEM_SIZE) return;  // an earlier script's start did
+  void *pool = heap_caps_malloc(LV_MEM_POOL_EXPAND_SIZE, MALLOC_CAP_SPIRAM);
+  if (pool) lv_mem_add_pool(pool, LV_MEM_POOL_EXPAND_SIZE);
+  else Serial.printf("[js] no PSRAM for LVGL's heap, which stays at %u bytes\n", (unsigned)g_lvgl_heap);
+  g_lvgl_heap = lvgl_heap_size();
+#endif
+}
+
+bool jsvm_lvgl_room(JSContext *ctx, JsvmLvglUse use, size_t bytes) {
+  // LVGL's own count of what is taken, since lv_mem_monitor() goes round every block there
+  // is, and a script that makes a thousand widgets would have it do so a thousand times.
+  const size_t used = LV_GLOBAL_DEFAULT()->tlsf_state.cur_used;
+  const size_t kept = g_lvgl_heap / (use == JsvmLvglUse::kMake ? 2 : 4);
+  if (used + kept + bytes <= g_lvgl_heap) {
+    // A long text needs its bytes in one piece, and so does what LVGL draws a shadow or a
+    // rounded corner with. LVGL keeps a few things from one script to the next, and those can
+    // lie anywhere.
+    if (void *block = lv_malloc(g_lvgl_heap / 8 + bytes)) {
+      lv_free(block);
+      return true;
+    }
+  }
+  lv_mem_monitor_t mon;
+  lv_mem_monitor(&mon);
+  JS_ThrowRangeError(ctx, "out of memory for widgets: %u of LVGL's %u bytes are left, which it needs to draw",
+                     (unsigned)mon.free_size, (unsigned)g_lvgl_heap);
+  return false;
+}
+
+#else  // an allocator of the board's own choosing, whose limits are its own
+
+static void grow_lvgl_heap() {}
+bool jsvm_lvgl_room(JSContext *, JsvmLvglUse, size_t) { return true; }
+
+#endif
+
+// LVGL goes down into a widget's children by calling itself, to lay them out and to draw them.
+// A plain container in another takes some 500 bytes of the task's stack a level, and what is at
+// the bottom has to be drawn on what is left.
+static const size_t kStackPerLevel = 768;
+
+bool jsvm_nesting_ok(JSContext *ctx, lv_obj_t *parent, size_t levels) {
+  const size_t most = g_script_stack / kStackPerLevel;
+  for (lv_obj_t *at = parent; at; at = lv_obj_get_parent(at)) levels++;
+  if (levels <= most) return true;
+  JS_ThrowRangeError(ctx, "too many widgets inside one another: %u is the most", (unsigned)most);
+  return false;
+}
+
+// What ran when LVGL failed, for the supervisor to read after the restart. It keeps its
+// value over one, and holds anything at all after the power was off.
+static const uint32_t kFailedMark = 0x4C56474C;
+RTC_NOINIT_ATTR static struct { uint32_t mark; char script[128]; } g_failed;
+
+static char g_script_name[sizeof(g_failed.script)];
+
+extern "C" void jsvm_lvgl_failed(void) {
+  // Nothing in LVGL can be used from here on: it may be in the middle of anything.
+  Serial.printf("\n[js] LVGL failed while %s ran, most often for want of memory. Restarting\n",
+                g_script_name[0] ? g_script_name : "no script");
+  Serial.flush();
+  memcpy(g_failed.script, g_script_name, sizeof(g_failed.script));
+  g_failed.mark = kFailedMark;
+  esp_restart();
+}
+
+const char *jsvm_failed_script() {
+  static char script[sizeof(g_failed.script)];
+  if (g_failed.mark == kFailedMark && esp_reset_reason() == ESP_RST_SW)
+    memcpy(script, g_failed.script, sizeof(script));
+  g_failed.mark = 0;
+  return script[0] ? script : nullptr;
+}
+
+// For a layer that it has no memory for, LVGL raises no assert: it tries again for ever.
+static lv_draw_buf_malloc_cb_t g_draw_buf_malloc = nullptr;
+
+static void *draw_buf_malloc(size_t bytes, lv_color_format_t cf) {
+  void *buf = g_draw_buf_malloc(bytes, cf);
+  if (!buf) jsvm_lvgl_failed();
+  return buf;
+}
+
+static void watch_draw_buffers() {
+  lv_draw_buf_handlers_t *handlers = lv_draw_buf_get_handlers();
+  if (handlers->buf_malloc_cb == draw_buf_malloc) return;
+  g_draw_buf_malloc = handlers->buf_malloc_cb;
+  handlers->buf_malloc_cb = draw_buf_malloc;
 }
 
 // ---------------------------------------------------------------- app switching
@@ -446,12 +563,17 @@ static JSValue js_timer_restart(JSContext *ctx, JSValueConst this_val, int, JSVa
   TimerBinding *b = static_cast<TimerBinding *>(JS_GetOpaque(this_val, g_timer_class));
   if (!b) return JS_UNDEFINED;
   b->again = true;
-  if (b->t) lv_timer_reset(b->t);
-  else timer_start(b);
+  if (b->t) {
+    lv_timer_reset(b->t);
+    return JS_UNDEFINED;
+  }
+  if (!jsvm_lvgl_room(ctx, JsvmLvglUse::kChange)) return JS_EXCEPTION;
+  timer_start(b);
   return JS_UNDEFINED;
 }
 
 JSValue jsvm_create_timer(JSContext *ctx, int32_t ms, bool once, JSValueConst fn) {
+  if (!jsvm_lvgl_room(ctx, JsvmLvglUse::kMake)) return JS_EXCEPTION;
   JSValue self = JS_NewObjectClass(ctx, g_timer_class);
   if (JS_IsException(self)) return self;
   // From the engine's heap, which is what decides when it collects handles that only
@@ -615,6 +737,10 @@ uint8_t jsvm_backlight() { return g_backlight; }
 
 bool jsvm_start(const char *src, const char *filename) {
   if (g_rt) jsvm_stop();
+
+  grow_lvgl_heap();
+  watch_draw_buffers();
+  strncpy(g_script_name, filename, sizeof(g_script_name) - 1);
 
   // Report the pool the VM draws from, since that is what decides whether
   // startup can succeed at all. A bare "failed" here is very hard to act on.

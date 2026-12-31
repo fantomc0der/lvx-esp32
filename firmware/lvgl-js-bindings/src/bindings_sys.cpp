@@ -84,6 +84,9 @@ static JSValue js_sys_info(JSContext *ctx, JSValueConst, int, JSValueConst *) {
   snprintf(lvgl_ver, sizeof(lvgl_ver), "%d.%d", LVGL_VERSION_MAJOR, LVGL_VERSION_MINOR);
   JS_SetPropertyStr(ctx, o, "lvgl", JS_NewString(ctx, lvgl_ver));
   JS_SetPropertyStr(ctx, o, "quickjs", JS_NewString(ctx, JS_GetVersion()));
+  lv_mem_monitor_t mon;
+  lv_mem_monitor(&mon);
+  JS_SetPropertyStr(ctx, o, "lvglFree", JS_NewUint32(ctx, mon.free_size));
   return o;
 }
 

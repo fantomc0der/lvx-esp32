@@ -61,6 +61,23 @@ lv_obj_t *jsvm_arg_widget(JSContext *ctx, JSValueConst v, const lv_obj_class_t *
 // data that script cannot take away.
 const lv_obj_class_t *jsvm_arg_class(JSContext *ctx, JSValueConst v);
 
+// ---------------------------------------------------------------- LVGL's memory and stack
+// What a binding is about to have LVGL allocate for a script: something new, or a change
+// to something that is there. New things stop first, with half of LVGL's heap still free,
+// so that an app which has made all it can goes on being able to change it. Changes stop at
+// a quarter, which is what is always left for drawing.
+enum class JsvmLvglUse { kMake, kChange };
+
+// False with a RangeError pending if LVGL has not that much left. `bytes` is what the
+// binding asks for beyond a few hundred bytes: the texts, which a script can make as long as
+// it likes. Call it before LVGL is changed, and nothing of the script runs in it unless it
+// fails.
+bool jsvm_lvgl_room(JSContext *ctx, JsvmLvglUse use, size_t bytes = 0);
+
+// False with a RangeError pending if a widget made in `parent`, and `levels` - 1 more inside
+// it, would be deeper down than LVGL has the stack to draw.
+bool jsvm_nesting_ok(JSContext *ctx, lv_obj_t *parent, size_t levels = 1);
+
 // ---------------------------------------------------------------- arguments
 // A value converted to text, which is let go with this object, so that no return
 // between the conversion and the use can leak it.

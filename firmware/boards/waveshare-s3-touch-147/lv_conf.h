@@ -71,8 +71,9 @@
     /** Size of memory available for `lv_malloc()` in bytes (>= 2kB) */
     #define LV_MEM_SIZE (48 * 1024U) /**< [bytes] */
 
-    /** Size of the memory expand for `lv_malloc()` in bytes */
-    #define LV_MEM_POOL_EXPAND_SIZE 0
+    /** Size of the memory expand for `lv_malloc()` in bytes.
+     *  The binding layer takes it from PSRAM, and LVGL uses it once the 48 KB above are full. */
+    #define LV_MEM_POOL_EXPAND_SIZE (512 * 1024U)
 
     /** Set an address for the memory pool instead of allocating it as a normal array. Can be in external SRAM too. */
     #define LV_MEM_ADR 0     /**< 0: unused*/
@@ -511,7 +512,13 @@
 
 /** Add a custom handler when assert happens e.g. to restart MCU. */
 #define LV_ASSERT_HANDLER_INCLUDE <stdint.h>
-#define LV_ASSERT_HANDLER while(1);     /**< Halt by default */
+#define LV_ASSERT_HANDLER jsvm_lvgl_failed();  /**< Says so and restarts: see js_bindings.h */
+#ifndef __ASSEMBLY__
+#ifdef __cplusplus
+extern "C"
+#endif
+void jsvm_lvgl_failed(void);
+#endif
 
 /*-------------
  * Debug
