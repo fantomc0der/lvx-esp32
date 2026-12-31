@@ -590,10 +590,9 @@ function make(inst, create) {
   if (holder && owner.tag !== holder)
     throw new Error("<" + tag + "> must be a direct child of <" + holder + ">");
   if (!holder && HOST_TAGS.indexOf(tag) < 0) throw new Error("unknown element <" + tag + ">");
-  guard(create);
   untilOver(() => {
     if (!holder) {
-      inst.w = lv[tag](inst.box, create);
+      inst.w = lv[tag](inst.box, guard(create));
       inst.gone = false;
       return;
     }
@@ -602,11 +601,13 @@ function make(inst, create) {
       inst.w = "text" in create ? owner.w.add(create.text) : owner.w.add();
       delete create.text;
     } else {
-      inst.w = owner.w.addTab(noText(create.name) ? "" : String(create.name));
+      create.name = tabName(create);
+      if (working.over) return;
+      inst.w = owner.w.addTab(create.name);
       delete create.name;
     }
     inst.gone = false;
-    if (Object.keys(create).length) inst.w.set(create);
+    if (Object.keys(create).length) inst.w.set(guard(create));
   });
 }
 
@@ -614,20 +615,26 @@ function make(inst, create) {
 // object by its toString() or valueOf(), or by its entries. One of those that calls .update()
 // would have the props of this render written over those of that one, all in the same call. So
 // each object is sent as one that is read the same way and then throws OVER if that is what
-// it did, upon which the C layer writes nothing. That goes for the entries of an object too.
+// it did, upon which the C layer writes nothing. That goes for its entries too, and for an
+// array and a function, which are objects like any other here.
 //
 // Only the C layer may have what is sent, or the app could convert it later and be thrown the
-// OVER of another render. So a getter in the app's object is called on that object itself.
+// OVER of another render. So a getter in the app's object is called on that object itself, and
+// so is one that the app has put on Array.prototype. The C layer asks the props for every key
+// it knows, so what holds them has no prototype, where it could come to such a getter as well.
+// Nor may a builtin have it, which an app can replace, and to QuickJS a template literal is a
+// call of String.prototype.concat(). guard() itself runs nothing of the app's, not even a
+// getter on Object.prototype that for...in would come to, because untilOver() has looked.
 const OVER = {};
 
 function guard(props) {
-  for (const k in props) props[k] = guarded(props[k]);
-  return props;
+  const all = { __proto__: null, ...props };
+  for (const k in all) all[k] = guarded(all[k]);
+  return all;
 }
 
 function guarded(v) {
-  if (typeof v !== "object" || v === null) return v;
-  if (Array.isArray(v)) return Array.from(v, guarded);
+  if (Object(v) !== v) return v;
   const sent = to => {
     if (working && working.over) throw OVER;   // the fake lv keeps some that the board drops
     return to;
@@ -937,8 +944,7 @@ function diffProps(inst, oldVnode, newVnode) {
   if (newText !== oldText) { patchProps.text = newText || ""; any = true; }
   if (hintOf(newProps) !== hintOf(oldProps)) { patchProps.placeholder = hintOf(newProps) || ""; any = true; }
 
-  guard(patchProps);   // before untilOver() looks, because an entry of an array can be a getter
-  if (any) untilOver(() => inst.w.set(patchProps));
+  if (any) untilOver(() => inst.w.set(guard(patchProps)));
   if (bare) untilOver(() => inst.w.clean());
 }
 
