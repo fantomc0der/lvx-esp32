@@ -122,7 +122,8 @@ static JSValue fs_write_common(JSContext *ctx, int argc, JSValueConst *argv, boo
   const char *data = JS_ToCStringLen(ctx, &len, argv[1]);
   if (!data) { JS_FreeCString(ctx, raw); return JS_EXCEPTION; }
 
-  const bool ok = jsvm_write_file(*fs_ptr, path, data, len, append);
+  const bool ok = jsvm_write_file(*fs_ptr, path, data, len, append,
+                                  fs_ptr == g_flash ? kJsvmFlashSector : kJsvmCardSector);
   JS_FreeCString(ctx, data);
   JS_FreeCString(ctx, raw);
   return JS_NewBool(ctx, ok);
