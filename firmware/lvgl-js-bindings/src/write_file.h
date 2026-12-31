@@ -4,12 +4,13 @@
 #include <FS.h>
 
 // What FatFs writes in one piece: on a card, and on a flash partition, where the core is
-// built with one of the two sizes that wear levelling has.
+// built with one of the two sizes that wear levelling has. A core that does not say which
+// gets the smaller, because one that is too large is not safe: see jsvm_write_file().
 constexpr size_t kJsvmCardSector = 512;
 #ifdef CONFIG_WL_SECTOR_SIZE
 constexpr size_t kJsvmFlashSector = CONFIG_WL_SECTOR_SIZE;
 #else
-constexpr size_t kJsvmFlashSector = 4096;
+constexpr size_t kJsvmFlashSector = 512;
 #endif
 
 // Writes len bytes to the file, or adds them at its end. The path is absolute and has

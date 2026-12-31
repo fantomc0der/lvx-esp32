@@ -16,6 +16,7 @@
 
 #include "stubs/FS.h"
 #include "stubs/Preferences.h"
+#include "write_file.h"
 
 using namespace host_test;
 
@@ -658,9 +659,25 @@ void fs_write_over_a_file() {
                 "console.log('close=' + [fs.write('/f', 'two'), fs.write('/f', 'six'), fs.read('/f')]);", "close=false,true,six");
   g_sd.host_set_capacity(5);
   expect_output("fs: and when only a part of the text fits",
-                "console.log('part=' + [fs.write('/f', '123456'), fs.write('/f', '12345'), fs.read('/f')]);", "part=false,true,12345");
+                "console.log('part=' + [fs.write('/f', '123456'), fs.write('/f', '54321'), fs.read('/f')]);", "part=false,true,54321");
   g_sd.host_clear();
   g_flash.host_clear();
+
+  // This file is compiled without the size that wear levelling has, as a port can be.
+  check_eq("fs: a sector of flash whose size is not known is taken for the smallest", static_cast<int>(kJsvmFlashSector), 512);
+}
+
+// Half of a text is a text too, and an app would go on with it as if it were all.
+void fs_read_that_comes_up_short() {
+  g_sd.host_clear();
+  jsvm_set_filesystem(&g_sd, &g_flash);
+  expect_output("fs: a file to read", "console.log('there=' + fs.write('/f', '[1,2]\\n[3,4]'));", "there=true");
+  for (const size_t bytes : {0, 5, 10}) {
+    g_sd.host_cut_read(bytes);
+    expect_output(("fs: read() is null when only " + std::to_string(bytes) + " of 11 bytes come").c_str(),
+                  "console.log('short=' + [fs.read('/f') === null, fs.size('/f'), fs.read('/f') === '[1,2]\\n[3,4]']);", "short=true,11,true");
+  }
+  g_sd.host_clear();
 }
 
 void fs_size_and_rename() {
@@ -1011,6 +1028,7 @@ int main() {
   fs_without_a_filesystem_throws();
   fs_write_says_when_a_text_is_not_stored();
   fs_write_over_a_file();
+  fs_read_that_comes_up_short();
   fs_size_and_rename();
 
   const int rc = report("test_modules");
