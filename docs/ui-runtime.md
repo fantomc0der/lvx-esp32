@@ -55,11 +55,11 @@ It is not free of the panel, either. Fonts do not scale, the corner button still
 
 ## Elements
 
-Tag names are the `lv` maker names, so there is no second vocabulary and nothing to keep in sync: `<slider>` is `lv.slider()`, and every prop in [binding-api.md's props table](binding-api.md#props) works exactly as it does there. An attribute that is neither one of those, an event prop, `key`, `ref`, `children` nor, on an input, [`defaultValue`](#controlled-inputs) fails `tools/check-js-api.mjs`, and so does a prop that does nothing on that tag (`<label points={8} />`). It reads the `.jsx` itself, skips what a `{...spread}` carries and the props of your own components, and on `<row>` and `<tab>` checks only that the prop exists.
+Tag names are the `lv` maker names, so there is no second vocabulary and nothing to keep in sync: `<slider>` is `lv.slider()`, and every prop in [binding-api.md's props table](binding-api.md#props) works exactly as it does there. An attribute that is neither one of those, an event prop, `key`, `ref`, `children` nor, on an input, [`defaultValue`](#controlled-inputs) fails `tools/check-js-api.mjs`, and so does a prop that does nothing on that tag (`<label points={8} />`). It reads the `.jsx` itself, skips what a `{...spread}` carries and the props of your own components. A `<tab>` takes there what an `<obj>` does.
 
 | Tag | |
 |---|---|
-| `<obj>` `<button>` `<label>` `<slider>` `<switch>` `<arc>` `<list>` `<chart>` `<tabview>` `<textarea>` `<keyboard>` `<bar>` `<checkbox>` `<roller>` `<dropdown>` `<spinner>` `<led>` | the seventeen makers |
+| `<obj>` `<button>` `<label>` `<slider>` `<switch>` `<arc>` `<list>` `<chart>` `<tabview>` `<textarea>` `<keyboard>` `<bar>` `<checkbox>` `<roller>` `<dropdown>` `<spinner>` `<led>` `<box>` | the eighteen makers |
 | `<row>` | a list row. Only valid directly inside a `<list>`, because the widget comes from `list.add(text)` rather than from a maker |
 | `<tab name="…">` | a tabview tab, and likewise only inside a `<tabview>`. Its children go into the content container `addTab()` returns |
 | `<>…</>` | a fragment: several elements where one is expected, with no container widget |
@@ -226,7 +226,7 @@ Switching between screens is where this matters most:
 {screen === "setup" && <Setup />}
 ```
 
-Only one of the two is ever there, so both have the same place, and the one that comes is matched against the one that goes. Different components are safe: the old one is unmounted and the new one starts afresh. Two bare `<obj>`s are not, and neither is one `<Page>` with different props. The second screen then goes on in the widgets and the state of the first, with whatever was typed into a field that has no `value`, and with a `bg` or any other prop that [does not go back](#limits) if it sets none itself. Write a component for each screen, or give each a `key`.
+Only one of the two is ever there, so both have the same place, and the one that comes is matched against the one that goes. Different components are safe: the old one is unmounted and the new one starts afresh. Two bare `<obj>`s are not, and neither is one `<Page>` with different props. The second screen then goes on in the widgets and the state of the first, with whatever was typed into a field that has no `value`, and with a `color` or any other prop that [does not go back](#limits) if it sets none itself. Write a component for each screen, or give each a `key`.
 
 ## Hooks
 
@@ -429,7 +429,7 @@ Five limits are real and worth reading before you hit them:
 | Prop | Goes back to |
 |---|---|
 | `text`, `placeholder` | nothing. Without a `text` the children [count again](#elements) |
-| `hidden`, `password`, `oneLine`, `infinite` | `false` |
+| `hidden`, `disabled`, `password`, `oneLine`, `infinite` | `false` |
 | `knob` | `true` |
 | `scroll`, `clickable` | what [the tag](binding-api.md#touch-and-scrolling) starts as |
 | `flex` | what [the tag](binding-api.md#touch-and-scrolling) starts as. Where that is `"none"`, it is `"row"` if there is a `flexAlign`, which turns flex on by itself |
@@ -442,15 +442,17 @@ Five limits are real and worth reading before you hit them:
 | `duration`, `sweep` | `1000` and `200` |
 | `x`, `y` | `0`, each without moving the other |
 | `align` | `"top-left"`, or `"bottom-mid"` for a `<keyboard>`, which is where each is without one. `x` and `y` stay, as offsets from there |
-| `indicatorColor`, `knobColor`, `arcWidth` | `"theme"`, which is [what the theme gives them](binding-api.md#the-filled-part-and-the-knob) |
+| `indicatorColor`, `knobColor`, `trackColor`, `arcWidth` | `"theme"`, which is [what the theme gives them](binding-api.md#the-filled-part-and-the-knob) |
+| `bg`, `opacity`, `gap`, `textAlign` | `"theme"`, which is what the tag starts with. For the `bg` of a `<box>` that is [none](binding-api.md#a-box-and-a-card) |
+| `longMode` | `"wrap"` |
 
-Every other prop stays as it was last given. For those, pass a value both ways: `bg={active ? BLUE : GREY}`, not `bg={active ? BLUE : null}`. They are:
+Every other prop stays as it was last given. For those, pass a value both ways: `color={active ? BLUE : GREY}`, not `color={active ? BLUE : null}`. They are:
 
-- **`bg`, `color`, `font`, `pad`, `radius`, `border`, `borderColor`.** What a widget starts with there comes from the theme, and for these `.set()` has nothing that takes a style back.
+- **`color`, `font`, `pad`, `radius`, `border`, `borderColor`.** What a widget starts with there comes from the theme, and for these `.set()` has nothing that takes a style back.
 - **`w`, `h`, `visibleRows` and a tabview's `bar`.** What they start as depends on the kind of widget or on the display, and no value stands for it.
 - **`value` and `options`.** They are what the widget holds and not how it is set up, and [an input keeps what it holds](#controlled-inputs).
 
-**`false` is a value, except where a prop takes a word or a pair.** For `flex`, `flexAlign`, `align`, `range`, `angles` and `divs`, and for the colors that have one to go back to, `indicatorColor` and `knobColor`, it is the same as `null`, so `flex={wrap && "row"}` is safe to write when `wrap` is a boolean. With a number or a string there, `0`, `NaN` or `""` goes to the board instead: a `flex` or an `align` then keeps its last value, a pair is read as `[0, 0]`, a `flexAlign` turns flex on, and a color is black. So write `count > 0 && "row"`, not `count && "row"`. A prop that is a number takes it as 0, so `border={outlined && 2}` has no border when it is off, and `brightness={on && 200}` is dark and not back at 255, and `arcWidth={wide && 20}` has no line at all. Any other colour, a `font` or `options` of `false` is ignored, which leaves the last one.
+**`false` is a value, except where a prop takes a word or a pair, or can go back to the theme.** For `flex`, `flexAlign`, `align`, `longMode`, `range`, `angles` and `divs`, and for every prop that goes back to `"theme"` in the table above, it is the same as `null`, so `flex={wrap && "row"}` and `opacity={dim && 0.5}` are safe to write when `wrap` and `dim` are booleans. With a number or a string there, `0`, `NaN` or `""` goes to the board instead: a `flex` or an `align` then keeps its last value, a pair is read as `[0, 0]`, a `flexAlign` turns flex on, a color is black, and an `opacity` of `0` hides the widget. So write `count > 0 && "row"`, not `count && "row"`. Any other prop that is a number takes `false` as 0, so `border={outlined && 2}` has no border when it is off, and `brightness={on && 200}` is dark and not back at 255. Any other color, a `font` or `options` of `false` is ignored, which leaves the last one.
 
 **A new `<tab>` can only go last.** LVGL adds a tab at the end of the bar and cannot move it. So a `<tab>` that goes takes its page and its place in the bar, the others keep their widgets and, without a `value`, [the one that is shown stays](binding-api.md#widget-methods), and one that comes after all the others joins them. A `<tab>` that comes before one that stays, or two that change places, replace the whole `<tabview>`, which then shows its first tab, or the one its [`value`](#controlled-inputs) or `defaultValue` names. A `<tab>` with another `name` is another tab. Give tabs that come and go a `key`: without one they are matched by position, as any children are, so the tabs after a gap are made again. A `<tab>` that is rendered by a component of its own inside the `<tabview>` is not looked for there: when that component changes what it renders, a new tab goes last wherever the component stands.
 

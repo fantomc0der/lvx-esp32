@@ -1165,6 +1165,7 @@ const struct { const char *tag; bool refused; const char *use; } kKinds[] = {
     {"dropdown", false, "w.set({ options: ['c', 'd'], value: 1 }); w.value()"},
     {"spinner", false, "w.set({ duration: 500 })"},
     {"led", false, "w.value(true); w.value()"},
+    {"box", false, "lv.label(w, {})"},
     {"list row", false, "w.set({ text: 'again' })"},
     {"tab page", false, "tabs.addTab('again'); tabs.set({ bar: 20 })"},
     {"screen", false, "lv.label(w, {})"},
@@ -1805,6 +1806,7 @@ const Handled kHandled[] = {
     {"dropdown", "lv.dropdown(box, { w: 120, options: ['a', 'b', 'c', 'd'], value: 1 })", "click change pressing press longpress release ready cancel"},
     {"spinner", "lv.spinner(box, { w: 80, h: 80, clickable: true })", "click change pressing press longpress release"},
     {"led", "lv.led(box, { w: 80, h: 80, clickable: true })", kTouchOnly},
+    {"box", "lv.box(box, { w: 200, h: 80, clickable: true })", kTouchOnly},
     {"list row", "lv.list(box, { w: 200, h: 80 }).add('row')", kTouchOnly},
     {"tab page", "tabs(lv.tabview(box, { w: 300, h: 110 }))", kTouchOnly},
 };
@@ -2035,6 +2037,14 @@ void a_dropdown_raises_cancel_only_when_its_list_closes() {
          host_tick(50);
        },
        ""},
+      {"a script that disables it while it is open", [](Finger &f, lv_obj_t *dd) {
+         f.tap_middle(dd, 50);
+         jsvm_repl_line("d.set({ disabled: true })");
+         check("cancel: a disabled dropdown has no list open", !lv_dropdown_is_open(dd));
+         f.tap_middle(dd, 50);
+         check("cancel: nor opens it", !lv_dropdown_is_open(dd));
+         jsvm_repl_line("d.set({ disabled: false })");
+       }, "ready "},
       {"a tap, and new options", [](Finger &f, lv_obj_t *dd) {
          f.tap_middle(dd, 50);
          f.tap_middle(dd, 50);
@@ -2127,7 +2137,9 @@ void nothing_a_script_does_raises_change() {
       const keys = [];
       w.set(new Proxy({}, { get(_, k) { if (!keys.includes(k)) keys.push(k); } }));
       const values = { w: [90, 250, "50%"], h: [40, 100], pad: [3, 9], border: [1, 3],
-                       options: [["x", "y", "z", "b"], ["b"], "x\ny"], range: [[50, 90], [0, 20], [0, 100]] };
+                       options: [["x", "y", "z", "b"], ["b"], "x\ny"], range: [[50, 90], [0, 20], [0, 100]],
+                       bg: ["#123456", "none", "theme"], textAlign: ["right", "theme"], opacity: [0.5, 0, "theme"],
+                       longMode: ["dots", "scroll", "circular", "clip", "wrap"] };
       const any = [1, 0, 4, true, false, "a longer text", "", [1, 3]];
       for (const k of keys)
         for (const v of values[k] ?? any) step(`${k}: ${JSON.stringify(v)}`, () => w.set({ [k]: v }));
@@ -2519,12 +2531,192 @@ void hold(const Hold &h, lv_obj_t *w, const char *from) {
   host_tick(700);
 }
 
+// The kinds that read_props() reads `disabled` for, CAN_BE_DISABLED in tools/lv-mock.mjs.
+bool can_be_disabled(const Handled &k) {
+  for (const char *tag : {"button", "list row", "slider", "switch", "arc", "checkbox", "roller", "dropdown", "textarea"})
+    if (strcmp(k.tag, tag) == 0) return true;
+  return false;
+}
+
+// No gesture gets anything out of one, or changes it, and once it is enabled again each does
+// what it did before.
+void a_disabled_widget_hears_nothing() {
+  for (auto &k : kHandled) {
+    if (!can_be_disabled(k)) continue;
+    for (auto &g : kGestures) {
+      if (strncmp(g.name, "typed", 5) == 0) continue;  // which touch a keyboard
+      const std::string name = std::string("disabled: ") + k.tag + " by " + g.name;
+      std::string plain;
+      for (const bool disabled : {false, true}) {
+        lv_obj_t *w = make_handled(k, false, kHearAll);
+        draw_a_frame();
+        Finger finger;
+        if (disabled) {
+          jsvm_repl_line("w.set({ disabled: true })");
+          g.make(finger, w);
+          draw_a_frame();
+          check_js((name + ", hears nothing").c_str(), "take()", "");
+          check_js((name + ", keeps its value").c_str(), "w.value() === first", "true");
+          jsvm_repl_line("w.set({ disabled: false }); box.bounds()");
+          lv_obj_scroll_to_y(lv_obj_get_child(lv_obj_get_child(lv_screen_active(), 0), 0), 0, LV_ANIM_OFF);
+          draw_a_frame();
+        }
+        g.make(finger, w);
+        const size_t mark = host_serial_mark();
+        jsvm_repl_line("console.log('heard=' + take() + ';' + w.value())");
+        std::string heard = host_serial_since(mark);
+        heard = heard.substr(heard.find("heard="));
+        if (disabled) check((name + ", and then as ever").c_str(), heard == plain);
+        plain = heard;
+        jsvm_stop();
+        host_settle();
+      }
+    }
+  }
+}
+
+// A disabled field takes no key, while the keyboard goes on with those that are its own.
+void a_disabled_field_is_not_typed_into() {
+  check("disabled field: script evaluates", run_script(R"JS(
+    globalThis.a = lv.textarea(lv.screen(), { value: "x", disabled: true });
+    globalThis.kb = lv.keyboard(lv.screen(), {}).target(a);
+    globalThis.heard = [];
+    for (const e of ["change", "ready", "cancel"]) { a.on(e, () => heard.push("a " + e)); kb.on(e, () => heard.push("kb " + e)); }
+    globalThis.take = () => a.value() + ":" + heard.splice(0).join();
+  )JS"));
+  lv_obj_t *kb = on_screen(&lv_keyboard_class);
+  for (const char *key : {"q", " ", ".", LV_SYMBOL_BACKSPACE, LV_SYMBOL_NEW_LINE, LV_SYMBOL_LEFT, LV_SYMBOL_RIGHT}) {
+    check((std::string("disabled field: there is a key ") + key).c_str(), press_key(kb, key));
+    check_js((std::string("disabled field: not typed into by ") + key).c_str(), "take()", "x:kb change");
+  }
+  check("disabled field: the letters go to capitals", press_key(kb, "ABC") && press_key(kb, "Q"));
+  check("disabled field: and to digits", press_key(kb, "1#") && press_key(kb, "7"));
+  check("disabled field: and back", press_key(kb, "abc") && press_key(kb, "q"));
+  jsvm_repl_line("take()");
+  press_key(kb, LV_SYMBOL_OK);
+  check_js("disabled field: the tick is heard", "take()", "x:kb ready,a ready,kb change");
+  press_key(kb, LV_SYMBOL_KEYBOARD);
+  check_js("disabled field: and the key to leave", "take()", "x:kb cancel,a cancel,kb change");
+  jsvm_repl_line("a.set({ disabled: false })");
+  press_key(kb, "q");
+  check_js("disabled field: once it is enabled it is typed into", "a.value()", "xq");
+  jsvm_stop();
+  host_settle();
+}
+
+// It takes the touch and does nothing with it, while what is inside goes on as ever.
+void a_disabled_widget_stands_in_the_way() {
+  check("disabled: script evaluates", run_script(R"JS(
+    globalThis.heard = [];
+    const hear = (w, name) => w.on("click", () => heard.push(name));
+    const back = hear(lv.button(lv.screen(), { w: 300, h: 160 }), "back");
+    const front = hear(lv.button(back, { w: 200, h: 100, disabled: true }), "front");
+    hear(lv.switch(front, { w: 60, h: 30 }), "inside");
+  )JS"));
+  Finger finger;
+  draw_a_frame();
+  lv_obj_t *front = lv_obj_get_child(on_screen(&lv_button_class), 0), *inside = lv_obj_get_child(front, 0);
+  lv_obj_update_layout(front);
+  finger.tap(front->coords.x2 - 5, front->coords.y2 - 5, 50);
+  check_js("disabled: what is behind does not get the touch", "heard.join()", "");
+  finger.tap_middle(inside, 50);
+  check_js("disabled: what is inside does", "heard.join()", "inside");
+  jsvm_stop();
+  host_settle();
+}
+
+// What a box groups is touched as if the box were not there, until it is told to be clickable.
+void a_touch_goes_through_a_box() {
+  for (const bool clickable : {false, true}) {
+    check("box: script evaluates", run_script((std::string(R"JS(
+      globalThis.heard = [];
+      const b = lv.button(lv.screen(), { w: 200, h: 100 }).on("click", () => heard.push("button"));
+      lv.box(b, { w: 150, h: 60)JS") + (clickable ? ", clickable: true" : "") + R"JS( }).on("click", () => heard.push("box"));
+    )JS").c_str()));
+    Finger finger;
+    draw_a_frame();
+    finger.tap_middle(lv_obj_get_child(on_screen(&lv_button_class), 0), 50);
+    check_js("box: a tap on it", "heard.join()", clickable ? "box" : "button");
+    jsvm_stop();
+    host_settle();
+  }
+}
+
+// LVGL looks for what to scroll from the widget under the finger upwards, and a box that
+// is not clickable is never that widget. So a drag on its labels goes to what is behind.
+void a_box_that_scrolls_is_dragged_when_it_is_clickable() {
+  static const struct { const char *props; int child; bool scrolls; const char *heard; } kDrags[] = {
+      // The children are a label and a button. -1 is below both, on the box itself.
+      {"scroll: true", 0, false, "behind"},  {"scroll: true, clickable: true", 0, true, "box"},
+      {"scroll: true", -1, false, "behind"}, {"scroll: true, clickable: true", -1, true, "box"},
+      {"scroll: true", 1, true, "button"},   {"scroll: true, clickable: true", 1, true, "button"},
+      {"clickable: true", 0, false, "box"},  {"", 1, false, "button"},
+  };
+  for (auto &d : kDrags) {
+    const std::string name = std::string("box: { ") + d.props + " } dragged on " +
+                             (d.child < 0 ? "itself" : d.child ? "a button" : "a label");
+    check((name + ", script evaluates").c_str(), run_script((std::string(R"JS(
+      globalThis.heard = [];
+      const behind = lv.obj(lv.screen(), { w: 300, h: 160, pad: 0, scroll: false }).on("press", () => heard.push("behind"));
+      const b = lv.box(behind, { w: 200, h: 100, )JS") + d.props + R"JS( }).on("press", () => heard.push("box"));
+      lv.label(b, { text: "one", w: 100, h: 30 });
+      lv.button(b, { y: 30, w: 100, h: 30 }).on("press", () => heard.push("button"));
+      lv.label(b, { text: "last", y: 200 });
+    )JS").c_str()));
+    Finger finger;
+    draw_a_frame();
+    lv_obj_t *box = nth_child({0, 0});
+    lv_obj_t *on = d.child < 0 ? nullptr : lv_obj_get_child(box, d.child);
+    Finger::at = {box->coords.x1 + 50, on ? on->coords.y1 + 15 : box->coords.y1 + 80};
+    Finger::down = true;
+    host_tick(40);
+    for (int i = 0; i < 6; i++) { Finger::at.y -= 8; host_tick(20); }
+    lift();
+    host_tick(600);
+    check_eq((name + ", scrolls").c_str(), lv_obj_get_scroll_y(box) > 0, d.scrolls);
+    check_js((name + ", who has the press").c_str(), "heard.join()", d.heard);
+    jsvm_stop();
+    host_settle();
+  }
+
+  // The example under "A box and a card" in docs/binding-api.md.
+  check("box: a column of labels, script evaluates", run_script(R"JS(
+    const lines = lv.box(lv.screen(), { w: "100%", h: 100, flex: "column", gap: 4, scroll: true, clickable: true });
+    for (let i = 1; i <= 20; i++) lv.label(lines, { text: "Line " + i });
+  )JS"));
+  Finger finger;
+  draw_a_frame();
+  drag_across(lv_obj_get_child(nth_child({0}), 2), 0, -8);
+  check("box: a column of labels scrolls by a drag on one", lv_obj_get_scroll_y(nth_child({0})) > 0);
+  jsvm_stop();
+  host_settle();
+}
+
+// LVGL scrolls the text of a field that is disabled, and the field hears nothing of it.
+void a_disabled_field_can_be_scrolled() {
+  check("disabled field: script evaluates", run_script(R"JS(
+    globalThis.heard = [];
+    globalThis.t = lv.textarea(lv.screen(), { w: 200, h: 80, disabled: true, value: "1\n2\n3\n4\n5\n6\n7\n8\n9\n10" });
+    for (const e of ["press", "pressing", "longpress", "release", "click", "change"]) t.on(e, () => heard.push(e));
+  )JS"));
+  Finger finger;
+  draw_a_frame();
+  lv_obj_t *t = on_screen(&lv_textarea_class);
+  lv_obj_scroll_to_y(t, 0, LV_ANIM_OFF);
+  drag_across(t, 0, -8);
+  check("disabled field: a drag scrolls its text", lv_obj_get_scroll_y(t) > 0);
+  check_js("disabled field: and is not heard", "heard.join()", "");
+  jsvm_stop();
+  host_settle();
+}
+
 // Taken off every kind of widget in the middle of a touch, from every handler of its own
 // that the touch runs and from outside.
 void a_press_ends_when_the_widget_stops_taking_them() {
   const char *const kOff[] = {"w.set({ clickable: false })", "w.set({ hidden: true })", "box.set({ hidden: true })",
                               "w.set({ clickable: false }).set({ clickable: true })",
-                              "w.set({ hidden: true }).set({ hidden: false })"};
+                              "w.set({ hidden: true }).set({ hidden: false })", "w.set({ disabled: true })",
+                              "w.set({ disabled: true }).set({ disabled: false })"};
   for (auto &k : kHandled) {
     for (auto &h : kHolds) {
       if (*h.tag && strcmp(h.tag, k.tag) != 0) continue;
@@ -2553,6 +2745,7 @@ void a_press_ends_when_the_widget_stops_taking_them() {
         const bool outside = strcmp(from, "script") == 0 || strcmp(from, "timer") == 0;
         if (!outside && ("," + plain + ",").find(std::string(",") + from + ",") == std::string::npos) continue;
         for (const char *off : kOff) {
+          if (strstr(off, "disabled") && !can_be_disabled(k)) continue;
           const std::string name = std::string("press ends: ") + k.tag + " touched on " + h.on + " by " +
                                    std::to_string(h.dx) + "," + std::to_string(h.dy) + ", " + off + " from " + from;
           Finger finger;
@@ -2568,7 +2761,7 @@ void a_press_ends_when_the_widget_stops_taking_them() {
           check_js((name + ", the value stays").c_str(), "w.value() === kept", "true");
           check((name + ", it is not left pressed").c_str(),
                 !lv_obj_has_state(w, static_cast<lv_state_t>(LV_STATE_PRESSED | LV_STATE_SCROLLED)));
-          jsvm_repl_line("w.set({ clickable: true, hidden: false }); box.set({ hidden: false }); "
+          jsvm_repl_line("w.set({ clickable: true, hidden: false, disabled: false }); box.set({ hidden: false }); "
                          "if (first !== undefined) w.value(first)");
           check((name + ", it is as it was made").c_str(), w->flags == flags);
           if (lv_obj_check_type(w, &lv_tabview_class)) lv_tabview_set_active(w, 0, LV_ANIM_OFF);
@@ -3843,6 +4036,12 @@ int main() {
   only_an_arc_with_a_knob_can_be_dragged();
   a_drag_ends_when_the_knob_goes();
   a_press_ends_when_the_widget_stops_taking_them();
+  a_disabled_widget_hears_nothing();
+  a_disabled_field_is_not_typed_into();
+  a_disabled_widget_stands_in_the_way();
+  a_touch_goes_through_a_box();
+  a_box_that_scrolls_is_dragged_when_it_is_clickable();
+  a_disabled_field_can_be_scrolled();
   a_scroll_ends_with_its_press();
   only_the_press_ends();
   a_prop_of_the_runtime_ends_a_press();

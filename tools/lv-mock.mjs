@@ -37,10 +37,11 @@
 //   * A tabview's value is its active tab, held to the tabs there are. One past the last
 //     is remembered until a person or a script picks another tab, or a tab is deleted.
 //   * A textarea's text is cut to maxLength characters, whichever of the two came first.
-//   * A chart's `points` and an arc's `arcWidth` are held to what the board allows, in
-//     w.props, and an arc's `angles` are brought within a turn or two of the circle there.
-//   * `indicatorColor`, `knobColor` and `arcWidth` are "theme" in w.props once given that,
-//     and what is no color leaves the last one.
+//   * A chart's `points`, an `arcWidth`, a `gap` and an `opacity` are held to what the board
+//     allows, in w.props, and an arc's `angles` are brought within a turn or two of the
+//     circle there.
+//   * The props that take "theme" have that in w.props once given it. What is no color, no
+//     `opacity`, or none of the names of a `textAlign` or a `longMode` leaves the last one.
 //   * .on() takes the names that the board takes, on any widget, and throws for another.
 //     fire() throws as well for an event that this kind of widget never raises (RAISES).
 //   * .index(n) counts a negative n from the end, and does nothing for one that is out
@@ -58,7 +59,8 @@
 //   * A finger reaches a widget that is clickable and is not hidden, nor inside one that
 //     is, and an arc needs its knob too. Most kinds are made clickable (MADE_WITHOUT has
 //     the rest). fire() of a touch, change() and goToTab() throw for one it cannot reach.
-//     A textarea is changed by a keyboard, which types into one however it is.
+//     A textarea is changed by a keyboard, which types into one however it is, unless it
+//     is disabled. `disabled` does nothing for a kind that is not in CAN_BE_DISABLED.
 //   * A `flexAlign` turns flex on, in a row, except for a widget that was told
 //     `flex: "none"`. What a widget's children are laid out by is flow().
 //   * Timers run by advance() come due, and take their turns, the way LVGL's do. A
@@ -343,14 +345,15 @@ function rowsOf(options) {
 export const READS = {
   "": { w: "size", h: "size", align: "word", x: "number", y: "number", text: "text", font: "number",
         range: "pair", value: "value", pad: "number", radius: "number", flex: "word",
-        border: "number" },
+        border: "number", textAlign: "theme_word", gap: "theme_number", opacity: "theme_fraction" },
+  label: { longMode: "word" },
   arc: { rotation: "number", angles: "pair", arcWidth: "theme_number" },
   chart: { points: "held_number", divs: "pair" },
   tabview: { bar: "number" },
   roller: { options: "options", visibleRows: "number" },
   dropdown: { options: "options" },
   led: { brightness: "held_number" },
-  spinner: { duration: "number", sweep: "number" },
+  spinner: { duration: "number", sweep: "number", arcWidth: "theme_number" },
   textarea: { placeholder: "text", maxLength: "number" },
 };
 
@@ -361,7 +364,7 @@ function convert(tag, how, v) {
   if (how === "value")
     how = tag === "textarea" ? "text" : [...RANGED, "roller", "dropdown", "tabview"].includes(tag) ? "number" : null;
   let to = v;
-  if (how === "text" || how === "word") to = `${v}`;
+  if (how === "text" || how === "word" || how === "theme_word") to = `${v}`;
   else if (how === "pair") return [+v[0], +v[1]];
   else if (how === "options") {
     const { length } = v;
@@ -380,9 +383,20 @@ const MAX_CHART_POINTS = 1024;
 // kMaxArcWidth in the C.
 const MAX_ARC_WIDTH = 100;
 
-// The colors that go back to the theme's. Of the others, `bg` and so on, w.props has what the
-// app gave, color or not.
-const THEME_COLORS = ["indicatorColor", "knobColor"];
+// kMaxGap in the C.
+const MAX_GAP = 1000;
+
+// The colors that go back to the theme's. Of the others, `color` and so on, w.props has what
+// the app gave, color or not.
+const THEME_COLORS = ["bg", "indicatorColor", "knobColor", "trackColor"];
+
+// The names in kTextAligns[], with "theme", and in kLongModes[] in the C.
+export const WORDS = { textAlign: ["theme", "left", "center", "right"],
+                       longMode: ["wrap", "dots", "scroll", "circular", "clip"] };
+
+// The kinds that read_props() reads `disabled` for.
+export const CAN_BE_DISABLED = ["button", "row", "slider", "switch", "arc", "checkbox", "roller",
+                                "dropdown", "textarea"];
 
 // The widgets whose value is a number within a `range`.
 const RANGED = ["slider", "bar", "arc"];
@@ -410,8 +424,8 @@ function valueOf(tag, v, range) {
 // The kinds LVGL makes without a flag that a prop turns on, as test_props in the host
 // build finds them. Every other kind is made scrollable and clickable.
 export const MADE_WITHOUT = {
-  scroll: ["button", "row", "slider", "bar", "switch", "arc", "spinner", "checkbox", "roller"],
-  clickable: ["label", "spinner"],
+  scroll: ["button", "row", "slider", "bar", "switch", "arc", "spinner", "checkbox", "roller", "box"],
+  clickable: ["label", "spinner", "box"],
 };
 
 // The kinds LVGL makes with a flex layout, found the same way.
@@ -503,6 +517,8 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
       for (const [k, v] of given) {
         if (k === "align" && !ALIGNS.includes(v)) continue;
         if (THEME_COLORS.includes(k) && !["string", "number"].includes(typeof v)) continue;
+        if (WORDS[k] && !WORDS[k].includes(v)) continue;
+        if (k === "opacity" && v !== "theme" && Number.isNaN(+v)) continue;
         w.props[k] = v;
         if (k === "text" && (tag === "button" || tag === "row")) ensureLabel(w, v);
         if (k === "flexAlign") w.flow ??= "row";
@@ -519,8 +535,12 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
       } else if (tag === "chart") {
         if (w.props.points !== undefined) w.props.points = Math.max(1, Math.min(nearest32(w.props.points), MAX_CHART_POINTS));
       } else if ("value" in w.props) w.props.value = valueOf(tag, w.props.value, w.props.range);
-      if (tag === "arc" && "arcWidth" in w.props && w.props.arcWidth !== "theme")
-        w.props.arcWidth = Math.max(0, Math.min(nearest32(w.props.arcWidth), MAX_ARC_WIDTH));
+      const held = (k, max, convert = nearest32) => {
+        if (k in w.props && w.props[k] !== "theme") w.props[k] = Math.max(0, Math.min(convert(w.props[k]), max));
+      };
+      if (tag === "arc" || tag === "spinner") held("arcWidth", MAX_ARC_WIDTH);
+      held("gap", MAX_GAP);
+      held("opacity", 1, Number);
       if (tag === "arc" && w.props.angles) w.props.angles = [0, 1].map(i => withinTurns(nearest32(w.props.angles[i])));
     };
 
@@ -690,9 +710,11 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
 
   const shown = w => !w || (!w.props.hidden && shown(w.parent));
 
+  const disabled = w => !!w.props.disabled && CAN_BE_DISABLED.includes(w.tag);
+
   function reachable(w) {
     const { clickable = !MADE_WITHOUT.clickable.includes(w.tag), knob = true } = w.props;
-    return !!clickable && (w.tag !== "arc" || !!knob) && shown(w);
+    return !!clickable && (w.tag !== "arc" || !!knob) && !disabled(w) && shown(w);
   }
 
   let pressed = null;   // the widget that has heard "press" and not yet its "release"
@@ -835,7 +857,7 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
   };
   for (const tag of ["obj", "button", "label", "slider", "switch", "arc", "list",
                      "chart", "tabview", "textarea", "keyboard", "bar", "checkbox",
-                     "roller", "dropdown", "spinner", "led"]) {
+                     "roller", "dropdown", "spinner", "led", "box"]) {
     lv[tag] = (parent, props) => makeWidget(tag, parent, props);
   }
 
@@ -865,7 +887,7 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
     // then `change` is raised.
     change: (w, value, x = 0, y = 0) => {
       if (w.dead) die();
-      if (!TOUCHABLE.includes(w.tag) || (w.tag !== "textarea" && !reachable(w)))
+      if (!TOUCHABLE.includes(w.tag) || (w.tag === "textarea" ? disabled(w) : !reachable(w)))
         throw new Error(`nobody can change this ${w.tag} by touching it`);
       w.props.value = w.tag === "textarea" ? fieldText(w, value) : value;
       fire(w, "change", x, y);
