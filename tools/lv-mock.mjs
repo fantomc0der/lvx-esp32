@@ -207,7 +207,9 @@ export function makeSys(over = {}) {
   let leaving = false;
   const exits = [];
   const sys = {
-    heap: () => ({ internal: 210 * 1024, psram: 7900 * 1024 }),
+    heap: () => ({ internal: 210 * 1024, psram: 7900 * 1024, internalLargest: 120 * 1024,
+                   psramLargest: 7600 * 1024, internalMin: 180 * 1024, psramMin: 7500 * 1024 }),
+    gc: () => ({ bytes: 160000, objects: 1500, blocks: 3000 }),
     fps: () => 27,
     uptime: () => BOOT_UPTIME,
     battery: () => 4.02,
@@ -237,7 +239,8 @@ export function makeSys(over = {}) {
       if (errors.length) throw errors[0];
     },
     info: () => ({ model: "ESP32-S3", rev: 0, cores: 2, mhz: 240, flashMB: 16,
-                   psramMB: 8, lvgl: "9.5.0", quickjs: "0.17.0" }),
+                   psramMB: 8, lvgl: "9.5.0", quickjs: "0.17.0",
+                   commit: "abc1234", built: "2026-01-01T00:00:00Z" }),
     launch: () => true,
     pin: () => true,
     unpin: () => true,

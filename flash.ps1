@@ -30,6 +30,8 @@ $Libs = @(
     Join-Path $Firmware 'quickjs-ng'        # the JS engine
     Join-Path $Firmware 'lvgl-js-bindings'  # the LVGL bindings
 ) | ForEach-Object { '--library', $_ }
+$Sources = @("firmware/boards/$Board", 'firmware/quickjs-ng', 'firmware/lvgl-js-bindings')
+$Stamp = Join-Path $Firmware 'lvgl-js-bindings/src/build_stamp.cpp'
 $Fqbn   = 'esp32:esp32:esp32s3:' + (@(
     'PSRAM=opi'                          # ESP32-S3R8 = OCTAL psram. Wrong value -> boot loop.
     'FlashSize=16M'
@@ -66,6 +68,40 @@ No serial port found. Check, in order:
     throw "Multiple ports found ($($ports -join ', ')). Pick one with -Port COMx."
 }
 
+# Which source a build is of: the short hash of the commit, with -dirty after it when
+# what gets compiled is not what that commit holds, untracked files included. Files
+# that are not compiled do not count, so an edited app leaves the firmware clean. Empty
+# without git, in a copy that is not a git checkout, and in one that sits somewhere
+# inside another repository, whose commit would say nothing about it.
+function Get-BuildCommit {
+    # Windows PowerShell makes an error of every line that git writes to stderr.
+    $ErrorActionPreference = 'Continue'
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) { return '' }
+    if (& git -C $PSScriptRoot rev-parse --show-prefix 2>$null) { return '' }
+    $commit = & git -C $PSScriptRoot rev-parse --short=7 --verify HEAD 2>$null
+    if ($LASTEXITCODE -ne 0) { return '' }
+    $changed = & git -C $PSScriptRoot status --porcelain --untracked-files=all -- $Sources 2>$null
+    if ($LASTEXITCODE -ne 0) { return '' }
+    if ($changed) { return "$commit-dirty" }
+    return "$commit"
+}
+
+# Defines the functions that js_bindings.h declares under "build identity". The file is
+# there only while a build runs, so that a later one by other means cannot pass off this
+# commit as its own. Being a file by itself, it is also all that a new time or commit
+# makes arduino-cli compile again: a define on the command line would be everything.
+function Write-BuildStamp([string]$Commit) {
+    $commitText = if ($Commit) { "`"$Commit`"" } else { 'nullptr' }
+    $time = [DateTime]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [Globalization.CultureInfo]::InvariantCulture)
+    [IO.File]::WriteAllText($Stamp, (@(
+        '// Written by flash.ps1 for one build, and removed after it.'
+        '#include "js_bindings.h"'
+        "const char *jsvm_build_commit() { return $commitText; }"
+        "const char *jsvm_build_time() { return `"$time`"; }"
+        ''
+    ) -join "`n"))
+}
+
 $cli = Get-Cli
 Write-Host "arduino-cli : $cli"
 Write-Host "board       : $Board"
@@ -80,8 +116,16 @@ if ($Monitor) {
 }
 
 Write-Host '--- compiling ---'
-& $cli compile @Libs -b $Fqbn $SketchPath
-if ($LASTEXITCODE -ne 0) { throw 'Compile failed.' }
+$commit = Get-BuildCommit
+Write-Host "commit      : $(if ($commit) { $commit } else { 'unknown' })"
+try {
+    Write-BuildStamp $commit
+    & $cli compile @Libs -b $Fqbn $SketchPath
+    $compiled = $LASTEXITCODE -eq 0
+} finally {
+    if (Test-Path $Stamp) { Remove-Item $Stamp }
+}
+if (-not $compiled) { throw 'Compile failed.' }
 Write-Host "compile OK`n"
 
 if ($BuildOnly) { Write-Host 'BuildOnly set - not uploading.'; return }

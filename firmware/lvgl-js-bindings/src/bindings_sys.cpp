@@ -15,10 +15,37 @@
 #include <Preferences.h>
 #include <esp_heap_caps.h>
 
+// What the ESP32 has left, whoever took the rest: the script, LVGL, Wi-Fi or a task.
 static JSValue js_sys_heap(JSContext *ctx, JSValueConst, int, JSValueConst *) {
   JSValue o = JS_NewObject(ctx);
   JS_SetPropertyStr(ctx, o, "internal", JS_NewUint32(ctx, heap_caps_get_free_size(MALLOC_CAP_INTERNAL)));
   JS_SetPropertyStr(ctx, o, "psram", JS_NewUint32(ctx, heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
+  JS_SetPropertyStr(ctx, o, "internalLargest", JS_NewUint32(ctx, heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)));
+  JS_SetPropertyStr(ctx, o, "psramLargest", JS_NewUint32(ctx, heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM)));
+  JS_SetPropertyStr(ctx, o, "internalMin", JS_NewUint32(ctx, heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL)));
+  JS_SetPropertyStr(ctx, o, "psramMin", JS_NewUint32(ctx, heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM)));
+  return o;
+}
+
+// Collects, and says what is left of the script. The engine runs the same collection by
+// itself, in the middle of whatever makes the object that is one too many, so a script
+// may ask for it anywhere: what C holds is counted as a reference, and stays.
+//
+// The two are one call because the figures mean little without the collection, and take
+// a walk over every object like it does.
+//
+// malloc_size is not among them. The engine adds up in it what the allocator says a block
+// can hold, which here is 0 for each it did not cut out of a page of its own (kMallocFns
+// in jsvm_core.cpp), so a script's largest strings and arrays would be missing.
+static JSValue js_sys_gc(JSContext *ctx, JSValueConst, int, JSValueConst *) {
+  JSRuntime *rt = JS_GetRuntime(ctx);
+  JS_RunGC(rt);
+  JSMemoryUsage use;
+  JS_ComputeMemoryUsage(rt, &use);
+  JSValue o = JS_NewObject(ctx);
+  JS_SetPropertyStr(ctx, o, "bytes", JS_NewInt64(ctx, use.memory_used_size));
+  JS_SetPropertyStr(ctx, o, "objects", JS_NewInt64(ctx, use.obj_count));
+  JS_SetPropertyStr(ctx, o, "blocks", JS_NewInt64(ctx, use.malloc_count));
   return o;
 }
 
@@ -84,6 +111,9 @@ static JSValue js_sys_info(JSContext *ctx, JSValueConst, int, JSValueConst *) {
   snprintf(lvgl_ver, sizeof(lvgl_ver), "%d.%d", LVGL_VERSION_MAJOR, LVGL_VERSION_MINOR);
   JS_SetPropertyStr(ctx, o, "lvgl", JS_NewString(ctx, lvgl_ver));
   JS_SetPropertyStr(ctx, o, "quickjs", JS_NewString(ctx, JS_GetVersion()));
+  const char *commit = jsvm_build_commit(), *built = jsvm_build_time();
+  JS_SetPropertyStr(ctx, o, "commit", commit ? JS_NewString(ctx, commit) : JS_NULL);
+  JS_SetPropertyStr(ctx, o, "built", built ? JS_NewString(ctx, built) : JS_NULL);
   return o;
 }
 
@@ -184,6 +214,7 @@ void js_install_sys(JSContext *ctx) {
 
   JSValue sys = JS_NewObject(ctx);
   JS_SetPropertyStr(ctx, sys, "heap", JS_NewCFunction(ctx, js_sys_heap, "heap", 0));
+  JS_SetPropertyStr(ctx, sys, "gc", JS_NewCFunction(ctx, js_sys_gc, "gc", 0));
   JS_SetPropertyStr(ctx, sys, "battery", JS_NewCFunction(ctx, js_sys_battery, "battery", 0));
   JS_SetPropertyStr(ctx, sys, "uptime", JS_NewCFunction(ctx, js_sys_uptime, "uptime", 0));
   JS_SetPropertyStr(ctx, sys, "fps", JS_NewCFunction(ctx, js_sys_fps, "fps", 0));

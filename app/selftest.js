@@ -981,11 +981,37 @@ check("sys.heap reports both pools", () => {
   const h = sys.heap();
   return h.internal > 0 && h.psram > 0;
 });
+check("sys.heap has the largest piece and the least that was free of each", () => {
+  const h = sys.heap();
+  const fits = p => h[p + "Largest"] > 0 && h[p + "Largest"] <= h[p] && h[p + "Min"] > 0 && h[p + "Min"] <= h[p];
+  return fits("internal") && fits("psram") || JSON.stringify(h);
+});
+check("sys.gc() frees cycles, and counts what is kept", () => {
+  const cycles = () => Array.from({ length: 200 }, () => { const o = {}; o.o = o; return o; });
+  let before;
+  // The first round makes what stays: functions of the engine's own, and a result of sys.gc().
+  for (let i = 0; i < 2; i++) { cycles(); "x".repeat(2); before = sys.gc(); }
+  cycles();
+  const dropped = sys.gc();
+  const kept = cycles(), text = "x".repeat(50000), after = sys.gc();
+  // The result in `dropped` is another object that is held, and an array.
+  return dropped.objects === before.objects && after.objects === before.objects + 202 && kept.length === 200 &&
+    after.bytes - dropped.bytes > 50000 + 200 * 16 && text.length === 50000 && after.blocks > dropped.blocks + 200 ||
+    JSON.stringify([before, dropped, after]);
+});
+let collected;
+const collector = lv.timer(20, () => { collected = sys.gc(); }, { once: true });
 // Some 94 with the stack kJsvmTaskStackBytes gives, and fewer on a board that gives less.
 check("a script can call 80 deep, and past the limit gets a RangeError", () => {
   let calls = 0;
   const f = () => { calls++; return f() + 1; };
   try { f(); } catch (e) { return e instanceof RangeError && calls >= 80 || `${calls} calls, then ${e}`; }
+});
+check("sys.info says which build this is, or that nobody did", () => {
+  const { commit, built } = sys.info();
+  console.log(`  (firmware ${commit}, built ${built})`);
+  return (commit === null || /^[0-9a-f]{7,}(-dirty)?$/.test(commit)) &&
+    (built === null || new Date(built).toISOString() === built.replace("Z", ".000Z"));
 });
 check("sys.info identifies the chip", () => sys.info().model.indexOf("ESP32") === 0);
 check("sys.uptime advances", () => sys.uptime() > 0);
@@ -1107,6 +1133,10 @@ const settled = lv.timer(900, () => {
   check("a one-shot timer put off fires once, a period after the last time", () => {
     const [at, ...more] = fires.late;
     return (at >= lastRestart + 99 && at < lastRestart + 250 && more.length === 0) || `${seen("late")}, last put off at ${lastRestart}`;
+  });
+  check("sys.gc() in a timer leaves its handle and what comes after it alone", () => {
+    collector.stop();
+    return collected && collected.objects > 100 || String(collected);
   });
   check("a one-shot timer may restart itself", () => fires.self.length === 3 || seen("self"));
   check("a one-shot timer stopped in time never fires", () => fires.stopped.length === 0 || seen("stopped"));

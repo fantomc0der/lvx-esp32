@@ -152,7 +152,7 @@ enable_testing()
 # One binary per suite: a crash under ASan takes the process down, so separate
 # binaries mean one failing suite still lets the others report.
 foreach(suite test_ownership test_props test_reentrancy test_reuse test_reload test_exit test_modules test_wifi
-        test_wifi_retry test_depth test_degenerate)
+        test_wifi_retry test_depth test_degenerate test_memory)
   add_executable(${suite} tests/${suite}.cpp)
   if(suite STREQUAL test_wifi)
     target_link_libraries(${suite} PRIVATE host_bindings_wifi)
@@ -165,6 +165,7 @@ foreach(suite test_ownership test_props test_reentrancy test_reuse test_reload t
   target_compile_options(${suite} PRIVATE -Wall -Wextra -Wno-unused-parameter)
   target_compile_definitions(${suite} PRIVATE
     UI_RUNTIME_PATH="${FIRMWARE_DIR}/../app/lib/ui.js"
+    BINDING_API_PATH="${FIRMWARE_DIR}/../docs/binding-api.md"
     DEPTH_PROBE_PATH="${FIRMWARE_DIR}/../app/depth-probe.js")
   add_test(NAME ${suite} COMMAND ${suite})
   # halt_on_error keeps the first report as the failure rather than letting a

@@ -10,6 +10,9 @@
 # 150 MB per sketch per board, and reproducible from source.
 build/
 
+# Which commit a build is of, which flash.ps1 writes for as long as the build runs.
+/firmware/lvgl-js-bindings/src/build_stamp.cpp
+
 # The host test build tree. Holds the fetched LVGL checkout as well as objects,
 # so it is large and entirely reproducible. Anchored, unlike build/ above: that
 # one is per-board and appears in several places, this is the only .build/ there

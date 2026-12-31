@@ -16,6 +16,24 @@ Omitting either `--library` fails fast, with `js_bindings.h: No such file or dir
 
 Both libraries compile against the **sketch-local** `lv_conf.h`, because the sketch folder is on the include path for library units. A new board sketch therefore needs its own `lv_conf.h`, or LVGL and the bindings will disagree about its configuration.
 
+### Which build a board runs
+
+The supervisor's first line at boot names the source the firmware was built from, and [`sys.info()`](binding-api.md#sys) has the same in `commit` and `built`, for a board that is already running. Put that line in a bug report:
+
+```
+[app] firmware 6c47126, built 2026-12-30T21:06:05Z, LVGL 9.5.0, QuickJS 0.17.0
+```
+
+| It says | The firmware was built |
+|---|---|
+| `6c47126` | from that commit, exactly |
+| `6c47126-dirty` | from that commit with changes to the board's folder or to one of the two libraries, a new file included. Edited apps and docs do not count, since they are not in the firmware |
+| `unknown` | with `flash.ps1` but not in a git checkout, as from a downloaded archive (then it still has the time), or by other means, as with the commands above or in CI (then it does not) |
+
+`flash.ps1` gives this to the build in a source file of its own, `build_stamp.cpp` in `firmware/lvgl-js-bindings/src/`, which it writes before it compiles and removes afterwards. So a later build by other means says `unknown` rather than the commit of an earlier one, and a new commit or a new time costs the compiler one file of four lines: a `-D` on the command line would make `arduino-cli` compile LVGL and the engine again. It also means that two builds of one commit differ in the time and nowhere else that the source decides. Should `flash.ps1` be killed while it compiles, the file stays behind. Git ignores it, and the next run replaces it, but a build by hand before that would take it along.
+
+[`tools/test-flash.ps1`](../tools/test-flash.ps1) tests this without a board or a compiler, in small git repositories of its own. CI runs it in PowerShell 7, so after a change to `flash.ps1` run it in Windows PowerShell as well: `powershell.exe -ExecutionPolicy Bypass -File tools\test-flash.ps1`.
+
 ## Deploying app.js
 
 Flashing is a one-time step; after that the UI is data, not firmware. The board boots `/app.js` — the launcher — which lists `/apps/*.js` and runs whichever you tap. An app that is missing or throws falls back to the launcher, and a missing launcher falls back to a screen built into the firmware, so the panel is never dead. Paths prefer the SD card and fall back to the flash partition, so the same layout works with or without a card fitted.
@@ -215,6 +233,7 @@ This was measured on Windows. Another system may set the lines in another order,
 [boot] waveshare-s3-touch-147 starting
 [boot] display 320x172
 [touch] AXS5106L ok, id = 51 06 01
+[app] firmware 6c47126, built 2026-12-30T21:06:05Z, LVGL 9.5.0, QuickJS 0.17.0
 [app] storage: sd ok, flash ok
 [app] running /app.js
 [js] vm ready: 168332 bytes to start, 8069156 free for scripts, 38100 of stack

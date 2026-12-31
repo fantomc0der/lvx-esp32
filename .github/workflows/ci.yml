@@ -84,6 +84,10 @@ jobs:
       - name: Test push.ps1
         run: pwsh -NoProfile -File tools/test-push.ps1
 
+      # In small repositories of its own, with an arduino-cli that compiles nothing.
+      - name: Test what flash.ps1 tells a build about its source
+        run: pwsh -NoProfile -File tools/test-flash.ps1
+
       - name: Check relative links in docs
         run: |
           fail=0

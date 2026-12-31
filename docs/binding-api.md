@@ -709,18 +709,51 @@ Credentials are write-only by design: a script can set them but no API hands the
 
 ## sys
 
-- `sys.heap()` → `{ internal, psram }` free bytes
+- `sys.heap()` → `{ internal, psram, internalLargest, psramLargest, internalMin, psramMin }`, in bytes, for the two memories of the chip: the 8 MB of PSRAM, where a script and all it makes live, and the internal RAM that Wi-Fi and the display need. `internal` and `psram` are what is free now. The two `Largest` are the longest piece in one, which is what a single string or buffer has to fit into: far below the free total means that the memory is in fragments. The two `Min` are the least that was ever free since the board started, whichever app that was, so they only fall; they show how close it came to running out. All of them count everything on the board, so they move with Wi-Fi, with a request that is under way and with garbage the engine has not collected, and none of them is a way to [look for a leak](#looking-for-a-leak)
+- `sys.gc()` → collects the script's garbage, and returns `{ bytes, objects, blocks }` of what is left: [what they count](#looking-for-a-leak). It may be called anywhere, a handler or a timer included, and frees nothing that anything still refers to. An app has no need of it, because the engine collects by itself, and everything stands still while it runs: GCTIME
 - `sys.battery()` → volts, or `null` when the ADC is unavailable (GPIO12 is ADC2, which the WiFi driver arbitrates; also `null`-prone while the radio is busy)
 - `sys.uptime()` → milliseconds since boot, as a whole number that only goes up. It does not wrap: it is a 64-bit count underneath, exact as a JavaScript number for longer than any board will last. This is the clock to measure with, because nothing sets it while the app runs. Store when something ends and work out what is left each time, rather than counting timer ticks, since a late tick then costs a late repaint and not lost time: `const endAt = sys.uptime() + length`, then `endAt - sys.uptime()`. It restarts from zero at every reboot, so a value saved to storage means nothing to the next boot
 - `sys.fps()` → panel flushes over the last 1 s window (host-measured)
 - `sys.backlight()` → the level in force, 0–100: the last one set, after clamping and truncating, so `sys.backlight(sys.backlight())` changes nothing. The firmware remembers it, because the hardware cannot be asked. **Every script starts at the board's own level, which is 80 on this one** (`cfg.backlight` in the board sketch), however it was started and whatever the last script set: a launch, a reload of the same script, the corner button, a long-press of BOOT, a push over serial, or a fallback after a script that failed. So an app that dims the panel has nothing to put back when it is left, and an app that wants another level sets it when it starts
 - `sys.backlight(pct)` → sets the level by PWM, clamped 0–100. `0` is the dimmest level and not off: this board never drives the backlight below 12/255, about 5%, so that the picture stays faintly there. That is still easy to take for a crashed board in a lit room. `pct` must genuinely be a number, and everything else throws a `TypeError` rather than being converted, including `null`, `undefined`, `NaN`, booleans, objects and strings (`sys.backlight("80")` throws; convert it yourself). That is stricter than the rest of the API on purpose. JavaScript sends `null`, `false` and `""` to `0`, and a script that dimmed the panel that far by accident would get no error and no clue, as `sys.backlight(cfg.brightness)` would against a config with `"brightness": null`. An `undefined` that is passed throws too: only a call with no argument at all reads. Asking for `0` deliberately works, it just has to be `0`. `Infinity` clamps to 100, and a fraction truncates, so `62.7` is 62.
-- `sys.info()` → `{ model, rev, cores, mhz, flashMB, psramMB, lvgl, quickjs }`
+- `sys.info()` → `{ model, rev, cores, mhz, flashMB, psramMB, lvgl, quickjs, commit, built }`. `commit` is the git commit that the firmware was built from, as in `"6c47126"`, with `-dirty` after it if its source had changes that are in no commit. `built` is when that was, in UTC: `"2026-12-30T21:06:05Z"`. Both are for a person or a bug report, and both are `null` in a firmware that was [not built with `flash.ps1`](build-and-deploy.md#which-build-a-board-runs), so ask for the function itself to see whether this firmware has it: `typeof sys.gc === "function"`
 - `sys.launch(path)` → asks the firmware to run a different script. It returns immediately and your app keeps running until the current call finishes; the switch happens after that. It cannot be synchronous, because tearing down the VM mid-call would free the function that is executing. Paths are limited to 127 bytes and a longer one throws a `RangeError` rather than being truncated into a request for some other file.
 - `sys.onExit(fn)` → calls `fn` when the app is left, so that it can write what it has not written yet. Returns a function that takes `fn` back. [When the app is left](#when-the-app-is-left) has the rules
 - `sys.pin(path)` → makes that script the one the board boots into, instead of the launcher. Stored in NVS, so it survives reboots and reflashes. Returns `true` on success; throws on a relative path. It does not switch apps: pair it with `sys.launch(path)` if you want both. Any existing pin is replaced without warning, and the path is not checked for existence or against the launcher, so pinning is as permissive as the caller.
 - `sys.unpin()` → clears the pin; the launcher is the boot script again.
 - `sys.pinned()` → the pinned path, or `null`. The path is whatever was pinned, which may name a script that has since been deleted.
+
+### Looking for a leak
+
+Free memory cannot tell a leak from garbage. QuickJS frees most things the moment nothing refers to them, but things that refer to each other, as a timer's handle and the function that stops it do, wait for a collection, and the engine makes one only when its heap has grown by half. So `sys.heap().psram` falls and rises by tens of kilobytes in an app that leaks nothing. Compare two calls of `sys.gc()` instead, with the thing that you suspect done many times in between:
+
+```js
+function leakCheck(change, rounds = 20) {
+  let n = 0, before;
+  const t = lv.timer(50, () => {
+    if (n < 2) before = sys.gc();   // again after the first round, which also makes what stays for good
+    if (n++ <= rounds) { change(); return; }
+    t.stop();
+    const after = sys.gc();
+    const left = Object.keys(after).map(k => `${after[k] - before[k]} ${k}`);
+    console.log(`after ${rounds} rounds: ${left.join(", ")}`);
+  });
+}
+
+leakCheck(() => { showDetails(); showHome(); });
+```
+
+An app that keeps nothing prints `after 20 rounds: 0 bytes, 0 objects, 0 blocks`, or a few that do not grow with `rounds`. A leak grows with it: 40 objects after 20 rounds are two for each. The rounds are 50 ms apart so that promises, the renders of the [component runtime](ui-runtime.md) and other timers get their turn, and `change` has to end where it began. Keep anything else that the app does by itself still meanwhile, a poll or a clock for instance.
+
+What the three do and do not count:
+
+| | Counts | Leaves out |
+|---|---|---|
+| `objects` | Every object, array, function and handle there is, the engine's own included | Strings and numbers |
+| `bytes` | What those take, with their strings and the app's code, as the engine works it out | What is inside a `Map`, a `Set` or a promise, unless it is an object |
+| `blocks` | Every piece of memory that the engine holds, with nothing left out | How large they are |
+
+All three are the script's own. A widget is LVGL's, so one that is never deleted shows only through the handlers it was given. What Wi-Fi, a request or a file has open is in neither, and that is what `sys.heap()` is for.
 
 ### What time it is
 

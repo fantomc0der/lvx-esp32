@@ -810,6 +810,32 @@ it("sys.backlight() reads the level in force", () => {
   eq(sys.backlight(), 100, "a refused level changes nothing");
 });
 
+it("sys has what the board's has, and its readings the same fields", () => {
+  const c = readFileSync("firmware/lvgl-js-bindings/src/bindings_sys.cpp", "utf8");
+  const keys = (text, on) => [...text.matchAll(new RegExp(`JS_SetPropertyStr\\(ctx, ${on}, "(\\w+)"`, "g"))].map(m => m[1]).sort();
+  const sys = makeSys();
+  const { nextApp, ...board } = sys;   // what only a test calls
+  eq(Object.keys(board).sort(), keys(c, "sys"));
+  for (const name of ["heap", "gc", "info"]) {
+    const [, body] = c.match(new RegExp(`static JSValue js_sys_${name}\\([^]*?\\{\\n([^]*?)\\n\\}`));
+    eq(Object.keys(sys[name]()).sort(), keys(body, "o"), `sys.${name}()`);
+  }
+});
+
+it("the leak check in the binding reference counts what the rounds after the first one leave", async () => {
+  for (const [left, want] of [[0, "0 bytes, 0 objects, 0 blocks"], [2, "320 bytes, 40 objects, 60 blocks"]]) {
+    const { lv, advance, timers } = makeLv();
+    const said = [];
+    let rounds = 0;
+    const kept = () => 7 + left * rounds;   // the first round leaves some for good
+    const sys = makeSys({ gc: () => ({ bytes: 8 * kept(), objects: kept(), blocks: 1.5 * kept() }) });
+    new Function("lv", "sys", "console", "showDetails", "showHome", docExample("### Looking for a leak"))(
+      lv, sys, { log: text => said.push(text) }, () => {}, () => { rounds++; });
+    await advance(5000);
+    eq([said, rounds, timers.size], [[`after 20 rounds: ${want}`], 21, 0]);
+  }
+});
+
 it("the next app starts at the board's level", () => {
   const sys = makeSys();
   sys.backlight(5);
