@@ -281,7 +281,7 @@ const conversions = () => {
   const { lv } = makeLv(), out = [];
   const inside = { pair: v => [0, v], options: v => ["a", v] };
   for (const [kind, props] of Object.entries(READS)) for (const [key, how] of Object.entries(props)) {
-    for (const tag of Object.keys(lv).filter(t => t === kind || (!kind && !["screen", "size", "timer", "symbol"].includes(t)))) {
+    for (const tag of Object.keys(lv).filter(t => t === kind || (!kind && !["screen", "size", "textWidth", "timer", "symbol"].includes(t)))) {
       if (key === "value" && !["slider", "bar", "arc", "roller", "dropdown", "tabview", "textarea"].includes(tag)) continue;
       out.push([tag, key, inside[how] ?? (v => v)]);
     }
@@ -351,6 +351,33 @@ it("a range that is a number, a boolean or a Symbol is from 0 to 0, and so are t
     }
     eq(lv.arc(screen, { angles: range }).props.angles, [0, 0], "angles");
   }
+});
+
+it("a list's add() makes a row without a label if it is given nothing, and one with a label for all else", () => {
+  const { lv, screen } = makeLv();
+  const list = lv.list(screen);
+  for (const args of [[], [""], ["a"], [undefined], [null], [5]]) list.add(...args);
+  eq(list.kids.map(row => row.kids.map(k => k.props.text)), [[], [""], ["a"], ["undefined"], ["null"], ["5"]]);
+  const [row] = list.kids;
+  eq(lv.label(row, { text: "x" }).index(), 0, "so the first in it is the first");
+  row.set({ text: "y" });
+  eq([row.kids.length, row.kids[0].props.text], [1, "y"], "and has the text");
+  throws(() => list.add(Symbol("s")), TypeError, "Symbol");
+  eq(list.kids.length, 6);
+});
+
+it("textWidth() takes what the board takes, and estimates", () => {
+  const { lv } = makeLv();
+  eq([lv.textWidth(""), lv.textWidth("ab"), lv.textWidth(12), lv.textWidth("a\nabcd\r\nab")], [0, 16, 16, 32]);
+  eq([lv.textWidth("a", { font: 40 }), lv.textWidth("a", { font: 99 }), lv.textWidth("a", { font: "28" }), lv.textWidth("a", { font: null })], [24, 8, 17, 8]);
+  eq(lv.textWidth("11:11", { fixedDigits: true }), lv.textWidth("00:00"), "fixedDigits is taken, and every character is as wide here anyway");
+  throws(() => lv.textWidth(), TypeError, "textWidth(text, props) needs a text");
+  for (const props of [40, null, "28", true]) throws(() => lv.textWidth("a", props), TypeError, "needs an object, as in { font: 28 }");
+  throws(() => lv.textWidth(Symbol("s")), TypeError, "Symbol");
+  throws(() => lv.textWidth("a", { font: Symbol("s") }), TypeError, "Symbol");
+  const c = readFileSync("firmware/lvgl-js-bindings/src/bindings_lv.cpp", "utf8");
+  for (const [, font] of c.match(/ \*font_by_size\([^]*?\n\}/)[0].matchAll(/case (\d+):/g)) eq(lv.textWidth("a", { font: +font }), Math.round(font * 0.6), font);
+  for (const says of ["textWidth(text, props) needs a text", "textWidth(text, props) needs an object, as in { font: 28 }"]) eq(c.includes(says), true, says);
 });
 
 it("the props that are converted are the ones in the C, each read the same way", () => {
@@ -777,6 +804,25 @@ it("a heading that is not in the document, or has no such block, is named", () =
   throws(() => docExample("### Tapping"), Error, 'has no heading "### Tapping"');
   throws(() => docBlocks("docs/binding-api.md", "### Tapping or holding", "sh"), Error, 'no sh block under "### Tapping or holding"');
   eq(docBlocks("docs/binding-api.md", "### What a write promises", "js").length, 1, "those of the next section are not in it");
+});
+
+it("the clock in the binding reference shows five characters every second and has fixedDigits", async () => {
+  const { lv, screen, timers, advance } = makeLv();
+  new Function("lv", docExample("### A number that changes"))(lv);
+  const [clock] = screen.kids, shown = [clock.props.text];
+  for (let i = 0; i < 25 * 60 + 5; i++) { await advance(1000); shown.push(clock.props.text); }
+  eq([shown[0], shown[1], shown[60], shown[1500], shown.at(-1)], ["25:00", "24:59", "24:00", "00:00", "00:00"]);
+  eq(shown.every(text => /^\d\d:\d\d$/.test(text)), true, "five characters each time");
+  eq([clock.props.fixedDigits, timers.size], [true, 0], "and it ends");
+});
+
+it("the rows in the binding reference have three columns each and no caption", () => {
+  const { lv, screen } = makeLv();
+  new Function("lv", docExample("### A row with columns"))(lv);
+  const [list] = screen.kids;
+  eq(list.kids.map(row => row.kids.map(k => k.props.text)),
+     [["09:05", "Focus", "25:00"], ["09:30", "Break", "5:00"], ["11:11", "A long name for some work", "1:15"]]);
+  for (const row of list.kids) eq(row.kids.map(k => [k.props.w, k.props.textAlign]), [["25%", undefined], ["45%", undefined], ["30%", "right"]]);
 });
 
 it("the tap-or-hold example in the binding reference does one or the other", () => {

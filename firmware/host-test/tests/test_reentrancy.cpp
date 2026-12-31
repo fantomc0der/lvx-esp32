@@ -66,7 +66,7 @@ const valueOfKey = key => (key in VALUES ? VALUES[key] : 1);
 // a list, and the kinds of widget whose value is a number or text.
 const AS_IT_IS = ["bg", "color", "borderColor", "seriesColor", "indicatorColor", "knobColor", "scroll", "hidden",
                   "clickable", "disabled", "trackColor", "knob", "infinite", "password", "oneLine", "flexAlign", "range", "angles",
-                  "divs", "options"];
+                  "divs", "options", "fixedDigits"];
 const VALUED = ["slider", "bar", "arc", "roller", "dropdown", "tabview", "textarea"];
 const isConverted = (kind, key) => (key === "value" ? VALUED.includes(kind) : !AS_IT_IS.includes(key));
 
@@ -196,6 +196,8 @@ let t;
 const FUNCTIONS = [
   ["lv.timer", v => { t = lv.timer(v, () => {}); t.stop(); }, 50],
   ["lv.timer, the options", v => { t = lv.timer(50, () => {}, { get once() { return v.valueOf(); } }); t.stop(); }, true],
+  ["lv.textWidth, the text", v => lv.textWidth(v), "11:11"],
+  ["lv.textWidth, the font", v => lv.textWidth("11:11", { font: v }), 20],
   ["sys.launch", v => sys.launch(v), NEXT],
   ["sys.pin", v => sys.pin(v), "/a.js"],
   ["fs.read", v => fs.read(v), "/a"],

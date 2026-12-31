@@ -18,6 +18,7 @@ The full modern language is available (closures, template literals, BigInt, JSON
 |---|---|
 | `lv.screen()` | the active screen as a widget handle, a [new one on every call](#ownership-and-gc-rules-why-scripts-cant-crash-the-firmware) |
 | `lv.size()` | `{w, h}` of the display in pixels — read it once and compute from it, for the cases percentages cannot express |
+| `lv.textWidth(text, props?)` | how many pixels wide [a text is](#how-wide-a-text-is) in the `font` and with the `fixedDigits` that `props` give |
 | `lv.obj(parent, props?)` | a card: the theme's background, border, round corners and padding around whatever is in it |
 | `lv.box(parent, props?)` | [a plain box](#a-box-and-a-card) to group widgets in, with nothing of its own to see or to touch, as large as what is in it |
 | `lv.button(parent, props?)` | `text` prop creates/updates a centered child label |
@@ -25,7 +26,7 @@ The full modern language is available (closures, template literals, BigInt, JSON
 | `lv.slider(parent, props?)` | `range: [min, max]`, `value` |
 | `lv.switch(parent, props?)` | boolean `value` |
 | `lv.arc(parent, props?)` | `range`, `value`. [A dial](#an-arc-as-a-dial) that a finger turns, unless `knob: false` makes it [an indicator](#an-arcs-knob) |
-| `lv.list(parent, props?)` | rows via `list.add(text)` |
+| `lv.list(parent, props?)` | rows via `list.add(text)`, or `list.add()` for a row [with columns](#a-row-with-columns) |
 | `lv.chart(parent, props?)` | single-series line chart in shift mode, point dots hidden; feed it with `.push(n)` |
 | `lv.tabview(parent, props?)` | swipeable/tappable tabs; `bar` prop sets tab-bar height, `.addTab(name)` returns the tab's content container. `.value()` is the active tab's **index** |
 | `lv.textarea(parent, props?)` | text field; `placeholder`, `password` (masks input), `oneLine`, `maxLength`. `.value()` reads and writes its text |
@@ -61,6 +62,7 @@ Accepted at creation and via `.set(props)`. Unknown keys are ignored (scripts sh
 | `knobColor` | slider, arc and switch: the color of [the knob](#the-filled-part-and-the-knob), or `"theme"` |
 | `trackColor` | arc and spinner: the color of [the ring behind the filled part](#the-filled-part-and-the-knob), or `"theme"` |
 | `font` | `14`, `16`, `20`, `28`, or `40` (the compiled-in montserrat sizes). All five draw the same characters: printable ASCII, `°`, `•` and [the icons in `lv.symbol`](#symbols), and nothing else |
+| `fixedDigits` | `true` makes every digit as wide as any other, so [a number that changes](#a-number-that-changes) stands still. `false` until set. What is inside a widget takes it on along with its font |
 | `range` | `[min, max]` for slider/bar/arc, Y axis for chart. Both ends may be the same number, or the larger one may come first, which turns the widget round: a slider, a bar and an arc then start at the larger one and are filled from the smaller. For a slider, a bar and an arc [how wide it can be](#how-wide-a-range-can-be) is limited |
 | `value` | number for slider/bar/arc, boolean for switch/checkbox/led, selected index for roller/dropdown, [active tab's index](#which-tab-is-shown) for tabview, text for textarea |
 | `options` | roller and dropdown: an array of strings (or one `"\n"`-separated string). New ones [keep the option that is selected](#what-a-picker-has-selected) |
@@ -139,6 +141,72 @@ const total = lv.label(lv.screen(), { y: 30, w: 120, textAlign: "right", text: "
 ```
 
 The two that move are drawn again all the time, as long as the text does not fit. A button's `text` is in a label that LVGL makes for it, as wide as the text. For any of this put an `lv.label` of your own in the button. In a textarea `textAlign` aligns what is typed.
+
+### A number that changes
+
+In these fonts a `1` is narrower than a `0`, so a time that ticks changes its width every second, and centred or right-aligned it moves from side to side. `fixedDigits: true` gives each digit the width of the widest one of its font, and puts it in the middle of that:
+
+```js
+const two = n => String(n).padStart(2, "0");
+const show = s => two(Math.floor(s / 60)) + ":" + two(s % 60);
+
+let left = 25 * 60;
+const clock = lv.label(lv.screen(), { align: "center", font: 40, fixedDigits: true, text: show(left) });
+const tick = lv.timer(1000, () => {
+  clock.set({ text: show(--left) });
+  if (left === 0) tick.stop();
+});
+```
+
+- **Only digits change.** `:`, `.`, `,`, `-`, `%`, a space and letters are as wide as without it. So two texts are equally wide when they differ only in which digits they have. From `9:59` to `10:00` there is one more, and the text gets wider.
+- **A space is narrower than a digit**, so it does not hold the place of one. Write `09`, or give the label a `w` and `textAlign: "right"`, which keeps the last digit where it is. The same goes for a minus that comes and goes.
+- **A digit is not moved closer to what is next to it**, as LVGL does with some pairs of characters. So a text with one digit in it can also be a few pixels wider.
+- **It works in every size of `font`**, on every kind of widget that shows text, and for what is inside one: a button's caption, a list row's, the labels in a box. A widget inside that has a `font` of its own does not take it on and needs its own `fixedDigits`. A dropdown's open list [takes its font from the screen](#what-it-looks-like), and this with it.
+- **`false` takes back only the widget's own.** In a box that has `fixedDigits`, a label with `false` still takes it on.
+
+Firmware older than this ignores the prop, and the text jitters there.
+
+#### How wide a text is
+
+`lv.textWidth(text, { font, fixedDigits })` is the width in pixels of a label that has this text and these props, and no `w`. With several lines it is that of the widest. Both props can be left out, and so can the object; the font is then the screen's. It makes no widget, so it is cheap enough to choose a font by, or the `w` of a column:
+
+```js
+const numbers = lv.textWidth("00:00", { font: 20, fixedDigits: true });
+```
+
+Other props are ignored, and so is a `font` that is not one of the five sizes. A missing text throws a `TypeError`, and so does a second argument that is no object. 1,000 characters take about 2 ms on this board, and more take longer in proportion. Firmware older than this has no `lv.textWidth`, so calling it throws a `TypeError` there.
+
+### A row with columns
+
+`list.add(text)` makes a row with one text. Called without one, `list.add()` makes an empty row, which lays out what a script puts in it from left to right. Labels with a `w` in percent are columns, and since every row has the same width, those of one row are in line with those of the next:
+
+```js
+const list = lv.list(lv.screen(), { w: "100%", h: "100%" });
+const COLUMNS = [
+  { w: "25%", fixedDigits: true },
+  { w: "45%" },
+  { w: "30%", textAlign: "right", fixedDigits: true },
+];
+const addRow = (...texts) => {
+  const row = list.add().set({ gap: 0 });
+  texts.forEach((text, i) => lv.label(row, { h: 16, longMode: "dots", ...COLUMNS[i], text }));
+  return row;
+};
+
+addRow("09:05", "Focus", "25:00");
+addRow("09:30", "Break", "5:00");
+addRow("11:11", "A long name for some work", "1:15");
+```
+
+- **`gap: 0` goes with percentages that add up to 100%.** A row starts with a `gap` between its children, which comes on top of their widths and pushes the last one off the edge. To keep a gap, let the widths add up to less.
+- **The last column is right-aligned** by `textAlign: "right"` in a label with a `w`. The labels' `fixedDigits` puts the digits of one row under those of another.
+- **A text too wide for its column wraps** and makes its row higher, unless it has a [`longMode`](#text-in-its-label) that says otherwise.
+- **A tap on a label or a box in the row is one on the row**, and so is a drag that scrolls the list. What takes touches itself, a button or a plain `lv.obj`, keeps them. `clickable: false` lets them through.
+- **A row with nothing in it is as high as its padding.** `list.add("")` is another thing: it has a caption, which is empty and takes all the room that the columns leave.
+- **To change a column, keep its label** and `.set()` that. The row's own `text` goes to the first label inside it, whoever made that, so with columns it changes the first one.
+- **An icon in front of a text** needs no columns: `list.add(lv.symbol.wifi + "  Network")`.
+
+To turn a row with a caption into one with columns, `.clean()` it first. A `text` that is set on a row without a label makes a caption, like the one `add(text)` makes. `.clean()`, `.delete()` and `.index()` work on the columns of a row as on the children of any widget. Each label takes [memory for widgets](#how-many-widgets-fit), so there is room for fewer rows: one like those above takes about 1,000 bytes of it on this board, and one with a caption 450. On firmware older than this, `list.add()` makes an empty caption, which leaves the columns too little room; `list.add("").clean()` is a row without one on any firmware.
 
 ### Opacity
 
@@ -757,7 +825,7 @@ On firmware older than this rule, setting a textarea's text raises `"change"` as
 - `.set(props)` — apply props, returns the widget (chainable)
 - `.on(event, fn)` — calls `fn(widget, x, y)` each time a person does what `event` names; returns the widget. [Events](#events) lists the names and when each is raised. A name that is not one of them, or an `fn` that is not a function, throws a `TypeError`
 - `.value()` / `.value(n)` — get/set for slider, bar, arc, switch, checkbox, led, textarea, the two pickers (where it is the selected index, so a script indexes its own `options` array rather than parsing a string back) and tabview (the [active tab's index](#which-tab-is-shown)). Setting it, here or with `.set({ value })`, [raises no `"change"`](#who-raises-change)
-- `.add(text)` — lists only; returns the row's button handle, whose text `.set({ text })` changes
+- `.add(text)` / `.add()` — lists only; returns the row's button handle, whose text `.set({ text })` changes. Without a text the row is empty, for [columns](#a-row-with-columns)
 - `.addTab(name)` — tabviews only; returns the tab's content container
 - `.push(n)` — charts only; appends to the series, shifting left when full. A number outside the `range` is drawn at its edge, one [too large for 32 bits](#how-wide-a-range-can-be) too. 2147483647 itself is LVGL's mark for no value, and leaves a gap
 - `.target(textarea)` — keyboards only; types into that field from now on. `null` detaches the keyboard, so its keys type nowhere. Anything else throws a `TypeError`, `undefined` and a missing argument included. Deleting the field detaches the keyboard by itself, and a handler of either one may delete the other as well as its own
