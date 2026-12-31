@@ -22,7 +22,10 @@ struct HostQueue {
 };
 typedef HostQueue *QueueHandle_t;
 
-inline QueueHandle_t xQueueCreate(unsigned, size_t item_size) { return new HostQueue{item_size, {}}; }
+// The last one made, for a test that puts something in it or takes it out.
+inline QueueHandle_t g_host_queue = nullptr;
+
+inline QueueHandle_t xQueueCreate(unsigned, size_t item_size) { return g_host_queue = new HostQueue{item_size, {}}; }
 
 // Called once, right before the next item gets into a queue: what the LVGL task does while a
 // worker is that far.
@@ -35,8 +38,15 @@ inline BaseType_t xQueueSend(QueueHandle_t q, const void *item, uint32_t) {
   return pdTRUE;
 }
 
+// Called once, right after a look into a queue that found nothing: what a worker does before
+// the LVGL task gets any further.
+inline void (*host_after_empty_receive)() = nullptr;
+
 inline BaseType_t xQueueReceive(QueueHandle_t q, void *item, uint32_t) {
-  if (q->items.empty()) return pdFALSE;
+  if (q->items.empty()) {
+    if (void (*fn)() = host_after_empty_receive) { host_after_empty_receive = nullptr; fn(); }
+    return pdFALSE;
+  }
   memcpy(item, q->items.front().data(), q->item_size);
   q->items.pop_front();
   return pdTRUE;

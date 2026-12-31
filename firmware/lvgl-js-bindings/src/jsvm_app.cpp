@@ -66,10 +66,11 @@ static const size_t kMaxScript = 256 * 1024;
 // does not count. nullptr on any miss —
 // silently for a file that simply isn't there, since the caller tries more than
 // one filesystem, but with a line of its own for a file that is there and
-// cannot be loaded.
-static char *readAll(fs::FS &fs, const char *path, size_t *len) {
+// cannot be loaded, and *there set.
+static char *readAll(fs::FS &fs, const char *path, size_t *len, bool *there) {
   File f = fs.open(path, FILE_READ);
   if (!f || f.isDirectory()) return nullptr;
+  *there = true;
   const size_t n = f.size();
   if (n > kMaxScript) {
     Serial.printf("[app] %s is %u bytes, past the %u byte script limit\n", path, (unsigned)n,
@@ -100,12 +101,12 @@ static char *readAll(fs::FS &fs, const char *path, size_t *len) {
 // "flash:/x" reads the flash filesystem explicitly. Any other path prefers the
 // card and falls back to flash, so the same script paths work whether or not a
 // card is fitted.
-static char *loadScript(const char *path, size_t *len) {
+static char *loadScript(const char *path, size_t *len, bool *there) {
   if (strncmp(path, "flash:", 6) == 0) {
-    return g_cfg.flash ? readAll(*g_cfg.flash, path + 6, len) : nullptr;
+    return g_cfg.flash ? readAll(*g_cfg.flash, path + 6, len, there) : nullptr;
   }
-  char *src = g_cfg.sd ? readAll(*g_cfg.sd, path, len) : nullptr;
-  if (!src && g_cfg.flash) src = readAll(*g_cfg.flash, path, len);
+  char *src = g_cfg.sd ? readAll(*g_cfg.sd, path, len, there) : nullptr;
+  if (!src && g_cfg.flash) src = readAll(*g_cfg.flash, path, len, there);
   return src;
 }
 
@@ -322,13 +323,14 @@ static void runApp(const char *path) {
   jsvm_stop();
 
   size_t len = 0;
-  char *src = loadScript(path, &len);
+  bool there = false;
+  char *src = loadScript(path, &len, &there);
   bool ok = false;
   if (src) {
     Serial.printf("[app] running %s\n", path);
     ok = startScript(src, len, path);
     heap_caps_free(src);
-  } else {
+  } else if (!there) {
     Serial.printf("[app] %s not found\n", path);
   }
   if (!ok) {
@@ -354,17 +356,19 @@ static void leaveEnded() {
 
 // ---------------------------------------------------------------- serial
 
+static bool isFirmwares(const char *path) {
+  if (!jsvm_is_upload_name(path)) return false;
+  Serial.println("[fs] names ending in .upload-new and .upload-over are the firmware's");
+  return true;
+}
+
 static bool writeScript(const char *path, const String &text) {
   const char *p;
   fs::FS *dest = resolveFs(path, &p);
   if (!dest) return false;
 
   if (!*p) return false;  // "flash:" with nothing after it leaves p empty
-
-  if (jsvm_is_upload_name(p)) {
-    Serial.println("[fs] names ending in .upload-new and .upload-over are the firmware's");
-    return false;
-  }
+  if (isFirmwares(p)) return false;
 
   // Writing a file creates no directories, so uploading /apps/x.js to a freshly
   // formatted card would report only "write FAILED", which reads as a broken card
@@ -375,7 +379,9 @@ static bool writeScript(const char *path, const String &text) {
   for (const char *slash = strchr(p + 1, '/'); slash; slash = strchr(slash + 1, '/')) {
     String dir(p);
     dir.remove(slash - p);
-    if (!dest->exists(dir.c_str()) && !dest->mkdir(dir.c_str())) {
+    if (dest->exists(dir.c_str())) continue;
+    if (isFirmwares(dir.c_str())) return false;
+    if (!dest->mkdir(dir.c_str())) {
       // Say which level failed. Otherwise this lands as the same undifferentiated
       // "write FAILED" the walk exists to eliminate.
       Serial.printf("[fs] mkdir %s FAILED\n", dir.c_str());

@@ -523,6 +523,10 @@ void a_name_that_is_the_firmwares() {
   check_eq("names: an upload cannot have one", times(mark, "[app] write to /x.upload-new FAILED\n"), 1);
   check_eq("names: which is said", times(mark, "[fs] names ending in .upload-new and .upload-over are the firmware's\n"), 1);
   check_text("names: and leaves nothing", names("/"), "app.js ");
+  mark = host_serial_mark();
+  send(upload("/a/x.js.upload-over/it.js", "1;"));
+  check_eq("names: nor can a folder that it would make", times(mark, "[fs] names ending in .upload-new and .upload-over are the firmware's\n"), 1);
+  check_text("names: which is not made", names("/a"), "");
 }
 
 // A part of a script can be a script as well.
@@ -535,10 +539,16 @@ void a_script_that_is_read_short() {
   turn();
   check_eq("short: nothing of it runs", times(mark, "up=half\n"), 0);
   check_eq("short: which is said", times(mark, kShort), 1);
+  check_eq("short: and not that it is not there", times(mark, "[app] /apps/it.js not found\n"), 0);
   check_text("short: the launcher takes its place", current(), "/app.js");
   jsvm_app_request("/apps/it.js");
   turn();
   check_eq("short: a read that gets all of it runs it", times(mark, "up=whole\n"), 1);
+
+  mark = host_serial_mark();
+  jsvm_app_request("/apps/none.js");
+  turn();
+  check_eq("short: as is said of one that is not", times(mark, "[app] /apps/none.js not found\n"), 1);
 
   put("/apps/it.js", "console.log('up=flash');", g_flash);
   g_sd.host_cut_read(0);

@@ -114,6 +114,7 @@ void an_answer_that_nobody_collects() {
   const struct { const char *name; void (*leave)(); } rows[] = {
     {"there already", [] { host_run_tasks(); finish(); }},
     {"on its way", [] { host_before_send = finish; host_run_tasks(); }},
+    {"handed over while teardown looks for it", [] { host_after_empty_receive = host_run_tasks; finish(); }},
     {"still to come", [] { finish(); host_run_tasks(); }},
   };
   for (const auto &row : rows) {
@@ -130,6 +131,31 @@ void an_answer_that_nobody_collects() {
     deliver();
     check_printed((name + ", and the next fetch has its own").c_str(), mark, "next", "http://next/");
     finish();
+  }
+}
+
+// Should an answer be left in the queue for all that, the next script does not get it for
+// its own, and it is gone once that one has looked or has been left in its turn.
+void an_answer_that_was_left_behind() {
+  for (const bool waits : {true, false}) {
+    const std::string name = waits ? "left behind: the next script waits: " : "left behind: the next script goes too: ";
+    const size_t base = host_heap_live_bytes();
+    check((name + "script evaluates").c_str(), run_script("wifi.save('net', 'secret'); fetch('http://old/');"));
+    host_run_tasks();
+    std::deque<std::vector<uint8_t>> kept;
+    kept.swap(g_host_queue->items);
+    check_eq((name + "there is an answer").c_str(), kept.size(), 1);
+    finish();
+    kept.swap(g_host_queue->items);
+    const size_t mark = host_serial_mark();
+    check((name + "next script evaluates").c_str(), run_script("fetch('http://next/').then(r => console.log('next=' + r.body));"));
+    host_run_tasks();
+    if (waits) {
+      host_tick(200);
+      check_printed((name + "it gets its own answer").c_str(), mark, "next", "http://next/");
+    }
+    finish();
+    check_eq((name + "no memory is taken").c_str(), host_heap_live_bytes(), base);
   }
 }
 
@@ -490,6 +516,7 @@ int main() {
   saving_is_all_or_nothing();
   an_exit_handler_that_uses_the_radio();
   an_answer_that_nobody_collects();
+  an_answer_that_was_left_behind();
   an_answer_that_hangs();
   a_scan_after_every_scan();
   a_loop_of_calls_is_ended_in_time();

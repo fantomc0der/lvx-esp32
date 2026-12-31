@@ -70,7 +70,7 @@ static bool arg_path(JSContext *ctx, JSValueConst v, fs::FS **out_fs,
   return true;
 }
 
-// The same for a path that a file is to be put at.
+// The same for a path that a file or a directory is to be put at.
 static bool arg_target(JSContext *ctx, JSValueConst v, fs::FS **out_fs,
                        const char **out_path, const char **out_cstr) {
   if (!arg_path(ctx, v, out_fs, out_path, out_cstr)) return false;
@@ -191,7 +191,7 @@ static JSValue js_fs_remove(JSContext *ctx, JSValueConst, int argc, JSValueConst
 static JSValue js_fs_mkdir(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
   if (argc < 1) return JS_ThrowTypeError(ctx, "mkdir(path) needs a path");
   fs::FS *fs_ptr; const char *path; const char *raw;
-  if (!arg_path(ctx, argv[0], &fs_ptr, &path, &raw)) return JS_EXCEPTION;
+  if (!arg_target(ctx, argv[0], &fs_ptr, &path, &raw)) return JS_EXCEPTION;
   const bool ok = fs_ptr->mkdir(path);
   JS_FreeCString(ctx, raw);
   return JS_NewBool(ctx, ok);

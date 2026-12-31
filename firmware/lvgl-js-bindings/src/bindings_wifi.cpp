@@ -319,6 +319,7 @@ static JSValue js_wifi_scan(JSContext *ctx, JSValueConst, int argc, JSValueConst
 // ---------------------------------------------------------------- fetch
 
 struct FetchResult {
+  uint32_t generation;
   int status;  // HTTP status, or one of the negative codes below
   char *body;  // PSRAM, owned by whoever pops it off the queue
   size_t len;
@@ -358,14 +359,18 @@ static void fetch_release() {
   g_fetch_busy = false;
 }
 
-// Frees a result that nobody is waiting for. Called by both sides, each after it has done
-// its own part: teardown after it has bumped the generation, and the worker after it has
-// put the result in the queue. So whichever is the later one finds it there.
-static void drop_result() {
-  FetchResult *r = nullptr;
-  if (xQueueReceive(g_fetch_q, &r, 0) != pdTRUE) return;
+static void free_result(FetchResult *r) {
   heap_caps_free(r->body);
   free(r);
+}
+
+// Empties the queue when nobody is waiting for what is in it. Called by both sides, each
+// after it has done its own part: teardown after it has bumped the generation, and the
+// worker after it has put the result in the queue. So whichever is the later one finds it
+// there.
+static void drop_results() {
+  FetchResult *r = nullptr;
+  while (xQueueReceive(g_fetch_q, &r, 0) == pdTRUE) free_result(r);
 }
 
 // Runs on its own task. Touches nothing the VM owns: only the URL captured
@@ -374,6 +379,7 @@ static void fetch_worker(void *arg) {
   const uint32_t generation = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(arg));
   FetchResult *r = static_cast<FetchResult *>(calloc(1, sizeof(FetchResult)));
   if (r) {
+    r->generation = generation;
     HTTPClient http;
     // Owned by this worker and freed below, rather than a function-local
     // static: a shared client would mean two workers driving one socket, with
@@ -416,7 +422,7 @@ static void fetch_worker(void *arg) {
       if (r->body) heap_caps_free(r->body);
       free(r);
     } else if (generation != g_generation) {
-      drop_result();
+      drop_results();
     }
   }
   // Last, and after the client is gone: this is what lets the next fetch start.
@@ -429,6 +435,12 @@ static void fetch_poll_timer(lv_timer_t *) {
   if (!call.allowed()) return;
   FetchResult *r = nullptr;
   if (xQueueReceive(g_fetch_q, &r, 0) != pdTRUE || !r) return;
+  // drop_results() leaves none of an earlier script here. If one ever is, that must not be
+  // taken for the answer to this script's request.
+  if (r->generation != g_generation) {
+    free_result(r);
+    return;
+  }
 
   JSValue fn, arg;
   if (r->status > 0) {
@@ -542,7 +554,7 @@ void js_teardown_wifi() {
   // up to 128 KB of what the next script has to work with.
   if (g_fetch_busy) {
     g_generation++;
-    drop_result();
+    drop_results();
     fetch_release();
   }
   if (g_scan.active) {

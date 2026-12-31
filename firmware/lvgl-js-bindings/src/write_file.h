@@ -14,8 +14,9 @@ bool jsvm_write_file(fs::FS &fs, const char *path, const char *data, size_t len,
 bool jsvm_replace_file(fs::FS &fs, const char *path, const char *data, size_t len);
 
 // Whether this is a name that jsvm_replace_file() gives a file for as long as it is not done.
-// Nobody else may use one, in any directory: jsvm_finish_files() goes by the name alone, and
-// the directory of a pinned app can be any.
+// Scripts and uploads may put no file and no directory there, wherever it is:
+// jsvm_finish_files() goes by the name alone, the directory of a pinned app can be any, and
+// a directory would be in the way of the next upload.
 bool jsvm_is_upload_name(const char *path);
 
 // For each jsvm_replace_file() in this directory that the power or an error cut off: puts

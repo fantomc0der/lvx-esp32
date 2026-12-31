@@ -602,9 +602,9 @@ void fs_size_and_rename() {
                 R"JS(
                   const why = f => { try { return f(); } catch (e) { return e instanceof TypeError && e.message.includes("firmware's") ? "no" : e; } };
                   const names = ["/x.upload-new", "/x.upload-over", "/.upload-new", "flash:/x.Upload-Over", "/x.upload-new/", "/x.upload-new. .", "/x.upload-new\\"];
-                  console.log('named=' + names.map(n => [why(() => fs.write(n, "")), why(() => fs.append(n, "")), why(() => fs.rename("/g", n))].join("")));
+                  console.log('named=' + names.map(n => [why(() => fs.write(n, "")), why(() => fs.append(n, "")), why(() => fs.rename("/g", n)), why(() => fs.mkdir(n))].join("")));
                 )JS",
-                "named=nonono,nonono,nonono,nonono,nonono,nonono,nonono");
+                "named=nononono,nononono,nononono,nononono,nononono,nononono,nononono");
   expect_output("fs: and what only looks like one is a name like any other",
                 R"JS(
                   const names = ["/upload-new", "/x.upload-new.js", "/x.upload-newer", "/x.upload"];

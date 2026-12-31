@@ -171,6 +171,7 @@ export function makeFs(files = {}, dirs = {}) {
       return true;
     },
     mkdir: p => {
+      notAnUpload(p);
       if (isDir(p)) return true;
       if (p in files || !hasParent(p)) return false;
       dirs[p] = [];

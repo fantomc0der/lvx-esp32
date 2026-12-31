@@ -1082,6 +1082,7 @@ check("fs calls give back what the docs say", () => {
   for (const name of [".upload-new", ".upload-over", ".UPLOAD-NEW", ".upload-over. "]) {
     is("write to x" + name, threw(() => fs.write(d + "/x" + name, "x")), true);
     is("append to x" + name, threw(() => fs.append(d + "/x" + name, "x")), true);
+    is("mkdir x" + name, threw(() => fs.mkdir(d + "/x" + name)), true);
     is("rename to x" + name, threw(() => fs.rename(d + "/f", d + "/x" + name)), true);
   }
   is("what those left", fs.list(d).sort().join() + fs.size(d + "/f"), "f,sub1");
