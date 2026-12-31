@@ -23,6 +23,8 @@
 #include <string>
 #include <vector>
 
+#include "WString.h"
+
 // The real headers expose these as macros over an open mode.
 #define FILE_READ "r"
 #define FILE_WRITE "w"
@@ -44,6 +46,7 @@ class File {
 
   size_t read(uint8_t *buf, size_t len);
   size_t write(const uint8_t *buf, size_t len);
+  size_t print(const String &s) { return write(reinterpret_cast<const uint8_t *>(s.c_str()), s.length()); }
   size_t size() const;
   bool isDirectory() const { return is_dir_; }
   const char *name() const { return name_.c_str(); }

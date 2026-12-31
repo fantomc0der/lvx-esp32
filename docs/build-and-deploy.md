@@ -120,13 +120,13 @@ Note that the stored copy always ends with exactly one more newline than the fil
 .\push.ps1 app\selftest.js -Dest /app.js -Until 'SELFTEST \d+ passed'
 ```
 
-It takes about 11 seconds on the board, after about 35 to send it. It exercises the binding surface and prints a `PASS`/`FAIL` line per check, or `SKIP` and why for one that the board's state rules out, ending with a count:
+It takes about 16 seconds on the board, after about 35 to send it. It exercises the binding surface and prints a `PASS`/`FAIL` line per check, or `SKIP` and why for one that the board's state rules out, ending with a count:
 
 ```
-SELFTEST 198 passed, 0 failed, 1 skipped
+SELFTEST 202 passed, 0 failed, 1 skipped
 ```
 
-Anything other than `0 failed` means the bindings regressed. One check needs Wi-Fi to be connected and one needs it not to be, so one is always skipped; run it connected after a change to `fetch()`. It covers widget construction, props, values, chaining, misuse rejection, `sys.*`, `fs.*`, timers, promise resolution, and the `.delete()`/`.index()` pair the component runtime is built on, plus regression checks for two use-after-free bugs that were found on hardware (a timer callback stopping its own timer, and a widget handle used after its container was cleaned). The last checks are what one app leaves the next, and what its [exit handlers](binding-api.md#when-the-app-is-left) did, so the script finishes by launching a second one it writes to `/selftest-next.js`, which makes those checks, prints the `SELFTEST` line and has already deleted its own file; a `reload` after that runs `/app.js` again. Touch-driven behaviour is not covered, since a tap cannot be synthesized, and neither is any answer from a network. Run it after any change to the binding library, then re-deploy `app.js`.
+Anything other than `0 failed` means the bindings regressed. One check needs Wi-Fi to be connected and one needs it not to be, so one is always skipped; run it connected after a change to `fetch()`. It covers widget construction, props, values, chaining, misuse rejection, `sys.*`, `fs.*`, timers, promise resolution, and the `.delete()`/`.index()` pair the component runtime is built on, plus regression checks for two use-after-free bugs that were found on hardware (a timer callback stopping its own timer, and a widget handle used after its container was cleaned). The last checks are what one app leaves the next, and what its [exit handlers](binding-api.md#when-the-app-is-left) did, so the script finishes by launching a second one it writes to `/selftest-next.js`, which makes those checks and has already deleted its own file. That one then hangs on purpose, for [the firmware to end it](binding-api.md#a-call-has-5-seconds) and go back to `/app.js`, which is the selftest again. This time it finds what the second one noted, checks how long that took and prints the `SELFTEST` line. So a red bar at the top of the screen near the end belongs to the test. Deployed under another path the script skips that part. Touch-driven behaviour is not covered, since a tap cannot be synthesized, and neither is any answer from a network. Run it after any change to the binding library, then re-deploy `app.js`.
 
 It is also the only functional test of the binding layer, and it cannot run in CI: it executes on the board and reports over serial. CI syntax-checks every script and verifies they only call bindings the C layer registers, on a widget of a kind that has them, with props that widget uses and text its fonts can draw ([`tools/check-js-api.mjs`](../tools/check-js-api.mjs)), which catches a typo, a removed binding, a method or prop on the wrong widget, or a character that would show as a box, but not a behavioural regression. Now that the supervisor lives in the library rather than in each sketch, a bug there reaches every board, which makes running this by hand after binding-layer changes the actual gate.
 
@@ -139,7 +139,7 @@ node tools/build-app.mjs ui-selftest
 .\push.ps1 app\ui-selftest.js -Dest /app.js -Until 'UISELFTEST \d+ passed'
 ```
 
-It takes about a minute on the board. Most of that comes after the `eval ok` line, in two checks that run the stack out at every position and print nothing until they are done. Like the binding selftest it ends in a second script, `/ui-selftest-next.js`, which sees whether leaving the first ran its effect cleanups:
+It takes about a minute on the board. Most of that comes after the `eval ok` line, in two checks that run the stack out at every position and print nothing until they are done, a few positions at a time, since [a call has 5 seconds](binding-api.md#a-call-has-5-seconds). Like the binding selftest it ends in a second script, `/ui-selftest-next.js`, which sees whether leaving the first ran its effect cleanups:
 
 ```
 UISELFTEST 70 passed, 0 failed
@@ -153,7 +153,7 @@ Unlike the binding selftest, most of this ground *is* covered without hardware â
 .\push.ps1 app\depth-probe.js -Dest /app.js -Until 'DEPTHPROBE \d+ passed'
 ```
 
-It takes about a minute and a half, the first 20 seconds of it before the `eval ok` line, prints a line for each kind of tree, and ends with the shallowest of them beside the depth that [ui-runtime.md](ui-runtime.md#how-deep-a-tree-can-nest) promises:
+It takes about a minute and a half, prints a line for each kind of tree, and ends with the shallowest of them beside the depth that [ui-runtime.md](ui-runtime.md#how-deep-a-tree-can-nest) promises:
 
 ```
 DEPTHPROBE 24 passed, 0 failed, shallowest 32, promised 30
@@ -205,7 +205,7 @@ Copying the file onto the SD card sidesteps this entirely, and so does [`push.ps
 
 Worth knowing that this section existing was not enough: the trap was documented here and still cost an afternoon, because the natural way to script the upload (.NET `SerialPort`) defaults to ASCII and reports nothing. That is the argument for using the script rather than rolling the loop again.
 
-The REPL shares the app's global scope, so `sys.heap()`, poking widgets held in top-level `const`s, or arming a quick `lv.timer` all work live.
+The REPL shares the app's global scope, so `sys.heap()`, poking widgets held in top-level `const`s, or arming a quick `lv.timer` all work live. A line that does not return is stopped after [5 seconds](binding-api.md#a-call-has-5-seconds), and the app goes on.
 
 ### Opening the port can restart the board
 
@@ -244,4 +244,4 @@ launcher: 3 app(s) found
 
 The `[boot]` lines come from the sketch and the `[app]`/`[js]` lines from the library, which is the seam visible in the log: everything after storage is mounted is board-independent. On a pinned board the launcher line is replaced by `[app] <path> is pinned â€” skipping the launcher`.
 
-A script that throws at boot is reported over serial (message + stack) and replaced by the fallback screen; the firmware never goes down with the script. Engine-level traps (heap poisoning vs `usable_size`, the promise job pump, the DTR/RTS bootloader trap) live in [`engine-notes.md`](engine-notes.md).
+A script that throws at boot is reported over serial (message + stack) and replaced by the launcher, or by the fallback screen if it is the launcher; the firmware never goes down with the script. One that hangs, at boot or later, is [ended after 5 seconds](binding-api.md#a-call-has-5-seconds) with `[js] ERROR: the script did not return for 5000 ms and was ended`, and replaced the same way. A push of a script that hangs while it is evaluated therefore ends with exit code 3, and the next push works as usual. One that hangs later has been reported as a success by then, so look at the panel or keep a monitor open. Engine-level traps (heap poisoning vs `usable_size`, the promise job pump, the DTR/RTS bootloader trap) live in [`engine-notes.md`](engine-notes.md).

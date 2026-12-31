@@ -26,6 +26,7 @@
 // the header itself. Mirroring the real include graph keeps the stub honest — a
 // file that compiles on the board compiles here for the same reason.
 #include "esp_heap_caps.h"
+#include "WString.h"
 
 // The real core defines these; LVGL and the binding layer both assume them.
 typedef uint8_t byte;
@@ -57,8 +58,17 @@ extern HostESP ESP;
 
 uint32_t getCpuFrequencyMhz();
 
-// Serial, reduced to the four calls the layer makes: print, println, printf,
-// and write. Output goes to stdout and to the recording buffer.
+// The pins, for the supervisor's button. A test holds one down with host_pin_set() in
+// host_serial.h.
+#define LOW 0
+#define HIGH 1
+#define INPUT_PULLUP 5
+inline void pinMode(int, int) {}
+int digitalRead(int pin);
+
+// Serial, reduced to the calls the layer makes: print, println, printf and write, whose
+// output goes to stdout and to the recording buffer, and available and read, which take
+// what a test gave host_serial_type().
 class HostSerial {
  public:
   void print(const char *s);
@@ -67,6 +77,8 @@ class HostSerial {
   void println(const char *s);
   void printf(const char *fmt, ...) __attribute__((format(printf, 2, 3)));
   void write(uint8_t c);
+  int available();
+  int read();
 
   // Present so host code can drive the same shape as a sketch; no-ops here.
   void begin(unsigned long) {}

@@ -17,6 +17,8 @@
 //     binding cannot go while its callback runs, even if that stops the timer.
 //   * The exit handlers are the last of a script to run. jsvm_stop() calls them before
 //     it takes anything down, and nothing after them calls into JS.
+//   * Script runs only inside a JsvmScriptCall, which bounds how long. One that is still
+//     running then is ended, and nothing of it runs any more but its exit handlers.
 //   * Every widget with bindings also sits in a global intrusive list;
 //     jsvm_stop() walks whatever LV_EVENT_DELETE didn't reach (the screen object,
 //     which lv_obj_clean() does not delete) before freeing the context.
@@ -88,9 +90,71 @@ static void *qjs_realloc(void *, void *p, size_t sz) { return heap_caps_realloc(
 static size_t qjs_usable_size(const void *) { return 0; }
 static const JSMallocFunctions kMallocFns = {qjs_calloc, qjs_malloc, qjs_free, qjs_realloc, qjs_usable_size};
 
+// ---------------------------------------------------------------- how long script may run
+
+// The one task that runs script also draws, reads the touch panel and the serial port,
+// and looks at the way back to the launcher. So nothing the script does may keep it.
+
+static int g_call_depth = 0;          // JsvmScriptCalls on the stack
+static int64_t g_deadline = 0;        // of the outermost one
+static bool g_overdue = false;        // it was still running then
+static bool g_script_ended = false;   // the script was, and is not to run again
+static void (*g_watch)() = nullptr;
+
+static void drop_launch();
+
+void jsvm_set_watch(void (*fn)()) { g_watch = fn; }
+
+bool jsvm_script_ended() { return g_script_ended; }
+
+static void begin_time(int64_t ms) {
+  g_overdue = false;
+  g_deadline = jsvm_uptime_ms() + ms;
+}
+
+// The error that the engine makes of this cannot be caught by script. The engine itself
+// can, though: a Promise takes what its executor throws for a rejection, and a loop that
+// makes such promises would go on for ever. So no function can be called from here on, for
+// want of stack.
+static void end_time() {
+  g_overdue = true;
+  JS_SetMaxStackSize(g_rt, 1);
+}
+
+// The engine asks this after every 10,000 calls and loop turns of a script, or steps of a
+// regular expression, and ends what is running on a true answer.
+static int is_overdue(JSRuntime *, void *) {
+  if (g_call_depth == 0) return 0;
+  if (g_watch) g_watch();
+  if (jsvm_uptime_ms() < g_deadline) return 0;
+  end_time();
+  return 1;
+}
+
+JsvmScriptCall::JsvmScriptCall(bool ends_script) : ends_script_(ends_script) {
+  if (g_call_depth++ == 0) begin_time(kJsvmCallBudgetMs);
+  allowed_ = !g_script_ended && !g_overdue;
+}
+
+JsvmScriptCall::~JsvmScriptCall() {
+  if (--g_call_depth > 0 || !g_overdue) return;
+  g_overdue = false;
+  JS_SetMaxStackSize(g_rt, g_script_stack);
+  if (!ends_script_) {
+    Serial.printf("[js] ERROR: the line did not return for %u ms and was stopped\n", (unsigned)kJsvmCallBudgetMs);
+    return;
+  }
+  g_script_ended = true;
+  Serial.printf("[js] ERROR: the script did not return for %u ms and was ended\n", (unsigned)kJsvmCallBudgetMs);
+  drop_launch();
+}
+
 // ---------------------------------------------------------------- diagnostics
 
 void jsvm_report_exception() {
+  // Putting an error into words can call functions of the script's, which takes stack. The
+  // time that is left for it, if any, is that of the call that threw.
+  JS_SetMaxStackSize(g_rt, g_script_stack);
   JSValue exc = JS_GetException(jsvm_ctx);
   const char *msg = JS_ToCString(jsvm_ctx, exc);
   Serial.printf("[js] ERROR: %s\n", msg ? msg : "(unprintable)");
@@ -116,9 +180,12 @@ void jsvm_report_exception() {
     JS_FreeValue(jsvm_ctx, stack);
   }
   JS_FreeValue(jsvm_ctx, exc);
+  if (g_overdue) JS_SetMaxStackSize(g_rt, 1);
 }
 
 void jsvm_call_reporting(JSValue fn, int argc, JSValueConst *argv) {
+  JsvmScriptCall call;
+  if (!call.allowed()) return;
   JSValue r = JS_Call(jsvm_ctx, fn, JS_UNDEFINED, argc, argv);
   if (JS_IsException(r)) jsvm_report_exception();
   JS_FreeValue(jsvm_ctx, r);
@@ -257,6 +324,13 @@ bool jsvm_request_launch(const char *name) {
   }
   strcpy(g_pending_launch, name);
   return true;
+}
+
+// A script that was ended, or never got going, does not say where to go next.
+static void drop_launch() {
+  if (g_pending_launch[0] == '\0') return;
+  Serial.printf("[js] its sys.launch(\"%s\") is dropped\n", g_pending_launch);
+  g_pending_launch[0] = '\0';
 }
 
 const char *jsvm_take_pending_launch() {
@@ -618,11 +692,9 @@ struct ExitHandler {
 static ExitHandler *g_exits = nullptr;  // the newest first, which is the order they run in
 static int64_t g_last_exit_id = 0;
 
-// How long all of a script's handlers get together. The screen stands still meanwhile,
-// and a handler that never returned would leave the board with no way out of the script.
+// How long all of a script's handlers get together, on top of the time of a call that was
+// ended just before.
 static const int64_t kExitBudgetMs = 2000;
-static int64_t g_exit_deadline;
-static bool g_exit_interrupted;
 
 // Takes the handler `at` points at off the list. Its function is the caller's to free.
 static JSValue exit_take(ExitHandler **at) {
@@ -664,35 +736,21 @@ JSValue jsvm_on_exit(JSContext *ctx, JSValueConst fn) {
   return remove;
 }
 
-// The engine asks this every so often while script runs, and a true answer ends that
-// script with an error it cannot catch. The engine itself can, though: a Promise takes
-// what its executor throws for a rejection, and a loop that makes such promises would go
-// on for ever. So no function can be called from here on, for want of stack.
-static int exit_overdue(JSRuntime *rt, void *) {
-  if (jsvm_uptime_ms() < g_exit_deadline) return 0;
-  g_exit_interrupted = true;
-  JS_SetMaxStackSize(rt, 1);
-  return 1;
-}
-
 // Each is off the list before it is called, so that none runs twice. One that a handler
 // adds is the newest and runs next, in what is left of the time.
 static void run_exit_handlers() {
   g_leaving = true;
-  g_exit_interrupted = false;
-  g_exit_deadline = jsvm_uptime_ms() + kExitBudgetMs;
-  JS_SetInterruptHandler(g_rt, exit_overdue, nullptr);
-  while (g_exits && jsvm_uptime_ms() < g_exit_deadline) {
+  g_call_depth++;
+  begin_time(kExitBudgetMs);
+  while (g_exits && jsvm_uptime_ms() < g_deadline) {
     JSValue fn = exit_take(&g_exits);
     JSValue r = JS_Call(jsvm_ctx, fn, JS_UNDEFINED, 0, nullptr);
-    // Putting an error into words can call functions of the script's, which are held to
-    // the time like the handler was.
-    JS_SetMaxStackSize(g_rt, g_script_stack);
     if (JS_IsException(r)) jsvm_report_exception();
     JS_FreeValue(jsvm_ctx, r);
     JS_FreeValue(jsvm_ctx, fn);
   }
-  if (g_exits || g_exit_interrupted) {
+  g_call_depth--;
+  if (g_exits || g_overdue) {
     Serial.printf("[js] the exit handlers had %u ms and were not done: something may not be saved\n",
                   (unsigned)kExitBudgetMs);
     drop_exit_handlers();
@@ -765,6 +823,7 @@ bool jsvm_start(const char *src, const char *filename) {
     g_rt = nullptr;
     return false;
   }
+  JS_SetInterruptHandler(g_rt, is_overdue, nullptr);
   jsvm_ctx = JS_NewContext(g_rt);
   if (!jsvm_ctx) {
     Serial.printf("[js] context creation failed (%u bytes free at start, %u now, largest block %u)\n",
@@ -801,25 +860,33 @@ bool jsvm_start(const char *src, const char *filename) {
                 heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)stack);
 
   const uint32_t t0 = millis();
-  JSValue r = JS_Eval(jsvm_ctx, src, strlen(src), filename, JS_EVAL_TYPE_GLOBAL);
-  const bool ok = !JS_IsException(r);
+  bool ok;
+  {
+    JsvmScriptCall call;
+    JSValue r = JS_Eval(jsvm_ctx, src, strlen(src), filename, JS_EVAL_TYPE_GLOBAL);
+    ok = !JS_IsException(r);
+    if (!ok) jsvm_report_exception();
+    JS_FreeValue(jsvm_ctx, r);
+  }
+  // The engine can have caught the error that ended it.
+  if (g_script_ended) ok = false;
   if (!ok) {
-    jsvm_report_exception();
+    drop_launch();
     // It never got going, so there is nothing of a person's to save, and a handler could
     // write defaults over a file that the script threw before it had read.
     drop_exit_handlers();
   }
-  JS_FreeValue(jsvm_ctx, r);
   Serial.printf("[js] %s: eval %s in %lu ms\n", filename, ok ? "ok" : "FAILED",
                 (unsigned long)(millis() - t0));
   return ok;
 }
 
 void jsvm_repl_line(const char *src) {
-  if (!jsvm_ctx) {
+  if (!jsvm_ctx || g_script_ended) {
     Serial.println("[repl] no VM running");
     return;
   }
+  JsvmScriptCall call(false);
   JSValue r = JS_Eval(jsvm_ctx, src, strlen(src), "<repl>", JS_EVAL_TYPE_GLOBAL);
   if (JS_IsException(r)) {
     jsvm_report_exception();
@@ -834,9 +901,15 @@ void jsvm_repl_line(const char *src) {
 void jsvm_pump() {
   if (!g_rt) return;
   follow_heard_press();
+  if (!JS_IsJobPending(g_rt)) return;
+  JsvmScriptCall call;
+  if (!call.allowed()) return;
   JSContext *jctx;
-  int r;
-  while ((r = JS_ExecutePendingJob(g_rt, &jctx)) > 0) {}
+  int r = 0;
+  // Jobs that each make the next one can all be too short for the engine to ask.
+  while (!g_overdue && (r = JS_ExecutePendingJob(g_rt, &jctx)) > 0) {
+    if (jsvm_uptime_ms() >= g_deadline && JS_IsJobPending(g_rt)) end_time();
+  }
   if (r < 0) jsvm_report_exception();
 }
 
@@ -886,4 +959,5 @@ void jsvm_stop() {
   // allocates fresh ones instead of reusing another runtime's numbering.
   jsvm_widget_class = 0;
   g_timer_class = 0;
+  g_script_ended = false;
 }

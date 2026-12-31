@@ -23,11 +23,35 @@
 // Valid only between jsvm_start() and jsvm_stop(); null otherwise.
 extern JSContext *jsvm_ctx;
 
+// ---------------------------------------------------------------- how long script may run
+// On the stack of every C function that starts script, for as long as script can run: a
+// call, and what comes before or after it that can run a getter or a toString(). The
+// outermost one has kJsvmCallBudgetMs. If script is still running then, it is ended, and
+// when that object goes so is the script as a whole (jsvm_script_ended()), or only this
+// call if `ends_script` is false. A native function that a script calls needs none, since
+// the script that called it is in one.
+class JsvmScriptCall {
+ public:
+  explicit JsvmScriptCall(bool ends_script = true);
+  ~JsvmScriptCall();
+  JsvmScriptCall(const JsvmScriptCall &) = delete;
+  JsvmScriptCall &operator=(const JsvmScriptCall &) = delete;
+
+  // False once the script was ended: call nothing of it.
+  bool allowed() const { return allowed_; }
+
+ private:
+  const bool ends_script_;
+  bool allowed_;
+};
+
 // ---------------------------------------------------------------- diagnostics
+// Inside the JsvmScriptCall that the exception came from.
 void jsvm_report_exception();
 
 // Calls fn and reports (never propagates) an exception, so a broken script
-// handler cannot unwind into C. BORROWS fn: JS_Call does not retain it, so the
+// handler cannot unwind into C. Does nothing for a script that was ended.
+// BORROWS fn: JS_Call does not retain it, so the
 // caller must hold a reference for the whole call. Never pass a value that the
 // callback itself could free — dup it first. That is the rule the trampolines
 // exist to honour.

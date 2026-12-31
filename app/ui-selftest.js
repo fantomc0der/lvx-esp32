@@ -414,16 +414,20 @@ function from(calls, pad, fn) {
   try { go(calls); return null; } catch (e) { return e; }
 }
 
-// Returns true if, wherever the stack runs out in fn, `right` finds nothing amiss, and
-// it did run out somewhere and did not somewhere else.
-function wherever(fn, right) {
+// Resolves to true if, wherever the stack runs out in fn, `right` finds nothing amiss, and
+// it did run out somewhere and did not somewhere else. With a frame after every few tries,
+// because all of them take longer than the 5 seconds that a call into a script has.
+async function wherever(fn, right) {
   let out = 0, fine = 0;
-  for (let calls = 35; calls < 95; calls++) for (const pad of PADS) {
-    const e = from(calls, pad, fn);
-    if (e && !(e instanceof RangeError)) return `${calls}+${PADS.indexOf(pad)}: ${e}`;
-    if (e) out++; else fine++;
-    const is = right(e);
-    if (is !== true) return `${calls}+${PADS.indexOf(pad)}: ${is}`;
+  for (let calls = 35; calls < 95; calls++) {
+    for (const pad of PADS) {
+      const e = from(calls, pad, fn);
+      if (e && !(e instanceof RangeError)) return `${calls}+${PADS.indexOf(pad)}: ${e}`;
+      if (e) out++; else fine++;
+      const is = right(e);
+      if (is !== true) return `${calls}+${PADS.indexOf(pad)}: ${is}`;
+    }
+    await frame();
   }
   return out > 0 && fine > 0 || `ran out ${out} times, and not ${fine}`;
 }
@@ -867,22 +871,22 @@ async function run() {
   let tree = null;
   const drop = () => { if (tree) tree.unmount(); tree = null; };
   render(null, pane);
-  check("a mount that runs out of stack leaves nothing behind", () =>
-    wherever(() => { tree = render(h(Grove, {n: 3, tag: "a"}), pane); }, e => {
-      if (!e) drop();
-      return refs === 0 && count(pane) === 0 || `${refs} refs, ${count(pane)} widgets`;
-    }));
-  check("and an update that does leaves what the next one can go on from", () =>
-    wherever(() => {
-      if (!tree) return;
-      tree.update(h(Grove, {n: 3, tag: "b"}));
-    }, () => {
-      if (!tree) { tree = render(h(Grove, {n: 3, tag: "a"}), pane); return true; }
-      tree.update(h(Grove, {n: 3, tag: "b"}));
-      const is = refs === 6 && count(pane) === 2 || `${refs} refs, ${count(pane)} widgets`;
-      tree.update(h(Grove, {n: 3, tag: "a"}));
-      return is;
-    }));
+  const mounts = await wherever(() => { tree = render(h(Grove, {n: 3, tag: "a"}), pane); }, e => {
+    if (!e) drop();
+    return refs === 0 && count(pane) === 0 || `${refs} refs, ${count(pane)} widgets`;
+  });
+  check("a mount that runs out of stack leaves nothing behind", () => mounts);
+  const updates = await wherever(() => {
+    if (!tree) return;
+    tree.update(h(Grove, {n: 3, tag: "b"}));
+  }, () => {
+    if (!tree) { tree = render(h(Grove, {n: 3, tag: "a"}), pane); return true; }
+    tree.update(h(Grove, {n: 3, tag: "b"}));
+    const is = refs === 6 && count(pane) === 2 || `${refs} refs, ${count(pane)} widgets`;
+    tree.update(h(Grove, {n: 3, tag: "a"}));
+    return is;
+  });
+  check("and an update that does leaves what the next one can go on from", () => updates);
   drop();
   console.error = error;
   pane.delete();
@@ -953,8 +957,8 @@ const TEXT_PROP = { label: true, button: true, row: true, checkbox: true }; cons
 onClick: "click", onChange: "change", onPress: "press", onPressing: "pressing", onLongPress: "longpress", onRelease: "release", onReady: "ready", onCancel: "cancel", };
 const CREATE_ONLY = { seriesColor: true, name: true }; const RESET = { hidden: false, scroll: true, clickable: true, knob: true, flex: "none",
 flexAlign: "start", password: false, oneLine: false, infinite: false, maxLength: 0, brightness: 255, range: [0, 100], rotation: 0,
-angles: [135, 45], points: 10, divs: [3, 5], duration: 1000, sweep: 200, x: 0, y: 0, align: "top-left" };
-const NEVER_FALSE = { flex: true, flexAlign: true, align: true, range: true, angles: true, divs: true }; const MADE_WITHOUT = {
+angles: [135, 45], points: 10, divs: [3, 5], duration: 1000, sweep: 200, x: 0, y: 0, align: "top-left", indicatorColor: "theme", knobColor: "theme", arcWidth: "theme" };
+const NEVER_FALSE = { flex: true, flexAlign: true, align: true, range: true, angles: true, divs: true, indicatorColor: true, knobColor: true }; const MADE_WITHOUT = {
 scroll: { button: true, row: true, slider: true, bar: true, switch: true, arc: true, spinner: true, checkbox: true, roller: true }, clickable: { label: true, spinner: true }, };
 const MADE_FLEX = { list: "column", tabview: "column", row: "row" }; const MADE_ALIGN = { keyboard: "bottom-mid" };
 const INPUT = { slider: true, switch: true, arc: true, checkbox: true, roller: true, dropdown: true, textarea: true, tabview: true };

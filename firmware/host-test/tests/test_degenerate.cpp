@@ -149,6 +149,12 @@ const State kStates[] = {
     {"arc", "", "angles: [90, 90]"}, {"arc", "", "angles: [0, 360]"}, {"arc", "", "angles: [0, 0], range: [5, 5]"},
     {"arc", "", "angles: [0, Infinity]"}, {"arc", "", "angles: [-Infinity, 0]"}, {"arc", "", "angles: [3e9, -3e9], rotation: 90"},
     {"arc", "", "w: 21, h: 21, pad: 10"}, {"arc", "", "w: 22, h: 22, pad: 10"},
+    // A line that is none, wider than the arc, or both.
+    {"arc", "", "arcWidth: 0"}, {"arc", "", "arcWidth: -5"}, {"arc", "", "arcWidth: 1"}, {"arc", "", "arcWidth: 55"},
+    {"arc", "", "arcWidth: 2147483647"}, {"arc", "", "arcWidth: -2147483648"}, {"arc", "", "arcWidth: Infinity, angles: [0, 360]"},
+    {"arc", "", "arcWidth: 1e9, w: 22, h: 22, pad: 10"}, {"arc", "", "arcWidth: 1e9, w: 0, h: 0"},
+    {"arc", "", "arcWidth: 0, w: 22, h: 22, pad: 10"}, {"arc", "", "arcWidth: 0, w: 0, h: 0"},
+    {"arc", "", "arcWidth: 1e9, w: 1200, h: 1200"}, {"arc", "", "arcWidth: 1e9, range: [5, 5], knob: false"},
     {"chart", "", "range: [5, 5]"}, {"chart", "", "range: [10, 0]"}, {"chart", "", "points: 0"}, {"chart", "", "points: 1"},
     {"chart", "", "points: 2"}, {"chart", "", "points: -1"}, {"chart", "", "points: 1, w: 0"},
     {"chart", "", "points: 2147483647"}, {"chart", "", "points: 2147483647, w: 60, h: 60, pad: 31"},
@@ -514,9 +520,11 @@ void finger_at(int32_t angle, int32_t r, uint32_t ms) {
 // Straight left is 45 degrees of 270 from the start.
 void a_dial_turns_from_anywhere_but_its_middle() {
   // `hole` is how far from the middle a finger still turns nothing.
-  static const struct { int32_t size, hole; } kSizes[] = {{160, 51}, {130, 40}, {100, 26}, {80, 16}, {60, 6}, {50, 1}, {30, 1}};
+  static const struct { int32_t size, hole; const char *width = "'theme'"; } kSizes[] = {
+      {160, 51}, {130, 40}, {100, 26}, {80, 16}, {60, 6}, {50, 1}, {30, 1},
+      {130, 49, "0"}, {130, 46, "4"}, {130, 25, "20"}, {130, 5, "30"}, {130, 3, "31"}, {130, 1, "32"}, {130, 1, "40"}, {130, 1, "100"}};
   for (const auto &c : kSizes) {
-    const std::string size = std::to_string(c.size);
+    const std::string size = std::to_string(c.size) + " wide with a line of " + c.width;
     const int32_t outside = c.size / 2 + 13;
     const struct { int32_t r; const char *where, *heard; int32_t value; } kTouches[] = {
         {c.hole, "the edge of the middle", "press,click", 0},
@@ -525,8 +533,8 @@ void a_dial_turns_from_anywhere_but_its_middle() {
         {outside + 1, "14 pixels outside", "", 0},
     };
     for (const auto &t : kTouches) {
-      const std::string name = "dial: " + size + " wide, touched at " + t.where;
-      lv_obj_t *arc = make_dial(c.size, "value: 0");
+      const std::string name = "dial: " + size + ", touched at " + t.where;
+      lv_obj_t *arc = make_dial(c.size, std::string("value: 0, arcWidth: ") + c.width);
       finger_at(180, t.r, 800);
       lift();
       check_eq(name.c_str(), lv_arc_get_value(arc), t.value);
@@ -738,13 +746,21 @@ void a_dials_ring_and_knob_are_as_large_as_the_docs_say() {
   });
 
   // The knob is at the top, where x is 160 and y is 21 for the edge of the arc of 130.
-  static const struct { const char *name, *props, *around; int32_t size; lv_area_t ring, knob; } kCases[] = {
+  static const struct { const char *name, *props, *around; int32_t size; lv_area_t ring, knob; int32_t width = 12; } kCases[] = {
       {"130", "angles: [0, 360], rotation: 270", "const p = s;", 130, {95, 21, 224, 150}, {149, 16, 171, 38}},
       {"60", "angles: [0, 360], rotation: 270", "const p = s;", 60, {130, 56, 189, 115}, {149, 51, 171, 73}},
       {"130, pad: 5", "angles: [0, 360], rotation: 270, pad: 5", "const p = s;", 130, {100, 26, 219, 145}, {149, 21, 171, 43}},
       {"130, in a box of its size", "angles: [0, 360], rotation: 270",
        "const p = lv.obj(s, { w: 130, h: 130, align: 'center', pad: 0, border: 0, radius: 0, bg: '#000000' });", 130,
        {95, 21, 224, 150}, {149, 21, 171, 38}},
+      // The knob is 11 larger than the line is wide, or 10 for an odd one, and always reaches
+      // as far past the outer edge.
+      {"130, arcWidth: 0", "angles: [0, 360], rotation: 270, arcWidth: 0", "const p = s;", 130, {320, 172, -1, -1}, {155, 16, 165, 26}, 0},
+      {"130, arcWidth: 4", "angles: [0, 360], rotation: 270, arcWidth: 4", "const p = s;", 130, {95, 21, 224, 150}, {153, 16, 167, 30}, 4},
+      {"130, arcWidth: 7", "angles: [0, 360], rotation: 270, arcWidth: 7", "const p = s;", 130, {95, 21, 224, 150}, {152, 16, 168, 32}, 7},
+      {"130, arcWidth: 20", "angles: [0, 360], rotation: 270, arcWidth: 20", "const p = s;", 130, {95, 21, 224, 150}, {145, 16, 175, 46}, 20},
+      {"130, arcWidth: 30, pad: 5", "angles: [0, 360], rotation: 270, arcWidth: 30, pad: 5", "const p = s;", 130,
+       {100, 26, 219, 145}, {140, 21, 180, 61}, 30},
   };
   for (const auto &c : kCases) {
     const std::string name = std::string("dial: drawn, ") + c.name;
@@ -756,12 +772,28 @@ void a_dials_ring_and_knob_are_as_large_as_the_docs_say() {
     draw_a_frame();
     const Panel ring = g_panel;
     check_area(name + ", the ring", drawn_over(behind), c.ring);
-    int32_t wide = 0;  // along the row through the middle
-    while (g_panel[kDialY * kPanelW + c.ring.x1 + wide] != behind[kDialY * kPanelW + c.ring.x1 + wide]) wide++;
-    check_eq((name + ", the ring's width").c_str(), wide, 12);
+    // Along the row through the middle: the line, the hole and the line again.
+    const auto row = [&](int32_t x) { return g_panel[kDialY * kPanelW + x] != behind[kDialY * kPanelW + x]; };
+    int32_t wide = 0, hole = 0;
+    if (c.width) {
+      while (row(c.ring.x1 + wide)) wide++;
+      while (!row(c.ring.x1 + wide + hole)) hole++;
+      check_eq((name + ", the hole").c_str(), hole, lv_area_get_width(&c.ring) - 2 * c.width);
+    }
+    check_eq((name + ", the ring's width").c_str(), wide, c.width);
     jsvm_repl_line("a.set({ knob: true })");
     draw_a_frame();
     check_area(name + ", the knob", drawn_over(ring), c.knob);
+    end_dial();
+  }
+
+  // A line from half as wide as the ring on fills it.
+  for (const char *width : {"64", "65", "100"}) {
+    make_dial(130, std::string("knob: false, angles: [0, 360], arcWidth: ") + width);
+    draw_a_frame();
+    const uint16_t line = g_panel[(kDialY - 50) * kPanelW + kDialX];
+    check_eq((std::string("dial: drawn, arcWidth: ") + width + ", has its middle filled").c_str(),
+             g_panel[kDialY * kPanelW + kDialX] == line, strcmp(width, "64") != 0);
     end_dial();
   }
 
