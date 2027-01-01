@@ -983,7 +983,7 @@ Everything but `list`, `read` and `size` returns a boolean, and `false` comes wi
 
 ### Which names a path can have
 
-**A path with a control character in it throws a `TypeError`**, and so does one of more than 1024 bytes. That is anything below U+0020: a tab, a line break, a NUL. The filesystem would end the path there, or cut it, and say nothing. So `fs.write("/notes/a\tb", text)` would have written over `/notes/a`, and `fs.remove("/notes/\tb")` would have been about the folder. Nothing is looked at or changed before the error. The bytes are those of UTF-8, and `flash:` does not count. A path comes to have such a character when part of it was typed or read from somewhere, so take them out there: `name.replace(/[\x00-\x1f]/g, "")`.
+**A path with a control character in it throws a `TypeError`**, and so does one of more than 1024 bytes. That is anything below U+0020: a tab, a line break, a NUL. The filesystem would end the path there, or cut it, and say nothing. So `fs.write("/notes/a\tb", text)` would have written over `/notes/a`, and `fs.remove("/notes/\tb")` would have been about the folder. Nothing is looked at or changed before the error. The bytes are those of UTF-8, and `flash:` does not count. A path comes to have such a character when part of it was typed or read from somewhere, so take them out there: `name.replace(/[\x00-\x1f]/g, "")`. On the PC, [`tools/check-js-api.mjs`](../tools/check-js-api.mjs) fails on a string literal with one in the path of an `fs` call, of `sys.launch()` or of `sys.pin()`, such as `"/logs\today"`, where the `\t` is a tab. It does not follow a path that is in a variable. A line that means it opts out with a `// check-js-api: control character on purpose` comment.
 
 What the filesystem itself refuses throws nothing. The call returns what it returns for a path with nothing at it, and `write()`, `append()`, `mkdir()` and `rename()` return `false`:
 
@@ -1009,9 +1009,15 @@ The filesystem keeps a second, short name for every file and folder, and finds i
 
 An app that makes a name out of what a person typed should catch that error, or make names that cannot meet it: more than 8 characters in front of the dot, as in `` `note-${name}-list.txt` ``, or an extension of more than 3, such as `.json`. That does not help against somebody who types a `~1`, which only ever ends in the error and never in another file.
 
-On a card, a PC can have written two such files side by side, since it makes other short names. The filesystem finds the first of them under the name of the second, so the second is not there for an app, although `fs.list()` has it. Rename it on the PC.
+**A card that a PC wrote to can hold both.** A PC gives `café.txt` a short name with the accent, or one with a number. So it is not in the way of `cafe.txt`: an app that asks for that finds nothing, and can write it. With both on the card, their order in the folder decides, since the filesystem takes the first file that has the name by either of its two:
 
-**This costs a look through the folders.** For every part of a path that has the form of a short name, `/apps` and `it.js` but not `tasks.json`, the folder is read up to that entry, or to its end if there is none. In milliseconds, for a file three folders down, `/a/b/c/n001.txt`, without that look and with it:
+- **`café.txt` first**: each is what it is called, for every call.
+- **`cafe.txt` first**: `café.txt` is not there for an app, although `fs.list()` has it, and a `write()` to it throws the `TypeError`. Nothing happens to the file, and it is there again once `cafe.txt` is removed or has another name.
+- **`café.txt` first, but written by the board**, which gave it the short name of `cafe.txt`: then it is `cafe.txt` that is not there.
+
+A new file goes where there is room in the folder, which can be before the old ones. So an app that writes `cafe.txt` beside a PC's `café.txt` can put that out of its own reach. And the layer tells the first case from the last by what the filesystem says of a file: if both have the same size and the same time, to 2 seconds, or are two folders made at the same time, `cafe.txt` is taken for the one that is not there. All of this ends when one of them is renamed on the PC.
+
+**This costs a look through the folders.** For every part of a path that has the form of a short name, `/apps` and `it.js` but not `tasks.json`, the folder is read up to that entry, or to its end if there is none. A name of more than 8 characters, or with an extension of more than 3, costs no read of its folder. In milliseconds, for a file three folders down, `/a/b/c/n001.txt`, without that look and with it:
 
 | | Card, 5 files | Card, 200 files | Flash, 5 files | Flash, 200 files |
 |---|---|---|---|---|
@@ -1055,7 +1061,7 @@ An upload over serial [does it another way](build-and-deploy.md#when-an-upload-i
 | `fs.rename()` | 9 | 49 | 1 |
 | `fs.remove()` of a small file | 11 | 132 | 3 |
 
-The time in flash is that of its sectors. Whatever changes in one, all 4096 bytes are erased and written again, which takes 30 to 45 ms. The filesystem changes the sector with the text, the one with the directory entry and, when a file gets longer by a sector, shorter by one, or is new, both copies of its table of sectors. After every 16 sectors one takes twice as long, because wear levelling moves another. So in an app that may run without a card:
+A name that is longer than a short one [saves the read of its folder](#two-names-that-the-filesystem-takes-for-one), which is in these. The time in flash is that of its sectors. Whatever changes in one, all 4096 bytes are erased and written again, which takes 30 to 45 ms. The filesystem changes the sector with the text, the one with the directory entry and, when a file gets longer by a sector, shorter by one, or is new, both copies of its table of sectors. After every 16 sectors one takes twice as long, because wear levelling moves another. So in an app that may run without a card:
 
 - **Keep state in one small file and write all of it with `fs.write()`.** Up to 4096 bytes that costs what an `fs.append()` does, and a file that is appended to grows, costs more each time it enters a new sector, and has to be emptied some day. `fs.append()` is for a log.
 - **Leave the file there.** Removing it and making it again takes 350 ms in place of 80. There is no need to compare a text of that size with what is in the file first, since `fs.write()` does.

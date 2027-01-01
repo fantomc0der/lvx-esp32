@@ -232,6 +232,30 @@ void a_folder_too_large_to_read() {
   g_sd.host_clear();
 }
 
+// Nor does it take one large folder: each on the way is read for its name.
+void a_path_too_deep_to_follow() {
+  const struct { int folders; bool ended; } rows[] = {{200, false}, {400, true}};
+  std::string deep;
+  for (int i = 0; i < 400; i++) g_sd.mkdir((deep += "/a").c_str());
+  for (const auto &row : rows) {
+    const std::string name = "a path through " + std::to_string(row.folders) + " folders";
+    const size_t mark = host_serial_mark();
+    check((name + ": evaluates").c_str(), run_script((std::string(kAt) + "sys.onExit(() => at('left'));\n"
+          "lv.timer(20, () => { at('in'); try { fs.exists('/a'.repeat(" + std::to_string(row.folders) + ")); } catch (e) { at('caught'); } at('out'); }, { once: true });").c_str()));
+    const int64_t before = jsvm_uptime_ms();
+    g_sd.host_readdir_takes(20000);
+    host_tick(40);
+    g_sd.host_readdir_takes(0);
+    const int64_t took = jsvm_uptime_ms() - before;
+    check((name + ": in time").c_str(), row.ended ? took >= 5000 && took < 5200 : took >= 4000 && took < 4200);
+    check_eq((name + (row.ended ? ": is ended" : ": is followed")).c_str(), jsvm_script_ended(), row.ended);
+    check_trail(name, mark, row.ended ? "in" : "in,out");
+    jsvm_stop();
+    host_settle();
+  }
+  g_sd.host_clear();
+}
+
 // A font that takes 10 us for each character, on a clock that no script reads.
 bool slow_glyph_cb(const lv_font_t *font, lv_font_glyph_dsc_t *out, uint32_t letter, uint32_t next) {
   static int n = 0;
@@ -640,6 +664,7 @@ int main() {
   every_slow_native_call();
   a_text_too_long_to_measure();
   a_folder_too_large_to_read();
+  a_path_too_deep_to_follow();
   where_it_was_is_reported();
   one_inside_another();
   the_others_of_the_same_pass();

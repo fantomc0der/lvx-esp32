@@ -14,6 +14,8 @@
 const char kJsvmNameTaken[] = "another file or folder there has the same short name, and the filesystem cannot hold both";
 
 static_assert(FF_CODE_PAGE == 850, "kUpper is for code page 850");
+static_assert(FF_LFN_UNICODE == 2, "Name::read() takes the names from readdir_r() for UTF-8");
+static_assert(FF_FS_EXFAT == 0, "a name on exFAT has no short one, so nothing would be in its way");
 
 // The upper half of code page 850 in upper case, as create_name() has it: TBL_CT850. This is
 // where an accent is lost, since most letters with one have the letter without it here.
@@ -99,6 +101,28 @@ class Name {
 
 }  // namespace
 
+// What FatFs finds at a path, where nothing with its own name was seen so far.
+static JsvmPath find_other(const char *full, struct stat *st) {
+  if (stat(full, st) == 0) return JsvmPath::kTaken;
+  return errno == ENOENT || errno == EINVAL ? JsvmPath::kNamed : JsvmPath::kUnknown;
+}
+
+// Whether what was found is this entry of the folder, whose path is the first `len` characters
+// of `full`. stat() does not say which entry it is about, only what kind, how large and how
+// old. So another that is the same in all of that is taken for this one, and so is one that
+// cannot be asked for: a name that is refused costs less than a file that is written over.
+static bool is_entry(const char *full, size_t len, const char *entry, const struct stat &found) {
+  char *path = static_cast<char *>(malloc(len + strlen(entry) + 1));
+  if (!path) return true;
+  memcpy(path, full, len);
+  strcpy(path + len, entry);
+  struct stat st;
+  const bool other = strlen(path) <= kJsvmMaxPath && stat(path, &st) == 0 &&
+                     (st.st_mode != found.st_mode || st.st_size != found.st_size || st.st_mtime != found.st_mtime);
+  free(path);
+  return !other;
+}
+
 // For the part of the path `full` that begins at `at` and ends where `full` does.
 static JsvmPath find_part(char *full, char *at, const Name &asked, const std::function<bool()> &go_on) {
   const char first = *at;
@@ -107,9 +131,9 @@ static JsvmPath find_part(char *full, char *at, const Name &asked, const std::fu
   *at = first;
   if (!d) return errno == ENOENT || errno == EINVAL ? JsvmPath::kNamed : JsvmPath::kUnknown;
   JsvmPath found = JsvmPath::kNamed;
+  struct stat st;
   bool all = false;
-  // In the order in which FatFs looks through them, and it takes the first that fits. So on a
-  // card that a PC wrote both names to, the one that comes first is in the way of the other.
+  // In the order in which FatFs looks through them, and it takes the first that fits.
   // Not with readdir(), which ESP-IDF has keep a copy of each entry for the next stat(). That
   // takes longer than all the rest, and stat() would find a file that was removed since.
   for (size_t n = 1;; n++) {
@@ -125,9 +149,13 @@ static JsvmPath find_part(char *full, char *at, const Name &asked, const std::fu
     Name name;
     if (name.read(entry.d_name, strlen(entry.d_name))) {
       if (name.is(asked)) break;
+      // This is the short name that FatFs would have given the entry. A PC gives others, with
+      // the accent or with a number, and then the entry is in nobody's way: FatFs finds nothing
+      // here, or goes on to one that comes later.
       if (name.shorten() && name.has_short_name_of(asked)) {
-        found = JsvmPath::kTaken;
-        break;
+        found = find_other(full, &st);
+        if (found != JsvmPath::kTaken || is_entry(full, at - full, entry.d_name, st)) break;
+        found = JsvmPath::kNamed;
       }
     }
     if (n % 32 == 0 && go_on && !go_on()) {
@@ -139,9 +167,7 @@ static JsvmPath find_part(char *full, char *at, const Name &asked, const std::fu
   if (!all) return found;
   // No such name. If there is something all the same, it was found by the short name that was
   // made for a long one.
-  struct stat st;
-  if (stat(full, &st) == 0) return JsvmPath::kTaken;
-  return errno == ENOENT || errno == EINVAL ? JsvmPath::kNamed : JsvmPath::kUnknown;
+  return find_other(full, &st);
 }
 
 JsvmPath jsvm_follow_path(fs::FS &fs, const char *path, bool folder, const std::function<bool()> &go_on) {
@@ -154,6 +180,11 @@ JsvmPath jsvm_follow_path(fs::FS &fs, const char *path, bool folder, const std::
     char *const end = at + strcspn(at, kSeparators);
     Name asked;
     if (asked.read(at, end - at) && asked.shorten()) {
+      // For each part, however small its folder: FatFs walks there from the root every time.
+      if (go_on && !go_on()) {
+        found = JsvmPath::kUnknown;
+        break;
+      }
       const char after = *end;
       *end = '\0';
       found = find_part(full, at, asked, go_on);

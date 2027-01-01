@@ -858,6 +858,127 @@ void fs_names_that_fatfs_takes_for_another() {
   g_sd.host_clear();
 }
 
+void check_text(const std::string &name, const std::string &got, const std::string &want) {
+  if (got == want) ok(name.c_str());
+  else bad(name.c_str(), "\"" + got + "\", not \"" + want + "\"");
+}
+
+// A PC gives a file a short name of its own: with the accent, or with a number. So what it wrote
+// is not in the way of the name without the accent, unless FatFs comes to it by that.
+void fs_on_a_card_that_a_pc_wrote_to() {
+  struct Entry { const char *path, *brief, *text; time_t at; };
+  const char A[] = "/caf\u00e9.txt", P[] = "/cafe.txt", OEM[] = "CAF\x90    TXT", NUMBER[] = "CAFE~1  TXT", OWN[] = "CAFE    TXT";
+  const struct {
+    const char *name;
+    std::vector<Entry> there;  // in the order of the card, for which the first is enough
+    const char *asked, *tells, *puts;  // what exists(), read(), size() and isDir() say of it, and write()
+  } kCards[] = {
+      {"an accent alone", {{A, OEM, "accent", 7}}, P, "false,,,false", "true"},
+      {"an accent alone, with a number", {{A, NUMBER, "accent", 7}}, P, "false,,,false", "true"},
+      {"an accent alone, by its name", {{A, OEM, "accent", 7}}, A, "true,accent,6,false", "true"},
+      {"an accent alone, for another accent", {{A, OEM, "accent", 7}}, "/caf\u00e8.txt", "false,,,false", "true"},
+      {"an accent alone, by its number", {{A, NUMBER, "accent", 7}}, "/cafe~1.txt", "false,,,false", "taken"},
+      {"the accent first", {{A, OEM, "accent", 7}, {P, OWN, "plain", 7}}, P, "true,plain,5,false", "true"},
+      {"the accent first, by its name", {{A, OEM, "accent", 7}, {P, OWN, "plain", 7}}, A, "true,accent,6,false", "true"},
+      {"the accent first, as large", {{A, OEM, "accent", 7}, {P, OWN, "simple", 9}}, P, "true,simple,6,false", "true"},
+      // stat() says the same of both, so this one could be the other.
+      {"the accent first, as large and as old", {{A, OEM, "accent", 7}, {P, OWN, "simple", 7}}, P, "false,,,false", "taken"},
+      {"the plain one first", {{P, OWN, "plain", 7}, {A, OEM, "accent", 7}}, P, "true,plain,5,false", "true"},
+      {"the plain one first, for the accent", {{P, OWN, "plain", 7}, {A, OEM, "accent", 7}}, A, "false,,,false", "taken"},
+      // FatFs made the one with the accent, so the PC found its short name in use.
+      {"the accent from a board", {{A, OWN, "accent", 7}, {P, NUMBER, "plain", 7}}, P, "false,,,false", "taken"},
+      {"the accent from a board, by its name", {{A, OWN, "accent", 7}, {P, NUMBER, "plain", 7}}, A, "true,accent,6,false", "true"},
+      {"two accents, one from a board", {{A, OEM, "accent", 7}, {"/caf\u00e8.txt", OWN, "grave", 7}}, P, "false,,,false", "taken"},
+      {"two accents and the plain one", {{A, OEM, "accent", 7}, {"/caf\u00e8.txt", "CAF\x8a    TXT", "grave", 8}, {P, OWN, "plain", 9}}, P, "true,plain,5,false", "true"},
+      {"another that got the short name", {{A, OEM, "accent", 7}, {"/long name.txt", OWN, "long", 7}}, P, "false,,,false", "taken"},
+      {"a folder with the accent", {{"/caf\u00e9.txt/", OEM, "", 0}}, P, "false,,,false", "true"},
+      {"a folder first, and a file", {{"/caf\u00e9.txt/", OEM, "", 0}, {P, OWN, "", 0}}, P, "true,,0,false", "true"},
+      {"a file first, and a folder", {{A, OEM, "", 0}, {"/cafe.txt/", OWN, "", 0}}, P, "true,,,true", "false"},
+      {"two folders, the accent first", {{"/caf\u00e9.txt/", OEM, "", 7}, {"/cafe.txt/", OWN, "", 9}}, P, "true,,,true", "false"},
+      {"two folders, the plain one first", {{"/cafe.txt/", OWN, "", 7}, {"/caf\u00e9.txt/", OEM, "", 9}}, A, "false,,,false", "taken"},
+  };
+  const std::string js = R"JS(
+    const tell = p => [fs.exists(p), fs.read(p), fs.size(p), fs.isDir(p)].join();
+    const put = (f, p) => { try { return f(p, "new"); } catch (e) { return e.name === "TypeError" && /same short name/.test(e.message) ? "taken" : e; } };
+  )JS";
+  const auto lay = [&](const std::vector<Entry> &there) {
+    g_sd.host_clear();
+    jsvm_set_filesystem(&g_sd, &g_flash);
+    for (const Entry &e : there) g_sd.host_written_by_a_pc(e.path, e.brief, e.text, e.at);
+    std::string first = there[0].path;
+    if (first.back() == '/') first.pop_back();
+    g_sd.host_lists_first(first);
+  };
+  for (const auto &card : kCards) {
+    const std::string name = std::string("pc: ") + card.name, asked = card.asked, puts = card.puts;
+    for (const char *call : {"fs.write", "fs.append", "(p => fs.rename('/other', p))"}) {
+      lay(card.there);
+      g_sd.open("/other", FILE_WRITE);
+      // rename() replaces nothing, and takes a file that is there for one.
+      const bool there = std::string(card.tells).rfind("true", 0) == 0;
+      const std::string answer = there && strstr(call, "rename") ? "false" : puts;
+      expect_output((name + ", " + call).c_str(), (js + "console.log('pc=' + tell('" + asked + "') + ' ' + put(" + call + ", '" + asked + "'));").c_str(),
+                    ("pc=" + std::string(card.tells) + " " + answer).c_str());
+      for (const Entry &e : card.there)
+        if (e.path != asked && e.path[strlen(e.path) - 1] != '/') check_text((name + ", " + call + " leaves " + e.path).c_str(), g_sd.host_text(e.path), e.text);
+      if (answer == "true") check((name + ", " + call + " is about what was named").c_str(), g_sd.host_text(asked) != "none" && (!strstr(call, "write") || g_sd.host_text(asked) == "new"));
+    }
+  }
+
+  // The same for a folder on the way to a file.
+  const std::string below = js + "console.log('below=' + [fs.mkdir('/caf\\u00e9'), fs.read('/cafe/f'), put(fs.write, '/cafe/f'), put(fs.mkdir, '/cafe')].join());";
+  lay({{"/caf\u00e9/", "CAF\x90       ", "", 7}, {"/caf\u00e9/f", "F          ", "accent", 7}});
+  expect_output("pc: nothing is below a folder that is not there, until it is made", below.c_str(), "below=true,,false,true");
+  check_text("pc: and the other keeps its file", g_sd.host_text("/caf\u00e9/f"), "accent");
+  lay({{"/caf\u00e9/", "CAF\x90       ", "", 7}, {"/caf\u00e9/f", "F          ", "accent", 7}, {"/cafe/", "CAFE       ", "", 9}, {"/cafe/f", "F          ", "plain", 9}});
+  expect_output("pc: with both folders each has its own", below.c_str(), "below=true,plain,true,true");
+  check_text("pc: and only one of them changes", g_sd.host_text("/caf\u00e9/f") + " " + g_sd.host_text("/cafe/f"), "accent new");
+  lay({{"/caf\u00e9/", "CAFE       ", "", 7}, {"/caf\u00e9/f", "F          ", "accent", 7}, {"/cafe/", "CAFE~1     ", "", 9}, {"/cafe/f", "F          ", "plain", 9}});
+  expect_output("pc: and nothing leads below one that FatFs takes for the other", below.c_str(), "below=true,,false,taken");
+  check_text("pc: so that neither changes", g_sd.host_text("/caf\u00e9/f") + " " + g_sd.host_text("/cafe/f"), "accent plain");
+
+  // The one that is made can come first on the card, and then FatFs finds it for the other too.
+  lay({{A, OEM, "accent", 7}});
+  g_sd.host_lists_first(P);
+  expect_output("pc: a new one can hide the old one", (js + "console.log('hid=' + [put(fs.write, '/cafe.txt'), tell('/caf\\u00e9.txt'), put(fs.write, '/caf\\u00e9.txt'), fs.list('/').length, fs.remove('/cafe.txt'), tell('/caf\\u00e9.txt')].join(' '));").c_str(),
+                "hid=true false,,,false taken 2 true true,accent,6,false");
+  lay({{A, OEM, "accent", 7}});
+  expect_output("pc: a file loses an accent", (js + "console.log('lost=' + [fs.rename('/caf\\u00e9.txt', '/cafe.txt'), fs.list('/'), fs.read('/cafe.txt')]);").c_str(), "lost=true,cafe.txt,accent");
+
+  // An error on the way to either of the two that are compared.
+  const struct { const char *name; int nth; const char *puts; } kErrors[] = {{"to what is found", 1, "false"}, {"to the entry", 2, "taken"}, {"after that", 4, "true"}};
+  for (const auto &row : kErrors) {
+    lay({{A, OEM, "accent", 7}, {P, OWN, "plain", 7}});
+    g_sd.host_fail_lookup(EIO, row.nth);
+    expect_output((std::string("pc: an error on the way ") + row.name).c_str(), (js + "console.log('error=' + put(fs.write, '/cafe.txt'));").c_str(), ("error=" + std::string(row.puts)).c_str());
+    g_sd.host_fail_lookup(0);
+    check_text((std::string("pc: an error on the way ") + row.name + " leaves the other").c_str(), g_sd.host_text(A), "accent");
+  }
+
+  // With the accent the path is a byte too long, and FatFs would look up what is left of it.
+  lay({{A, OEM, "accent", 7}});
+  std::string deep;
+  const size_t room = kJsvmMaxPath - strlen(P);
+  while (deep.size() < room) {
+    deep += "/" + std::string(std::min<size_t>(200, room - deep.size() - 1), 'd');
+    g_sd.mkdir(deep.c_str());
+  }
+  g_sd.host_written_by_a_pc(deep + A, OWN, "accent", 7);
+  g_sd.host_written_by_a_pc(deep + P, NUMBER, "plain", 7);
+  g_sd.host_written_by_a_pc(deep + "/caf\u00e9.tx", "CAFE~2  TX ", "cut", 7);
+  g_sd.host_lists_first(deep + A);
+  check_eq("pc: the longest path to one without the accent", static_cast<int>((deep + P).size()), static_cast<int>(kJsvmMaxPath));
+  check("pc: and one that cannot be compared is taken", jsvm_follow_path(g_sd, (deep + P).c_str(), false) == JsvmPath::kTaken);
+
+  // Whoever asks can say that it takes too long.
+  for (const int yes : {0, 1}) {
+    int asked = 0;
+    check_eq("pc: a path of two parts is followed as long as that is wanted", static_cast<int>(jsvm_follow_path(g_sd, "/none/f", false, [&] { return asked++ < yes; })), static_cast<int>(JsvmPath::kUnknown));
+    check_eq("pc: and is asked about for each", asked, yes + 1);
+  }
+  g_sd.host_clear();
+}
+
 void fs_size_and_rename() {
   g_sd.host_clear();
   g_flash.host_clear();
@@ -1210,6 +1331,7 @@ int main() {
   fs_read_that_comes_up_short();
   fs_exists_of_a_file_that_cannot_be_opened();
   fs_names_that_fatfs_takes_for_another();
+  fs_on_a_card_that_a_pc_wrote_to();
   fs_size_and_rename();
 
   const int rc = report("test_modules");
