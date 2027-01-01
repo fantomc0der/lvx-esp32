@@ -918,7 +918,7 @@ lv.slider(lv.screen(), { align: "center", w: "80%", range: [0, 100], value: leve
 });
 ```
 
-The timer goes with the app, so a change made less than 600 ms before the app is left would be lost without [`sys.onExit()`](#when-the-app-is-left). `unsaved` is what keeps that from writing a file that is already right, and it stays true when `fs.write()` returns `false`, so the exit tries once more. A reset or a power cut within those 600 ms still loses the change, so keep the time short. [In JSX](ui-runtime.md#saving-once-a-person-stops-changing-it) an effect's cleanup does the same.
+The timer goes with the app, so a change made less than 600 ms before the app is left would be lost without [`sys.onExit()`](#when-the-app-is-left). `unsaved` is what keeps that from writing a file that is already right, and it stays true when `fs.write()` returns `false`, so the exit tries once more. A reset or a power cut still loses what has not been written, which is every change since the last pause of 600 ms, so keep the time short. [In JSX](ui-runtime.md#saving-once-a-person-stops-changing-it) an effect's cleanup does the same.
 
 #### Long work, a piece at a time
 
@@ -1066,7 +1066,7 @@ Read with `readWhole()` and save with `replaceFile()`, and after either has done
 - **For the last row the text has to show whether it is whole**, as JSON does when it is an object or an array: a part of one does not parse.
 - **A `null` from `readWhole()` can mean that there is a text and it could not be read**, or not be given its name. So look with `fs.exists()` [before you save anything over it](#a-read-that-comes-up-short), for the path and for the one beside it.
 - **The filesystem needs room for both texts at once.**
-- **It costs more than a plain write**, since a file is made and another removed each time. For 100 bytes that is about 0.4 seconds in flash in place of 80 ms, and 30 to 60 ms on a card in place of 6 to 9. For 5,000 bytes, which a plain write empties the file for as well, it is 390 to 470 ms in flash in place of 330 to 360, and about 35 on a card in place of 22. That is also why the app keeps the text it saved last, and does not save the same one again.
+- **It costs more than a plain write**, since a file is made and another removed each time. For 100 bytes that is about 0.4 seconds in flash in place of 80 ms, and 30 to 60 ms on a card in place of 6 to 9. For 5,000 bytes, which a plain write empties the file for as well, it is 390 to 470 ms in flash in place of 330 to 360, and about 35 on a card in place of 22. That is also why the app keeps the text it saved last and does not save the same one again, and why it [saves once a person stops changing the list](#doing-something-once-a-person-stops-changing-it) and not for each tap.
 
 ### A log that stays small
 

@@ -1215,7 +1215,7 @@ for (const [file, pattern] of [
 // And the one list of files that a port has to touch.
 const inPsram = readdirSync(SRC).filter(f => readFileSync(join(SRC, f), "utf8").includes("MALLOC_CAP_SPIRAM")).sort();
 const listed = /`MALLOC_CAP_SPIRAM` is hardcoded in (\d+) files \(([^)]*)\)/.exec(PORTABILITY);
-eq([listed?.[1], listed?.[2].match(/\w+\.\w+/g).sort()], [String(inPsram.length), inPsram], "docs/portability.md names the files with MALLOC_CAP_SPIRAM");
+eq([listed?.[1], [...(listed?.[2] ?? "").matchAll(/\w+\.\w+/g)].map(m => m[0]).sort()], [String(inPsram.length), inPsram], "docs/portability.md names the files with MALLOC_CAP_SPIRAM");
 
 // ---------------------------------------------------------------- report
 
