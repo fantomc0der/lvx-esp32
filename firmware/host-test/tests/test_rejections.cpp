@@ -117,6 +117,7 @@ const Case kCases[] = {
     {"a Proxy", "Promise.reject(new Proxy({}, { get: (o, k) => k === 'toString' ? () => 'trapped' : undefined }));", "trapped"},
     {"a Proxy that was revoked", "const r = Proxy.revocable({}, {}); r.revoke(); Promise.reject(r.proxy); fail('next');", "(unprintable)|Error: next"},
     {"one whose toString() deletes every widget", "Promise.reject({ toString() { lv.screen().clean(); return 'gone'; } }); lv.label(lv.screen());", "gone"},
+    {"one whose toString() handles the last and makes another that a job handles", "const last = {}; Promise.reject({ toString() { last.p.catch(() => {}); const q = fail('no'); Promise.resolve().then(() => q.catch(() => {})); return 'a'; } }); fail('b'); last.p = fail('no');", "a|Error: b"},
     {"one whose toString() handles the next", "const late2 = {}; Promise.reject({ toString() { late2.p.catch(() => {}); return 'a'; } }); late2.p = fail('no'); fail('c');", "a|Error: c"},
     {"one whose toString() rejects another, which waits its turn", "let n = 0; const o = { toString() { if (n < 3) Promise.reject(o); return 'again ' + n++; } }; Promise.reject(o);", "again 0|again 1|again 2|again 3"},
     {"one made in there and handled by a job", "Promise.reject({ toString() { (async () => { const p = fail('no'); await null; p.catch(() => {}); })(); return 'a'; } });", "a"},
@@ -157,6 +158,19 @@ void it_has_the_place() {
   jsvm_stop();
 }
 
+// The list would be drawn for a frame after its dropdown is out of sight.
+void a_text_that_moves_a_dropdown_away() {
+  run_script("");
+  jsvm_repl_line("globalThis.dd = lv.dropdown(lv.screen(), { options: ['a', 'b'] }); dd.open(); 0");
+  jsvm_pump();
+  lv_obj_t *dd = lv_obj_get_child(lv_screen_active(), 0);
+  check("moves a dropdown away: whose list is open", lv_dropdown_is_open(dd));
+  jsvm_repl_line("Promise.reject({ toString() { dd.set({ x: 5000 }); return 'away'; } }); 0");
+  jsvm_pump();
+  check("moves a dropdown away: and closed in the same pass", !lv_dropdown_is_open(dd));
+  jsvm_stop();
+}
+
 void a_line_over_serial() {
   run_script("");
   const size_t mark = host_serial_mark();
@@ -181,6 +195,7 @@ void as_the_script_ends() {
       {"one that a job would have handled", "sys.onExit(async () => { const p = fail('exit'); await null; p.catch(() => {}); });", "Error: waiting|Error: exit"},
       {"many of them", "sys.onExit(() => { for (let i = 0; i < 99; i++) Promise.reject(i); });", "Error: waiting|0|1|2|3+95"},
       {"one that makes another as it is said", "sys.onExit(() => { Promise.reject({ toString() { Promise.reject(1); return 'o'; } }); });", "Error: waiting|o"},
+      {"one that makes another and handles it as it is said", "sys.onExit(() => { Promise.reject({ toString() { Promise.reject(1).catch(() => {}); return 'o'; } }); fail('behind'); });", "Error: waiting|o|Error: behind"},
       {"one that makes a hundred as it is said", "sys.onExit(() => { Promise.reject({ toString() { for (let i = 0; i < 100; i++) Promise.reject(i); return 'o'; } }); });", "Error: waiting|o"},
       {"one that adds an exit handler as it is said", "sys.onExit(() => { Promise.reject({ toString() { sys.onExit(() => {}); return 'o'; } }); });", "Error: waiting|o"},
   };
@@ -271,6 +286,7 @@ int main() {
 
   every_case();
   it_has_the_place();
+  a_text_that_moves_a_dropdown_away();
   a_line_over_serial();
   as_the_script_ends();
   an_evaluation_that_throws();
