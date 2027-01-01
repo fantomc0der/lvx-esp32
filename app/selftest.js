@@ -2,7 +2,7 @@
 //
 //   .\push.ps1 app\selftest.js -Dest /app.js -Until 'SELFTEST \d+ passed'
 //
-// or from the SD card, watching the monitor at 115200. Takes about 18 seconds and
+// or from the SD card, watching the monitor at 115200. Takes about 27 seconds and
 // ends with a SELFTEST line giving the count;
 // anything other than "0 failed" means the binding layer regressed.
 //
@@ -13,6 +13,10 @@
 // Touch-driven behaviour is not covered here, because no script can make a tap;
 // tools/drive-check.ps1 does that from the PC. So event coverage stops at registration,
 // argument validation, and what does not raise an event. No call a script makes raises one.
+
+function failedOutside(e) {
+  console.log(`FAIL outside of a check: ${e}\n${e.stack}\nSELFTEST 0 passed, 1 failed`);
+}
 
 // A function, so that the last checks can leave the rest out: see finish(). It is async for
 // pause(), without which all of this would be one call, and that has 5 seconds.
@@ -1707,9 +1711,27 @@ const crowding = lv.timer(100, () => {
     return crowded > 200 && full < 50 && again === 0 || [crowded, full, again].join();
   });
   check("widgets too deep inside one another are a RangeError", () => nested >= 35 && nested < 100 || nested);
-  switchApps();
+  switchApps().catch(failedOutside);
 });
 crowding.stop();
+
+// No script can read the serial port, but a reason is asked for its text when it is said there.
+{
+  const said = [];
+  const rejects = what => Promise.reject({ toString() { said.push(what); return `${what}, which is part of the test`; } });
+  const nine = async () => { for (let i = 0; i < 9; i++) await null; };
+  rejects("nobody handles it");
+  rejects("handled at once").catch(() => {});
+  const p = rejects("handled nine jobs later");
+  nine().then(() => p.catch(() => {}));
+  await pause(50);
+  check("a rejection that nothing handles is said over serial, once, and no other", () =>
+    String(said) === "nobody handles it" || String(said));
+  said.length = 0;
+  for (let i = 0; i < 40; i++) rejects(i);
+  await pause(50);
+  check("of many at once the first five are", () => String(said) === "0,1,2,3,4" || String(said));
+}
 
 // Promises only resolve if the host pumps QuickJS's job queue.
 Promise.resolve(21)
@@ -1850,4 +1872,4 @@ async function switchApps() {
 
 console.log("selftest: synchronous checks done, waiting on timers/promises");
 
-})().catch(e => console.log(`FAIL outside of a check: ${e}\n${e.stack}\nSELFTEST 0 passed, 1 failed`));
+})().catch(failedOutside);

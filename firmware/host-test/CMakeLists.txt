@@ -198,7 +198,7 @@ enable_testing()
 foreach(suite test_ownership test_props test_reentrancy test_reuse test_reload test_exit test_runaway
         test_runaway_arenas test_timers test_app test_remote
         test_modules test_wifi test_wifi_retry test_depth test_degenerate test_lvgl_memory
-        test_memory test_memory_arenas test_screen)
+        test_memory test_memory_arenas test_screen test_rejections)
   if(suite STREQUAL test_runaway_arenas)
     add_executable(${suite} tests/test_runaway.cpp)
     target_compile_definitions(${suite} PRIVATE SUITE="test_runaway_arenas")

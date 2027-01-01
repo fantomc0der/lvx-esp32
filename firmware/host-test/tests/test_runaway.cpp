@@ -160,6 +160,7 @@ void every_loop_from_every_place() {
       {"a timer", "lv.timer(20, hang);", false},
       {"a one-shot", "lv.timer(20, hang, { once: true });", false},
       {"a promise", "lv.timer(20, () => { Promise.resolve().then(hang); }, { once: true });", false},
+      {"a rejection's text", "lv.timer(20, () => { Promise.reject({ toString: hang }); }, { once: true });", false},
   };
   for (const auto &place : kPlaces) {
     for (const auto &loop : kLoops) {
@@ -168,7 +169,7 @@ void every_loop_from_every_place() {
       const bool queue = strstr(loop.body, "next") || strstr(loop.body, "await");
       const std::string name = std::string(loop.name) + ", from " + place.name;
       // A promise keeps what is thrown to itself, so nobody asks for the text of that.
-      if (strstr(loop.body, "throw") && strcmp(place.name, "a promise") == 0) continue;
+      if (strstr(loop.body, "throw") && strstr(place.body, "Promise")) continue;
       ends(name, std::string(R"JS(
         sys.onExit(() => at("left"));
         const hang = () => { at("in"); sys.launch("/elsewhere.js"); )JS") + loop.body + " };\n" + place.body,

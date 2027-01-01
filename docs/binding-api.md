@@ -1110,9 +1110,17 @@ That is all there is: `fetch()` takes only the URL, every request is a `GET`, an
 The request runs on a worker task, so a slow response never freezes rendering or touch, and your callback still arrives on the normal task like every other callback.
 
 ```js
-const res = await fetch("https://api.example.com/thing");
-if (res.ok) label.set({ text: JSON.parse(res.body).value });
+async function refresh() {
+  try {
+    const res = await fetch("https://api.example.com/thing");
+    if (res.ok) label.set({ text: JSON.parse(res.body).value });
+  } catch (e) {
+    label.set({ text: "offline" });
+  }
+}
 ```
+
+Without the `try`, a failed request is [a rejection that nothing handles](#an-error-that-nothing-catches): serial has `Error: request failed`, and the label stays as it was.
 
 ## wifi
 
@@ -1264,6 +1272,23 @@ You never opt into the Wi-Fi one: calling `fetch()` or `wifi.status()` is what t
 
 It stays hidden for failures that retrying can still resolve: a dropped link, a router mid-reboot, the first few attempts at anything. Those are yours to report, and "offline" is the honest thing to say — you can tell them apart with `wifi.status().error` and `.attempts`, which counts up to 255 and holds there.
 
+## An error that nothing catches
+
+An error in an event handler, a timer or any other callback is printed over serial with its message and its stack, and the app goes on. So is a promise that is rejected and that nothing handles, which is what becomes of a `throw` in an `async` function that is called without `await` or `.catch()`:
+
+```
+[js] ERROR: a promise was rejected and nothing handled it: Error: no such file
+    at load (/apps/notes.js:12:25)
+```
+
+- **It is said at the end of the pass of the main loop in which the promise was rejected**, once all promise work that was ready has run. So a handler may come a few `await`s later, or from another timer of the same pass, and nothing is said. One that comes in a later pass still gets the error, but the line is out by then and is not taken back. Attach the handler before you wait for anything that takes time.
+- **`.then(fn)` and `.finally(fn)` handle nothing.** They return a promise that is rejected in turn, and that one is reported. `await` inside `try`, a `.catch()`, and `Promise.allSettled()` do handle it, and so does `Promise.race()` for the ones that lose.
+- **At most five are said with their reason each time**, and then how many more there were: `[js] rejected promises that nothing handled and that are not listed: 35`. That number can be too low if the app handles promises of an earlier pass in the same pass. It is too high only if a reason's `toString()` handles a promise that was counted, by one for each.
+- **The reason is turned into text as `String()` does**, so its `toString()` runs, and has [the time of a call](#a-call-has-5-seconds) together with those of the others. What has no text, such as a `Symbol`, is `(unprintable)`. A reason that is no `Error` has no stack, and neither has the one that `fetch()` gives, so nothing then says where it was.
+- **When the app is left**, what is still waiting is said after the [exit handlers](#when-the-app-is-left), and so is what those reject. No promise work runs any more by then, so a handler that would have come after an `await` does not count.
+
+Firmware older than this prints nothing for a rejected promise.
+
 ## A call has 5 seconds
 
 One task runs your script and does everything else as well: drawing, touch, the corner button, BOOT and the serial port. So each call into the script has 5 seconds, and a script that is still running after them is ended. Otherwise a `while (true)` would leave a board that only flashing it again, or taking the card out, can bring back.
@@ -1272,7 +1297,7 @@ One task runs your script and does everything else as well: drawing, touch, the 
 
 What happens then:
 
-- **The call ends with an error that script cannot catch**, `finally` included. Serial has `[js] ERROR: InternalError: interrupted` with the place it was at, followed by `[js] ERROR: the script did not return for 5000 ms and was ended`. The first is missing when a promise took the error for its own, or when the time ran out between two of them. If it ran out while a native function was at work, the first can be `RangeError: Maximum call stack size exceeded` instead, from the next function the script calls: a script can catch that one, but it can call nothing more.
+- **The call ends with an error that script cannot catch**, `finally` included. Serial has `[js] ERROR: InternalError: interrupted` with the place it was at, followed by `[js] ERROR: the script did not return for 5000 ms and was ended`. The first is missing when the time ran out between two promises. When a promise took the error for its own, it comes as [a rejection that nothing handled](#an-error-that-nothing-catches), when the app is replaced. If it ran out while a native function was at work, the first can be `RangeError: Maximum call stack size exceeded` instead, from the next function the script calls: a script can catch that one, but it can call nothing more.
 - **The app is over.** It was cut off in the middle of something, and would most likely hang again, so no handler, timer or promise of it runs any more, and a `sys.launch()` it had asked for is dropped. Its [exit handlers](#when-the-app-is-left) do run, with 2 seconds of their own, unless it was the evaluation that hung. They find the state the call left behind, as they do after a handler that threw.
 - **The launcher comes up**, with a red bar at the top for 10 seconds that names the app. If the script that hung is the launcher, it is the screen built into the firmware. Neither goes back to the app by itself. If somebody asked for another app meanwhile, with the corner button for instance, that one comes instead.
 - **A pin stays**, and a board pinned to an app that hangs lands on the launcher after every boot, with the back arrow in the corner to try the app once more. A long-press on its row there [releases the pin](#reaching-a-pinned-board-and-what-the-launcher-does-there).
@@ -1283,7 +1308,7 @@ A line typed over serial has 5 seconds too, but only the line is stopped and the
 
 A call that comes back by itself after more than 5 seconds is not held against the app, unless the time was looked at before it did.
 
-**Running out of memory is not a hang.** It throws, and a promise takes the error for itself: whatever waits for it never goes on, and the app stays as it is. Serial then has `[js] the script ran out of memory, and a promise or a catch has the error`, once for the call it happened in. A chain of promises in which each step returns the next one keeps every step, about 730 bytes each, so it can come to that before its 5 seconds are over.
+**Running out of memory is not a hang.** It throws, and a promise takes the error for itself: whatever waits for it never goes on, and the app stays as it is. Serial then has `[js] the script ran out of memory, and a promise or a catch has the error`, once for the call it happened in, and if nothing handles that promise, [the line about it](#an-error-that-nothing-catches) as well. A chain of promises in which each step returns the next one keeps every step, about 730 bytes each, so it can come to that before its 5 seconds are over.
 
 A long-press of BOOT is noticed while a script is busy, also if the button is up again by the time the call returns. It does not cut the call short, which may be in the middle of a save. The launcher opens once it is over.
 
@@ -1305,14 +1330,14 @@ On firmware older than this nothing ends a script.
 | the script throwing, or being ended, while it is first evaluated | no: the handlers it had registered are dropped. No person has touched anything by then, and a script that throws before it has read its settings must not write its defaults over them. A `sys.launch()` it made is dropped as well |
 | a reset, a crash of the firmware, flashing, or the power going | no, and nothing can. A change that must survive those has to be written when it is made |
 
-An ordinary error in a handler or a timer does not end an app, and `pin`, `unpin`, `sys.pin()` and `sys.unpin()` do not leave it, so none of those runs anything.
+An ordinary error in a handler or a timer, or a promise that is rejected, does not end an app, and `pin`, `unpin`, `sys.pin()` and `sys.unpin()` do not leave it, so none of those runs anything.
 
 - **Several can be registered**, and each is called once, without arguments, the newest first. So what was set up last is wound up first, and the [component runtime](ui-runtime.md#leaving-the-app), which registers its own before the app starts, comes after all of the app's. The same function registered twice is called twice.
 - **The function that `sys.onExit()` returns takes that one registration back.** Calling it again, or once the handler has run, does nothing. A handler may use it on one that has yet to run.
 - **Everything is still there while they run.** Every `lv`, `fs` and `sys` call works, and the widgets and their values can be read. Nothing is drawn any more. What a handler makes is taken down with the rest: a widget is deleted and a timer never fires.
 - **Only what is done by the time the handler returns counts.** There is no later turn of the loop for this script, so a promise that is returned is not waited for, an `async` function runs as far as its first `await`, and a `.then()` is not called. A `fetch()` can be started, but the answer reaches nobody, the request may be cut off by a reset like any other, and it keeps the next app from [fetching](#fetch--http) until it has finished. So write a file.
 - **It cannot be used to stay.** Which script comes next has been decided. A `sys.launch()` in a handler does nothing but print a line over serial, and there is nothing to return that would keep the app.
-- **A handler that throws is reported over serial** like any callback, and the others still run.
+- **A handler that throws is reported over serial** like any callback, and the others still run. So is [a promise that is rejected](#an-error-that-nothing-catches) in one.
 - **All of them together have 2 seconds**, in which the screen stands still. Script that is running after that is ended with an error it cannot catch, the handlers that were left are not called, and a line over serial says so. That is what keeps a handler that never returns from making the app impossible to leave. The time is [looked at after every 10,000 calls or turns of a loop](#a-call-has-5-seconds) and between two handlers. A handler that spends it in native calls, such as a few dozen `fs.write()` to a slow card, has 5 seconds instead, so that a save can be finished, and then the handlers after it are not called.
 - **One that is registered by a handler** runs next, in what is left of the time.
 
@@ -1361,7 +1386,7 @@ This is the correctness core of the binding layer; the invariants, in script-aut
 
 - Every callback you pass to `.on()` or `lv.timer()` is retained by the C side (`JS_DupValue`) and released exactly once. Event callbacks are released by an `LV_EVENT_DELETE` hook on their widget, timer callbacks along with the timer's handle, once the timer is no longer running and the script has let go of the handle. A one-shot whose handle nobody kept lets go of its callback as soon as that has run.
 - A script that makes too much, or puts widgets too deep inside one another, gets a `RangeError` [before LVGL has too little memory or stack left to draw](#how-many-widgets-fit).
-- A callback that throws is reported over serial (message + stack) and the app keeps running; exceptions never unwind into C.
+- A callback that throws is reported over serial (message + stack) and the app keeps running, and so is [a promise that is rejected and that nothing handles](#an-error-that-nothing-catches); exceptions never unwind into C.
 - A callback may destroy what invoked it. Stopping your own timer (`const t = lv.timer(200, () => t.stop())`) and deleting the widget you are handling, or a container that holds it, are both safe: the binding layer sees to it that the callback outlives the call.
 - Widget handles are weak: LVGL owns the widget tree, JS holds bare pointers. A handle kept across a `.clean()` of its container refers to a deleted widget, and using it throws `TypeError: widget has been deleted` rather than corrupting anything. Reloads are not a concern either way, since teardown destroys every handle along with the context.
 - `lv.screen()` returns a new handle on every call, and nothing else makes a second handle for a widget. So `lv.screen() === lv.screen()` is `false`, and a `Map` that has one as a key does not find it by another. They all stand for the one screen, and its `.index()` is -1, which no other widget's is. Any other widget has a single handle, the one its maker, `.add()` or `.addTab()` returned: the methods that return the widget return that one, and a handler is given the handle that `.on()` was called on.
