@@ -226,6 +226,7 @@ static JSValue js_wifi_forget(JSContext *ctx, JSValueConst, int, JSValueConst *)
     p.end();
   }
   g_want_connection = false;
+  g_retry.stop();
   WiFi.disconnect();
   Serial.println("[wifi] credentials cleared");
   return JS_UNDEFINED;
@@ -253,7 +254,7 @@ static JSValue js_wifi_status(JSContext *ctx, JSValueConst, int, JSValueConst *)
   JS_SetPropertyStr(ctx, o, "error",
                     JS_NewString(ctx, (!up && g_retry.attempts() > 0) ? reason_name(g_last_reason) : ""));
   JS_SetPropertyStr(ctx, o, "attempts", JS_NewInt32(ctx, g_retry.attempts()));
-  return o;
+  return jsvm_filled(ctx, o);
 }
 
 // ---------------------------------------------------------------- scan
@@ -292,6 +293,11 @@ static void scan_poll_timer(lv_timer_t *) {
       JS_SetPropertyUint32(jsvm_ctx, arg, i, net);
     }
     WiFi.scanDelete();
+    if (JS_HasException(jsvm_ctx)) {
+      jsvm_report_exception();
+      JS_FreeValue(jsvm_ctx, arg);
+      arg = JS_NULL;
+    }
   }
 
   // Release scan state BEFORE the callback runs, so the callback may start a
@@ -465,6 +471,14 @@ static void fetch_poll_timer(lv_timer_t *) {
   if (r->body) heap_caps_free(r->body);
   free(r);
 
+  // No memory for the answer is a failed request too.
+  if (JS_HasException(jsvm_ctx)) {
+    JS_FreeValue(jsvm_ctx, fn);
+    JS_FreeValue(jsvm_ctx, arg);
+    fn = JS_DupValue(jsvm_ctx, g_fetch_reject);
+    arg = JS_GetException(jsvm_ctx);
+  }
+
   // Release before settling: the .then() handler may start another fetch.
   fetch_release();
   jsvm_call_reporting(fn, 1, &arg);
@@ -478,6 +492,11 @@ static JSValue js_fetch(JSContext *ctx, JSValueConst, int argc, JSValueConst *ar
   // Ahead of the checks, because it can run script that calls fetch() itself.
   JsvmText url;
   if (!url.read(ctx, argv[0]) || !jsvm_in_time(ctx)) return JS_EXCEPTION;
+  // The start of a URL is a request for something else.
+  const size_t len = strlen(url.c_str());
+  if (len >= sizeof(g_fetch_url))
+    return JS_ThrowTypeError(ctx, "fetch(url) takes a url of at most %u bytes, and this one has %u",
+                             (unsigned)(sizeof(g_fetch_url) - 1), (unsigned)len);
   if (g_fetch_busy) return JS_ThrowInternalError(ctx, "a fetch is already in flight");
   // Reachable only right after an app switch, where the previous app's request
   // was abandoned but its worker has not finished. Refusing is the honest
@@ -486,8 +505,7 @@ static JSValue js_fetch(JSContext *ctx, JSValueConst, int argc, JSValueConst *ar
     return JS_ThrowInternalError(ctx, "the previous fetch is still finishing");
   if (WiFi.status() != WL_CONNECTED) return JS_ThrowInternalError(ctx, "not connected to wifi");
 
-  strncpy(g_fetch_url, url.c_str(), sizeof(g_fetch_url) - 1);
-  g_fetch_url[sizeof(g_fetch_url) - 1] = '\0';
+  strcpy(g_fetch_url, url.c_str());
 
   if (!g_fetch_q) g_fetch_q = xQueueCreate(4, sizeof(FetchResult *));
   if (!g_fetch_q) return JS_ThrowOutOfMemory(ctx);

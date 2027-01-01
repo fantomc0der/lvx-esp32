@@ -36,7 +36,7 @@ static JSValue js_sys_heap(JSContext *ctx, JSValueConst, int, JSValueConst *) {
   JS_SetPropertyStr(ctx, o, "psramLargest", JS_NewUint32(ctx, heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM)));
   JS_SetPropertyStr(ctx, o, "internalMin", JS_NewUint32(ctx, heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL)));
   JS_SetPropertyStr(ctx, o, "psramMin", JS_NewUint32(ctx, heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM)));
-  return o;
+  return jsvm_filled(ctx, o);
 }
 
 // Collects, and says what is left of the script. The engine runs the same collection by
@@ -59,7 +59,7 @@ static JSValue js_sys_gc(JSContext *ctx, JSValueConst, int, JSValueConst *) {
   JS_SetPropertyStr(ctx, o, "bytes", JS_NewInt64(ctx, use.memory_used_size));
   JS_SetPropertyStr(ctx, o, "objects", JS_NewInt64(ctx, use.obj_count));
   JS_SetPropertyStr(ctx, o, "blocks", JS_NewInt64(ctx, use.malloc_count));
-  return o;
+  return jsvm_filled(ctx, o);
 }
 
 // Reading the battery is board wiring, so the host owns it. NAN means the
@@ -133,7 +133,7 @@ static JSValue js_sys_info(JSContext *ctx, JSValueConst, int, JSValueConst *) {
   const char *commit = jsvm_build_commit(), *built = jsvm_build_time();
   JS_SetPropertyStr(ctx, o, "commit", commit ? JS_NewString(ctx, commit) : JS_NULL);
   JS_SetPropertyStr(ctx, o, "built", built ? JS_NewString(ctx, built) : JS_NULL);
-  return o;
+  return jsvm_filled(ctx, o);
 }
 
 // Asks the host to run a different script. Returns immediately and the

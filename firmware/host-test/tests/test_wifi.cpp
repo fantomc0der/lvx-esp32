@@ -409,9 +409,9 @@ void every_function_is_known() {
 // Not in it is what only one of the two can show, or what a test has to bring about. A card
 // that is full, broken or pulled, flash without a card and a battery that cannot be read are in
 // test_modules, as are the values of sys.time(), sys.timezone() and sys.utcOffset(). The time
-// limits are in every_function_asks_or_is_fast(). A radio that does not get through, and a
-// worker that has not finished when the next app calls fetch(), are for the board. What a
-// console prints is kPrinted, since no script can read it.
+// limits are in every_function_asks_or_is_fast(). A radio that is refused is in
+// forgetting_a_network_that_failed(). A worker that has not finished when the next app calls
+// fetch() is for the board. What a console prints is kPrinted, since no script can read it.
 const char *kModules = R"JS(
 const OWN = new Error("thrown by a step"), storage = fs.available();
 let log = [], act = () => {}, calls = 0, wrong;
@@ -480,10 +480,11 @@ function row(code, steps, end, changes) {
 }
 
 // ---- fs: what is refused before anything is looked at, for each place that takes a path
+const WRITE = "write(path, text) needs a path and a text";
 const NEEDS = { "fs.read()": "read(path) needs a path", "fs.size()": "size(path) needs a path", "fs.exists()": "exists(path) needs a path",
                 "fs.remove()": "remove(path) needs a path", "fs.mkdir()": "mkdir(path) needs a path", "fs.list()": "list(dir) needs a path",
-                "fs.isDir()": "isDir(path) needs a path", "fs.write()": "needs (path, text)", "fs.write(arg('path', '/n'))": "needs (path, text)",
-                "fs.append()": "needs (path, text)", "fs.append(arg('path', '/n'))": "needs (path, text)",
+                "fs.isDir()": "isDir(path) needs a path", "fs.write()": WRITE, "fs.write(arg('path', '/n'))": WRITE,
+                "fs.append()": "append" + WRITE.slice(5), "fs.append(arg('path', '/n'))": "append" + WRITE.slice(5),
                 "fs.rename()": "rename(from, to) needs two paths", "fs.rename(arg('from', '/d/f'))": "rename(from, to) needs two paths" };
 for (const code in NEEDS) row(code, "", "TypeError: " + NEEDS[code]);
 const NOT_ABSOLUTE = 'TypeError: path must be absolute, e.g. "/apps/clock.js"', NO_STORAGE = "TypeError: no filesystem mounted for that path";
@@ -693,6 +694,11 @@ if (storage) {
   once("fetch(arg('url', 'http://a/', raise))", "url", "own");
   once("(wifi.forget(), fetch(arg('url', 'http://a/', raise)))", "url", "own", OFFLINE);
   once("(wifi.forget(), fetch(arg('url', 'http://a/')))", "url", "InternalError: not connected to wifi", OFFLINE);
+  // The length is in bytes, and comes before the network.
+  for (const [url, bytes] of [["'x'.repeat(512)", 512], ["'x'.repeat(510) + '\u00e9'", 512], ["'x'.repeat(1e6)", 1e6]]) {
+    once("fetch(arg('url', " + url + "))", "url", "TypeError: fetch(url) takes a url of at most 511 bytes, and this one has " + bytes);
+    once("(wifi.forget(), fetch(" + url + "))", "", "TypeError: fetch(url) takes a url of at most 511 bytes, and this one has " + bytes, OFFLINE);
+  }
   once("fetch(arg('url', 'http://a/', () => wifi.forget()))", "url", "InternalError: not connected to wifi", OFFLINE);
 
   // ---- console, which hands on nothing that is thrown
@@ -730,7 +736,11 @@ const LATER = {
   "a fetch after a fetch": [async () => (await fetch("http://a/").then(() => fetch("http://b/"))).body, "http://b/"],
   "a fetch of what is no url": [() => why("ftp://a/"), "true,Error,message,bad url,status,-1000"],
   "a fetch of a large answer": [() => why("http://large/"), "true,Error,message,response too large,status,-1001"],
-  "a url that is too long": [async () => (await fetch("http://" + "x".repeat(600))).body.length, 511],
+  "a url that just fits, and one that does not before it and while it is fetched": [async () => {
+    const long = "http://a/".padEnd(511, "x"), refused = () => outcome(() => fetch(long + "x")).slice(0, 9);
+    const first = refused(), p = fetch(long), second = refused();
+    return [first, second, (await p).body === long].join();
+  }, "TypeError,TypeError,true"],
 };
 (async () => {
   for (const [what, [f, want]] of storage ? Object.entries(LATER) : []) {
@@ -751,8 +761,11 @@ const struct { const char *call, *line; } kPrinted[] = {
     {"console.log('a', 1, true, undefined, null, [1, [2]], 5n)", "a 1 true undefined null 1,2 5"},
     {"console.error('a', '', 'b')", "a  b"},
     {"console.log('a\\0b', 'c')", "a c"},
-    {"console.log('a', Symbol('s'), 'b')", "a b"},
-    {"console.log({ toString() { throw new Error('no'); } }, 'b')", " b"},
+    {"console.log('a', Symbol('s'), Symbol(), Symbol.iterator, Symbol('b\\0c'))", "a Symbol(s) Symbol() Symbol(Symbol.iterator) Symbol(b)"},
+    {"console.log({ toString() { throw new Error('no'); } }, 'b')", "(unprintable) b"},
+    {"console.error('a', Object.create(null), { toString: null, valueOf: null }, 'b')", "a (unprintable) (unprintable) b"},
+    {"console.log([Symbol('s')], { toString: () => 'mine' })", "(unprintable) mine"},
+    {"let n = 0; const o = { toString: () => 'o' + n++ }; console.log(o, o, n)", "o0 o1 0"},
 };
 
 void every_call_is_taken_as_its_row_says() {
@@ -776,8 +789,84 @@ void every_call_is_taken_as_its_row_says() {
     check((std::string("console: ") + p.call + " evaluates").c_str(), run_script((std::string("console.log('<'); ") + p.call + "; console.log('>');").c_str()));
     check((std::string("console: what ") + p.call + " prints").c_str(),
           host_serial_contains_since(mark, (std::string("<\n") + p.line + "\n>\n").c_str()));
+    check((std::string("console: ") + p.call + " leaves no exception").c_str(), !JS_HasException(jsvm_ctx));
     finish();
   }
+}
+
+// A toString() that prints does so ahead of the line it is for, and not in the middle of it.
+void a_console_that_prints_for_a_console() {
+  const size_t mark = host_serial_mark();
+  run_script("console.log('a', { toString() { console.log('inner'); return 'b'; } });");
+  check("console: a line comes in one piece", host_serial_contains_since(mark, "inner\na b\n"));
+  jsvm_repl_line("Symbol('s')");
+  check("line: a Symbol is an answer", host_serial_contains_since(mark, "[repl] Symbol(s)\n"));
+  jsvm_repl_line("({ toString() { throw new Error('no'); } })");
+  check("line: one with no text is said to have none", host_serial_contains_since(mark, "[repl] (unprintable)\n"));
+  check("line: and leaves no exception", !JS_HasException(jsvm_ctx));
+  finish();
+}
+
+// JS_SetPropertyStr() runs a setter that a script has put on Object.prototype, and what that
+// throws has to come out of the call, or reach the one that waits for an answer.
+void a_setter_that_throws_where_an_object_is_filled() {
+  static fs::FS sd;
+  sd.open("/f", FILE_WRITE).write(reinterpret_cast<const uint8_t *>("x"), 1);
+  jsvm_set_filesystem(&sd, nullptr);
+  const struct { const char *call, *on, *key; } rows[] = {
+    {"lv.size()", "Object", "w"}, {"w.bounds()", "Object", "x"}, {"sys.heap()", "Object", "psram"}, {"sys.gc()", "Object", "bytes"},
+    {"sys.info()", "Object", "model"}, {"wifi.status()", "Object", "ssid"}, {"fs.list('/')", "Array", "0"},
+  };
+  for (const auto &row : rows) {
+    const std::string name = std::string("filling: ") + row.call;
+    const size_t base = host_heap_live_bytes();
+    const size_t mark = host_serial_mark();
+    run_script((std::string("const w = lv.obj(lv.screen());\nObject.defineProperty(") + row.on + ".prototype, '" + row.key +
+                "', { set() { throw new Error('mine'); } });\nlet said = 'returned'; try { " + row.call +
+                "; } catch (e) { said = e.message; } console.log('said=' + said);").c_str());
+    check_printed((name + " passes on what a setter throws").c_str(), mark, "said", "mine");
+    check((name + " leaves no exception").c_str(), !JS_HasException(jsvm_ctx));
+    finish();
+    check_eq((name + " leaks nothing").c_str(), host_heap_live_bytes(), base);
+  }
+  jsvm_set_filesystem(nullptr, nullptr);
+
+  const size_t base = host_heap_live_bytes();
+  const size_t mark = host_serial_mark();
+  run_script(R"JS(
+    wifi.save("net", "secret");
+    for (const key of ["rssi", "status"]) Object.defineProperty(Object.prototype, key, { set() { throw new Error("mine " + key); } });
+    wifi.scan(nets => console.log("nets=" + nets));
+    fetch("http://a/").then(() => console.log("got=an answer"), e => console.log("got=" + e.message));
+  )JS");
+  deliver();
+  host_tick(300);
+  check_printed("filling: a scan has no answer then", mark, "nets", "null");
+  check("filling: and that is said", host_serial_contains_since(mark, "[js] ERROR: Error: mine rssi\n"));
+  check_printed("filling: a fetch is rejected with it", mark, "got", "mine status");
+  check("filling: no exception is left of either", !JS_HasException(jsvm_ctx));
+  finish();
+  check_eq("filling: the answers leak nothing", host_heap_live_bytes(), base);
+}
+
+// What failed before is no news once the network is forgotten, and nothing is tried again.
+void forgetting_a_network_that_failed() {
+  const char kSay[] = "{ const s = wifi.status(); console.log('at=' + [s.error, s.attempts > 0, s.saved]); }";
+  const auto says = [&](const char *name, const char *want) {
+    const size_t mark = host_serial_mark();
+    jsvm_repl_line(kSay);
+    check_printed(name, mark, "at", want);
+  };
+  run_script("wifi.save('net', 'wrong');");
+  WiFi.host_refuse(WIFI_REASON_AUTH_FAIL);
+  host_tick(9000);
+  says("forget: a password that is refused is counted", "wrong password,true,true");
+  jsvm_repl_line("wifi.forget()");
+  says("forget: then there is no error and no attempt", ",false,false");
+  host_tick(90000);
+  says("forget: nor later", ",false,false");
+  WiFi.host_refuse(0);
+  finish();
 }
 
 String stored(const char *key) {
@@ -930,6 +1019,9 @@ int main() {
   every_function_asks_or_is_fast();
   every_function_is_known();
   every_call_is_taken_as_its_row_says();
+  a_console_that_prints_for_a_console();
+  a_setter_that_throws_where_an_object_is_filled();
+  forgetting_a_network_that_failed();
   a_sketch_that_asks_itself_is_left_alone();
   the_board_sketch_chooses_the_server();
 

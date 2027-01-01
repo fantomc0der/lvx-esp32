@@ -110,9 +110,10 @@ const Case kCases[] = {
     {"undefined", "Promise.reject();", "undefined"},
     {"null", "Promise.reject(null);", "null"},
     {"an object", "Promise.reject({ toString: () => 'mine' });", "mine"},
-    {"a Symbol, which has no text", "Promise.reject(Symbol('s'));", "(unprintable)"},
+    {"a Symbol", "Promise.reject(Symbol('s')); Promise.reject(Symbol());", "Symbol(s)|Symbol()"},
     {"an object whose toString() throws", "Promise.reject({ toString() { throw new Error('no'); } }); fail('next');", "(unprintable)|Error: next"},
     {"one whose stack throws", "Promise.reject({ toString: () => 'mine', get stack() { throw 1; } }); fail('next');", "mine|Error: next"},
+    {"one whose toString() throws, and whose stack makes a call that would pass that on", "Promise.reject({ toString() { throw 1; }, get stack() { sys.heap(); Promise.reject('asked'); } });", "(unprintable)|asked"},
     {"an object with no prototype", "Promise.reject(Object.create(null));", "(unprintable)"},
     {"a Proxy", "Promise.reject(new Proxy({}, { get: (o, k) => k === 'toString' ? () => 'trapped' : undefined }));", "trapped"},
     {"a Proxy that was revoked", "const r = Proxy.revocable({}, {}); r.revoke(); Promise.reject(r.proxy); fail('next');", "(unprintable)|Error: next"},
@@ -141,6 +142,7 @@ void every_case() {
     check((std::string(c.name) + ": evaluates").c_str(), play(c.body));
     check_said(c.name, mark, c.want);
     jsvm_repl_line("fail === undefined");
+    check((std::string(c.name) + ": and no exception is left").c_str(), !JS_HasException(jsvm_ctx));
     check((std::string(c.name) + ": and the script goes on").c_str(), host_serial_contains_since(mark, "[repl] false\n"));
     jsvm_stop();
     check_said(std::string(c.name) + ": and nothing more is said as it ends", mark, c.want);
