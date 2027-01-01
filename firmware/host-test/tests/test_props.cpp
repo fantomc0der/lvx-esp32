@@ -838,6 +838,16 @@ void arguments_are_taken_as_the_rows_say() {
   check_text("addTab: what each is called", names.c_str(), "undefined|null|5||a|");
   jsvm_stop();
   host_settle();
+
+  // Nor can one read the text of a row.
+  check("add: rows are made", run_script("const l = lv.list(lv.screen()); for (const t of [undefined, null, 5, '', 'a\\0b']) l.add(t);"));
+  std::string rows;
+  lv_obj_t *list = on_screen(0);
+  for (uint32_t i = 0; i < lv_obj_get_child_count(list); i++)
+    rows += std::string(lv_list_get_button_text(list, lv_obj_get_child(list, i))) + "|";
+  check_text("add: what each says", rows.c_str(), "undefined|null|5||a|");
+  jsvm_stop();
+  host_settle();
 }
 
 // The binding surface is curated, so a script naming something that does not

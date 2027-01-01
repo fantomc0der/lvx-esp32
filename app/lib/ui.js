@@ -65,8 +65,9 @@ const CREATE_ONLY = { seriesColor: true, name: true };
 // show it again, because .set() ignores all three. Only props with a knowable neutral
 // value are listed, which is why the docs say to pass a value for any other. "theme" is
 // the board's word for a style that a script has not set.
-// madeWith() has what depends on the tag.
-const RESET = { hidden: false, scroll: true, clickable: true, knob: true, flex: "none",
+// madeWith() has what depends on the tag. This table and the next are asked about any name
+// that an app gives a prop, so they inherit none, toString being one.
+const RESET = { __proto__: null, hidden: false, scroll: true, clickable: true, knob: true, flex: "none",
                 flexAlign: "start", password: false, oneLine: false, infinite: false,
                 maxLength: 0, brightness: 255, range: [0, 100], rotation: 0,
                 angles: [135, 45], points: 10, divs: [3, 5], duration: 1000, sweep: 200,
@@ -79,7 +80,7 @@ const RESET = { hidden: false, scroll: true, clickable: true, knob: true, flex: 
 // and flex={wrap && "row"} is safe to write for a wrap that is a boolean. Nor is it for one
 // that goes back to the theme's: opacity={dim && 0.5} is not to hide the widget. Any other
 // number takes false for 0.
-const NEVER_FALSE = { flex: true, flexAlign: true, align: true, range: true, angles: true,
+const NEVER_FALSE = { __proto__: null, flex: true, flexAlign: true, align: true, range: true, angles: true,
                       divs: true, indicatorColor: true, knobColor: true, arcWidth: true, trackColor: true,
                       bg: true, opacity: true, gap: true, textAlign: true, longMode: true };
 

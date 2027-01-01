@@ -50,10 +50,12 @@ function fresh() {
   return { ...env, ui: load(env.lv, console) };
 }
 
-// A parent for a tree that nothing done to the screen reaches.
-function elsewhere() {
-  const { lv } = fresh();
-  return lv.obj(lv.screen());
+// A parent for a tree, on the same board, that nothing done to the screen reaches. It is
+// in another widget because the runtime takes one without an .index() for the screen.
+function elsewhere(lv) {
+  const around = lv.obj(lv.screen());
+  lv.screen().kids.pop();
+  return lv.obj(around);
 }
 
 // The runtime with a `sys` it can hear the exit from. sys.nextApp() leaves the app.
@@ -526,6 +528,22 @@ it("a prop that goes is back to what that kind of widget is made with, however i
         }
       }
     }
+  }
+});
+
+it("a prop whose name every object inherits has nothing to go back to", () => {
+  eq([RESET, NEVER_FALSE].map(table => "toString" in table), [false, false], "the tables");
+  // The tables asked before those say no to this one only because what it inherits is 0.
+  Object.defineProperty(Object.prototype, "inherited", { configurable: true, writable: true, value: 0 });
+  try {
+    for (const k of ["toString", "inherited"]) for (const tag of ["label", "slider"])
+      for (const [how, gone] of Object.entries({ "left out": {}, "null": { [k]: null }, "undefined": { [k]: undefined } })) {
+        const { patches, update } = mountTag(tag, { [k]: 7 });
+        update({ pad: 1, ...gone });
+        eq(patches, [{ tag, keys: ["pad"] }], `${k} on ${tag}, ${how}`);
+      }
+  } finally {
+    delete Object.prototype.inherited;
   }
 });
 
@@ -2606,10 +2624,10 @@ it("a stopped component stays stopped and is reported once, however often it is 
 }));
 
 it("a write is put down to whoever made it, after others have had a turn", () => reporting(async errors => {
-  const { ui } = fresh();
+  const { ui, lv } = fresh();
   const { h, render, useState, useEffect } = ui;
   const blow = fuse();
-  const side = render(null, elsewhere());
+  const side = render(null, elsewhere(lv));
   function Child() { return null; }
   function ByRef() {
     blow();
@@ -2722,10 +2740,10 @@ it("a child of a runaway parent is not blamed for it", () => reporting(async err
 }));
 
 it("separate updates do not add up to a runaway", () => reporting(async errors => {
-  const { ui, dump } = fresh();
+  const { ui, lv, dump } = fresh();
   const { h, render, useState, useEffect } = ui;
   let setN;
-  const side = render(h("label", { text: "side" }), elsewhere());
+  const side = render(h("label", { text: "side" }), elsewhere(lv));
   function App({ m }) {
     const [n, set] = useState(0);
     setN = set;
@@ -3041,11 +3059,11 @@ it("the cleanup of an effect that took its component down can throw, and the nex
 }));
 
 it("the cleanup of an effect that took its component down can render and unmount", () => {
-  const { ui, dump } = fresh();
+  const { ui, lv, dump } = fresh();
   const { h, render, useEffect } = ui;
   const log = [];
   let tree = null;
-  const other = render(h(Part, { name: "other" }), elsewhere());
+  const other = render(h(Part, { name: "other" }), elsewhere(lv));
   function Part({ name }) {
     useEffect(() => { log.push("up " + name); return () => log.push("down " + name); }, []);
     return h("label", { text: name });
@@ -3318,10 +3336,10 @@ it("effects asked for by a nested update run after the effect that made it", () 
 });
 
 it("a first render that throws still runs the effects of a tree it updated", () => {
-  const { ui } = fresh();
+  const { ui, lv } = fresh();
   const { h, render, useEffect } = ui;
   const log = [];
-  const other = render(null, elsewhere());
+  const other = render(null, elsewhere(lv));
   function Late() { useEffect(() => { log.push("ran"); }); return null; }
   function Bad() { other.update(h(Late)); throw new Error("nope"); }
   let threw = false;
@@ -3759,7 +3777,7 @@ it("a tree whose parent goes with a cleanup of its own, part way through its wor
   const { ui, lv, timers } = fresh();
   const { h, render, useEffect } = ui;
   const { log, Part } = logged(ui);
-  const other = render(null, elsewhere());
+  const other = render(null, elsewhere(lv));
   function Deletes({ box }) { useEffect(() => () => { box.delete(); other.update(h("obj")); other.update(null); }, []); return null; }
   function Headless({ name }) { useEffect(() => { log.push("up " + name); return () => log.push("down " + name); }, []); return null; }
   const kids = (box, on) => [on && h(Deletes, { box }), h(Headless, { name: "a" }), !on && h(Headless, { name: "b" })];
@@ -3779,7 +3797,7 @@ it("a tree that loses its parent and is then updated from inside its own render 
   const { ui, lv } = fresh();
   const { h, render, useEffect } = ui;
   const log = [];
-  const box = lv.obj(lv.screen()), other = render(h("label", null, "other"), elsewhere());
+  const box = lv.obj(lv.screen()), other = render(h("label", null, "other"), elsewhere(lv));
   function Headless({ name }) { useEffect(() => { log.push("up " + name); return () => log.push("down " + name); }, []); return null; }
   function Body({ go }) { if (go) { box.delete(); other.update(null); tree.update(kids(false)); } return null; }
   const kids = go => [h(Body, { go }), h(Headless, { name: "a" })];
