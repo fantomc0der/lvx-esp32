@@ -16,7 +16,7 @@ The full modern language is available (closures, template literals, BigInt, JSON
 
 | Call | Notes |
 |---|---|
-| `lv.screen()` | the active screen as a widget handle, a [new one on every call](#ownership-and-gc-rules-why-scripts-cant-crash-the-firmware) |
+| `lv.screen()` | [the screen](#the-screen) as a widget handle, a [new one on every call](#ownership-and-gc-rules-why-scripts-cant-crash-the-firmware) |
 | `lv.size()` | `{w, h}` of the display in pixels — read it once and compute from it, for the cases percentages cannot express |
 | `lv.textWidth(text, props?)` | how many pixels wide [a text is](#how-wide-a-text-is) in the `font` and with the `fixedDigits` that `props` give |
 | `lv.obj(parent, props?)` | a card: the theme's background, border, round corners and padding around whatever is in it |
@@ -75,7 +75,7 @@ Accepted at creation and via `.set(props)`. Unknown keys are ignored (scripts sh
 | `scroll` | boolean: whether a drag scrolls what does not fit. [What it starts as](#touch-and-scrolling) depends on the widget |
 | `clickable` | boolean: whether the widget takes touches. Most do [until told otherwise](#touch-and-scrolling), a plain `lv.obj` included. An arc also needs [its knob](#an-arcs-knob) |
 | `disabled` | boolean, `false` until set: grays out a button, list row, slider, switch, arc, checkbox, roller, dropdown or textarea and [lets nobody use it](#disabled). Does nothing on the other kinds |
-| `hidden` | boolean, `false` until set. What is hidden is not drawn, nor is anything in it, and takes [no touches](#touch-and-scrolling) |
+| `hidden` | boolean, `false` until set. What is hidden is not drawn, nor is anything in it, and takes [no touches](#touch-and-scrolling). Ignored on [the screen](#the-screen) |
 | `placeholder`, `maxLength` | textarea only: what an empty field shows, and how many characters it holds, `0` for any number. Text from a script is cut to it, a password as well, and so is what the field holds when the limit is lowered |
 | `password`, `oneLine` | textarea only: booleans, `false` until set. A field with `oneLine` is as tall as its line whatever its `h`, which it has again when that is turned off |
 | `rotation`, `angles` | arc only: where the ring starts and ends, as `[start, end]` in degrees clockwise from the right, `[135, 45]` until set, and a number of degrees to turn both by. [How they combine](#angles-and-values) |
@@ -123,6 +123,17 @@ for (let i = 1; i <= 20; i++) lv.label(lines, { text: "Line " + i });
 ```
 
 On firmware older than these, `lv.box` is not there, so calling it throws a `TypeError`, and `bg: "none"` and `bg: "theme"` are black.
+
+### The screen
+
+`lv.screen()` is a widget like an obj, without a border, round corners or padding, and takes the same props and methods. But it is in nothing, and it is always there:
+
+- **It cannot be hidden.** `hidden` is ignored on it, `true` and `false` alike, and what else is in the same call is set. To show and hide all of an app at once, put it into one box, `lv.box(lv.screen(), { w: "100%", h: "100%" })`, and hide that.
+- **It cannot be deleted.** `.delete()` throws a `TypeError`, and `.clean()` is what empties it. Its `.index()` is -1, and `.index(n)` does nothing.
+- **It is as large as the panel.** `w`, `h` and `align` do nothing. `x` and `y` move it, with everything on it, and the part of the panel that it leaves is white.
+- **Every script starts with it as new.** What the last one set on it, its handlers, how far it was scrolled and what a finger was doing to it are all gone.
+
+Firmware older than this rule hides the screen, and restarts the board when it is shown again or when the app is left.
 
 ### Text in its label
 
