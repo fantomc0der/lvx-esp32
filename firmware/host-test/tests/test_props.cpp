@@ -3779,6 +3779,9 @@ void a_script_opens_and_closes_a_list() {
   jsvm_repl_line("d.open()");
   check("list: there is one open at a time", lv_dropdown_is_open(dropdown()) && !lv_dropdown_is_open(dropdown(1)));
   check_heard("and the other closes unheard", "");
+  host_tick(50);
+  tap(300, 100);
+  check_heard("nor is the one that opened heard until a touch closes it", "cancel4");
   end_dropdown();
 
   // The focus goes from what had it to the dropdown.
@@ -3922,16 +3925,22 @@ void a_list_is_opened_and_closed_under_a_finger() {
   end_dropdown();
 
   // A roller goes back to where it was when it loses the focus, so it does not while it turns.
-  start("globalThis.r = lv.roller(s, { x: 200, y: 40, options: O(20), value: 5 }); globalThis.turned = []; r.on('change', () => turned.push(r.value()))");
-  lv_obj_t *roller = on_screen(-1);
-  const int32_t middle = (roller->coords.y1 + roller->coords.y2) / 2;
-  put_down(roller->coords.x1 + 20, middle);
-  slide(0, -4);
-  jsvm_repl_line("d.open()");
-  slide(0, -4);
-  lift();
-  host_tick(800);
-  check_says("a roller that turns while a list opens turns on", "turned.length === 1 && turned[0] === r.value() && r.value() > 5", "true");
+  int32_t rows[2];
+  for (const bool opens : {false, true}) {
+    start("globalThis.r = lv.roller(s, { x: 200, y: 40, options: O(20), value: 5 })");
+    lv_obj_t *roller = on_screen(-1);
+    put_down(roller->coords.x1 + 20, (roller->coords.y1 + roller->coords.y2) / 2);
+    slide(0, -6);
+    if (opens) jsvm_repl_line("d.open()");
+    slide(0, -2);
+    host_tick(300);
+    lift();
+    host_tick(800);
+    rows[opens] = lv_roller_get_selected(roller);
+    if (!opens) end_dropdown();
+  }
+  check("list: a finger turns a roller", rows[0] > 6);
+  check_eq("list: and as far while a list opens", rows[1], rows[0]);
   end_dropdown();
 }
 

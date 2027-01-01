@@ -163,7 +163,7 @@ What this cannot help with is a power cut in the middle of one of these steps. F
 It takes about 16 seconds on the board, after about 35 to send it. It exercises the binding surface and prints a `PASS`/`FAIL` line per check, or `SKIP` and why for one that the board's state rules out, ending with a count:
 
 ```
-SELFTEST 228 passed, 0 failed, 1 skipped
+SELFTEST 238 passed, 0 failed, 1 skipped
 ```
 
 Anything other than `0 failed` means the bindings regressed. Two checks need Wi-Fi to be connected, one of them with a time server in reach, and one needs it not to be, so at least one is always skipped; run it connected after a change to `fetch()`. It covers widget construction, props, values, chaining, misuse rejection, `sys.*`, `fs.*`, timers, promise resolution, and the `.delete()`/`.index()` pair the component runtime is built on, plus regression checks for two use-after-free bugs that were found on hardware (a timer callback stopping its own timer, and a widget handle used after its container was cleaned). The last checks are what one app leaves the next, and what its [exit handlers](binding-api.md#when-the-app-is-left) did, so the script finishes by launching a second one it writes to `/selftest-next.js`, which makes those checks and has already deleted its own file. That one then hangs on purpose, for [the firmware to end it](binding-api.md#a-call-has-5-seconds) and go back to `/app.js`, which is the selftest again. This time it finds what the second one noted, checks how long that took and prints the `SELFTEST` line. So a red bar at the top of the screen near the end belongs to the test. Deployed under another path the script skips that part. Touch-driven behaviour is not covered, since no script can make a tap. [The driven check](#checking-what-a-finger-does) does that from the PC. Of what a network answers only the time is covered. Run it after any change to the binding library, then re-deploy `app.js`.
@@ -181,7 +181,7 @@ It is also the only functional test of the binding layer, and it cannot run in C
 It pushes [`app/drive-check.js`](../app/drive-check.js), a screen of widgets that note what they hear, and then moves a finger over them with the [`touch` and `tree` commands](#a-finger-from-the-pc). LVGL raises the events as it does for a person's finger, so this covers what neither selftest can: a click, a long press, a slider dragged to a value, a switch, a checkbox, a dropdown opened, chosen from and dismissed, by a finger and by the script, a button that deletes itself under the finger, a script that starts while a finger is down, a tabview swiped and tapped, a list scrolled, one whose rows have columns tapped and scrolled by a column, a roller, a dial, one that is at -32768, a finger that goes past the end of a dial and of a dropdown's list, and the firmware's corner button. After that it scrolls the launcher, taps Vitals, and drags the dot and the backlight slider there. It takes about 30 seconds and ends with a count:
 
 ```
-DRIVECHECK 68 passed, 0 failed
+DRIVECHECK 80 passed, 0 failed
 ```
 
 Run it after a change to the event code, to anything under [the press rules](runtime-architecture.md#a-press-that-a-script-ends), or to the commands themselves. It needs `/apps/vitals.js` on the card. It takes its own script off the card again, moves no pin, and leaves the board in the launcher. It says nothing about the touch panel: the points come from the PC, so the chip, its wiring and the mapping of its axes are as untested as before, and so is what a picture looks like.
