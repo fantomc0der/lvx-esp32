@@ -3697,6 +3697,12 @@ void a_dropdown_out_of_sight_has_no_list() {
     end_dropdown();
   }
 
+  start_dropdown("globalThis.d = lv.dropdown(s, { options: O(3) }).open(); s.set({ hidden: true }); globalThis.was = d.isOpen(); d.open()");
+  check_says("closed with the screen hidden, and not opened", "[was, d.isOpen()]", "false,false");
+  // Not with LVGL's own call, which looks for what the screen is in.
+  lv_screen_active()->flags = static_cast<lv_obj_flag_t>(lv_screen_active()->flags & ~LV_OBJ_FLAG_HIDDEN);
+  end_dropdown();
+
   // On the screen itself, which a person scrolls to see the rest of a list, the two move together.
   for (const bool moved : {false, true}) {
     start_dropdown("globalThis.d = lv.dropdown(s, { y: 20, options: O(3) }).open(); lv.obj(s, { y: 600 })");
