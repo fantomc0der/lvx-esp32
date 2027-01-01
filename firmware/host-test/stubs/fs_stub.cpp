@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstdarg>
 #include <cstring>
+#include <strings.h>
 
 namespace fs {
 
@@ -74,14 +75,26 @@ bool FS::may_change() {
   return true;
 }
 
-// Normalizes to a leading slash and no trailing slash, so "/a/" and "a" agree.
-static std::string normalize(const char *raw) {
-  if (!raw) return "/";
-  std::string p(raw);
-  if (p.empty()) return "/";
-  if (p[0] != '/') p.insert(p.begin(), '/');
-  while (p.size() > 1 && p.back() == '/') p.pop_back();
-  return p;
+// The board's card was asked what becomes of each of these. Only ASCII has an upper and a
+// lower case here.
+std::string FS::place(const char *raw, bool anew) const {
+  std::string at;
+  const auto there = [&](const std::string &p) { return strcasecmp(p.c_str(), at.c_str()) == 0; };
+  while (*raw) {
+    std::string name(raw, strcspn(raw, "/\\"));
+    raw += name.size();
+    raw += strspn(raw, "/\\");
+    if (name.empty()) continue;
+    name.erase(name.find_last_not_of(". ") + 1);
+    if (name.empty() || name.size() > 255 || name.find_first_of("\"*:<>?|\x7f") != std::string::npos) return "";
+    at += "/" + name;
+    if (anew && !*raw) return at;
+    const auto file = std::find_if(files_.begin(), files_.end(), [&](const auto &kv) { return there(kv.first); });
+    const auto dir = std::find_if(dirs_.begin(), dirs_.end(), there);
+    if (file != files_.end()) at = file->first;
+    else if (dir != dirs_.end()) at = *dir;
+  }
+  return at.empty() ? "/" : at;
 }
 
 bool FS::is_directory(const std::string &path) const {
@@ -112,7 +125,7 @@ std::vector<std::string> FS::children_of(const std::string &path) const {
 
 File FS::open(const char *path, const char *mode) {
   if (path[0] != '/') return File();
-  const std::string p = normalize(path);
+  const std::string p = place(path);
   const bool writing = mode && (mode[0] == 'w' || mode[0] == 'a');
   const bool append = mode && mode[0] == 'a';
 
@@ -132,7 +145,7 @@ File FS::open(const char *path, const char *mode) {
 
 bool FS::remove(const char *path) {
   if (std::exchange(fail_remove_, false) || !may_change()) return false;
-  const std::string p = normalize(path);
+  const std::string p = place(path);
   if (files_.erase(p)) return true;
   const auto dir = std::find(dirs_.begin(), dirs_.end(), p);
   if (dir == dirs_.end() || !children_of(p).empty()) return false;
@@ -141,7 +154,7 @@ bool FS::remove(const char *path) {
 }
 
 bool FS::mkdir(const char *path) {
-  const std::string p = normalize(path);
+  const std::string p = place(path);
   if (is_directory(p)) return true;
   if (files_.count(p) || !has_directory(p) || !may_change()) return false;
   dirs_.push_back(p);
@@ -149,13 +162,13 @@ bool FS::mkdir(const char *path) {
 }
 
 bool FS::rename(const char *from, const char *to) {
-  const std::string a = normalize(from), b = normalize(to);
+  const std::string a = place(from), b = place(to), name = place(to, true);
   const auto there = [&](const std::string &p) { return files_.count(p) != 0 || is_directory(p); };
   if (!there(a) || (a != b && there(b))) return false;
   if (!has_directory(b)) return false;
   if ((fail_rename_ && --fail_rename_ == 0) || !may_change()) return false;
   const auto moved = [&](const std::string &p) {
-    return p == a || p.compare(0, a.size() + 1, a + "/") == 0 ? b + p.substr(a.size()) : p;
+    return p == a || p.compare(0, a.size() + 1, a + "/") == 0 ? name + p.substr(a.size()) : p;
   };
   std::map<std::string, std::vector<uint8_t>> files;
   for (auto &kv : files_) files[moved(kv.first)] = std::move(kv.second);
@@ -196,7 +209,7 @@ const char *FS::mountpoint() {
 }
 
 int FS::host_open(const std::string &path, int flags) {
-  const std::string p = normalize(path.c_str());
+  const std::string p = place(path.c_str());
   if (refuses(p)) return -1;
   if (is_directory(p) || (!files_.count(p) && !((flags & O_CREAT) && has_directory(p)))) return -1;
   if (((flags & O_TRUNC) || !files_.count(p)) && !may_change()) return -1;
@@ -207,12 +220,12 @@ int FS::host_open(const std::string &path, int flags) {
 }
 
 int FS::host_stat(const std::string &path, struct stat *st) {
-  const std::string p = normalize(path.c_str());
+  const std::string p = place(path.c_str());
   const auto it = files_.find(p);
   const bool there = it != files_.end() || is_directory(p);
   const int error = std::exchange(fail_lookup_, 0);
   if (error || !there) {
-    errno = error ? error : ENOENT;
+    errno = error ? error : p.empty() ? EINVAL : ENOENT;
     return -1;
   }
   *st = {};

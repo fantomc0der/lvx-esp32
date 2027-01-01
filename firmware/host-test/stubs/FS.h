@@ -158,6 +158,11 @@ class FS {
   std::map<std::string, std::vector<uint8_t>> files_;
   std::vector<std::string> dirs_;
 
+  // Where FAT finds the path: upper and lower case are the same, a backslash is a slash,
+  // several of them are one, and a dot or a space at the end of a name is no part of it. A
+  // name keeps the case it was made with, or has the one in `raw` with `anew`. "" for a name
+  // that no file can have.
+  std::string place(const char *raw, bool anew = false) const;
   bool may_change();
   bool refuses(const std::string &path) const { return refuse_open_ && (refuse_path_.empty() || refuse_path_ == path); }
   bool is_directory(const std::string &path) const;

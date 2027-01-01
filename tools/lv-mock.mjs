@@ -17,7 +17,7 @@
 //     the one handle its maker returned.
 //   * A method called on the wrong kind of widget or without an argument it needs, target()
 //     given anything but a textarea or null, or a maker given a parent of a kind that takes
-//     no widgets (MADE_OF_PARTS) or that is no widget, throws the TypeError the board does,
+//     no widgets (MADE_OF_PARTS) or that is no widget of the same makeLv(), throws the TypeError the board does,
 //     once it has converted what the board converts before that. kArguments in test_props has
 //     the calls, and runs on both.
 //   * A props argument that is no object is ignored, by .set() and by a maker. What is refused
@@ -108,14 +108,37 @@ const OPENS = ["read", "write", "append", "size", "rename"];
 
 const MAX_READ = 256 * 1024;   // kMaxRead in bindings_fs.cpp
 
+// What a call says that is given too few arguments, and what it takes: a path, a path that
+// something is to be put at, or a text. They are converted in this order.
+const FS_CALLS = {
+  read: ["read(path) needs a path", "path"],
+  write: ["needs (path, text)", "target", "text"],
+  append: ["needs (path, text)", "target", "text"],
+  size: ["size(path) needs a path", "path"],
+  rename: ["rename(from, to) needs two paths", "path", "target"],
+  exists: ["exists(path) needs a path", "path"],
+  remove: ["remove(path) needs a path", "path"],
+  mkdir: ["mkdir(path) needs a path", "target"],
+  list: ["list(dir) needs a path", "path"],
+  isDir: ["isDir(path) needs a path", "path"],
+};
+
+const NOT_ABSOLUTE = 'path must be absolute, e.g. "/apps/clock.js"';
+
 // A memory-backed `fs`, enough for an app that keeps a little state. Same
 // contract as bindings_fs.cpp: read() gives the text or null, write() gives a
-// boolean, and available() is how a script finds out whether to bother. Writing
+// boolean, and available() is how a script finds out whether to bother. kModules in
+// test_wifi.cpp has what each call converts, refuses and returns, and runs on both, as it
+// does for the rest of the fakes here but `lv`. Writing
 // does not create a missing directory, so it returns false there, and neither does
 // mkdir() for the one above. remove() takes an empty directory as well as a file, and
 // rename() takes a file only and replaces nothing.
 // `dirs` maps a directory to the names in it, and the directories `files` needs are
 // added.
+//
+// Names are FAT's: upper and lower case are the same, a name keeps the case it was made
+// with, a `\` is a `/`, several of them are one, and a dot or a space at the end of a name
+// is no part of it. So /D//F. is /d/f. There is no "." and no "..".
 //
 // Two methods are the test's, not the board's:
 //
@@ -153,18 +176,45 @@ export function makeFs(files = {}, dirs = {}) {
     if (d in dirs) dirs[d] = dirs[d].filter(n => n !== nameOf(p));
   }
 
+  // The path that `files` and `dirs` have for one, or would have if there is nothing at it
+  // yet, and "" for a name that no file can have. With `anew` the last name is as it is
+  // written, also if there is a file whose name differs in case.
+  function place(path, anew = false) {
+    const [, root = "", rest] = /^(flash:)?([^]*)$/.exec(path);
+    const names = rest.split(/[/\\]+/).filter(name => name !== "").map(name => name.replace(/[. ]+$/, ""));
+    if (names.some(name => !name || name.length > 255 || /["*:<>?|\x7f]/.test(name) || !name.isWellFormed())) return "";
+    const there = [...Object.keys(files), ...Object.keys(dirs)];
+    if (!names.length) return `${root}/`;
+    return names.reduce((at, name, i) => {
+      const p = `${at}/${name}`;
+      if (anew && i === names.length - 1) return p;
+      return there.find(q => q.toLowerCase() === p.toLowerCase()) ?? p;
+    }, root);
+  }
+
   const isDir = p => p in dirs || p === "/" || p === "flash:/";
   const onFlash = p => p.startsWith("flash:");
-  const hasParent = p => isRoot(parentOf(p)) || parentOf(p) in dirs;
+  const hasParent = p => p !== "" && (isRoot(parentOf(p)) || parentOf(p) in dirs);
+
+  // arg_path() in the C, which looks at storage before it looks at the path.
+  function argPath(v) {
+    const p = cString(v);
+    if (!mounted) throw new TypeError("no filesystem mounted for that path");
+    if (!/^(flash:)?\//.test(p)) throw new TypeError(NOT_ABSOLUTE);
+    return p;
+  }
 
   // jsvm_is_upload_name() in write_file.cpp.
   function notAnUpload(p) {
     if (/\.upload-(new|over)[/\\. ]*$/i.test(p))
       throw new TypeError("names ending in .upload-new and .upload-over are the firmware's, which removes such files when it starts");
+    return p;
   }
 
+  // A text keeps what comes after a NUL, which a path does not.
+  const TAKES = { path: argPath, target: v => notAnUpload(argPath(v)), text: v => `${v}` };
+
   function put(p, text) {
-    notAnUpload(p);
     if (isDir(p) || (!(p in files) && !hasParent(p))) return false;
     files[p] = text;
     enter(p);
@@ -178,18 +228,17 @@ export function makeFs(files = {}, dirs = {}) {
         throw new RangeError(`file larger than the ${MAX_READ} byte read limit`);
       return files[p];
     },
-    write: (p, text) => put(p, String(text)),
-    append: (p, text) => put(p, (files[p] || "") + String(text)),
+    write: put,
+    append: (p, text) => put(p, (files[p] || "") + text),
     size: p => p in files ? Buffer.byteLength(files[p]) : null,
-    rename: (from, to) => {
-      notAnUpload(to);
-      if (!(from in files) || onFlash(from) !== onFlash(to)) return false;
-      if (from === to) return true;
+    rename: (from, path) => {
+      const to = place(path);
+      if (!(from in files) || onFlash(from) !== onFlash(path)) return false;
       const text = files[from];
-      if (to in files || !put(to, text)) return false;
+      if (to !== from && (to in files || isDir(to) || !hasParent(to))) return false;
       delete files[from];
       leave(from);
-      return true;
+      return put(place(path, true), text);
     },
     exists: p => p in files || isDir(p),
     remove: p => {
@@ -200,7 +249,6 @@ export function makeFs(files = {}, dirs = {}) {
       return true;
     },
     mkdir: p => {
-      notAnUpload(p);
       if (isDir(p)) return true;
       if (p in files || !hasParent(p)) return false;
       dirs[p] = [];
@@ -223,7 +271,7 @@ export function makeFs(files = {}, dirs = {}) {
     available: () => mounted,
     unmount: () => { mounted = false; },
     fail: (method, { path, error, part } = {}) => {
-      if (!(method in REFUSED) && method !== "open") throw new Error(`fs.fail: no fs call named "${method}"`);
+      if (!Object.hasOwn(REFUSED, method) && method !== "open") throw new Error(`fs.fail: no fs call named "${method}"`);
       if (part !== undefined && method !== "write" && method !== "append") throw new Error(`fs.fail: ${method}() stores no part of a text`);
       const f = { method, path, error, part };
       failures.push(f);
@@ -234,12 +282,15 @@ export function makeFs(files = {}, dirs = {}) {
     },
   };
   for (const method in calls) {
-    fs[method] = (p, ...rest) => {
-      if (!mounted) throw new TypeError("no filesystem mounted for that path");
+    const [needs, ...takes] = FS_CALLS[method];
+    fs[method] = (...args) => {
+      if (args.length < takes.length) throw new TypeError(needs);
+      const [path, more] = takes.map((what, i) => TAKES[what](args[i]));
+      const p = place(path);   // only now, since a conversion can have changed what is there
       const fails = f => f.method === method || (f.method === "open" && OPENS.includes(method) && p in files);
-      const f = failures.findLast(f => fails(f) && (f.path === undefined || f.path === p));
-      if (!f) return calls[method](p, ...rest);
-      if (f.part !== undefined) calls[method](p, String(rest[0]).slice(0, f.part));
+      const f = failures.findLast(f => fails(f) && (f.path === undefined || place(f.path) === p));
+      if (!f) return calls[method](p, more);
+      if (f.part !== undefined) calls[method](p, more.slice(0, f.part));
       if (f.error) throw f.error;
       return REFUSED[method];
     };
@@ -258,14 +309,18 @@ const TIMER_SHARE_MS = 100;
 // The backlight level every app starts at: cfg.backlight in the board sketch.
 export const START_BACKLIGHT = 80;
 
+// The longest path that sys.launch() and sys.pin() keep, in bytes.
+const MAX_APP_PATH = 127;
+
 // The numbers in a time zone that jsvm_time_zone::read() takes, in time_zone.h, and that fits
-// in the 63 bytes there are, or null for anything else.
-function readTimeZone(tz) {
+// in the 63 bytes there are. `call` is what the error for any other is about.
+function readTimeZone(call, tz) {
+  if (typeof tz !== "string") throw new TypeError(`${call} needs a string, or null for UTC`);
   const name = "(?:[A-Za-z]{3,10}|<[A-Za-z0-9+-]{3,10}>)", time = "([+-]?)(\\d{1,3})(?::(\\d{1,3}))?(?::(\\d{1,3}))?";
   const rule = `,M(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})(?:/${time})?`;
-  const parts = typeof tz === "string" && tz.length < 64 &&
-    new RegExp(`^${name}${time}(?:${name}(?:${time})?${rule}${rule})?$`).exec(tz);
-  if (!parts) return null;
+  const parts = tz.length < 64 && new RegExp(`^${name}${time}(?:${name}(?:${time})?${rule}${rule})?$`).exec(tz);
+  const refused = new TypeError(`${call} needs a POSIX time zone, e.g. "CET-1CEST,M3.5.0,M10.5.0/3"`);
+  if (!parts) throw refused;
   let at = 1, valid = true;
   const number = (min, max, otherwise = 0) => {
     const text = parts[at++], n = text === undefined ? otherwise : +text;
@@ -281,7 +336,8 @@ function readTimeZone(tz) {
   const hasSummer = parts[9] !== undefined;
   const standard = -seconds(24), summer = -seconds(24, -(standard + 3600));
   const zone = { standard, summer, hasSummer, start: change(), end: change() };
-  return valid ? zone : null;
+  if (!valid) throw refused;
+  return zone;
 }
 
 // jsvm_time_zone::offset_at(), in minutes.
@@ -312,6 +368,8 @@ function utcOffset({ standard, summer, hasSummer, start, end }, ms) {
 // callback here, an exception reaches the test, once the other handlers have run. The
 // board also stops handlers that take too long, which nothing here does.
 //
+// What is pinned is so in the next app too, and launch() goes nowhere.
+//
 // time() is null, as on a board that no time server has answered yet. clockSet(ms) is the
 // answer, ms since 1970, and time() goes on from there with `uptime`. `Date` is Node's own
 // throughout, so an app that is to be tested takes the time from sys.time(), and local time
@@ -319,7 +377,7 @@ function utcOffset({ standard, summer, hasSummer, start, end }, ms) {
 export function makeSys(over = {}) {
   let level = START_BACKLIGHT;
   let leaving = false;
-  let ahead = null, zone = null;
+  let ahead = null, zone = null, pin = null;
   const exits = [];
   const sys = {
     heap: () => ({ internal: 210 * 1024, psram: 7900 * 1024, internalLargest: 120 * 1024,
@@ -331,13 +389,12 @@ export function makeSys(over = {}) {
     clockSet: ms => { ahead = ms - sys.uptime(); },
     timezone: (...args) => {
       if (!args.length) return zone;
-      if (args[0] !== null && !readTimeZone(args[0])) throw new TypeError("timezone(tz) needs a POSIX time zone");
+      if (args[0] !== null) readTimeZone("timezone(tz)", args[0]);
       zone = args[0];
       return true;
     },
     utcOffset: (tz, ms) => {
-      const read = readTimeZone(tz === null ? "UTC0" : tz);
-      if (!read) throw new TypeError("utcOffset(tz, ms) needs a POSIX time zone");
+      const read = readTimeZone("utcOffset(tz, ms)", tz === null ? "UTC0" : tz);
       if (typeof ms !== "number" || !(Math.abs(ms) <= 8.64e15))
         throw new TypeError("utcOffset(tz, ms) needs a time in milliseconds since 1970");
       return utcOffset(read, ms);
@@ -346,7 +403,9 @@ export function makeSys(over = {}) {
     backlight: (...args) => {
       if (!args.length) return level;
       const pct = args[0];
-      if (typeof pct !== "number" || Number.isNaN(pct)) throw new TypeError("backlight(pct) needs a number");
+      if (typeof pct !== "number")
+        throw new TypeError("backlight(pct) needs a number" + (typeof pct === "string" ? ", so convert the string first" : ""));
+      if (Number.isNaN(pct)) throw new TypeError("backlight(pct) needs a number, not NaN");
       level = Math.trunc(Math.min(100, Math.max(0, pct)));
     },
     onExit: fn => {
@@ -371,31 +430,116 @@ export function makeSys(over = {}) {
     info: () => ({ model: "ESP32-S3", rev: 0, cores: 2, mhz: 240, flashMB: 16,
                    psramMB: 8, lvgl: "9.5", quickjs: "0.17.0", lvglFree: 300000,
                    commit: "abc1234", built: "2026-01-01T00:00:00Z" }),
-    launch: () => true,
-    pin: () => true,
-    unpin: () => true,
-    pinned: () => null,
+    launch: () => {},
+    pin: (...args) => {
+      if (!args.length) throw new TypeError("pin(path) needs a script path");
+      const path = cString(args[0]);
+      if (!/^(flash:)?\//.test(path)) throw new TypeError(NOT_ABSOLUTE);
+      if (Buffer.byteLength(path) > MAX_APP_PATH) return false;
+      pin = path;
+      return true;
+    },
+    unpin: () => { pin = null; return true; },
+    pinned: () => pin,
     ...over,
   };
-  // An exit handler cannot send the board elsewhere.
+  // What `over` has for it is given the path as the board takes it, and not at all in an exit
+  // handler, which cannot send the board elsewhere. The board returns nothing either way.
   const { launch } = sys;
-  sys.launch = (...args) => leaving ? undefined : launch(...args);
+  sys.launch = (...args) => {
+    if (!args.length) throw new TypeError("launch(name) needs a script path");
+    const path = cString(args[0]);
+    if (Buffer.byteLength(path) > MAX_APP_PATH) throw new RangeError("script path is too long");
+    if (!leaving) launch(path);
+  };
   return sys;
 }
 
+// A radio that is on the network "home" and joins at once what it is given. `nets` is what a
+// scan finds, or null for a scan that fails.
+//
+// The answer to a scan comes on a later tick, which is what an app has to cope with, and
+// deliver() is how a test runs that tick. There is one scan at a time. One that the callback
+// starts is answered by the next deliver().
 export function makeWifi(nets = [{ ssid: "home", rssi: -52, open: false },
                                  { ssid: "guest", rssi: -71, open: true }]) {
-  const pending = [];
+  let saved = "home", joined = true, wanted = true, waiting = null;
   return {
-    status: () => ({ connected: true, ssid: "home", ip: "10.0.0.4", rssi: -52, saved: true }),
-    save: () => true,
-    connect: () => true,
-    forget: () => true,
-    // Async in the real binding: the callback lands on a later tick, which is
-    // what an app has to cope with. deliver() is how a test runs that tick.
-    scan: fn => { pending.push(fn); return true; },
-    deliver: () => { while (pending.length) pending.shift()(nets); },
+    status: () => ({ connected: joined, ssid: joined ? saved : "", ip: joined ? "10.0.0.4" : "", rssi: joined ? -52 : 0,
+                     saved: wanted, error: "", attempts: 0 }),
+    save: (...args) => {
+      if (!args.length) throw new TypeError("save(ssid, password) needs an ssid");
+      const ssid = cString(args[0]);
+      if (args[1] !== undefined) cString(args[1]);
+      saved = ssid;
+      joined = saved !== "";
+      wanted = true;
+      return true;
+    },
+    connect: () => {
+      if (!saved) return false;
+      return joined = wanted = true;
+    },
+    forget: () => {
+      saved = "";
+      joined = wanted = false;
+    },
+    scan: (...args) => {
+      if (typeof args[0] !== "function") throw new TypeError("scan(fn) needs a function");
+      if (waiting) return false;
+      waiting = args[0];
+      return true;
+    },
+    deliver: () => {
+      const fn = waiting;
+      waiting = null;
+      if (fn) fn(nets && nets.map(({ ssid, rssi, open }) => ({ ssid, rssi, open })));
+    },
   };
+}
+
+// What fetch() keeps of a url, and what it takes of an answer, in bytes.
+const MAX_URL = 511, MAX_BODY = 128 * 1024;
+
+// A `fetch` over a `wifi` of makeWifi(). answer(url) is the server: it returns the
+// { status, body } of the answer, or null if there is none. The promise settles on a later
+// tick, and another call before that throws, as does one without a network. Neither is a
+// promise that is rejected, so a .catch() hears of neither.
+export function makeFetch(answer, wifi = makeWifi()) {
+  let busy = false;
+  const refuse = why => { throw Object.assign(new Error(why), { name: "InternalError" }); };   // the engine's, which Node has not
+  return (...args) => {
+    if (!args.length) throw new TypeError("fetch(url) needs a url");
+    const url = Buffer.from(cString(args[0])).subarray(0, MAX_URL).toString();
+    if (busy) refuse("a fetch is already in flight");
+    if (!wifi.status().connected) refuse("not connected to wifi");
+    busy = true;
+    return new Promise((resolve, reject) => setImmediate(() => {
+      busy = false;
+      const fail = (message, status) => reject(Object.assign(new Error(), { message, status }));
+      if (!/^https?:/.test(url)) return fail("bad url", -1000);
+      const { status, body = "" } = answer(url) ?? { status: -1 };
+      if (status <= 0) return fail("request failed", status);
+      if (Buffer.byteLength(body) > MAX_BODY) return fail("response too large", -1001);
+      resolve({ status, ok: status >= 200 && status < 300, body });
+    }));
+  };
+}
+
+// A `console` that gives print() each line as the board writes it: every argument as a text,
+// so undefined is "undefined", and nothing at all for one that cannot be converted. What it
+// throws is not passed on.
+export function makeConsole(print) {
+  const log = (...args) => {
+    let line = "";
+    args.forEach((v, i) => {
+      let text;
+      try { text = cString(v); } catch { return; }
+      line += (i ? " " : "") + text;
+    });
+    print(line);
+  };
+  return { log, error: log };
 }
 
 function dumpTree(node, indent) {
@@ -577,17 +721,7 @@ const TOUCHES = ["press", "pressing", "longpress", "click"];
 // The widgets a person can change by touch, or by typing.
 const TOUCHABLE = ["slider", "switch", "arc", "checkbox", "roller", "dropdown", "textarea"];
 
-// Every handle made here, to tell one from any other object.
-const handles = new WeakSet();
-
 const die = () => { throw new TypeError("widget has been deleted"); };
-
-// jsvm_arg_widget() in the C, for a widget that is an argument.
-function argWidget(v) {
-  if (!handles.has(v)) throw new TypeError("LvWidget object expected");
-  if (v.dead) die();
-  return v;
-}
 
 // The props that an app wrote itself, in its order, for what is kept here. The board never asks
 // for them, which a Proxy would notice, so one of those has none to tell.
@@ -605,6 +739,16 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
   // still one call, and it is exactly the thing the diff exists to avoid.
   const patches = [];
   let nextId = 1;
+
+  // Every handle of this board, to tell one from any other object, and from another board's.
+  const handles = new WeakSet();
+
+  // jsvm_arg_widget() in the C, for a widget that is an argument.
+  function argWidget(v) {
+    if (!handles.has(v)) throw new TypeError("LvWidget object expected");
+    if (v.dead) die();
+    return v;
+  }
 
   // The C layer's PropReader: it asks for all of READS in that order, each once, and what
   // throws ends it. undefined and null mean "not given". One that p does not have is looked

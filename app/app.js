@@ -127,11 +127,11 @@ const HOST_TAGS = ["obj", "button", "label", "slider", "switch", "arc", "list", 
 "roller", "dropdown", "spinner", "led", "box"]; const PARENT_MADE = { row: "list", tab: "tabview" }; const FIXED_ORDER = { tabview: true };
 const TEXT_PROP = { label: true, button: true, row: true, checkbox: true }; const PLACEHOLDER = { label: true, checkbox: true }; const EVENTS = {
 onClick: "click", onChange: "change", onPress: "press", onPressing: "pressing", onLongPress: "longpress", onRelease: "release", onReady: "ready", onCancel: "cancel", };
-const CREATE_ONLY = { seriesColor: true, name: true }; const RESET = { hidden: false, scroll: true, clickable: true, knob: true, flex: "none",
+const CREATE_ONLY = { seriesColor: true, name: true }; const RESET = { __proto__: null, hidden: false, scroll: true, clickable: true, knob: true, flex: "none",
 flexAlign: "start", password: false, oneLine: false, infinite: false, maxLength: 0, brightness: 255, range: [0, 100], rotation: 0,
 angles: [135, 45], points: 10, divs: [3, 5], duration: 1000, sweep: 200, x: 0, y: 0, align: "top-left",
 indicatorColor: "theme", knobColor: "theme", arcWidth: "theme", trackColor: "theme", bg: "theme", opacity: "theme", gap: "theme", textAlign: "theme",
-longMode: "wrap", disabled: false, fixedDigits: false }; const NEVER_FALSE = { flex: true, flexAlign: true, align: true, range: true, angles: true,
+longMode: "wrap", disabled: false, fixedDigits: false }; const NEVER_FALSE = { __proto__: null, flex: true, flexAlign: true, align: true, range: true, angles: true,
 divs: true, indicatorColor: true, knobColor: true, arcWidth: true, trackColor: true, bg: true, opacity: true, gap: true, textAlign: true, longMode: true }; const MADE_WITHOUT = {
 scroll: { button: true, row: true, slider: true, bar: true, switch: true, arc: true, spinner: true, checkbox: true, roller: true, box: true },
 clickable: { label: true, spinner: true, box: true }, }; const MADE_FLEX = { list: "column", tabview: "column", row: "row" }; const MADE_ALIGN = { keyboard: "bottom-mid" };

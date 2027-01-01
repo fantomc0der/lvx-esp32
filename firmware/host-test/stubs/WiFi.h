@@ -22,13 +22,15 @@ struct IPAddress { String toString() const { return String("10.0.0.2"); } };
 class HostWiFi {
  public:
   int status() const { return joined_ ? WL_CONNECTED : WL_IDLE_STATUS; }
-  void begin(const char *, const char *) { joined_ = true; }
+  // No network has an empty name, which the core refuses.
+  void begin(const char *ssid, const char *) { ssid_ = String(ssid); joined_ = *ssid != 0; }
   void reconnect() { joined_ = true; }
   void disconnect() { joined_ = false; }
   void mode(int) {}
   void onEvent(void (*)(WiFiEvent_t, WiFiEventInfo_t)) {}
   IPAddress localIP() const { return {}; }
-  String SSID(int = 0) const { return String("host"); }
+  String SSID() const { return ssid_; }
+  String SSID(int) const { return String("host"); }
   int32_t RSSI(int = 0) const { return -50; }
   int encryptionType(int) const { return WIFI_AUTH_OPEN; }
   int16_t scanNetworks(bool) { return WIFI_SCAN_RUNNING; }
@@ -37,5 +39,6 @@ class HostWiFi {
 
  private:
   bool joined_ = false;
+  String ssid_;
 };
 inline HostWiFi WiFi;

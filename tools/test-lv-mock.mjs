@@ -7,7 +7,7 @@
 // `change`, how storage fails) are pinned down here.
 
 import { readFileSync } from "node:fs";
-import { makeLv, makeFs, makeSys, makeWifi, MADE_OF_PARTS, ALIGNS, RAISES, READS, PLAIN, START_BACKLIGHT, WORDS } from "./lv-mock.mjs";
+import { makeLv, makeFs, makeSys, makeWifi, makeFetch, makeConsole, MADE_OF_PARTS, ALIGNS, RAISES, READS, PLAIN, START_BACKLIGHT, WORDS } from "./lv-mock.mjs";
 import { docBlocks } from "./doc-blocks.mjs";
 import { deriveModel } from "./widget-methods.mjs";
 
@@ -455,6 +455,52 @@ function saysWhatTheHostTestWants(name) {
   eq(said, [wanted]);
 }
 
+// The fakes without what only a test calls.
+function modules() {
+  const { files, dirs, unmount, fail, ...fs } = makeFs(), { nextApp, clockSet, ...sys } = makeSys(), { deliver, ...wifi } = makeWifi();
+  return { fs, sys, wifi, unmount, clockSet, deliver };
+}
+
+it("what fs, sys, wifi, fetch and console make of a call is what the host test finds on the board's code", async () => {
+  const script = WIFI_TEST.match(/const char \*kModules = R"JS\(([^]*?)\)JS";/)?.[1];
+  if (!script) throw new Error("could not find kModules in test_wifi.cpp");
+  for (const storage of [true, false]) {
+    const { fs, sys, wifi, unmount, clockSet, deliver } = modules(), printed = [];
+    if (!storage) unmount();
+    clockSet(1798761600000);
+    const said = () => printed.filter(line => line.startsWith("modules="));
+    new Function("fs", "sys", "wifi", "fetch", "console", script)(
+      fs, sys, wifi, makeFetch(url => ({ status: 200, body: url }), wifi), makeConsole(line => printed.push(line)));
+    for (let i = 0; i < 100 && !said().length; i++) { deliver(); await new Promise(r => setImmediate(r)); }
+    eq(said(), ["modules=true all as it says"], storage ? "with storage" : "without");
+  }
+});
+
+it("a console prints what the host test finds on the board's code", () => {
+  for (const [call, line] of hostTable("kPrinted", WIFI_TEST)) {
+    const printed = [];
+    new Function("console", call)(makeConsole(text => printed.push(text)));
+    eq(printed, [line], call);
+  }
+});
+
+it("fs and wifi have what the board's have, and what only a test calls", () => {
+  const { fs, wifi } = modules();
+  for (const [name, on, fake] of [["fs", "o", fs], ["wifi", "wifi", wifi]]) {
+    const c = readFileSync(`firmware/lvgl-js-bindings/src/bindings_${name}.cpp`, "utf8");
+    eq(Object.keys(fake).sort(), [...c.matchAll(new RegExp(`JS_SetPropertyStr\\(ctx, ${on}, "(\\w+)", JS_NewCFunction`, "g"))].map(m => m[1]).sort(), name);
+  }
+});
+
+it("a widget of one board is none to another", () => {
+  const a = makeLv(), b = makeLv();
+  for (const parent of [a.lv.screen(), a.lv.obj(a.lv.screen())]) throws(() => b.lv.label(parent), TypeError, "LvWidget object expected");
+  const field = a.lv.textarea(a.lv.screen());
+  throws(() => b.lv.keyboard(b.lv.screen()).target(field), TypeError, "LvWidget object expected");
+  a.lv.keyboard(a.lv.screen()).target(field);
+  eq([a.dump(), b.dump()], ["obj\ntextarea\nkeyboard\n", "keyboard\n"], "nothing was made");
+});
+
 it("the board decides which of two conversions runs first, and not the order they are written in", () => {
   const { lv, screen } = makeLv();
   const ran = [];
@@ -489,6 +535,8 @@ it("what the board does not ask for is kept without running a getter", () => {
     lv.tabview(screen).addTab("a");
     eq(ran, [], "a row and a tab are made without props");
     eq([undefined, null, 5, "a\0b"].map(name => lv.tabview(screen).addTab(name).props.name), ["undefined", "null", "5", "a"], "with what the name comes to");
+    const list = lv.list(screen);
+    eq([undefined, null, 5, "a\0b"].map(text => list.add(text).kids[0].props.text), ["undefined", "null", "5", "a"], "as with the text of a row");
     lv.obj(screen, {});
     eq(ran, ["pad"]);
   } finally {
@@ -1198,6 +1246,18 @@ it("an exit handler cannot launch, and the app after it can", () => {
   eq(launched, ["/a.js", "/b.js"]);
 });
 
+it("launch() is given the path as the board takes it, and a pin is there for the next app", () => {
+  const launched = [];
+  const sys = makeSys({ launch: path => { launched.push(path); return true; } });
+  eq([sys.launch({ toString: () => "/a.js\0x" }), sys.launch(5)], [undefined, undefined], "nothing is returned");
+  eq(launched, ["/a.js", "5"]);
+  let late;
+  sys.onExit(() => { try { sys.launch("x".repeat(128)); } catch (e) { late = e.message; } });
+  sys.pin("/a.js");
+  sys.nextApp();
+  eq([late, sys.pinned()], ["script path is too long", "/a.js"], "one that is too long is refused at the exit too");
+});
+
 it("the dashboard's backlight slider starts at the level in force", () => {
   const sys = makeSys();
   sys.backlight(35);
@@ -1260,6 +1320,7 @@ it("a range is held to the width the board allows, from its first end", () => {
 // A table of test_props.cpp, which the host build tries on the board's code: a row for each of
 // its own, with the strings as they are and the rest as numbers. `source` is another text with one.
 const HOST_TEST = readFileSync("firmware/host-test/tests/test_props.cpp", "utf8");
+const WIFI_TEST = readFileSync("firmware/host-test/tests/test_wifi.cpp", "utf8");
 function hostTable(name, source = HOST_TEST) {
   const where = source === HOST_TEST ? "test_props.cpp" : "the text given";
   const { length } = [...source.matchAll(new RegExp(`\\b${name}\\s*\\[[^\\]]*\\]\\s*=?\\s*\\{`, "g"))];
@@ -1860,6 +1921,30 @@ it("size() counts bytes, and rename() stays on one filesystem and keeps the list
   eq([fs.rename("flash:/c", "flash:/d"), fs.read("flash:/d")], [true, "3"], "within the flash");
 });
 
+it("a name is FAT's: in either case, and kept as it was first written", () => {
+  const fs = makeFs({ "/Logs/A.txt": "1" }, { "/apps": ["x.js"] });
+  eq([fs.read("/logs/a.TXT"), fs.write("/LOGS//a.txt.", "2"), fs.append("/LOGS\\b", "3")], ["1", true, true]);
+  eq([fs.files, fs.list("/logs/")], [{ "/Logs/A.txt": "2", "/Logs/b": "3" }, ["A.txt", "b"]]);
+  eq([fs.rename("/logs/A.txt", "/logs/a.txt"), fs.list("/Logs").sort(), fs.read("/Logs/A.txt")], [true, ["a.txt", "b"], "2"], "a new case");
+  eq([fs.write("/\u00e9", "4"), fs.exists("/\u00c9"), fs.write("/\ud800", ""), fs.write("/\ud83d\ude00", "")], [true, true, false, true], "beyond ASCII");
+  const undo = fs.fail("read", { path: "/LOGS/B" });
+  eq([fs.read("/logs/b"), fs.read("/logs/a.txt")], [null, "2"], "a failure is that of a file, however it is written");
+  undo();
+  eq(fs.list("/apps/"), ["x.js"], "a listing that the test gave");
+});
+
+it("a call that is to fail is refused first for what the board refuses, and converts its text", () => {
+  const fs = makeFs({ "/a": "1" });
+  const ran = [], text = { toString() { ran.push("text"); return "new"; } };
+  for (const name of ["read", "write", "rename"]) fs.fail(name);
+  throws(() => fs.read("a"), TypeError, "path must be absolute");
+  throws(() => fs.write("/x.upload-new", text), TypeError, "the firmware's");
+  throws(() => fs.rename("/a"), TypeError, "needs two paths");
+  eq([fs.write("/a", text), ran, fs.files], [false, ["text"], { "/a": "1" }]);
+  throws(() => fs.write("/a", Symbol("s")), TypeError, "Symbol");
+  throws(() => fs.fail("toString"), Error, 'no fs call named "toString"');
+});
+
 it("either root lists what is in it", () => {
   const fs = makeFs({ "/a": "1", "/d/b": "2", "flash:/c": "3" });
   eq([fs.list("/").sort(), fs.list("flash:/")], [["a", "d"], ["c"]]);
@@ -1939,7 +2024,7 @@ it("sys.timezone() takes the zones that the board takes, and keeps the one it ha
       eq(sys.timezone(), "UTC0", `after ${zone}`);
     }
   }
-  for (const bad of [undefined, 0, true, {}, "CET-1\0", "CET-1\n"]) throws(() => sys.timezone(bad), TypeError, "timezone(tz) needs");
+  throws(() => sys.timezone("CET-1\n"), TypeError, "timezone(tz) needs a POSIX time zone");
   sys.nextApp();
   eq([sys.timezone(), sys.timezone(null), sys.timezone()], ["UTC0", true, null], "the next app has it, and can clear it");
 });
@@ -1954,9 +2039,7 @@ it("sys.utcOffset() says what the board says, and leaves the zone alone", () => 
   const summer = "CET-1CEST,M3.5.0,M10.5.0/3", change = Date.UTC(2026, 2, 29, 1);
   eq([sys.utcOffset(null, 0), sys.utcOffset("AAA0:00:30", 0), sys.utcOffset(summer, 8.64e15), sys.utcOffset(summer, -8.64e15),
     sys.utcOffset(summer, change - 0.5)], [0, -0.5, 120, 120, 60]);
-  for (const bad of [undefined, 0, {}, "", "CET-1\0", "Europe/Berlin", "CET-1CEST"])
-    throws(() => sys.utcOffset(bad, 0), TypeError, "needs a POSIX time zone");
-  for (const bad of [undefined, null, "0", {}, NaN, Infinity, -Infinity, 8.64e15 + 1, -8.64e15 - 1])
+  for (const bad of [Infinity, -Infinity, 8.64e15 + 1, -8.64e15 - 1])
     throws(() => sys.utcOffset("CET-1", bad), TypeError, "milliseconds since 1970");
   eq(sys.timezone(), null);
 });
@@ -2106,6 +2189,54 @@ it("with nothing mounted, available() says so and every call throws", () => {
   eq(fs.available(), false);
   for (const m of ["read", "write", "append", "exists", "remove", "mkdir", "isDir", "list", "size", "rename"])
     throws(() => fs[m]("/a", ""), TypeError, "no filesystem mounted");
+});
+
+// ---------------------------------------------------------------- the network
+
+it("a radio hands each scan a list of its own, one scan for each deliver(), or null for one that fails", () => {
+  const nets = [{ ssid: "a", rssi: -40, open: true, more: 1 }], wifi = makeWifi(nets), heard = [];
+  const again = list => { heard.push(JSON.stringify(list)); list.length = 0; wifi.scan(again); };
+  wifi.scan(again);
+  eq(heard, [], "not at once");
+  wifi.deliver();
+  eq(heard.length, 1, "the next one waits for its own tick");
+  wifi.deliver();
+  eq([heard, nets.length], [Array(2).fill('[{"ssid":"a","rssi":-40,"open":true}]'), 1]);
+  const broken = makeWifi(null);
+  broken.scan(list => heard.push(list));
+  broken.deliver();
+  broken.deliver();
+  eq(heard.slice(2), [null], "once");
+});
+
+it("a radio joins what it is given, and joins nothing once that is forgotten", () => {
+  const wifi = makeWifi();
+  const now = () => { const { connected, ssid, ip, rssi, saved } = wifi.status(); return [connected, ssid, ip, rssi, saved]; };
+  eq(now(), [true, "home", "10.0.0.4", -52, true], "at first");
+  wifi.save("other", "secret");
+  eq(now(), [true, "other", "10.0.0.4", -52, true]);
+  wifi.forget();
+  eq([now(), wifi.connect(), now()], [[false, "", "", 0, false], false, [false, "", "", 0, false]]);
+});
+
+it("fetch() rejects as the board does when there is no good answer, and is free by then", async () => {
+  const c = readFileSync("firmware/lvgl-js-bindings/src/bindings_wifi.cpp", "utf8");
+  const most = Number(c.match(/kMaxBody = (\d+) \* 1024;/)[1]) * 1024;
+  const answers = { "http://none/": null, "http://refused/": { status: -1 }, "http://empty/": { status: 204 }, "http://gone/": { status: 404, body: "gone" },
+                    "https://full/": { status: 299, body: "x".repeat(most) }, "http://over/": { status: 200, body: "\u00e9".repeat(most / 2) + "x" },
+                    "http://moved/": { status: 300, body: "" } };
+  const asked = [], fetch = makeFetch(url => { asked.push(url); return answers[url]; });
+  const said = [];
+  for (const url of [...Object.keys(answers), "ftp://a/", "a", "HTTP://a/"])
+    await fetch(url).then(({ status, ok, body }) => said.push([status, ok, body.length]), e => {
+      said.push([e.name, ...Object.entries(e).flat()]);
+      return fetch("http://empty/");
+    });
+  const failed = (message, status) => ["Error", "message", message, "status", status];
+  eq(said, [failed("request failed", -1), failed("request failed", -1), [204, true, 0], [404, false, 4], [299, true, most],
+            failed("response too large", -1001), [300, false, 0], ...Array(3).fill(failed("bad url", -1000))]);
+  eq(asked.filter(url => !(url in answers)), [], "a bad url reaches no server");
+  for (const [name, code] of [["kErrBadUrl", -1000], ["kErrTooLarge", -1001]]) eq(c.includes(`${name} = ${code};`), true, name);
 });
 
 // ---------------------------------------------------------------- run

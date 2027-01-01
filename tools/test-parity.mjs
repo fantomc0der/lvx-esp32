@@ -21,7 +21,7 @@
 // all still need a finger on the panel.
 
 import { readFileSync } from "node:fs";
-import { makeLv, makeFs, makeSys, makeWifi } from "./lv-mock.mjs";
+import { makeLv, makeFs, makeSys, makeWifi, makeFetch, makeConsole } from "./lv-mock.mjs";
 
 const settle = () => new Promise(r => setImmediate(r));
 
@@ -176,10 +176,8 @@ async function run(app, source, label) {
   }
   const sys = makeSys({ pinned: () => app.pinned ?? null });
   const errors = [];
-  const log = { log: () => {}, error: (...a) => errors.push(a.join(" ")) };
-  const fetchMock = () => (app.fetchFails
-    ? Promise.reject(new Error("no route to host"))
-    : Promise.resolve({ status: 200, ok: true, body: WEATHER_BODY }));
+  const log = { log: makeConsole(() => {}).log, error: makeConsole(line => errors.push(line)).error };
+  const fetchMock = makeFetch(() => app.fetchFails ? null : { status: 200, body: WEATHER_BODY }, wifi);
 
   new Function("lv", "sys", "fs", "wifi", "fetch", "console", source)(
     env.lv, sys, fs, wifi, fetchMock, log);
