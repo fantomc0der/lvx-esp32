@@ -129,6 +129,30 @@ const MAX_PATH = 1024;
 const hasControlChar = text => /[\0-\x1f]/.test(text);
 const CONTROL_CHAR_IN_PATH = "path has a control character in it, and the filesystem would end it there";
 
+// What is said of a path whose name is free and whose short name is not: kJsvmNameTaken in
+// fat_path.cpp.
+const NAME_TAKEN = "another file or folder there has the same short name, and the filesystem cannot hold both";
+
+// The upper half of code page 850, which is the one the board's FatFs has.
+export const CODE_PAGE = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜø£Ø×ƒáíóúñÑªº¿®¬½¼¡«»░▒▓│┤ÁÂÀ©╣║╗╝¢¥┐└┴┬├─┼ãÃ╚╔╩╦╠═╬¤ðÐÊËÈıÍÎÏ┘┌█▄¦Ì▀ÓßÔÒõÕµþÞÚÛÙýÝ¯´\xad±‗¾¶§÷¸°¨·¹³²■\xa0";
+
+// In upper case as FatFs has it, where a letter stays one unit and none becomes ASCII. Node
+// knows a few pairs that FatFs's older table lacks.
+const upper = text => text.replace(/[^]/g, c => {
+  const up = c.toUpperCase();
+  return up.length > 1 || (up < "\x80" && c >= "\x80") ? c : up;
+});
+
+// The short name that FatFs finds a file by as well, with a dot only if there is an
+// extension, or null for a name that it finds by nothing but all of it: Name::shorten() in
+// fat_path.cpp. A letter with an accent has none in it, but for the Spanish one.
+export function shortName(name) {
+  if (!/^[^ .+,;=[\]]{1,8}(\.[^ .+,;=[\]]{1,3})?$/.test(name)) return null;
+  if ([...name].some(c => c >= "\x80" && !CODE_PAGE.includes(c))) return null;
+  const bare = c => ({ \u0131: "I", \u00f8: "O", \u00d8: "O", \u00f1: "\u00d1" })[c] ?? c.normalize("NFD")[0];
+  return name.replace(/[^\0-\x7f]/g, c => c === "\u00d1" || bare(c) >= "\x80" ? upper(c) : bare(c)).toUpperCase();
+}
+
 const NOT_ABSOLUTE = 'path must be absolute, e.g. "/apps/clock.js"';
 
 // A memory-backed `fs`, enough for an app that keeps a little state. Same
@@ -146,8 +170,9 @@ const NOT_ABSOLUTE = 'path must be absolute, e.g. "/apps/clock.js"';
 // with, a `\` is a `/`, several of them are one, and a dot or a space at the end of a name
 // is no part of it. So /D//F. is /d/f. There is no "." and no "..". A name has at most 255
 // units of UTF-16, those dots included. What the board does and this does not: it lists a name
-// of more than 255 bytes under a short one, such as "EEEEEE~2", and it finds a file by its
-// short name too, which has no accents, so /café.txt is /cafe.txt there.
+// of more than 255 bytes under a short one, such as "EEEEEE~2", and the short name that it
+// makes for a long one, such as CAFE-L~1.TXT for cafe-list.txt, is taken too. A path with a
+// slash at its end is that of a folder, and never of a file.
 //
 // Two methods are the test's, not the board's:
 //
@@ -185,13 +210,6 @@ export function makeFs(files = {}, dirs = {}) {
     if (d in dirs) dirs[d] = dirs[d].filter(n => n !== nameOf(p));
   }
 
-  // In upper case as FatFs has it, where a letter stays one unit and none becomes ASCII. Node
-  // knows a few pairs that FatFs's older table lacks.
-  const upper = text => text.replace(/[^]/g, c => {
-    const up = c.toUpperCase();
-    return up.length > 1 || (up < "\x80" && c >= "\x80") ? c : up;
-  });
-
   // The path that `files` and `dirs` have for one, or would have if there is nothing at it
   // yet, and "" for a name that no file can have.
   function place(path) {
@@ -206,6 +224,13 @@ export function makeFs(files = {}, dirs = {}) {
       const p = `${at}/${name}`;
       return there.find(q => upper(q) === upper(p)) ?? p;
     }, root);
+  }
+
+  // The file or folder that keeps the board from making one at p, or undefined.
+  function inTheWayOf(p) {
+    const short = shortName(nameOf(p));
+    return short === null ? undefined : [...Object.keys(files), ...Object.keys(dirs)]
+      .find(q => q !== p && parentOf(q) === parentOf(p) && shortName(nameOf(q)) === short);
   }
 
   const isDir = p => p in dirs || p === "/" || p === "flash:/";
@@ -232,11 +257,15 @@ export function makeFs(files = {}, dirs = {}) {
   const TAKES = { path: argPath, target: v => notAnUpload(argPath(v)), text: v => `${v}` };
 
   function put(p, text) {
+    if (!(p in files) && inTheWayOf(p)) throw new TypeError(NAME_TAKEN);
     if (isDir(p) || (!(p in files) && !hasParent(p))) return false;
     files[p] = text;
     enter(p);
     return true;
   }
+
+  const slashed = path => /[^/\\][/\\]+$/.test(path.replace(/^flash:/, ""));
+  const PUTS_FILE = ["write", "append"];
 
   const calls = {
     read: p => {
@@ -249,7 +278,9 @@ export function makeFs(files = {}, dirs = {}) {
     append: (p, text) => put(p, (files[p] || "") + text),
     size: p => p in files ? Buffer.byteLength(files[p]) : null,
     rename: (from, path) => {
-      const to = place(path);
+      const to = place(path), other = inTheWayOf(to);
+      if (slashed(path)) return false;
+      if (other && !(other === from && from in files)) throw new TypeError(NAME_TAKEN);
       if (!(from in files) || onFlash(from) !== onFlash(path)) return false;
       const text = files[from];
       if (to !== from && (to in files || isDir(to) || !hasParent(to))) return false;
@@ -267,6 +298,7 @@ export function makeFs(files = {}, dirs = {}) {
     },
     mkdir: p => {
       if (isDir(p)) return true;
+      if (inTheWayOf(p)) throw new TypeError(NAME_TAKEN);
       if (p in files || !hasParent(p)) return false;
       dirs[p] = [];
       enter(p);
@@ -303,7 +335,8 @@ export function makeFs(files = {}, dirs = {}) {
     fs[method] = (...args) => {
       if (args.length < takes.length) throw new TypeError(needs);
       const [path, more] = takes.map((what, i) => TAKES[what](args[i]));
-      const p = place(path);   // only now, since a conversion can have changed what is there
+      let p = place(path);   // only now, since a conversion can have changed what is there
+      if (slashed(path) && (p in files || PUTS_FILE.includes(method))) p = "";
       const fails = f => f.method === method || (f.method === "open" && OPENS.includes(method) && p in files);
       const f = failures.findLast(f => fails(f) && (f.path === undefined || place(f.path) === p));
       if (!f) return calls[method](p, more);

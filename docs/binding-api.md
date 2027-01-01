@@ -972,7 +972,9 @@ Everything but `list`, `read` and `size` returns a boolean, and `false` comes wi
 | `fs.isDir(path)` | `true` | `false` | `false` | `false` for a file |
 | `fs.list(dir)` | an array of bare names, directories included, in no particular order | `null` | `null` | `null` for a file |
 
-- **Three mistakes throw a `TypeError`, in every call but `available()`:** a path that is not absolute (`"notes.txt"`, `"flash:notes.txt"`), one on storage that is not mounted, and one that [the filesystem would take for another](#which-names-a-path-can-have). `write()`, `append()` and `rename()` with no second argument throw one too.
+- **Three mistakes throw a `TypeError`, in every call but `available()`:** a path that is not absolute (`"notes.txt"`, `"flash:notes.txt"`), one on storage that is not mounted, and one that [the filesystem would cut](#which-names-a-path-can-have). `write()`, `append()` and `rename()` with no second argument throw one too.
+- **Putting something at a name that [another one is in the way of](#two-names-that-the-filesystem-takes-for-one)** throws a `TypeError` too, in `write()`, `append()`, `mkdir()` and `rename()`.
+- **A path with a slash at its end is that of a folder.** `list()`, `isDir()`, `exists()`, `mkdir()` and `remove()` take `/focus/` for `/focus`. Where there is a file, or for a call that reads or writes one, nothing is at such a path and nothing can be put there: `fs.write("/focus/log/", text)` is `false`, and leaves the file `/focus/log` alone.
 - **Names that end in `.upload-new` or `.upload-over` are the firmware's.** It gives them to [an upload that is not done](build-and-deploy.md#when-an-upload-is-cut-off), and removes or renames whatever has one when the board starts. So `write()`, `append()`, `rename()` and `mkdir()` throw a `TypeError` rather than put a file or a directory there, wherever it is, whether the letters are upper or lower case. A file that has such a name can be read, removed and renamed to another.
 - **`text` is written as `String()` makes it**, so an object has to go through `JSON.stringify()`, and an `undefined` that is passed is written as the word. The file is UTF-8, and so is what `read()` expects.
 - **Make the directory before the first write.** `fs.mkdir("/focus")` once, when the app starts, is enough, and does no harm when it is there. For `/focus/logs`, make `/focus` first.
@@ -991,11 +993,34 @@ What the filesystem itself refuses throws nothing. The call returns what it retu
 And what it takes in its own way:
 
 - **Upper and lower case are the same**, `É` and `é` or `Ж` and `ж` too, and a name keeps the case it was first written with. `ẞ` and `ß` are two names.
-- **A `\` is a `/`**, several of them are one, and dots and spaces at the end of a name are dropped. So `/D//F.` is `/d/f`.
+- **A `\` is a `/`**, several of them are one, and dots and spaces at the end of a name are dropped. So `/D//F.` is `/d/f`. One at the end says that [a folder is meant](#what-each-call-gives-back).
 - **`fs.list()` gives a short name for one of more than 255 bytes**, such as `EEEEEE~2` for 128 times `é`. The file can be reached by either.
-- **An accent does not count in a short name.** With up to 8 characters, a dot and up to 3 more, `café.txt` and `cafe.txt` are one file, and so are `über.js` and `uber.js`: writing one writes over the other, and nothing is said. In a longer name, such as `café-list.txt`, it does count. An app that makes a name out of what a person typed is on the safe side with a name that always has more than 8 characters in front of the dot.
 
 `sys.launch()` and `sys.pin()` refuse a control character in the same way.
+
+### Two names that the filesystem takes for one
+
+The filesystem keeps a second, short name for every file and folder, and finds it by either. Two names with the same short name cannot be in one folder, and there are two ways to come by them:
+
+- **A short name has no accents.** So `café.txt` and `cafe.txt` have the same, and so do `über.js` and `uber.js`, `é` and `è`, `ø` and `o`, or `ı` and `i`. This goes for a name of up to 8 characters, or up to 8, a dot and up to 3 more, with no space, no second dot and none of `+ , ; = [ ]` in it. In any other, such as `café-list.txt` or `café.html`, an accent makes a different file. So it does for `ñ`, and for a letter that is no ASCII letter with something added: `æ`, `ß`, Greek and Cyrillic. `š`, `ő` and others that Western European languages do without are two files as well.
+- **A longer name gets one that is made up**, with a `~` and a number: `CAFE-L~1.TXT` for `cafe-list.txt`, `TASKS~1.JSO` for `tasks.json`. Nothing but the long name leads to such a file, unless it has more than 255 bytes and `fs.list()` gives the short one.
+
+**A call is about the file that was named, or about none.** With `cafe.txt` in the folder there is nothing at `café.txt`: `exists()` is `false`, `read()` is `null`, and `remove()` removes nothing. Nor can there be, so `write()`, `append()` and `mkdir()` throw a `TypeError` that says so, and `rename()` does for its second path. `cafe.txt` stays as it is. What is below a folder that is called something else is not there either, and a `write()` to it is `false`. To give a file an accent, or take it away, rename it: `fs.rename("/cafe.txt", "/café.txt")` works.
+
+An app that makes a name out of what a person typed should catch that error, or make names that cannot meet it: more than 8 characters in front of the dot, as in `` `note-${name}-list.txt` ``, or an extension of more than 3, such as `.json`. That does not help against somebody who types a `~1`, which only ever ends in the error and never in another file.
+
+On a card, a PC can have written two such files side by side, since it makes other short names. The filesystem finds the first of them under the name of the second, so the second is not there for an app, although `fs.list()` has it. Rename it on the PC.
+
+**This costs a look through the folders.** For every part of a path that has the form of a short name, `/apps` and `it.js` but not `tasks.json`, the folder is read up to that entry, or to its end if there is none. In milliseconds, for a file three folders down, `/a/b/c/n001.txt`, before this was done and now:
+
+| | Card, 5 files | Card, 200 files | Flash, 5 files | Flash, 200 files |
+|---|---|---|---|---|
+| `fs.exists()`, the first file | 1.6, now 4.9 | 1.6, now 4.9 | 2.3, now 7.1 | 2.3, now 7.1 |
+| `fs.exists()`, the last file | 1.6, now 5.1 | 5.2, now 15.6 | 2.3, now 7.3 | 3.4, now 12.8 |
+| `fs.exists()`, no such file | 1.6, now 6.3 | 5.2, now 20.3 | 2.2, now 9.1 | 3.4, now 15.7 |
+| `fs.exists()`, a last name that is no short one | 1.8, now 3.9 | 5.3, now 7.3 | 2.4, now 5.3 | 3.5, now 6.4 |
+
+The other calls take about as much longer as `exists()` does, `rename()` for each of its paths. For a file in the root of the card or the flash it is well under a millisecond while there are few. An app with a handful of files does not feel it, and one that keeps hundreds in a folder is better off with longer names.
 
 ### A read that comes up short
 

@@ -1912,7 +1912,7 @@ it("the checks of fs and of its names that run on the board pass here as well", 
   const selftest = readFileSync("app/selftest.js", "utf8");
   const threw = fn => { try { fn(); return false; } catch { return true; } };
   for (const name of ["fs calls give back what the docs say", "a path that the filesystem would cut is refused, and the file it would be cut to is left alone",
-                      "a name has 255 units and a path 1024 bytes, and case does not count"]) {
+                      "a name has 255 units and a path 1024 bytes, and case does not count", "a path with a slash at the end is that of a folder"]) {
     const fs = makeFs();
     const body = selftest.split(`check("${name}", () => {\n`)[1].split("\n});")[0];
     eq([new Function("fs", "threw", `{ ${body} }`)(fs, threw), fs.files, fs.dirs], [true, {}, {}], name);

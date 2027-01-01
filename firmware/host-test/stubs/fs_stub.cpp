@@ -1,7 +1,11 @@
 // fs_stub.cpp — the in-memory filesystem behind FS.h.
 
 #include "FS.h"
+#include "Arduino.h"
+#include "host_serial.h"
+#include "esp_timer.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <locale.h>
@@ -13,6 +17,9 @@
 #include <algorithm>
 #include <cstdarg>
 #include <cstring>
+#include <set>
+
+#include "ff.h"
 
 namespace fs {
 
@@ -52,9 +59,14 @@ size_t File::size() const {
 File File::openNextFile() {
   if (!valid_ || !is_dir_ || !owner_) return File();
   const std::vector<std::string> kids = owner_->children_of(path_);
-  if (child_index_ >= kids.size()) return File();
+  if (child_index_ >= kids.size()) {
+    owner_->last_seen("");
+    return File();
+  }
   const std::string &child = kids[child_index_++];
   const bool dir = owner_->is_directory(child);
+  owner_->last_seen(child.substr(child.rfind('/') + 1), dir);
+  if (dir) owner_->look_at(child, nullptr), owner_->dir_path_ = child;  // the core opens each
   std::vector<uint8_t> *data = nullptr;
   if (!dir) {
     auto it = owner_->files_.find(child);
@@ -80,9 +92,7 @@ bool FS::may_change() {
 // A name or a path in UTF-16 and in upper case, or an empty one if it is not UTF-8. FatFs takes
 // a letter for its upper case if that is one unit too, and no other letter for one in ASCII.
 // The C library knows a few pairs that FatFs's older table lacks.
-static std::u16string in_upper_case(const std::string &text) {
-  static const locale_t kUnicode = newlocale(LC_CTYPE_MASK, "C.UTF-8", nullptr);
-  if (!kUnicode) abort();
+static std::u16string in_upper_case(const std::string &text, bool as_it_is = false) {
   std::u16string out;
   for (size_t i = 0; i < text.size();) {
     const unsigned char lead = text[i++];
@@ -99,21 +109,80 @@ static std::u16string in_upper_case(const std::string &text) {
       out += static_cast<char16_t>(0xDC00 + (c & 0x3FF));
       continue;
     }
-    const char32_t upper = towupper_l(c, kUnicode);
-    out += static_cast<char16_t>(upper > 0xFFFF || (upper < 0x80 && c >= 0x80) ? c : upper);
+    out += static_cast<char16_t>(as_it_is ? c : ff_wtoupper(c));
   }
   return out;
 }
 
+// The upper half of code page 850, and which of it create_name() takes for a letter of ASCII.
+static const char16_t kCodePage[] =
+    u"\u00c7\u00fc\u00e9\u00e2\u00e4\u00e0\u00e5\u00e7\u00ea\u00eb\u00e8\u00ef\u00ee\u00ec\u00c4\u00c5"
+    u"\u00c9\u00e6\u00c6\u00f4\u00f6\u00f2\u00fb\u00f9\u00ff\u00d6\u00dc\u00f8\u00a3\u00d8\u00d7\u0192"
+    u"\u00e1\u00ed\u00f3\u00fa\u00f1\u00d1\u00aa\u00ba\u00bf\u00ae\u00ac\u00bd\u00bc\u00a1\u00ab\u00bb"
+    u"\u2591\u2592\u2593\u2502\u2524\u00c1\u00c2\u00c0\u00a9\u2563\u2551\u2557\u255d\u00a2\u00a5\u2510"
+    u"\u2514\u2534\u252c\u251c\u2500\u253c\u00e3\u00c3\u255a\u2554\u2569\u2566\u2560\u2550\u256c\u00a4"
+    u"\u00f0\u00d0\u00ca\u00cb\u00c8\u0131\u00cd\u00ce\u00cf\u2518\u250c\u2588\u2584\u00a6\u00cc\u2580"
+    u"\u00d3\u00df\u00d4\u00d2\u00f5\u00d5\u00b5\u00fe\u00de\u00da\u00db\u00d9\u00fd\u00dd\u00af\u00b4"
+    u"\u00ad\u00b1\u2017\u00be\u00b6\u00a7\u00f7\u00b8\u00b0\u00a8\u00b7\u00b9\u00b3\u00b2\u25a0\u00a0";
+static const struct { const char16_t *letters; char as; } kWithoutAccent[] = {
+    {u"\u00e0\u00e1\u00e2\u00e3\u00e4\u00e5\u00c0\u00c1\u00c2\u00c3\u00c4\u00c5", 'A'}, {u"\u00e7\u00c7", 'C'},
+    {u"\u00e8\u00e9\u00ea\u00eb\u00c8\u00c9\u00ca\u00cb", 'E'}, {u"\u00ec\u00ed\u00ee\u00ef\u0131\u00cc\u00cd\u00ce\u00cf", 'I'},
+    {u"\u00f2\u00f3\u00f4\u00f5\u00f6\u00f8\u00d2\u00d3\u00d4\u00d5\u00d6\u00d8", 'O'}, {u"\u00f9\u00fa\u00fb\u00fc\u00d9\u00da\u00db\u00dc", 'U'},
+    {u"\u00fd\u00ff\u00dd", 'Y'}};
+
+// The short name of a file or folder, as create_name() makes it: 8 characters and 3, filled up
+// with spaces. *loss says that something of the name is not in it.
+static std::string short_name(const std::string &name, bool *loss) {
+  const std::u16string text = in_upper_case(name, true);
+  const size_t first = text.find_first_not_of(u' '), dot = text.rfind(u'.');
+  *loss = first > 0 || text[first] == u'.';
+  std::string part[2];
+  for (size_t i = first; i < text.size(); i++) {
+    const bool ending = dot != std::u16string::npos && i > dot;
+    if (i == dot) continue;
+    if (text[i] == u' ' || text[i] == u'.') { *loss = true; continue; }
+    if (part[ending].size() == (ending ? 3 : 8)) { *loss = true; continue; }
+    char c = static_cast<char>(toupper(text[i] & 0x7F));
+    if (text[i] >= 0x80) {
+      const WCHAR own = ff_uni2oem(text[i], FF_CODE_PAGE), upper = ff_uni2oem(ff_wtoupper(text[i]), FF_CODE_PAGE);
+      c = static_cast<char>(own && upper ? upper : own);
+      for (const auto &row : kWithoutAccent)
+        if (std::u16string(row.letters).find(text[i]) != std::u16string::npos) c = row.as;
+    }
+    if (!c || strchr("+,;=[]", c)) { c = '_'; *loss = true; }
+    part[ending] += c;
+  }
+  part[0].resize(8, ' ');
+  part[1].resize(3, ' ');
+  return part[0] + part[1];
+}
+
+// Each entry of a directory has one of its own, with a number if it lost something. Made for
+// those that have come since, and dropped for those that are gone.
+const std::string &FS::short_of(const std::string &path) const {
+  for (auto it = shorts_.begin(); it != shorts_.end();)
+    it = files_.count(it->first) || is_directory(it->first) ? std::next(it) : shorts_.erase(it);
+  const auto known = shorts_.find(path);
+  if (known != shorts_.end()) return known->second;
+  const size_t slash = path.rfind('/');
+  bool loss;
+  const std::string made = short_name(path.substr(slash + 1), &loss);
+  std::string name = made;
+  const auto there = [&](const auto &kv) { return kv.second == name && kv.first.rfind('/') == slash && kv.first.compare(0, slash, path, 0, slash) == 0; };
+  for (int n = 1; loss && (n == 1 || std::any_of(shorts_.begin(), shorts_.end(), there)); n++) {
+    const std::string number = "~" + std::to_string(n);
+    const size_t at = std::min(made.find(' '), 8 - number.size());
+    name = made.substr(0, at) + number + std::string(8 - at - number.size(), ' ') + made.substr(8);
+  }
+  return shorts_[path] = name;
+}
+
 // The board's card and its flash were asked what becomes of each of these. What they do and
-// this does not: a name of more than 255 bytes is listed there under a short one, "EEEEEE~2",
-// and a file is found by its short name too, which has no accents: /café.txt is /cafe.txt.
+// this does not: a name of more than 255 bytes is listed there under a short one, "EEEEEE~2".
 std::string FS::place(const char *raw, bool anew) const {
   const std::string path(raw, strnlen(raw, kMaxPath));
   raw = path.c_str();
   std::string at;
-  std::u16string wanted;
-  const auto there = [&](const std::string &p) { return in_upper_case(p) == wanted; };
   while (static_cast<unsigned char>(*raw) >= ' ') {
     const char *end = raw;
     while (static_cast<unsigned char>(*end) >= ' ' && !strchr("/\\", *end)) end++;
@@ -125,15 +194,43 @@ std::string FS::place(const char *raw, bool anew) const {
     if (units == 0 || units > 255) return "";
     name.erase(name.find_last_not_of(". ") + 1);
     if (name.empty() || name.find_first_of("\"*:<>?|\x7f") != std::string::npos) return "";
+    const std::string in = at.empty() ? "/" : at;
     at += "/" + name;
     if (anew && static_cast<unsigned char>(*raw) < ' ') return at;
-    wanted = in_upper_case(at);
-    const auto file = std::find_if(files_.begin(), files_.end(), [&](const auto &kv) { return there(kv.first); });
-    const auto dir = std::find_if(dirs_.begin(), dirs_.end(), there);
-    if (file != files_.end()) at = file->first;
-    else if (dir != dirs_.end()) at = *dir;
+    // As dir_find() has it: the first one with the long name, or with the short one if the
+    // name that is asked for loses nothing by being one.
+    bool loss;
+    const std::string brief = short_name(name, &loss);
+    const std::u16string wanted = in_upper_case(at);
+    for (const std::string &kid : children_of(in)) {
+      if (in_upper_case(kid) != wanted && (loss || short_of(kid) != brief)) continue;
+      at = kid;
+      break;
+    }
   }
   return at.empty() ? "/" : at;
+}
+
+void FS::last_seen(const std::string &name, bool dir) {
+  cached_path_ = (dir_path_ == "/" ? "" : dir_path_) + "/" + name;
+  cached_dir_ = dir;
+}
+
+// stat() as the board has it, with the path as it is given. It answers once from what
+// readdir() saw last, and after the last entry that is a file without a name.
+int FS::look_at(const std::string &path, struct stat *st) {
+  const std::string p = place(path.c_str());
+  const auto it = files_.find(p);
+  const bool cached = path != "/" && path == std::exchange(cached_path_, ""), dir = cached ? cached_dir_ : is_directory(p);
+  if (!cached && !dir && it == files_.end()) {
+    errno = p.empty() ? EINVAL : ENOENT;
+    return -1;
+  }
+  if (!st) return dir;
+  *st = {};
+  st->st_mode = dir ? S_IFDIR : S_IFREG;
+  st->st_size = it == files_.end() ? 0 : it->second.size();
+  return 0;
 }
 
 bool FS::is_directory(const std::string &path) const {
@@ -169,8 +266,12 @@ File FS::open(const char *path, const char *mode) {
   const bool append = mode && mode[0] == 'a';
 
   if (!writing) {
-    if (is_directory(p)) return File(this, p, true, nullptr, false);
     auto it = files_.find(p);
+    if (it == files_.end()) {
+      if (look_at(path, nullptr) <= 0) return File();
+      dir_path_ = path;
+      return File(this, p, true, nullptr, false);
+    }
     if (it == files_.end() || refuses(p)) return File();
     return File(this, p, false, &it->second, false);
   }
@@ -194,7 +295,8 @@ bool FS::remove(const char *path) {
 
 bool FS::mkdir(const char *path) {
   const std::string p = place(path);
-  if (is_directory(p)) return true;
+  const int there = look_at(path, nullptr);
+  if (there >= 0) return there;
   if (files_.count(p) || !has_directory(p) || !may_change()) return false;
   dirs_.push_back(p);
   return true;
@@ -219,12 +321,16 @@ bool FS::rename(const char *from, const char *to) {
 void FS::host_clear() {
   files_.clear();
   dirs_.clear();
+  shorts_.clear();
+  cached_path_.clear();
   capacity_ = SIZE_MAX;
   fail_close_ = false;
   fail_remove_ = false;
   fail_stat_ = false;
   host_refuse_open(false);
   fail_lookup_ = 0;
+  fail_opendir_ = 0;
+  fail_readdir_ = 0;
   fail_rename_ = 0;
   read_limit_ = SIZE_MAX;
   changes_left_ = SIZE_MAX;
@@ -259,18 +365,35 @@ int FS::host_open(const std::string &path, int flags) {
 }
 
 int FS::host_stat(const std::string &path, struct stat *st) {
+  // One that is no name needs nothing of the card.
+  const bool fails = fail_lookup_ && !place(path.c_str()).empty() && --fail_lookup_in_ == 0;
+  const int error = fails ? std::exchange(fail_lookup_, 0) : 0;
+  if (!error) return look_at(path, st);
+  errno = error;
+  return -1;
+}
+
+int FS::host_readdir_error() {
+  if (readdir_us_) host_clock_set_us(esp_timer_get_time() + readdir_us_);
+  return std::exchange(fail_readdir_, 0);
+}
+
+bool FS::host_opendir(const std::string &path, std::vector<std::string> *names) {
   const std::string p = place(path.c_str());
-  const auto it = files_.find(p);
-  const bool there = it != files_.end() || is_directory(p);
-  const int error = std::exchange(fail_lookup_, 0);
-  if (error || !there) {
+  const int error = std::exchange(fail_opendir_, 0);
+  if (error || !is_directory(p)) {
     errno = error ? error : p.empty() ? EINVAL : ENOENT;
-    return -1;
+    return false;
   }
-  *st = {};
-  st->st_mode = it == files_.end() ? S_IFDIR : S_IFREG;
-  st->st_size = it == files_.end() ? 0 : it->second.size();
-  return 0;
+  dir_path_ = path;
+  dirs_read_++;
+  *names = children_of(p);
+  return true;
+}
+
+void FS::host_written_by_a_pc(const std::string &path, const std::string &short_name, const std::string &text) {
+  files_[path].assign(text.begin(), text.end());
+  shorts_[path] = short_name;
 }
 
 size_t FS::host_open_files() const {
@@ -341,7 +464,65 @@ static int stub_at(const char *path, std::string *rest) {
   return -1;
 }
 
+// For opendir() and what takes its result: an open directory of a stub filesystem.
+struct OpenDir {
+  fs::FS *stub;
+  std::vector<std::string> names;
+  size_t next;
+};
+static std::set<DIR *> &open_dirs() {
+  static std::set<DIR *> all;
+  return all;
+}
+
 extern "C" {
+uint32_t ff_wtoupper(uint32_t c) {
+  static const locale_t kUnicode = newlocale(LC_CTYPE_MASK, "C.UTF-8", nullptr);
+  if (!kUnicode) abort();
+  const uint32_t upper = towupper_l(c, kUnicode);
+  return upper > 0xFFFF || (upper < 0x80 && c >= 0x80) ? c : upper;
+}
+
+WCHAR ff_uni2oem(uint32_t c, uint16_t code_page) {
+  if (c < 0x80) return c;
+  const size_t at = code_page == FF_CODE_PAGE && c < 0x10000 ? std::u16string(fs::kCodePage).find(static_cast<char16_t>(c)) : std::string::npos;
+  return at == std::string::npos ? 0 : 0x80 + at;
+}
+
+DIR *__real_opendir(const char *path);
+int __real_readdir_r(DIR *dir, struct dirent *entry, struct dirent **next);
+int __real_closedir(DIR *dir);
+
+DIR *__wrap_opendir(const char *path) {
+  std::string rest;
+  const int stub = stub_at(path, &rest);
+  if (stub < 0) return __real_opendir(path);
+  OpenDir *dir = new OpenDir{fs::mounted()[stub], {}, 0};
+  if (!dir->stub->host_opendir(rest, &dir->names)) {
+    delete dir;
+    return nullptr;
+  }
+  return *open_dirs().insert(reinterpret_cast<DIR *>(dir)).first;
+}
+
+int __wrap_readdir_r(DIR *d, struct dirent *entry, struct dirent **next) {
+  if (!open_dirs().count(d)) return __real_readdir_r(d, entry, next);
+  OpenDir *dir = reinterpret_cast<OpenDir *>(d);
+  *next = nullptr;
+  if (const int error = dir->stub->host_readdir_error()) return error;
+  if (dir->next == dir->names.size()) return 0;
+  const std::string name = dir->names[dir->next++];
+  snprintf(entry->d_name, sizeof(entry->d_name), "%s", name.c_str() + name.rfind('/') + 1);
+  *next = entry;
+  return 0;
+}
+
+int __wrap_closedir(DIR *d) {
+  if (!open_dirs().erase(d)) return __real_closedir(d);
+  delete reinterpret_cast<OpenDir *>(d);
+  return 0;
+}
+
 int __real_open(const char *path, int flags, ...);
 int __real_stat(const char *path, struct stat *st);
 ssize_t __real_write(int fd, const void *data, size_t len);

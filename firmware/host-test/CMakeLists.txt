@@ -124,6 +124,7 @@ set(HOST_BINDINGS_SOURCES
   ${BINDINGS_DIR}/bindings_sys.cpp
   ${BINDINGS_DIR}/bindings_fs.cpp
   ${BINDINGS_DIR}/build_info.cpp
+  ${BINDINGS_DIR}/fat_path.cpp
   ${BINDINGS_DIR}/tree_dump.cpp
   ${BINDINGS_DIR}/virtual_touch.cpp
   ${BINDINGS_DIR}/write_file.cpp
@@ -154,6 +155,8 @@ target_compile_definitions(host_bindings_wifi PUBLIC JSVM_WITH_WIFI=1)
 # about width is information rather than grounds to fail a build.
 foreach(lib host_bindings host_bindings_wifi host_bindings_heap host_bindings_arenas)
   target_compile_options(${lib} PRIVATE -Wall -Wextra -Wno-unused-parameter)
+  # The C library here advises against readdir_r(), which is the better one in ESP-IDF's.
+  set_source_files_properties(${BINDINGS_DIR}/fat_path.cpp PROPERTIES COMPILE_OPTIONS -Wno-deprecated-declarations)
   # Not part of -fsanitize=undefined, and scripts hand the layer doubles: a NaN or an
   # out-of-range number cast to an int without a check gives whatever the CPU does,
   # which is not the same here as on the ESP32.
@@ -174,7 +177,7 @@ foreach(lib host_bindings host_bindings_wifi host_bindings_heap host_bindings_ar
   # fs_stub.cpp answers all but the last for the files of its filesystems, and host_stubs.cpp
   # that one from the clock that the tests move.
   target_link_options(${lib} INTERFACE -Wl,--wrap=open,--wrap=write,--wrap=close,--wrap=pread,--wrap=fstat,--wrap=stat
-                      -Wl,--wrap=ftruncate,--wrap=gettimeofday)
+                      -Wl,--wrap=ftruncate,--wrap=opendir,--wrap=readdir_r,--wrap=closedir,--wrap=gettimeofday)
   # With _FORTIFY_SOURCE, which Ubuntu's compiler turns on, pread() is a call of another name.
   target_compile_options(${lib} PRIVATE -U_FORTIFY_SOURCE)
   # As in the Arduino core. PRIVATE, so that a suite sees what write_file.h does without it.

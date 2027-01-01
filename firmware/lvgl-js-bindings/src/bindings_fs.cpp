@@ -12,6 +12,7 @@
 // Reads block the UI task, which is fine for the config-and-log sized files
 // this is meant for and bad for megabytes; hence kMaxRead.
 
+#include "fat_path.h"
 #include "jsvm_internal.h"
 #include "write_file.h"
 
@@ -44,76 +45,95 @@ static fs::FS *resolve(const char *path, const char **out_path) {
 }
 
 // Every entry point needs the same unwrap-and-resolve, so it lives here, and with it the
-// question whether there is time left for it.
-// Leaves a JS exception pending and returns false when it fails.
-static bool arg_path(JSContext *ctx, JSValueConst v, fs::FS **out_fs,
-                     const char **out_path, const char **out_cstr) {
-  size_t len;
-  const char *raw = JS_ToCStringLen(ctx, &len, v);
-  if (!raw) return false;
-  fs::FS *fs_ptr = resolve(raw, out_path);
-  if (!fs_ptr) {
-    JS_FreeCString(ctx, raw);
-    JS_ThrowTypeError(ctx, "no filesystem mounted for that path");
-    return false;
-  }
-  if (**out_path != '/') {
-    JS_FreeCString(ctx, raw);
-    JS_ThrowTypeError(ctx, "path must be absolute, e.g. \"/apps/clock.js\"");
-    return false;
-  }
-  // Not left to the filesystem, which would go on with the file that the start of the path names.
-  if (const char *why = jsvm_path_refusal(*out_path, len - (*out_path - raw))) {
-    JS_FreeCString(ctx, raw);
-    JS_ThrowTypeError(ctx, "%s", why);
-    return false;
-  }
-  if (!jsvm_in_time(ctx)) {
-    JS_FreeCString(ctx, raw);
-    return false;
-  }
-  *out_fs = fs_ptr;
-  *out_cstr = raw;  // caller frees
-  return true;
-}
+// question whether there is time left for it. read(), read_target() and follow() leave a JS
+// exception pending when they return false.
+class PathArg {
+ public:
+  explicit PathArg(JSContext *ctx) : ctx_(ctx) {}
+  PathArg(const PathArg &) = delete;
+  ~PathArg() { js_free(ctx_, text_); }
 
-// The same for a path that a file or a directory is to be put at.
-static bool arg_target(JSContext *ctx, JSValueConst v, fs::FS **out_fs,
-                       const char **out_path, const char **out_cstr) {
-  if (!arg_path(ctx, v, out_fs, out_path, out_cstr)) return false;
-  if (!jsvm_is_upload_name(*out_path)) return true;
-  JS_FreeCString(ctx, *out_cstr);
-  JS_ThrowTypeError(ctx, "names ending in .upload-new and .upload-over are the firmware's, which removes such files when it starts");
-  return false;
-}
+  bool read(JSValueConst v) {
+    size_t len;
+    const char *raw = JS_ToCStringLen(ctx_, &len, v);
+    if (!raw) return false;
+    const bool ok = take(raw, len);
+    JS_FreeCString(ctx_, raw);
+    return ok && jsvm_in_time(ctx_);
+  }
+
+  // The same for a path that a file or a directory is to be put at.
+  bool read_target(JSValueConst v) {
+    if (!read(v)) return false;
+    if (!jsvm_is_upload_name(text_)) return true;
+    JS_ThrowTypeError(ctx_, "names ending in .upload-new and .upload-over are the firmware's, which removes such files when it starts");
+    return false;
+  }
+
+  // Looks the path up, for leads(). Only once everything is converted, since a conversion can
+  // change what is there.
+  bool follow() {
+    bool in_time = true;
+    leads_ = jsvm_follow_path(*fs_, text_, folder_, [&] { return in_time = jsvm_in_time(ctx_); });
+    return in_time;
+  }
+  JsvmPath leads() const { return leads_; }
+
+  fs::FS &fs() const { return *fs_; }
+  const char *text() const { return text_; }  // without the slashes at its end
+  bool folder() const { return folder_; }     // it had one
+
+ private:
+  bool take(const char *raw, size_t len) {
+    const char *path;
+    fs_ = resolve(raw, &path);
+    len -= path - raw;
+    const char *why = !fs_ ? "no filesystem mounted for that path"
+                    : *path != '/' ? "path must be absolute, e.g. \"/apps/clock.js\""
+                    // Not left to the filesystem, which would go on with the file that the start
+                    // of the path names.
+                    : jsvm_path_refusal(path, len);
+    if (why) {
+      JS_ThrowTypeError(ctx_, "%s", why);
+      return false;
+    }
+    const size_t kept = jsvm_path_length(path, len);
+    folder_ = kept < len && kept > 1;
+    text_ = js_strndup(ctx_, path, kept);
+    return text_ != nullptr;
+  }
+
+  JSContext *ctx_;
+  fs::FS *fs_ = nullptr;
+  char *text_ = nullptr;
+  bool folder_ = false;
+  JsvmPath leads_ = JsvmPath::kUnknown;
+};
 
 static JSValue js_fs_read(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
   if (argc < 1) return JS_ThrowTypeError(ctx, "read(path) needs a path");
-  fs::FS *fs_ptr; const char *path; const char *raw;
-  if (!arg_path(ctx, argv[0], &fs_ptr, &path, &raw)) return JS_EXCEPTION;
+  PathArg path(ctx);
+  if (!path.read(argv[0]) || !path.follow()) return JS_EXCEPTION;
+  if (path.leads() != JsvmPath::kNamed) return JS_NULL;
 
-  File f = fs_ptr->open(path, FILE_READ);
+  File f = path.fs().open(path.text(), FILE_READ);
   if (!f || f.isDirectory()) {
     if (f) f.close();
-    JS_FreeCString(ctx, raw);
     return JS_NULL;
   }
   const size_t n = f.size();
   if (n > kMaxRead) {
     f.close();
-    JS_FreeCString(ctx, raw);
     return JS_ThrowRangeError(ctx, "file larger than the %u byte read limit",
                               (unsigned)kMaxRead);
   }
   char *buf = static_cast<char *>(heap_caps_malloc(n + 1, MALLOC_CAP_SPIRAM));
   if (!buf) {
     f.close();
-    JS_FreeCString(ctx, raw);
     return JS_ThrowOutOfMemory(ctx);
   }
   const size_t got = f.read(reinterpret_cast<uint8_t *>(buf), n);
   f.close();
-  JS_FreeCString(ctx, raw);
   // A part of a text can be a text too, and an app would go on with it as if it were all.
   JSValue s = got == n ? JS_NewStringLen(ctx, buf, n) : JS_NULL;
   heap_caps_free(buf);
@@ -123,18 +143,22 @@ static JSValue js_fs_read(JSContext *ctx, JSValueConst, int argc, JSValueConst *
 // Shared by write() and append().
 static JSValue fs_write_common(JSContext *ctx, int argc, JSValueConst *argv, bool append) {
   if (argc < 2) return JS_ThrowTypeError(ctx, "%s(path, text) needs a path and a text", append ? "append" : "write");
-  fs::FS *fs_ptr; const char *path; const char *raw;
-  if (!arg_target(ctx, argv[0], &fs_ptr, &path, &raw)) return JS_EXCEPTION;
+  PathArg path(ctx);
+  if (!path.read_target(argv[0])) return JS_EXCEPTION;
 
   size_t len = 0;
   const char *data = JS_ToCStringLen(ctx, &len, argv[1]);
-  if (!data) { JS_FreeCString(ctx, raw); return JS_EXCEPTION; }
+  if (!data) return JS_EXCEPTION;
 
-  const bool ok = jsvm_write_file(*fs_ptr, path, data, len, append,
-                                  fs_ptr == g_flash ? kJsvmFlashSector : kJsvmCardSector);
+  JSValue result = JS_EXCEPTION;
+  if (path.follow()) {
+    if (path.leads() == JsvmPath::kTaken && !path.folder()) JS_ThrowTypeError(ctx, "%s", kJsvmNameTaken);
+    else result = JS_NewBool(ctx, path.leads() == JsvmPath::kNamed && !path.folder() &&
+                                  jsvm_write_file(path.fs(), path.text(), data, len, append,
+                                                  &path.fs() == g_flash ? kJsvmFlashSector : kJsvmCardSector));
+  }
   JS_FreeCString(ctx, data);
-  JS_FreeCString(ctx, raw);
-  return JS_NewBool(ctx, ok);
+  return result;
 }
 
 static JSValue js_fs_write(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
@@ -147,12 +171,12 @@ static JSValue js_fs_append(JSContext *ctx, JSValueConst, int argc, JSValueConst
 
 static JSValue js_fs_size(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
   if (argc < 1) return JS_ThrowTypeError(ctx, "size(path) needs a path");
-  fs::FS *fs_ptr; const char *path; const char *raw;
-  if (!arg_path(ctx, argv[0], &fs_ptr, &path, &raw)) return JS_EXCEPTION;
-  File f = fs_ptr->open(path, FILE_READ);
+  PathArg path(ctx);
+  if (!path.read(argv[0]) || !path.follow()) return JS_EXCEPTION;
+  if (path.leads() != JsvmPath::kNamed) return JS_NULL;
+  File f = path.fs().open(path.text(), FILE_READ);
   const JSValue size = f && !f.isDirectory() ? JS_NewInt64(ctx, f.size()) : JS_NULL;
   if (f) f.close();
-  JS_FreeCString(ctx, raw);
   return size;
 }
 
@@ -160,63 +184,56 @@ static JSValue js_fs_size(JSContext *ctx, JSValueConst, int argc, JSValueConst *
 // could be reached any more.
 static JSValue js_fs_rename(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
   if (argc < 2) return JS_ThrowTypeError(ctx, "rename(from, to) needs two paths");
-  fs::FS *from_fs; const char *from; const char *from_raw;
-  if (!arg_path(ctx, argv[0], &from_fs, &from, &from_raw)) return JS_EXCEPTION;
-  fs::FS *to_fs; const char *to; const char *to_raw;
-  if (!arg_target(ctx, argv[1], &to_fs, &to, &to_raw)) {
-    JS_FreeCString(ctx, from_raw);
-    return JS_EXCEPTION;
-  }
+  PathArg from(ctx), to(ctx);
+  if (!from.read(argv[0]) || !to.read_target(argv[1]) || !from.follow() || !to.follow()) return JS_EXCEPTION;
+  const bool taken = to.leads() == JsvmPath::kTaken;
   bool ok = false;
-  if (from_fs == to_fs) {
-    File f = from_fs->open(from, FILE_READ);
+  if (&from.fs() == &to.fs() && from.leads() == JsvmPath::kNamed && (to.leads() == JsvmPath::kNamed || taken) && !to.folder()) {
+    File f = from.fs().open(from.text(), FILE_READ);
     const bool is_file = f && !f.isDirectory();
     if (f) f.close();
-    ok = is_file && from_fs->rename(from, to);
+    // One that is taken is left to the filesystem, which replaces nothing: it can be this very
+    // file that has the short name, and is to get or lose an accent.
+    ok = is_file && from.fs().rename(from.text(), to.text());
   }
-  JS_FreeCString(ctx, to_raw);
-  JS_FreeCString(ctx, from_raw);
+  if (!ok && taken && !to.folder()) return JS_ThrowTypeError(ctx, "%s", kJsvmNameTaken);
   return JS_NewBool(ctx, ok);
 }
 
 static JSValue js_fs_exists(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
   if (argc < 1) return JS_ThrowTypeError(ctx, "exists(path) needs a path");
-  fs::FS *fs_ptr; const char *path; const char *raw;
-  if (!arg_path(ctx, argv[0], &fs_ptr, &path, &raw)) return JS_EXCEPTION;
-  const bool ok = jsvm_may_exist(*fs_ptr, path);
-  JS_FreeCString(ctx, raw);
-  return JS_NewBool(ctx, ok);
+  PathArg path(ctx);
+  if (!path.read(argv[0]) || !path.follow()) return JS_EXCEPTION;
+  return JS_NewBool(ctx, path.leads() == JsvmPath::kUnknown ||
+                         (path.leads() == JsvmPath::kNamed && jsvm_may_exist(path.fs(), path.text())));
 }
 
 static JSValue js_fs_remove(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
   if (argc < 1) return JS_ThrowTypeError(ctx, "remove(path) needs a path");
-  fs::FS *fs_ptr; const char *path; const char *raw;
-  if (!arg_path(ctx, argv[0], &fs_ptr, &path, &raw)) return JS_EXCEPTION;
-  const bool ok = fs_ptr->remove(path);
-  JS_FreeCString(ctx, raw);
-  return JS_NewBool(ctx, ok);
+  PathArg path(ctx);
+  if (!path.read(argv[0]) || !path.follow()) return JS_EXCEPTION;
+  return JS_NewBool(ctx, path.leads() == JsvmPath::kNamed && path.fs().remove(path.text()));
 }
 
 static JSValue js_fs_mkdir(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
   if (argc < 1) return JS_ThrowTypeError(ctx, "mkdir(path) needs a path");
-  fs::FS *fs_ptr; const char *path; const char *raw;
-  if (!arg_target(ctx, argv[0], &fs_ptr, &path, &raw)) return JS_EXCEPTION;
-  const bool ok = fs_ptr->mkdir(path);
-  JS_FreeCString(ctx, raw);
-  return JS_NewBool(ctx, ok);
+  PathArg path(ctx);
+  if (!path.read_target(argv[0]) || !path.follow()) return JS_EXCEPTION;
+  if (path.leads() == JsvmPath::kTaken) return JS_ThrowTypeError(ctx, "%s", kJsvmNameTaken);
+  return JS_NewBool(ctx, path.leads() == JsvmPath::kNamed && path.fs().mkdir(path.text()));
 }
 
 // Returns bare names, not paths, so a script can filter by extension and then
 // rejoin. Directories are included; use fs.isDir() to tell them apart.
 static JSValue js_fs_list(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
   if (argc < 1) return JS_ThrowTypeError(ctx, "list(dir) needs a path");
-  fs::FS *fs_ptr; const char *path; const char *raw;
-  if (!arg_path(ctx, argv[0], &fs_ptr, &path, &raw)) return JS_EXCEPTION;
+  PathArg path(ctx);
+  if (!path.read(argv[0]) || !path.follow()) return JS_EXCEPTION;
+  if (path.leads() != JsvmPath::kNamed) return JS_NULL;
 
-  File dir = fs_ptr->open(path);
+  File dir = path.fs().open(path.text());
   if (!dir || !dir.isDirectory()) {
     if (dir) dir.close();
-    JS_FreeCString(ctx, raw);
     return JS_NULL;
   }
   JSValue arr = JS_NewArray(ctx);
@@ -230,18 +247,17 @@ static JSValue js_fs_list(JSContext *ctx, JSValueConst, int argc, JSValueConst *
     e.close();
   }
   dir.close();
-  JS_FreeCString(ctx, raw);
   return jsvm_filled(ctx, arr);
 }
 
 static JSValue js_fs_is_dir(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
   if (argc < 1) return JS_ThrowTypeError(ctx, "isDir(path) needs a path");
-  fs::FS *fs_ptr; const char *path; const char *raw;
-  if (!arg_path(ctx, argv[0], &fs_ptr, &path, &raw)) return JS_EXCEPTION;
-  File f = fs_ptr->open(path);
+  PathArg path(ctx);
+  if (!path.read(argv[0]) || !path.follow()) return JS_EXCEPTION;
+  if (path.leads() != JsvmPath::kNamed) return JS_FALSE;
+  File f = path.fs().open(path.text());
   const bool ok = f && f.isDirectory();
   if (f) f.close();
-  JS_FreeCString(ctx, raw);
   return JS_NewBool(ctx, ok);
 }
 
