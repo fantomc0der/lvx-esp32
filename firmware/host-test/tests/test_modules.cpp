@@ -785,6 +785,7 @@ void fs_exists_of_a_file_that_cannot_be_opened() {
   for (const auto &row : kErrors) {
     g_sd.host_fail_lookup(row.error);
     expect_output((std::string("fs: exists() after ") + row.what).c_str(), "console.log('error=' + fs.exists('/none'));", row.want);
+    check((std::string("fs: exists() did meet ") + row.what).c_str(), !g_sd.host_lookup_will_fail());
   }
   g_sd.host_unmount();
   expect_output("fs: exists() cannot say no for a filesystem that is not mounted any more",
@@ -870,7 +871,7 @@ void fs_on_a_card_that_a_pc_wrote_to() {
   const char A[] = "/caf\u00e9.txt", P[] = "/cafe.txt", OEM[] = "CAF\x90    TXT", NUMBER[] = "CAFE~1  TXT", OWN[] = "CAFE    TXT";
   const struct {
     const char *name;
-    std::vector<Entry> there;  // in the order of the card, for which the first is enough
+    std::vector<Entry> there;  // in the order of the card
     const char *asked, *tells, *puts;  // what exists(), read(), size() and isDir() say of it, and write()
   } kCards[] = {
       {"an accent alone", {{A, OEM, "accent", 7}}, P, "false,,,false", "true"},
@@ -904,13 +905,19 @@ void fs_on_a_card_that_a_pc_wrote_to() {
   const auto lay = [&](const std::vector<Entry> &there) {
     g_sd.host_clear();
     jsvm_set_filesystem(&g_sd, &g_flash);
-    for (const Entry &e : there) g_sd.host_written_by_a_pc(e.path, e.brief, e.text, e.at);
-    std::string first = there[0].path;
-    if (first.back() == '/') first.pop_back();
-    g_sd.host_lists_first(first);
+    std::vector<std::string> order;
+    for (const Entry &e : there) {
+      g_sd.host_written_by_a_pc(e.path, e.brief, e.text, e.at);
+      order.push_back(e.path);
+      if (order.back().back() == '/') order.back().pop_back();
+    }
+    g_sd.host_lists_first(order);
+    return order;
   };
   for (const auto &card : kCards) {
     const std::string name = std::string("pc: ") + card.name, asked = card.asked, puts = card.puts;
+    const std::vector<std::string> order = lay(card.there);
+    check((name + ", in the order of the card").c_str(), g_sd.host_listed("/") == order);
     for (const char *call : {"fs.write", "fs.append", "(p => fs.rename('/other', p))"}) {
       lay(card.there);
       g_sd.open("/other", FILE_WRITE);
@@ -939,36 +946,47 @@ void fs_on_a_card_that_a_pc_wrote_to() {
 
   // The one that is made can come first on the card, and then FatFs finds it for the other too.
   lay({{A, OEM, "accent", 7}});
-  g_sd.host_lists_first(P);
+  g_sd.host_lists_first({P});
   expect_output("pc: a new one can hide the old one", (js + "console.log('hid=' + [put(fs.write, '/cafe.txt'), tell('/caf\\u00e9.txt'), put(fs.write, '/caf\\u00e9.txt'), fs.list('/').length, fs.remove('/cafe.txt'), tell('/caf\\u00e9.txt')].join(' '));").c_str(),
                 "hid=true false,,,false taken 2 true true,accent,6,false");
   lay({{A, OEM, "accent", 7}});
   expect_output("pc: a file loses an accent", (js + "console.log('lost=' + [fs.rename('/caf\\u00e9.txt', '/cafe.txt'), fs.list('/'), fs.read('/cafe.txt')]);").c_str(), "lost=true,cafe.txt,accent");
 
-  // An error on the way to either of the two that are compared.
-  const struct { const char *name; int nth; const char *puts; } kErrors[] = {{"to what is found", 1, "false"}, {"to the entry", 2, "taken"}, {"after that", 4, "true"}};
+  // An error on the way to either of the two that are compared, for each entry in front.
+  const struct { const char *name; int nth; const char *puts; } kErrors[] = {
+      {"to what is found", 1, "false"}, {"to the entry", 2, "taken"}, {"to what is found, again", 3, "false"}, {"to the second entry", 4, "taken"}};
   for (const auto &row : kErrors) {
-    lay({{A, OEM, "accent", 7}, {P, OWN, "plain", 7}});
+    lay({{A, OEM, "accent", 7}, {"/caf\u00e8.txt", "CAF\x8a    TXT", "grave", 8}, {P, OWN, "plain", 9}});
     g_sd.host_fail_lookup(EIO, row.nth);
     expect_output((std::string("pc: an error on the way ") + row.name).c_str(), (js + "console.log('error=' + put(fs.write, '/cafe.txt'));").c_str(), ("error=" + std::string(row.puts)).c_str());
-    g_sd.host_fail_lookup(0);
-    check_text((std::string("pc: an error on the way ") + row.name + " leaves the other").c_str(), g_sd.host_text(A), "accent");
+    check((std::string("pc: there was an error on the way ") + row.name).c_str(), !g_sd.host_lookup_will_fail());
+    check_text((std::string("pc: an error on the way ") + row.name + " leaves all as it was").c_str(), g_sd.host_text(A) + " " + g_sd.host_text("/caf\u00e8.txt") + " " + g_sd.host_text(P), "accent grave plain");
   }
 
-  // With the accent the path is a byte too long, and FatFs would look up what is left of it.
-  lay({{A, OEM, "accent", 7}});
-  std::string deep;
-  const size_t room = kJsvmMaxPath - strlen(P);
-  while (deep.size() < room) {
-    deep += "/" + std::string(std::min<size_t>(200, room - deep.size() - 1), 'd');
-    g_sd.mkdir(deep.c_str());
+  // With the accent the path is a byte longer. One byte too long, and FatFs would look up what is
+  // left of it, so it is not compared. The limit does not count the mount point.
+  for (const size_t over : {0, 1}) {
+    lay({{A, OEM, "accent", 7}});
+    std::string deep;
+    const size_t room = kJsvmMaxPath + over - strlen(A);
+    while (deep.size() < room) {
+      deep += "/" + std::string(std::min<size_t>(200, room - deep.size() - 1), 'd');
+      g_sd.mkdir(deep.c_str());
+    }
+    g_sd.host_written_by_a_pc(deep + A, OWN, "accent", 7);
+    g_sd.host_written_by_a_pc(deep + P, NUMBER, "plain", 7);
+    g_sd.host_written_by_a_pc(deep + "/caf\u00e9.tx", "CAFE~2  TX ", "cut", 7);
+    g_sd.host_lists_first({deep + A});
+    check_eq("pc: an entry with the longest path, or one byte more", static_cast<int>((deep + A).size()), static_cast<int>(kJsvmMaxPath + over));
+    if (over) {
+      check("pc: one that cannot be compared is taken", jsvm_follow_path(g_sd, (deep + P).c_str(), false) == JsvmPath::kTaken);
+    } else {
+      check("pc: with the longest path it is the one that is found", jsvm_follow_path(g_sd, (deep + P).c_str(), false) == JsvmPath::kTaken);
+      g_sd.host_written_by_a_pc(deep + A, OEM, "accent", 7);
+      g_sd.host_written_by_a_pc(deep + P, OWN, "plain", 7);
+      check("pc: or is compared with that, and told from it", jsvm_follow_path(g_sd, (deep + P).c_str(), false) == JsvmPath::kNamed);
+    }
   }
-  g_sd.host_written_by_a_pc(deep + A, OWN, "accent", 7);
-  g_sd.host_written_by_a_pc(deep + P, NUMBER, "plain", 7);
-  g_sd.host_written_by_a_pc(deep + "/caf\u00e9.tx", "CAFE~2  TX ", "cut", 7);
-  g_sd.host_lists_first(deep + A);
-  check_eq("pc: the longest path to one without the accent", static_cast<int>((deep + P).size()), static_cast<int>(kJsvmMaxPath));
-  check("pc: and one that cannot be compared is taken", jsvm_follow_path(g_sd, (deep + P).c_str(), false) == JsvmPath::kTaken);
 
   // Whoever asks can say that it takes too long.
   for (const int yes : {0, 1}) {

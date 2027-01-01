@@ -15,11 +15,15 @@ import { splitLines } from "./jsx.mjs";
 const pathsOf = (object, name) =>
   object === "fs" ? (name === "rename" ? 2 : 1) : object === "sys" && ["launch", "pin"].includes(name) ? 1 : 0;
 
-const ESCAPE = /\\(?:u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(\r\n|[^]))/g;
-const NAMED = { 0: "\0", b: "\b", t: "\t", n: "\n", v: "\v", f: "\f", r: "\r" };
+// An app is sloppy code, so a string can have octal escapes. In a template one is an error, and
+// only a \0 that no digit follows is none. \8 and \9 are the digits themselves.
+const escapes = octal => new RegExp(String.raw`\\(?:u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(${octal})|(\r\n|[^]))`, "g");
+const IN_STRING = escapes("[0-3][0-7]{0,2}|[4-7][0-7]?"), IN_TEMPLATE = escapes("0(?![0-9])");
+const NAMED = { b: "\b", t: "\t", n: "\n", v: "\v", f: "\f", r: "\r" };
 
 // The first control character that a literal's source text stands for, or undefined.
-const controlChar = text => text.replace(ESCAPE, (all, braced, four, two, one) => {
+const controlChar = (text, escape) => text.replace(escape, (all, braced, four, two, octal, one) => {
+  if (octal !== undefined) return String.fromCharCode(parseInt(octal, 8));
   const hex = braced ?? four ?? two;
   if (hex !== undefined) return String.fromCodePoint(parseInt(hex, 16));
   return /[\r\n\u2028\u2029]/.test(one) ? "" : NAMED[one] ?? one;   // a continued line has no break
@@ -42,7 +46,8 @@ export function findControlChars(src, written = src) {
     for (const literal of literals) {
       // String.raw`\n` is no line break, and what another tag makes of it is its own.
       if (isName(tokens[tokens.indexOf(literal) - 1]) || SKIP.test(lines[literal.line - 1])) continue;
-      const c = literal.pieces.map(piece => controlChar(piece.text)).find(c => c !== undefined);
+      const escape = literal.str === undefined ? IN_TEMPLATE : IN_STRING;
+      const c = literal.pieces.map(piece => controlChar(piece.text, escape)).find(c => c !== undefined);
       if (c !== undefined) problems.push({ line: literal.line, call: `${t.v}.${name.v}()`, code: c.charCodeAt(0) });
     }
   });

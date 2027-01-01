@@ -110,21 +110,22 @@ static JsvmPath find_other(const char *full, struct stat *st) {
 // Whether what was found is this entry of the folder, whose path is the first `len` characters
 // of `full`. stat() does not say which entry it is about, only what kind, how large and how
 // old. So another that is the same in all of that is taken for this one, and so is one that
-// cannot be asked for: a name that is refused costs less than a file that is written over.
-static bool is_entry(const char *full, size_t len, const char *entry, const struct stat &found) {
+// cannot be asked for: a name that is refused costs less than a file that is written over. The
+// first `mount` characters are the mount point, which the limit does not count.
+static bool is_entry(const char *full, size_t mount, size_t len, const char *entry, const struct stat &found) {
   char *path = static_cast<char *>(malloc(len + strlen(entry) + 1));
   if (!path) return true;
   memcpy(path, full, len);
   strcpy(path + len, entry);
   struct stat st;
-  const bool other = strlen(path) <= kJsvmMaxPath && stat(path, &st) == 0 &&
+  const bool other = strlen(path) <= mount + kJsvmMaxPath && stat(path, &st) == 0 &&
                      (st.st_mode != found.st_mode || st.st_size != found.st_size || st.st_mtime != found.st_mtime);
   free(path);
   return !other;
 }
 
 // For the part of the path `full` that begins at `at` and ends where `full` does.
-static JsvmPath find_part(char *full, char *at, const Name &asked, const std::function<bool()> &go_on) {
+static JsvmPath find_part(char *full, size_t mount, char *at, const Name &asked, const std::function<bool()> &go_on) {
   const char first = *at;
   *at = '\0';
   DIR *d = opendir(full);
@@ -154,7 +155,7 @@ static JsvmPath find_part(char *full, char *at, const Name &asked, const std::fu
       // here, or goes on to one that comes later.
       if (name.shorten() && name.has_short_name_of(asked)) {
         found = find_other(full, &st);
-        if (found != JsvmPath::kTaken || is_entry(full, at - full, entry.d_name, st)) break;
+        if (found != JsvmPath::kTaken || is_entry(full, mount, at - full, entry.d_name, st)) break;
         found = JsvmPath::kNamed;
       }
     }
@@ -174,7 +175,8 @@ JsvmPath jsvm_follow_path(fs::FS &fs, const char *path, bool folder, const std::
   char *full = jsvm_full_path(fs, path);
   if (!full) return JsvmPath::kUnknown;
   JsvmPath found = JsvmPath::kNamed;
-  for (char *at = full + strlen(full) - strlen(path); found == JsvmPath::kNamed;) {
+  const size_t mount = strlen(full) - strlen(path);
+  for (char *at = full + mount; found == JsvmPath::kNamed;) {
     at += strspn(at, kSeparators);
     if (!*at) break;
     char *const end = at + strcspn(at, kSeparators);
@@ -187,7 +189,7 @@ JsvmPath jsvm_follow_path(fs::FS &fs, const char *path, bool folder, const std::
       }
       const char after = *end;
       *end = '\0';
-      found = find_part(full, at, asked, go_on);
+      found = find_part(full, mount, at, asked, go_on);
       *end = after;
       if (found == JsvmPath::kTaken && *end) found = JsvmPath::kNothing;
     }

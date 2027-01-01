@@ -1128,6 +1128,22 @@ for (const [written, code] of [["\\t", "9"], ["\\n", "a"], ["\\r", "d"], ["\\b",
   for (const quote of ['"', "'", "`"]) controlled("fs.read(" + quote + "/a" + written + "b" + quote + ")", ["1:fs.read():" + code], JSON.stringify(written) + " in " + quote);
 for (const written of ["\\x20", "\\u0020", "\\u{1f600}", "\\x7f", "\\\\t", "\\\\n", "\\e", "\\/", " ", "é", "\\u2028", "\\\n", "\\\r\n", "\\\u2028"])
   controlled('fs.read("/a' + written + 'b")', [], JSON.stringify(written) + " is none");
+// A backslash with one to three digits is what JavaScript makes of it. A Function() is sloppy
+// code, as an app is, and one that does not parse has no path.
+const digits = Array.from({ length: 10 }, (_, d) => String(d)), escaped = digits.flatMap(a => [a, ...digits.flatMap(b => [a + b, ...digits.map(c => a + b + c)])]);
+eq(escaped.length, 1110, "a path: as many escapes");
+const evaluates = src => { try { return new Function("return " + src)(); } catch { return ""; } };
+for (const quote of ['"', "'", "`"]) {
+  const wrong = escaped.filter(d => {
+    const literal = quote + "/a\\" + d + "x" + quote, control = evaluates(literal).match(/[\0-\x1f]/)?.[0];
+    return controls("fs.read(" + literal + ")").join() !== (control === undefined ? "" : "1:fs.read():" + control.charCodeAt(0).toString(16));
+  });
+  eq(wrong, [], "a path: octal escapes are read as JavaScript reads them, in " + quote);
+}
+for (const [written, code] of [["/logs\\12.txt", "a"], ["\\1b", "1"], ["\\37", "1f"], ["\\011", "9"], ["\\08", "0"], ["\\0x", "0"], ["\\400", ""], ["\\40", ""], ["\\377", ""], ["\\8", ""], ["\\\\12", ""]])
+  controlled('fs.read("' + written + '")', code ? ["1:fs.read():" + code] : [], JSON.stringify(written) + " in a string");
+for (const [written, code] of [["\\0", "0"], ["\\0${1}", "0"], ["\\0x", "0"], ["\\12", ""], ["\\01", ""], ["\\08", ""]])
+  controlled("fs.read(`" + written + "`)", code ? ["1:fs.read():" + code] : [], JSON.stringify(written) + " in a template");
 controlled("fs.rename(`/a\\n${b}\\t`, `${c}\\0`)", ["1:fs.rename():a", "1:fs.rename():0"], "once for each literal");
 controlled("fs.read(`${b}/a\n`)", ["2:fs.read():a"], "a line break in a template, which goes by its last line");
 const fsCalls = [...readFileSync(join(SRC, "bindings_fs.cpp"), "utf8").matchAll(/JS_SetPropertyStr\(ctx, o, "(\w+)"/g)].map(m => m[1]).filter(name => name !== "available");

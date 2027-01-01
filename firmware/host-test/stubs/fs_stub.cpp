@@ -258,7 +258,8 @@ std::vector<std::string> FS::children_of(const std::string &path) const {
     if (d.find('/', prefix.size()) == std::string::npos) out.push_back(d);
   }
   std::sort(out.begin(), out.end());
-  std::stable_partition(out.begin(), out.end(), [&](const std::string &kid) { return kid == first_; });
+  const auto rank = [&](const std::string &kid) { return std::find(first_.begin(), first_.end(), kid) - first_.begin(); };
+  std::stable_sort(out.begin(), out.end(), [&](const std::string &a, const std::string &b) { return rank(a) < rank(b); });
   return out;
 }
 
