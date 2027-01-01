@@ -424,13 +424,22 @@ it("the props that are asked for are the ones in the C, in that order, each read
 });
 
 it("what is read, how often and in what order is what the host test finds on the board's code", () => {
-  const script = HOST_TEST.match(/const char \*kReadOrder = R"JS\(([^]*?)\)JS";/)?.[1];
-  const wanted = HOST_TEST.match(/expect_output\("[^"]*", kReadOrder, "([^"]*)"\);/)?.[1];
-  if (!script || !wanted) throw new Error("could not find kReadOrder in test_props.cpp");
+  saysWhatTheHostTestWants("kReadOrder");
+});
+
+it("what a call converts, refuses and returns is what the host test finds on the board's code", () => {
+  saysWhatTheHostTestWants("kArguments");
+});
+
+// Runs a script of test_props.cpp, which the host build runs on the board's code, on the fake lv.
+function saysWhatTheHostTestWants(name) {
+  const script = HOST_TEST.match(new RegExp(`const char \\*${name} = R"JS\\(([^]*?)\\)JS";`))?.[1];
+  const wanted = HOST_TEST.match(new RegExp(`expect_output\\("[^"]*", ${name}, "([^"]*)"\\);`))?.[1];
+  if (!script || !wanted) throw new Error(`could not find ${name} in test_props.cpp`);
   const said = [];
   new Function("lv", "console", script)(makeLv().lv, { log: line => said.push(line) });
   eq(said, [wanted]);
-});
+}
 
 it("the board decides which of two conversions runs first, and not the order they are written in", () => {
   const { lv, screen } = makeLv();
@@ -465,13 +474,87 @@ it("what the board does not ask for is kept without running a getter", () => {
     lv.list(screen).add("a");
     lv.tabview(screen).addTab("a");
     eq(ran, [], "a row and a tab are made without props");
-    eq([undefined, null].map(name => "name" in lv.tabview(screen).addTab(name).props), [false, false], "and one of no name has none");
+    eq([undefined, null, 5, "a\0b"].map(name => lv.tabview(screen).addTab(name).props.name), ["undefined", "null", "5", "a"], "with what the name comes to");
     lv.obj(screen, {});
     eq(ran, ["pad"]);
   } finally {
     delete Object.prototype.pad;
     delete Object.prototype.more;
   }
+});
+
+// An app's own prop can have a name that every object inherits, and so can a word it gives.
+const INHERITED = Object.getOwnPropertyNames(Object.prototype);
+
+it("a prop whose name every object inherits is one like any other that the board does not ask for", () => {
+  const { lv, screen, patches } = makeLv();
+  eq(INHERITED.includes("toString") && INHERITED.includes("__proto__"), true, "the names");
+  for (const name of INHERITED) {
+    const own = value => Object.defineProperty({}, name, { enumerable: true, value });
+    for (const tag of ["obj", "slider", "roller", "textarea", "row"]) {
+      const w = tag === "row" ? lv.list(screen).add() : lv[tag](screen), had = Object.keys(w.props);
+      w.set(own(7));
+      eq([Object.keys(w.props), w.props[name]], [[...had, name], 7], `${tag}: ${name}`);
+      eq(patches.at(-1).keys, [name], `${tag}: ${name}, in the patches`);
+    }
+    eq(lv.obj(screen, own(7)).props[name], 7, `${name}: made with it`);
+    eq(Object.keys(lv.obj(screen, own(null)).props), [], `${name}: null`);
+    let ran = 0;
+    const got = Object.defineProperty({}, name, { enumerable: true, get() { ran++; return 1; } });
+    eq([Object.keys(lv.obj(screen, got).props), ran], [[], 0], `${name}: a getter`);
+  }
+  eq(Object.keys(lv.obj(screen, JSON.parse('{"__proto__":{"pad":5},"w":3}')).props), ["__proto__", "w"], "and it passes nothing on");
+  eq(lv.obj(screen, JSON.parse('{"__proto__":{"pad":5}}')).props.pad, undefined, "a pad in a __proto__ of one's own");
+});
+
+it("a word that every object inherits is none of a prop's", () => {
+  const { lv, screen, flow } = makeLv();
+  const given = { align: "center", font: 20, textAlign: "right", longMode: "dots" };
+  for (const name of INHERITED) {
+    const w = lv.label(screen, { ...given, flex: "column" });
+    w.set({ align: name, font: name, textAlign: name, longMode: name, flex: name });
+    eq([Object.keys(given).map(k => w.props[k]), flow(w)], [Object.values(given), "column"], name);
+    throws(() => w.on(name, () => {}), TypeError, "unknown event");
+  }
+});
+
+it("a Proxy is asked for its props and for nothing else, and what was read is kept", () => {
+  const { lv, screen, patches } = makeLv();
+  const asked = [];
+  const watched = target => new Proxy(target, new Proxy({}, { get: (_, trap) => { asked.push(trap); } }));
+  const props = { text: "a", pad: 2, more: 1, hidden: null };
+  const w = lv.label(screen, watched(props));
+  eq([...new Set(asked.splice(0))], ["get"], "a maker");
+  eq(w.props, { text: "a", pad: 2 }, "what it was made with");
+  w.set(watched({ text: "b", w: 5, more: 1 }));
+  eq([...new Set(asked.splice(0))], ["get"], ".set()");
+  eq([w.props, patches], [{ text: "b", pad: 2, w: 5 }, [{ tag: "label", keys: ["text", "w"] }]], "in the board's order");
+  const heir = Object.create(watched({ pad: 3 }), { more: { value: 1, enumerable: true } });
+  eq(lv.obj(screen, heir).props, { more: 1, pad: 3 }, "one that is inherited from");
+  eq([...new Set(asked)], ["get"], "which is asked for nothing else either");
+});
+
+it("a .set() of what is no object changes nothing", () => {
+  const { lv, screen, patches } = makeLv();
+  const roller = lv.roller(screen, { value: 2 }), before = JSON.stringify(roller.props);
+  for (const props of [[], [undefined], [null], [5], ["text"], [true], [Symbol("s")], [() => {}]]) {
+    roller.set(...props);
+    eq([JSON.stringify(roller.props), patches.pop()], [before, { tag: "roller", keys: [] }], String(props[0]));
+  }
+  eq(Object.keys(lv.obj(screen, "text").props), [], "nor does it give a new one any");
+});
+
+it("the screen gives back the handle that was asked, to a handler too", () => {
+  const { lv, screen, fire } = makeLv();
+  const s = lv.screen(), heard = [];
+  s.on("click", (...args) => heard.push([args[0] === s, ...args.slice(1)]));
+  fire(screen, "click", 3, 4);
+  eq(heard, [[true, 3, 4]]);
+  eq([s.set({ pad: 1 }) === s, s.set({}) === lv.screen(), screen.props.pad], [true, false, 1]);
+  const b = lv.button(s);
+  b.on("click", w => heard.push(w === b));
+  fire(b, "click");
+  eq(heard[1], true, "as any other widget");
 });
 
 // ---------------------------------------------------------------- the panel
@@ -1161,15 +1244,16 @@ it("a range is held to the width the board allows, from its first end", () => {
 });
 
 // A table of test_props.cpp, which the host build tries on the board's code: a row for each of
-// its own, with the strings as they are and the rest as numbers.
+// its own, with the strings as they are and the rest as numbers. `source` is another text with one.
 const HOST_TEST = readFileSync("firmware/host-test/tests/test_props.cpp", "utf8");
 function hostTable(name, source = HOST_TEST) {
+  const where = source === HOST_TEST ? "test_props.cpp" : "the text given";
   const { length } = [...source.matchAll(new RegExp(`\\b${name}\\s*\\[[^\\]]*\\]\\s*=?\\s*\\{`, "g"))];
-  if (length > 1) throw new Error(`test_props.cpp has ${length} tables called ${name}[]`);
+  if (length > 1) throw new Error(`${where} has ${length} tables called ${name}[]`);
   const body = source.match(new RegExp(`\\b${name}\\[\\] = \\{\\n([\\s\\S]*?)\\};\\n`))?.[1].replace(/\/\/.*/g, "");
   const rows = [...(body ?? "").matchAll(/\{((?:"[^"]*"|[^"{}])*)\}/g)]
     .map(([, row]) => row.match(/"[^"]*"|-?\d+/g).map(cell => JSON.parse(cell)));
-  if (!rows.length || rows.length !== body.split('{"').length - 1) throw new Error(`could not read ${name}[] in test_props.cpp`);
+  if (!rows.length || rows.length !== body.split('{"').length - 1) throw new Error(`could not read ${name}[] in ${where}`);
   return rows;
 }
 
@@ -1180,8 +1264,9 @@ it("a table of the host test is read only if it is the one of its name", () => {
   for (const again of ["const Row kOne[] = {{1, 2}, {3, 4}};", "const Row kOne[2] = {{1, 2}, {3, 4}};", "const Row kOne[]{{1, 2}};",
                        "const Row kOne[] =\n    {{1, 2}};", long])
     for (const source of [long + again, `${again}\n${long}`])
-      throws(() => hostTable("kOne", source), Error, "test_props.cpp has 2 tables called kOne[]");
-  throws(() => hostTable("kOne", "const Row kOne[] = {{1, 2}};\n"), Error, "could not read kOne[]");
+      throws(() => hostTable("kOne", source), Error, "the text given has 2 tables called kOne[]");
+  throws(() => hostTable("kOne", "const Row kOne[] = {{1, 2}};\n"), Error, "could not read kOne[] in the text given");
+  throws(() => hostTable("kNone"), Error, "could not read kNone[] in test_props.cpp");
 });
 
 const js = (text, lv) => new Function("lv", "s", `return ${text};`)(lv, lv?.screen());
