@@ -487,6 +487,101 @@ void a_value_that_is_not_given_is_0_or_the_nearest_to_it() {
 
 // ---- unknown props and bad values ------------------------------------------
 
+// What the layer asks a props object for, how often and in what order, which decides whose
+// getter, toString() or valueOf() runs first. tools/test-lv-mock.mjs runs this script on the
+// fake lv too. It says how many calls it made and the first that did not go as READ has it.
+const char *kReadOrder = R"JS(
+// The kinds, "" being all, and what is read for them: a prop, an entry of it, and a name with
+// () where it is converted. `new chart` is what only the maker reads.
+const READ = [
+  ["", "w w() h h() align align() x x() y y() text text()"],
+  ["", "bg color"],
+  ["", "font font() fixedDigits"],
+  ["", "range range.0 range.0() range.1 range.1()"],
+  ["", "value"],
+  ["slider bar arc roller dropdown tabview textarea", "value()"],
+  ["", "pad pad() radius radius()"],
+  ["", "scroll hidden"],
+  ["", "flex flex() flexAlign flexAlign.0 flexAlign.1"],
+  ["", "border border() borderColor"],
+  ["", "clickable"],
+  ["", "textAlign textAlign() gap gap() opacity opacity()"],
+  ["label", "longMode longMode()"],
+  ["button row slider switch arc checkbox roller dropdown textarea", "disabled"],
+  ["arc", "rotation rotation() angles angles.0 angles.0() angles.1 angles.1() knob"],
+  ["arc spinner", "arcWidth arcWidth() trackColor"],
+  ["slider bar arc spinner switch", "indicatorColor"],
+  ["slider arc switch", "knobColor"],
+  ["chart", "points points() divs divs.0 divs.0() divs.1 divs.1()"],
+  ["tabview", "bar bar()"],
+  ["roller dropdown", "options options.length options.length() options.0 options.0()"],
+  ["roller", "infinite visibleRows visibleRows()"],
+  ["led", "brightness brightness()"],
+  ["spinner", "duration duration() sweep sweep()"],
+  ["textarea", "placeholder placeholder() password oneLine maxLength maxLength()"],
+  ["new chart", "seriesColor"],
+];
+const stepsOf = who => READ.filter(([kinds]) => !kinds || kinds === who || kinds.split(" ").includes(who) && !kinds.startsWith("new "))
+  .flatMap(([, steps]) => steps.split(" "));
+
+let log, act, length, calls = 0, wrong;
+const step = name => { log.push(name); act(log.length); };
+// Something that can be read and converted as any prop: each entry is another, and it is 1.
+const spy = (name, target = {}) => new Proxy(target, { get(_, k) {
+  if (k === Symbol.toPrimitive) return () => { step(name + "()"); return 1; };
+  const entry = name ? name + "." + k : k;
+  step(entry);
+  return k === "length" && !length ? undefined : spy(entry);
+} });
+// An object with the props themselves, written from the last that is read to the first.
+const written = steps => {
+  const props = { get notAProp() { step("notAProp"); } };
+  for (const key of steps.filter(s => !/[.(]/.test(s)).reverse())
+    Object.defineProperty(props, key, { enumerable: true, get() { step(key); return spy(key); } });
+  return props;
+};
+
+const s = lv.screen(), OWN = new Error("thrown by a step");
+let box, w;
+const make = (kind, props) => kind === "row" ? lv.list(box).add("a") : kind === "tab" ? lv.tabview(box).addTab("a") : lv[kind](box, props);
+
+function attempt(what, steps, call, props, want, does = () => {}) {
+  s.clean();
+  box = lv.obj(s);
+  w = make(what.split(" ").pop());
+  [log, act] = [[], does];
+  let end = "done";
+  try { call(props); } catch (e) { end = e === OWN ? "threw" : e.message; }
+  calls++;
+  const got = end + ": " + log.join(" ");
+  if (got !== want) wrong ??= what + " " + got + ", not " + want;
+}
+
+const KINDS = Object.keys(lv).filter(name => !["screen", "size", "textWidth", "timer", "symbol"].includes(name));
+for (const kind of [...KINDS, "row", "tab"]) for (const making of KINDS.includes(kind) ? [false, true] : [false]) {
+  const what = (making ? "new " : "") + kind;
+  const steps = stepsOf(kind).concat(making ? READ.filter(([kinds]) => kinds === what).flatMap(([, more]) => more.split(" ")) : []);
+  const call = making ? props => lv[kind](box, props) : props => w.set(props);
+  const upTo = n => steps.slice(0, n).join(" ");
+  length = true;
+  attempt(what, steps, call, spy(""), "done: " + upTo());
+  attempt(what, steps, call, written(steps), "done: " + upTo());
+  steps.forEach((_, i) => {
+    attempt(what, steps, call, written(steps), "threw: " + upTo(i + 1), n => { if (n > i) throw OWN; });
+    // Each from there on takes the widget down, or what the new one is for. The second finds it gone.
+    attempt(what, steps, call, written(steps), "widget has been deleted: " + upTo(i + 2), n => { if (n > i) (making ? box : w).delete(); });
+  });
+  length = false;
+  attempt(what, steps, call, spy(""), "done: " + steps.filter(step => !/^options\.(0|length\()/.test(step)).join(" "));
+}
+s.clean();
+console.log("got=" + (calls > 2000) + " " + (wrong ?? "all as it says"));
+)JS";
+
+void props_are_read_in_one_order() {
+  expect_output("the props are read once each, in the order that the table has", kReadOrder, "got=true all as it says");
+}
+
 // The binding surface is curated, so a script naming something that does not
 // exist is a typo. It must be ignored rather than throwing: a script is loaded
 // at runtime and one bad prop should not take the whole app down.
@@ -3625,6 +3720,7 @@ int main() {
   a_range_may_go_down();
   a_value_past_32_bits_is_the_nearest_in_them();
   a_value_that_is_not_given_is_0_or_the_nearest_to_it();
+  props_are_read_in_one_order();
   unknown_props_are_ignored();
   alignment_names_are_accepted();
   an_led_keeps_value_and_brightness_apart();

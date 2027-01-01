@@ -406,7 +406,7 @@ it("textWidth() takes what the board takes, and estimates", () => {
   for (const says of ["textWidth(text, props) needs a text", "textWidth(text, props) needs an object, as in { font: 28 }"]) eq(c.includes(says), true, says);
 });
 
-it("the props that are asked for are the ones in the C, each read the same way", () => {
+it("the props that are asked for are the ones in the C, in that order, each read the same way", () => {
   const c = readFileSync("firmware/lvgl-js-bindings/src/bindings_lv.cpp", "utf8");
   const body = c.match(/static bool read_props\([^]*?\n\}\n/)[0];
   const found = {};
@@ -419,8 +419,59 @@ it("the props that are asked for are the ones in the C, each read the same way",
     const read = line.match(/\bin\.(\w+)\("(\w+)"/);
     if (read) for (const tag of tags) (found[tag] ??= {})[read[2]] = read[1];
   }
-  const sorted = o => Object.keys(o).sort().map(k => [k, typeof o[k] === "object" ? sorted(o[k]) : o[k]]);
-  eq(sorted(READS), sorted(found));
+  const byKind = reads => Object.keys(reads).sort().map(kind => [kind, Object.entries(reads[kind])]);
+  eq(byKind(READS), byKind(found));
+});
+
+it("what is read, how often and in what order is what the host test finds on the board's code", () => {
+  const script = HOST_TEST.match(/const char \*kReadOrder = R"JS\(([^]*?)\)JS";/)?.[1];
+  const wanted = HOST_TEST.match(/expect_output\("[^"]*", kReadOrder, "([^"]*)"\);/)?.[1];
+  if (!script || !wanted) throw new Error("could not find kReadOrder in test_props.cpp");
+  const said = [];
+  new Function("lv", "console", script)(makeLv().lv, { log: line => said.push(line) });
+  eq(said, [wanted]);
+});
+
+it("the board decides which of two conversions runs first, and not the order they are written in", () => {
+  const { lv, screen } = makeLv();
+  const ran = [];
+  const both = (w, act) => ({ get pad() { ran.push("pad"); act(w, "pad"); return 1; }, get text() { ran.push("text"); act(w, "text"); return "t"; } });
+  const w = lv.label(screen);
+  w.set(both(w, () => {}));
+  eq(ran.splice(0), ["text", "pad"], "text is read before pad");
+  const fail = (_, key) => { throw new Error(`no ${key}`); };
+  throws(() => w.set(both(w, fail)), Error, "no text");
+  throws(() => lv.label(screen, both(w, fail)), Error, "no text");
+  eq(ran.splice(0), ["text", "text"], "and nothing after one that throws");
+  throws(() => w.set(both(w, w => w.delete())), TypeError, "widget has been deleted");
+  eq(ran, ["text", "pad"], "the one for text took the widget down, and the one for pad found it gone");
+});
+
+it("what the board does not ask for is kept without running a getter", () => {
+  const { lv, screen } = makeLv();
+  const ran = [], props = { more: 1, get odd() { ran.push("odd"); return 2; }, pad: 2, w: 5, rotation: 3, none: null };
+  eq(lv.obj(screen, props).props, { more: 1, pad: 2, w: 5, rotation: 3 }, "in the order the app wrote them");
+  const from = Object.create(Object.defineProperty({ odd: 3 }, "w", { value: 7 }), { x: { value: 6, enumerable: true } });
+  eq(lv.obj(screen, from).props, { x: 6, w: 7 }, "and then what it inherits, if the board asks for it");
+  eq(Object.keys(lv.arc(screen, { range: null, angles: undefined, flexAlign: null }).props), [], "null and undefined are not given");
+  const chart = { get seriesColor() { ran.push("seriesColor"); return 0; } };
+  lv.chart(screen).set(chart);
+  eq(ran, [], "one of a maker's own in .set()");
+  lv.chart(screen, chart);
+  eq(ran.splice(0), ["seriesColor"], "and in the maker");
+  Object.defineProperty(Object.prototype, "pad", { configurable: true, get() { ran.push("pad"); } });
+  Object.defineProperty(Object.prototype, "more", { configurable: true, enumerable: true, get() { ran.push("more"); } });
+  try {
+    lv.list(screen).add("a");
+    lv.tabview(screen).addTab("a");
+    eq(ran, [], "a row and a tab are made without props");
+    eq([undefined, null].map(name => "name" in lv.tabview(screen).addTab(name).props), [false, false], "and one of no name has none");
+    lv.obj(screen, {});
+    eq(ran, ["pad"]);
+  } finally {
+    delete Object.prototype.pad;
+    delete Object.prototype.more;
+  }
 });
 
 // ---------------------------------------------------------------- the panel
