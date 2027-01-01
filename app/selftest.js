@@ -2,7 +2,7 @@
 //
 //   .\push.ps1 app\selftest.js -Dest /app.js -Until 'SELFTEST \d+ passed'
 //
-// or from the SD card, watching the monitor at 115200. Takes about 18 seconds and
+// or from the SD card, watching the monitor at 115200. Takes about 27 seconds and
 // ends with a SELFTEST line giving the count;
 // anything other than "0 failed" means the binding layer regressed.
 //
