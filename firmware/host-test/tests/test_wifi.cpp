@@ -681,14 +681,14 @@ if (storage) {
 // ---- what is answered later
 const LATER = {
   "a scan": [async () => {
-    let first, second, third, heard = 0;
-    const found = await new Promise(done => { first = wifi.scan(done, arg("more")); second = wifi.scan(() => heard++); });
+    let first, second, third, none, heard = 0;
+    const found = await new Promise(done => { first = wifi.scan(done, arg("more")); second = wifi.scan(() => heard++); none = outcome(() => wifi.scan()); });
     await new Promise(done => wifi.scan(() => { third = wifi.scan(done); }));
     const { ssid, rssi, open } = found[0];
-    return [first, second, third, heard, Object.keys(found[0]), typeof ssid, rssi < 0, typeof open].join();
-  }, "true,false,true,0,ssid,rssi,open,string,true,boolean"],
+    return [first, second, none, third, heard, Object.keys(found[0]), typeof ssid, rssi < 0, typeof open].join();
+  }, "true,false,TypeError: scan(fn) needs a function,true,0,ssid,rssi,open,string,true,boolean"],
   "a fetch": [async () => {
-    const p = fetch(arg("url", "http://a/\0b"), arg("more")), again = outcome(() => fetch(arg("second", "http://b/")));
+    const p = fetch(arg("url", "http://a/\0b"), arg("more")), again = outcome(() => fetch(arg("second", "http://b/", () => wifi.forget())));
     const { status, ok, body, ...more } = await p;
     return [log, p instanceof Promise, again, status, ok, body, Object.keys(more)].join();
   }, "url,second,true,InternalError: a fetch is already in flight,200,true,http://a/,"],
@@ -770,6 +770,8 @@ void saving_is_all_or_nothing() {
   jsvm_repl_line("wifi.save('open')");
   check("wifi: a network without one is saved", strcmp(stored("ssid").c_str(), "open") == 0);
   check("wifi: with an empty password", stored("pass").isEmpty());
+  jsvm_repl_line("wifi.save('open', undefined)");
+  check("wifi: which undefined is too", stored("pass").isEmpty());
   finish();
 }
 

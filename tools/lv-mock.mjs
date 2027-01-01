@@ -177,17 +177,15 @@ export function makeFs(files = {}, dirs = {}) {
   }
 
   // The path that `files` and `dirs` have for one, or would have if there is nothing at it
-  // yet, and "" for a name that no file can have. With `anew` the last name is as it is
-  // written, also if there is a file whose name differs in case.
-  function place(path, anew = false) {
+  // yet, and "" for a name that no file can have.
+  function place(path) {
     const [, root = "", rest] = /^(flash:)?([^]*)$/.exec(path);
     const names = rest.split(/[/\\]+/).filter(name => name !== "").map(name => name.replace(/[. ]+$/, ""));
     if (names.some(name => !name || name.length > 255 || /["*:<>?|\x7f]/.test(name) || !name.isWellFormed())) return "";
     const there = [...Object.keys(files), ...Object.keys(dirs)];
     if (!names.length) return `${root}/`;
-    return names.reduce((at, name, i) => {
+    return names.reduce((at, name) => {
       const p = `${at}/${name}`;
-      if (anew && i === names.length - 1) return p;
       return there.find(q => q.toLowerCase() === p.toLowerCase()) ?? p;
     }, root);
   }
@@ -238,7 +236,7 @@ export function makeFs(files = {}, dirs = {}) {
       if (to !== from && (to in files || isDir(to) || !hasParent(to))) return false;
       delete files[from];
       leave(from);
-      return put(place(path, true), text);
+      return put(place(path), text);   // in the case it is written in now
     },
     exists: p => p in files || isDir(p),
     remove: p => {
@@ -463,26 +461,22 @@ export function makeSys(over = {}) {
 // starts is answered by the next deliver().
 export function makeWifi(nets = [{ ssid: "home", rssi: -52, open: false },
                                  { ssid: "guest", rssi: -71, open: true }]) {
-  let saved = "home", joined = true, wanted = true, waiting = null;
+  let ssid = "home", wanted = true, waiting = null;   // without a name it is on no network
   return {
-    status: () => ({ connected: joined, ssid: joined ? saved : "", ip: joined ? "10.0.0.4" : "", rssi: joined ? -52 : 0,
+    status: () => ({ connected: ssid !== "", ssid, ip: ssid && "10.0.0.4", rssi: ssid ? -52 : 0,
                      saved: wanted, error: "", attempts: 0 }),
     save: (...args) => {
       if (!args.length) throw new TypeError("save(ssid, password) needs an ssid");
-      const ssid = cString(args[0]);
-      if (args[1] !== undefined) cString(args[1]);
-      saved = ssid;
-      joined = saved !== "";
+      const name = cString(args[0]);
+      cString(args[1]);
+      ssid = name;
       wanted = true;
       return true;
     },
-    connect: () => {
-      if (!saved) return false;
-      return joined = wanted = true;
-    },
+    connect: () => ssid !== "",
     forget: () => {
-      saved = "";
-      joined = wanted = false;
+      ssid = "";
+      wanted = false;
     },
     scan: (...args) => {
       if (typeof args[0] !== "function") throw new TypeError("scan(fn) needs a function");
