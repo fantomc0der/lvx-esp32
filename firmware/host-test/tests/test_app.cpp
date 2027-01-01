@@ -718,6 +718,16 @@ void a_path_that_leads_to_another() {
     send("rm " + at + "/apps/empty/\n");
     check_eq((name + "rm takes the slash of a folder").c_str(), times(mark, "[fs] rm " + at + "/apps/empty/ ok\n"), 1);
   }
+  // One that a PC wrote has the accent in its short name too, and is in nobody's way.
+  boot(kLauncher, nullptr);
+  g_sd.mkdir("/apps");
+  g_sd.host_written_by_a_pc(accent, "\xa1T      JS ", old);
+  const size_t pc = host_serial_mark();
+  send(upload(it, "console.log('up=new');"));
+  check_eq("another: an upload beside one that a PC wrote is stored", times(pc, "[app] wrote 23 bytes to /apps/it.js\n"), 1);
+  check_eq("another: and runs", times(pc, "up=new\n"), 1);
+  check_text("another: and the other is as it was", g_sd.host_text(accent), old);
+
   boot(nullptr, nullptr);
   put("/ápp.js", kLauncher);
   start();

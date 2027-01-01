@@ -115,6 +115,16 @@ if (-not $Dest) {
 # The board's filesystem would end the path there, and a line break would end the app-begin.
 if ($Dest -match '[\x00-\x1f]') { throw "-Dest has a control character in it, U+$('{0:X4}' -f [int][char]$Matches[0])." }
 
+# Nor does it take a path that it would cut, which the board says only once it has the whole
+# file. The limit is read from the firmware source, in bytes and without the prefix.
+$Header = Join-Path $PSScriptRoot 'firmware/lvgl-js-bindings/src/write_file.h'
+if ([System.IO.File]::ReadAllText($Header) -notmatch '(?s)kJsvmMaxPath = (\d+);.*kJsvmMaxUploadPath = kJsvmMaxPath - (\d+);') {
+    throw "kJsvmMaxUploadPath not found in $Header"
+}
+$MaxPathBytes = [int]$Matches[1] - [int]$Matches[2]
+$bytes = [System.Text.Encoding]::UTF8.GetByteCount(($Dest -creplace '^flash:', ''))
+if ($bytes -gt $MaxPathBytes) { throw "-Dest is $bytes bytes, and the board takes no path over $MaxPathBytes for an upload." }
+
 function Find-Port {
     $cmd = Get-Command arduino-cli -ErrorAction SilentlyContinue
     if ($cmd) {

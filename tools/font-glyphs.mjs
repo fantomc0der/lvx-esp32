@@ -93,7 +93,7 @@ const COMPARES = new Set(["===", "!==", "==", "!=", "<", ">", "<=", ">="]);
 // Adds to `out` the literals in tokens[from, to) that can be what the expression
 // evaluates to, or part of it: through ?:, +, ||, parentheses, an array and a
 // template's ${ }. An argument, an index and an operand of a comparison are not.
-function results(tokens, from, to, out) {
+export function results(tokens, from, to, out) {
   for (let k = from; k < to; k++) {
     const t = tokens[k];
     const prev = k > from ? tokens[k - 1] : undefined;

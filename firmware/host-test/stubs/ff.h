@@ -5,8 +5,10 @@
 
 typedef uint16_t WCHAR;
 
-// What the core's sdkconfig says.
+// What the core's sdkconfig.h and ffconf.h say.
 #define FF_CODE_PAGE 850
+#define FF_LFN_UNICODE 2  // UTF-8
+#define FF_FS_EXFAT 0
 
 extern "C" {
 uint32_t ff_wtoupper(uint32_t unicode);

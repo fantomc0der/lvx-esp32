@@ -1,4 +1,4 @@
-// test-check-js-api.mjs — the widget-kind, prop and character checks' tests.
+// test-check-js-api.mjs — the widget-kind, prop, character and path checks' tests.
 //
 //   node tools/test-check-js-api.mjs
 //
@@ -20,6 +20,7 @@ import { derivePropModel, deriveJsxModel, findBadProps, findBadJsxProps, findWro
          describeBadProp, describeWrongJsxParent } from "./widget-props.mjs";
 import { SYMBOLS, deriveSymbols, findUnknownSymbols, findUndrawable, describeUndrawable }
   from "./font-glyphs.mjs";
+import { findControlChars, describeControlChar } from "./path-chars.mjs";
 import { transformJsx } from "./jsx.mjs";
 import { KEYWORDS, PUNCTUATORS } from "./js-tokens.mjs";
 import { CAN_BE_DISABLED, MADE_WITHOUT, MADE_FLEX, RAISES, makeLv } from "./lv-mock.mjs";
@@ -1117,6 +1118,51 @@ eq(describeUndrawable({ code: 0xB7, drawn: true }),
    `"·" (U+00B7) is not in the compiled fonts, so the panel draws a box for it`, "the failure's wording");
 ok(/^warning: "✓" \(U\+2713\)/.test(describeUndrawable({ code: 0x2713, drawn: false })), "a warning says so");
 
+// ---------------------------------------------------------------- control characters in a path
+
+const controls = (src, ...rest) => findControlChars(src, ...rest).map(f => f.line + ":" + f.call + ":" + f.code.toString(16));
+const controlled = (src, want, what) => eq(controls(src), want, "a path: " + what);
+
+for (const [written, code] of [["\\t", "9"], ["\\n", "a"], ["\\r", "d"], ["\\b", "8"], ["\\v", "b"], ["\\f", "c"], ["\\0", "0"], ["\\x1f", "1f"], ["\\x00", "0"],
+                               ["\\u0001", "1"], ["\\u{1f}", "1f"], ["\\u{000a}", "a"], ["\t", "9"], ["\x1f", "1f"]])
+  for (const quote of ['"', "'", "`"]) controlled("fs.read(" + quote + "/a" + written + "b" + quote + ")", ["1:fs.read():" + code], JSON.stringify(written) + " in " + quote);
+for (const written of ["\\x20", "\\u0020", "\\u{1f600}", "\\x7f", "\\\\t", "\\\\n", "\\e", "\\/", " ", "é", "\\u2028", "\\\n", "\\\r\n", "\\\u2028"])
+  controlled('fs.read("/a' + written + 'b")', [], JSON.stringify(written) + " is none");
+// A backslash with one to three digits is what JavaScript makes of it. A Function() is sloppy
+// code, as an app is, and one that does not parse has no path.
+const digits = Array.from({ length: 10 }, (_, d) => String(d)), escaped = digits.flatMap(a => [a, ...digits.flatMap(b => [a + b, ...digits.map(c => a + b + c)])]);
+eq(escaped.length, 1110, "a path: as many escapes");
+const evaluates = src => { try { return new Function("return " + src)(); } catch { return ""; } };
+for (const quote of ['"', "'", "`"]) {
+  const wrong = escaped.filter(d => {
+    const literal = quote + "/a\\" + d + "x" + quote, control = evaluates(literal).match(/[\0-\x1f]/)?.[0];
+    return controls("fs.read(" + literal + ")").join() !== (control === undefined ? "" : "1:fs.read():" + control.charCodeAt(0).toString(16));
+  });
+  eq(wrong, [], "a path: octal escapes are read as JavaScript reads them, in " + quote);
+}
+for (const [written, code] of [["/logs\\12.txt", "a"], ["\\1b", "1"], ["\\37", "1f"], ["\\011", "9"], ["\\08", "0"], ["\\0x", "0"], ["\\400", ""], ["\\40", ""], ["\\377", ""], ["\\8", ""], ["\\\\12", ""]])
+  controlled('fs.read("' + written + '")', code ? ["1:fs.read():" + code] : [], JSON.stringify(written) + " in a string");
+for (const [written, code] of [["\\0", "0"], ["\\0${1}", "0"], ["\\0x", "0"], ["\\12", ""], ["\\01", ""], ["\\08", ""]])
+  controlled("fs.read(`" + written + "`)", code ? ["1:fs.read():" + code] : [], JSON.stringify(written) + " in a template");
+controlled("fs.rename(`/a\\n${b}\\t`, `${c}\\0`)", ["1:fs.rename():a", "1:fs.rename():0"], "once for each literal");
+controlled("fs.read(`${b}/a\n`)", ["2:fs.read():a"], "a line break in a template, which goes by its last line");
+const fsCalls = [...readFileSync(join(SRC, "bindings_fs.cpp"), "utf8").matchAll(/JS_SetPropertyStr\(ctx, o, "(\w+)"/g)].map(m => m[1]).filter(name => name !== "available");
+ok(fsCalls.length >= 10, "a path: the functions of fs are found");
+for (const name of fsCalls) controlled("fs." + name + '("/a\\tb")', ["1:fs." + name + "():9"], "every function of fs, " + name);
+controlled('sys.launch("/a\\tb"); sys.pin("/a\\0");', ["1:sys.launch():9", "1:sys.pin():0"], "what starts an app");
+controlled('fs.rename("/a\\t", "/b\\n", "\\0")', ["1:fs.rename():9", "1:fs.rename():a"], "both of rename()");
+controlled('fs.write("/a", "1\\n"); fs.append(p, "\\t"); sys.timezone("\\t"); lv.label(p, { text: "\\n" }); read("/a\\t"); my.fs.read("/a\\t"); app.launch("/a\\t"); ["fs", "/a\\t"]; fs.read; fs.x.read("/a\\t")', [], "what is no path");
+controlled('fs.read(d + "/a\\t"); fs.read(x ? "/a\\n" : "/b"); fs.read(x || ("/c\\0"));', ["1:fs.read():9", "1:fs.read():a", "1:fs.read():0"], "a part of one");
+controlled('fs.read("/a\\n".trim()); fs.read(f("\\n")); fs.read(a["\\n"]); fs.read(x === "\\n" ? "/a" : "/b"); fs.read(lines.join("\\n"))', [], "what can come to something else");
+controlled("fs.read(String.raw`/a\\nb`); fs.read(tag`\\n`);", [], "a tagged template");
+controlled('fs.read("/a\\t"', [], "a call that does not end");
+controlled('// fs.read("/a\\t")\nconst s = "fs.read(\'/a\\t\')";', [], "a comment and a string");
+controlled('fs.read("/a\\t");  // check-js-api: control character on purpose\nfs.read("/b\\t");', ["2:fs.read():9"], "a marked line, and only that");
+controlled('fs.read("/a\\t");  /* check-js-api: control character on purpose */', [], "marked in a block comment");
+controlled('fs.read("/a\\t");  // check-js-api: undrawable character on purpose', ["1:fs.read():9"], "another check's marker does not cover it");
+eq(controls('fs.read("/a\\t");', 'fs.read("/a\\t");  // check-js-api: control character on purpose'), [], "a path: the mark is looked for in the file as it was written");
+eq(describeControlChar({ call: "fs.read()", code: 9 }), "fs.read() is given a path with a control character in it, U+0009, which the board refuses", "a path: the wording");
+
 // ---------------------------------------------------------------- end to end
 
 // The acceptance criterion as written: a bad script fails the actual tool.
@@ -1145,6 +1191,8 @@ try {
     ["bad.js", `const s = 1;\nlv.symbol.tick;\n`, /bad\.js:2  lv\.symbol\.tick is not a symbol/],
     ["bad.js", `lv.label(lv.screen(), {\n  text: "é" });\n`, /bad\.js:2  "é" \(U\+00E9\) is not/],
     ["bad.jsx", `const a = 1;\nrender(<label>é</label>);\n`, /bad\.jsx:2  "é" \(U\+00E9\) is not/],
+    ["bad.js", 'let a;\nfs.read("/a\\tb");\n', /bad\.js:2  fs\.read\(\) is given a path with a control character in it, U\+0009/],
+    ["bad.jsx", 'render(<label text={\n  fs.read("/a\\tb")} />);\n', /bad\.jsx:2  fs\.read\(\) is given a path/],
     ["bad.js", "lv.obj(lv.screen()); // a\rlv.nothing();\n", /bad\.js:2  lv\.nothing\(\) is not a binding/],
     // The line breaks that the board reads another way, in either kind of file.
     ...["bad.js", "bad.jsx"].flatMap(name => [["\r", "000D"], ["\u2028", "2028"], ["\u2029", "2029"]].flatMap(([eol, code]) => [
@@ -1172,6 +1220,8 @@ try {
 
   eq(runOn("marked.jsx", `render(<label\n  text="é"  // check-js-api: undrawable character on purpose\n/>);\n`).status,
      0, "a marked attribute passes");
+
+  eq(runOn("marked.jsx", 'render(<label\n  text={fs.read("/a\\tb")}  // check-js-api: control character on purpose\n/>);\n').status, 0, "a marked path passes");
 
   eq(["crlf.js", "crlf.jsx"].map(name => runOn(name, "let a = 1; // x\r\na = '\\u2028\\r';\r\n").status), [0, 0], "a CRLF is a line break like any other");
 
