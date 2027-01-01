@@ -405,8 +405,8 @@ function rowsOf(options) {
 export const READS = {
   "": { w: "size", h: "size", align: "word", x: "number", y: "number", text: "text",
         bg: "theme_fill", color: "color", font: "number", fixedDigits: "flag", range: "pair", value: "value",
-        pad: "number", radius: "number", scroll: "flag", hidden: "flag", flex: "word", flexAlign: "flex_align",
-        border: "number", borderColor: "color", clickable: "flag",
+        pad: "held_number", radius: "held_number", scroll: "flag", hidden: "flag", flex: "word",
+        flexAlign: "flex_align", border: "held_number", borderColor: "color", clickable: "flag",
         textAlign: "theme_word", gap: "theme_number", opacity: "theme_fraction" },
   label: { longMode: "word" },
   button: { disabled: "flag" },
@@ -469,6 +469,9 @@ const MAX_ARC_WIDTH = 100;
 
 // kMaxGap in the C.
 const MAX_GAP = 1000;
+
+// kMaxEdge in the C, for `border` and, both ways, for `pad`.
+const MAX_EDGE = 1000;
 
 // The colors that go back to the theme's. Of the others, `color` and so on, w.props has what
 // the app gave, color or not.
@@ -639,6 +642,9 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
       if (tag === "arc" || tag === "spinner") held("arcWidth", MAX_ARC_WIDTH);
       held("gap", MAX_GAP);
       held("opacity", 1, Number);
+      for (const [k, least] of [["border", 0], ["pad", -MAX_EDGE]])
+        if (Object.hasOwn(w.props, k)) w.props[k] = Math.max(least, Math.min(nearest32(w.props[k]), MAX_EDGE));
+      if (Object.hasOwn(w.props, "radius")) w.props.radius = Math.max(0, nearest32(w.props.radius));
       if (tag === "roller" && "visibleRows" in w.props)
         w.props.visibleRows = Math.max(1, Math.min(nearest32(w.props.visibleRows), MAX_VISIBLE_ROWS));
       if (tag === "arc" && w.props.angles) w.props.angles = [0, 1].map(i => withinTurns(nearest32(w.props.angles[i])));

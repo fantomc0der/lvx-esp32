@@ -142,6 +142,11 @@ const State kStates[] = {
     {nullptr, "w: 1844, h: 1844", "w: '100%', h: '100%', range: [0, 1], radius: 1000, bg: '#204060'"},
     {nullptr, "", "w: 'content', h: 'content', pad: 922, range: [0, 1], radius: 1000, bg: '#204060'"},
     {nullptr, "", "border: -922, radius: 4"}, {nullptr, "", "border: -1844"}, {nullptr, "", "pad: -922"},
+    {nullptr, "", "radius: -2147483648, bg: '#204060', border: 3"},
+    // Both sides of these are added up in 32 bits, and a border on a round corner is drawn line
+    // by line: 2 ** 28 of them in one call.
+    {nullptr, "", "border: 268435456"}, {nullptr, "", "border: 2147483647"}, {nullptr, "", "border: -2147483648"},
+    {nullptr, "", "pad: 268435456"}, {nullptr, "", "pad: 2147483647"}, {nullptr, "", "pad: -2147483648"},
     {"bar", "", "w: 1844, h: 1844, value: 3"},
     // Each waits for the other: a size in percent, and a box as large as its content.
     {nullptr, "w: 'content', h: 'content'", "w: '50%', h: '50%', x: 10, y: 7"},
@@ -201,6 +206,8 @@ const State kStates[] = {
     {"chart", "", "range: [-2147483648, 2147483647], h: 100000"}, {"chart", "", "range: [-2147483648, 2147483647], w: 0, h: 0"},
     {"roller", "", "visibleRows: 0"}, {"roller", "", "visibleRows: -3"}, {"roller", "", "visibleRows: 200"},
     {"roller", "", "visibleRows: 2147483647"}, {"roller", "", "visibleRows: 16777219"}, {"roller", "", "visibleRows: 3e9, font: 40"},
+    {"roller", "", "border: 268435456, visibleRows: 1"}, {"roller", "", "border: 1073741824, visibleRows: 1"},
+    {"roller", "", "border: -50, visibleRows: 1"}, {"roller", "", "border: -1073741825, visibleRows: 2"},
     {"roller", "w: 'content', h: 'content', flex: 'column'", "visibleRows: 16777219, flex: 'none'"},
     {"roller", "", "options: []"}, {"roller", "", "options: [], infinite: true, w: 0"}, {"roller", "", "h: 0, visibleRows: 1"},
     {"dropdown", "", "options: []"}, {"dropdown", "", "options: [], w: 0, h: 0"},
@@ -1006,7 +1013,7 @@ void a_dial_of_any_range_leaves_its_ends() {
 }
 
 // -32768 is what LVGL has for an arc that was given no value. A finger turns one that has it
-// for a value as it does one whose range is one higher, where no number is special: the value,
+// for a value as it does one whose range is 1000 higher, where no number is special: the value,
 // the ring and the angle LVGL turns it on from are the same all the way.
 void a_dial_turns_at_lvgls_mark_for_no_value() {
   struct Stop { int32_t angle; uint32_t ms; };
@@ -1026,18 +1033,18 @@ void a_dial_turns_at_lvgls_mark_for_no_value() {
   };
   for (const auto &p : kPaths) {
     std::vector<std::string> ways[2];
-    bool been = false;
+    bool been[2] = {};
     for (const bool higher : {false, true}) {
-      const std::string n = higher ? "const N = n => n + 1;" : "const N = n => n;";
+      const std::string n = higher ? "const N = n => n + 1000;" : "const N = n => n;";
       lv_obj_t *arc = make_dial(130, p.props, (n + "const p = s;").c_str(),
                                 "globalThis.seen = []; a.on('change', () => seen.push(a.value() - N(0)));");
       lv_timer_reset(lv_indev_get_read_timer(g_finger));  // or the two are looked at at other times
       const lv_arc_t *a = reinterpret_cast<lv_arc_t *>(arc);
       const auto look = [&] {
         const auto whole = [](lv_value_precise_t angle) { return std::to_string(static_cast<int32_t>(angle)); };
-        ways[higher].push_back(std::to_string(a->value - higher) + " " + whole(a->indic_angle_start) + "-" +
+        ways[higher].push_back(std::to_string(a->value - (higher ? 1000 : 0)) + " " + whole(a->indic_angle_start) + "-" +
                                whole(a->indic_angle_end) + " " + whole(a->last_angle));
-        been = been || a->value == INT16_MIN;
+        if (a->value == INT16_MIN) been[higher] = true;
       };
       int32_t at = p.path.front().angle;
       for (const Stop &stop : p.path) {
@@ -1050,7 +1057,8 @@ void a_dial_turns_at_lvgls_mark_for_no_value() {
       end_dial();
     }
     const std::string name = std::string("dial: at LVGL's mark for no value, ") + p.name;
-    check((name + ", is there").c_str(), been);
+    check((name + ", is there").c_str(), been[0]);
+    check((name + ", and what it is compared with never is").c_str(), !been[1]);
     size_t i = 0;
     while (i + 1 < ways[0].size() && ways[0][i] == ways[1][i]) i++;
     check_same(name + ", turns as any other", ways[0][i], ways[1][i]);
@@ -1194,17 +1202,34 @@ void what_is_too_large_is_drawn_less_round_or_not_at_all() {
   }
 }
 
-// LVGL draws nothing for a border that is less than 0 wide, whatever its corners are, so the
-// layer does not have it try.
-void a_border_below_zero_draws_nothing() {
+void a_border_below_zero_is_none() {
   for (const char *props : {"border: -1", "border: -12, radius: 4", "border: -12, radius: 99", "border: -922", "border: -2147483648"}) {
     run_script("const s = lv.screen(), w = lv.box(s, { x: 100, y: 60, w: 40, h: 40, bg: '#204060', borderColor: '#ff0000' });");
     jsvm_repl_line((std::string("w.set({ border: 0 }); w.set({ ") + (strstr(props, "radius") ? strstr(props, "radius") : "") + " })").c_str());
     draw_a_frame();
     const Panel without = g_panel;
+    const std::string room = js_value("JSON.stringify(w.bounds())");
     jsvm_repl_line((std::string("w.set({ ") + props + " })").c_str());
     draw_a_frame();
     check((std::string("corners: nothing is drawn for ") + props).c_str(), g_panel == without);
+    check_same(std::string("corners: and there is as much room inside for ") + props, js_value("JSON.stringify(w.bounds())"), room);
+    jsvm_stop();
+    host_settle();
+  }
+}
+
+// LVGL would draw the middle of one higher than the widget, by the radius at either end.
+void a_radius_below_zero_is_a_square_corner() {
+  for (const char *make : {"lv.box(s, { x: 100, y: 60, w: 40, h: 40, bg: '#204060' })", "lv.box(s, { x: 100, y: 60, w: 40, h: 40, border: 4 })",
+                           "lv.bar(s, { x: 100, y: 60, w: 40, h: 40, value: 60 })", "lv.led(s, { x: 100, y: 60, w: 40, h: 40 })"}) {
+    run_script((std::string("const s = lv.screen(); s.set({ pad: 0, bg: '#000000' }); globalThis.w = ") + make + ".set({ radius: 0 });").c_str());
+    draw_a_frame();
+    const Panel square = g_panel;
+    for (const char *radius : {"-1", "-12", "-2147483648"}) {
+      jsvm_repl_line((std::string("w.set({ radius: ") + radius + " })").c_str());
+      draw_a_frame();
+      check((std::string("corners: square for a radius of ") + radius + ", " + make).c_str(), g_panel == square);
+    }
     jsvm_stop();
     host_settle();
   }
@@ -1347,7 +1372,8 @@ int main() {
   a_dials_ring_and_knob_are_as_large_as_the_docs_say();
   lvgl_can_cut_every_corner_that_is_left();
   what_is_too_large_is_drawn_less_round_or_not_at_all();
-  a_border_below_zero_draws_nothing();
+  a_border_below_zero_is_none();
+  a_radius_below_zero_is_a_square_corner();
   a_large_led_has_no_shadow();
   a_share_adds_nothing_to_a_box_as_large_as_its_content();
   the_component_runtime_can_change_either_side();
