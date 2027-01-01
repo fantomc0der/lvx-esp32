@@ -1,4 +1,5 @@
-// test_wifi.cpp — the arguments of fetch() and wifi.save(), and when the time is asked for.
+// test_wifi.cpp — the arguments of fetch() and wifi.save(), when the time is asked for, and
+// what every function of every module but `lv` makes of what it is given.
 //
 // The first two keep state outside the VM, in g_fetch_* and in storage, and converting what
 // they are given can run script that reaches the same state. The radio and the HTTP
@@ -397,6 +398,388 @@ void every_function_is_known() {
   )JS", "globals=console,fetch,fs,lv,sys,wifi");
 }
 
+// What each function of `fs`, `sys`, `wifi` and `console`, and fetch(), converts and in which
+// order, what it refuses and with which message, what it returns and what has changed then.
+// tools/test-lv-mock.mjs runs this on the fakes too. It is run with storage and without, and
+// says whether it made a good many calls, and the first that did not go as its row has it.
+//
+// It is one script and in this suite because only here are all of them compiled in, so that it
+// can fail for any function that no row calls.
+//
+// Not in it is what only one of the two can show, or what a test has to bring about. A card
+// that is full, broken or pulled, flash without a card and a battery that cannot be read are in
+// test_modules, as are the values of sys.time(), sys.timezone() and sys.utcOffset(). The time
+// limits are in every_function_asks_or_is_fast(). A radio that does not get through, and a
+// worker that has not finished when the next app calls fetch(), are for the board. What a
+// console prints is kPrinted, since no script can read it.
+const char *kModules = R"JS(
+const OWN = new Error("thrown by a step"), storage = fs.available();
+let log = [], act = () => {}, calls = 0, wrong;
+const tried = [];   // the calls, as they are written
+// For a row: an argument that says when it is converted, does something then and comes to v,
+// a function to give, and one that throws.
+const arg = (name, v = "v", does = () => {}) => ({ [Symbol.toPrimitive]() { log.push(name); act(log.length); does(); return v; } });
+const hear = () => {}, raise = () => { throw OWN; };
+
+// ---- what is there before a call and after it
+const look = dir => fs.list(dir).flatMap(name => fs.isDir(dir + name) ? [dir + name + "/", ...look(dir + name + "/")] : [dir + name + "=" + fs.read(dir + name)]);
+const wipe = dir => { for (const name of fs.list(dir)) { if (fs.isDir(dir + name)) wipe(dir + name + "/"); fs.remove(dir + name); } };
+function state() {
+  const { connected, ssid, ip, rssi, saved, error, attempts } = wifi.status();
+  return [...storage ? [...look("/"), ...look("flash:/")] : [], "level=" + sys.backlight(), "zone=" + sys.timezone(), "pin=" + sys.pinned(),
+          "net=" + [connected, ssid, ip !== "", rssi < 0, saved, error, attempts]];
+}
+function reset() {
+  if (storage) {
+    wipe("/");
+    wipe("flash:/");
+    for (const dir of ["/d", "/e"]) fs.mkdir(dir);
+    for (const [path, text] of [["/d/f", "text"], ["/d/empty", ""], ["flash:/f", "flash"]]) fs.write(path, text);
+  }
+  sys.backlight(50);
+  sys.timezone(null);
+  sys.unpin();
+  wifi.save("net", "secret");
+}
+const NET = "-net=true,net,true,true,true,,0 +net=", OFFLINE = NET + "false,,false,false,false,,0";
+
+// ---- a call
+function outcome(f) {
+  let r;
+  try { r = f(fs, sys, wifi, fetch, console, arg, hear, raise); } catch (e) {
+    return e === OWN ? "own" : /symbol/i.test(e.message) ? "no Symbol" : e.name + ": " + e.message;
+  }
+  if (typeof r === "string") return JSON.stringify(r);
+  if (typeof r === "function") return "a function";
+  if (Array.isArray(r)) return "[" + r.sort() + "]";
+  return Object(r) === r ? Object.keys(r).join() : String(r);
+}
+function check(what, f, want, does = () => {}) {
+  reset();
+  const before = state();
+  [log, act] = [[], does];
+  const end = outcome(f);
+  act = () => {};
+  const after = state(), steps = log.join(" ");
+  const changes = [...before.filter(s => !after.includes(s)).map(s => "-" + s), ...after.filter(s => !before.includes(s)).map(s => "+" + s)];
+  calls++;
+  const got = [steps, end, changes.join(" ")].join(" | ");
+  if (got !== want.join(" | ")) wrong ??= what + ": " + got + ", not " + want.join(" | ");
+}
+// A row: the call as it is written, the steps, what comes of it and what it changes.
+function once(code, steps, end, changes = "") {
+  tried.push(code);
+  const f = new Function("fs", "sys", "wifi", "fetch", "console", "arg", "hear", "raise", "return " + code);
+  check(code, f, [steps, end, changes]);
+  return f;
+}
+// The same, and with each step throwing, which changes nothing.
+function row(code, steps, end, changes) {
+  const f = once(code, steps, end, changes), all = steps.split(" ").filter(Boolean);
+  all.forEach((step, i) => check(code + " throws at " + step, f, [all.slice(0, i + 1).join(" "), "own", ""], n => { if (n > i) throw OWN; }));
+}
+
+// ---- fs: what is refused before anything is looked at, for each place that takes a path
+const NEEDS = { "fs.read()": "read(path) needs a path", "fs.size()": "size(path) needs a path", "fs.exists()": "exists(path) needs a path",
+                "fs.remove()": "remove(path) needs a path", "fs.mkdir()": "mkdir(path) needs a path", "fs.list()": "list(dir) needs a path",
+                "fs.isDir()": "isDir(path) needs a path", "fs.write()": "needs (path, text)", "fs.write(arg('path', '/n'))": "needs (path, text)",
+                "fs.append()": "needs (path, text)", "fs.append(arg('path', '/n'))": "needs (path, text)",
+                "fs.rename()": "rename(from, to) needs two paths", "fs.rename(arg('from', '/d/f'))": "rename(from, to) needs two paths" };
+for (const code in NEEDS) row(code, "", "TypeError: " + NEEDS[code]);
+const NOT_ABSOLUTE = 'TypeError: path must be absolute, e.g. "/apps/clock.js"', NO_STORAGE = "TypeError: no filesystem mounted for that path";
+const UPLOAD = "TypeError: names ending in .upload-new and .upload-over are the firmware's, which removes such files when it starts";
+// With P for the path: what it gives when nothing is there, the step before P and the one after
+// it, and whether something is to be put at P.
+for (const [call, nothing, before, after, puts] of [
+  ["fs.read(P)", "null", "", ""], ["fs.size(P)", "null", "", ""], ["fs.exists(P)", "false", "", ""], ["fs.remove(P)", "false", "", ""],
+  ["fs.list(P)", "null", "", ""], ["fs.isDir(P)", "false", "", ""], ["fs.mkdir(P)", "false", "", "", true],
+  ["fs.write(P, arg('text', 't'))", "false", "", "text", true], ["fs.append(P, arg('text', 't'))", "false", "", "text", true],
+  ["fs.rename(P, arg('to', '/n'))", "false", "", "to"], ["fs.rename(arg('from', '/d/f'), P)", "false", "from", "", true],
+]) {
+  const at = path => call.replace("P", path), steps = (...all) => all.filter(Boolean).join(" ");
+  const refused = storage ? NOT_ABSOLUTE : NO_STORAGE;
+  if (!storage && before) {   // so the first path is refused already
+    for (const path of ["'/n'", "Symbol('/n')", "arg('path', '/n')"]) row(at(path), before, NO_STORAGE);
+    continue;
+  }
+  for (const path of ["undefined", "null", "5", "5n", "true", "({})", "''", "'d/f'", "' /d/f'", "'flash:'", "'flash:d/f'", "'FLASH:/f'", "'\\\\d'"])
+    row(at(path), before, refused);
+  row(at("arg('path', 'd/f')"), steps(before, "path"), refused);
+  row(at("Symbol('/d/f')"), before, "no Symbol");
+  if (!storage) {
+    row(at("arg('path', '/d/f')"), "path", NO_STORAGE);
+    row(at("'flash:/x.upload-new'"), "", NO_STORAGE);
+    continue;
+  }
+  for (const path of ["'/none/f'", "'/d/f/x'", "'/d/f/'  + 'x'", "'/a*b'", "'/a:b'", "'/a?b'", "'/a\"b'", "'/a<b'", "'/a>b'", "'/a|b'", "'/a\\x7fb'",
+                      "'/d/.'", "'/d/../n'", "'/...'", "'/' + 'x'.repeat(256)"])
+    row(at(path), steps(before, after), nothing);
+  for (const path of ["'/x.upload-new'", "'/x.UPLOAD-over/. '", "'flash:/x.upload-new'"])
+    row(at(path), puts ? before : steps(before, after), puts ? UPLOAD : nothing);
+  if (!puts) for (const path of ["'/none'", "'/toString'", "'flash:/d'"]) row(at(path), steps(before, after), nothing);
+}
+row("fs.available(arg('more'))", "", "" + storage);
+
+if (storage) {
+  // ---- fs: what it comes to
+  for (const args of [
+    ["fs.read(arg('path', '/d/f'))", "path", '"text"'],
+    ["fs.read('/d/f', arg('more'))", "", '"text"'],
+    ["fs.read(['/d/f'])", "", '"text"'],
+    ["fs.read('/d/f\\0x')", "", '"text"'],
+    ["fs.read('/d/empty')", "", '""'],
+    ["fs.read('/d')", "", "null"],
+    ["fs.read('/')", "", "null"],
+    ["fs.read('flash:/f')", "", '"flash"'],
+    ["fs.size(arg('path', '/d/f'))", "path", "4"],
+    ["fs.size('/d/empty')", "", "0"],
+    ["fs.size('/d')", "", "null"],
+    ["fs.exists(arg('path', '/d/f'))", "path", "true"],
+    ["fs.exists('/d')", "", "true"],
+    ["fs.exists('/')", "", "true"],
+    ["fs.exists('flash:/')", "", "true"],
+    ["fs.remove(arg('path', '/d/f'))", "path", "true", "-/d/f=text"],
+    ["fs.remove('/e')", "", "true", "-/e/"],
+    ["fs.remove('/d')", "", "false"],
+    ["fs.list(arg('path', '/d'))", "path", "[empty,f]"],
+    ["fs.list('/')", "", "[d,e]"],
+    ["fs.list('flash:/')", "", "[f]"],
+    ["fs.list('/e')", "", "[]"],
+    ["fs.list('/d/f')", "", "null"],
+    ["fs.isDir(arg('path', '/d'))", "path", "true"],
+    ["fs.isDir('/')", "", "true"],
+    ["fs.isDir('/d/f')", "", "false"],
+    ["fs.mkdir(arg('path', '/n'))", "path", "true", "+/n/"],
+    ["fs.mkdir('/toString')", "", "true", "+/toString/"],
+    ["fs.mkdir('/d')", "", "true"],
+    ["fs.mkdir('/')", "", "true"],
+    ["fs.mkdir('/d/f')", "", "false"],
+    ["fs.write(arg('path', '/n'), arg('text', 't'))", "path text", "true", "+/n=t"],
+    ["fs.write(arg('path', '/d/f'), arg('text', 't'), arg('more'))", "path text", "true", "-/d/f=text +/d/f=t"],
+    ["fs.write('flash:/n', '')", "", "true", "+flash:/n="],
+    ["fs.write('/d', 't')", "", "false"],
+    ["fs.write('/', 't')", "", "false"],
+    ["fs.write('/toString', undefined)", "", "true", "+/toString=undefined"],
+    ["fs.write('/n', null)", "", "true", "+/n=null"],
+    ["fs.write('/n', 5n)", "", "true", "+/n=5"],
+    ["fs.write('/n', {})", "", "true", "+/n=[object Object]"],
+    ["fs.write('/n', [1, [2]])", "", "true", "+/n=1,2"],
+    ["fs.write('/n\\0x', 'a\\0b')", "", "true", "+/n=a\0b"],
+    ["fs.write('/n', 'a\\ud800b')", "", "true", "+/n=a\ud800b"],
+    ["fs.write(arg('path', '/n'), Symbol('t'))", "path", "no Symbol"],
+    ["fs.append(arg('path', '/d/f'), arg('text', '+'))", "path text", "true", "-/d/f=text +/d/f=text+"],
+    ["fs.append('/n', undefined)", "", "true", "+/n=undefined"],
+    ["fs.append('/d/f', 'a\\0b')", "", "true", "-/d/f=text +/d/f=texta\0b"],
+    ["fs.append('/toString', '')", "", "true", "+/toString="],
+    ["fs.append('/d', 't')", "", "false"],
+    ["fs.append(arg('path', '/n'), Symbol('t'))", "path", "no Symbol"],
+    ["fs.rename(arg('from', '/d/f'), arg('to', '/n'))", "from to", "true", "-/d/f=text +/n=text"],
+    ["fs.rename('/d/f', '/e/f', arg('more'))", "", "true", "-/d/f=text +/e/f=text"],
+    ["fs.rename('flash:/f', 'flash:/n')", "", "true", "-flash:/f=flash +flash:/n=flash"],
+    ["fs.rename('/d/f', '/d/f')", "", "true"],
+    ["fs.rename('/d/f', '/d/empty')", "", "false"],
+    ["fs.rename('/d/f', '/e')", "", "false"],
+    ["fs.rename('/d/f', '/')", "", "false"],
+    ["fs.rename('/e', '/n')", "", "false"],
+    ["fs.rename('/d/f', 'flash:/n')", "", "false"],
+    ["fs.rename('flash:/f', '/n')", "", "false"],
+    // How FAT takes a name.
+    ["fs.read('//d\\\\F. /')", "", '"text"'],
+    ["fs.size('FLASH:/f'.toLowerCase())", "", "5"],
+    ["fs.exists('/D/F')", "", "true"],
+    ["fs.list('/D//')", "", "[empty,f]"],
+    ["fs.isDir('/d. ')", "", "true"],
+    ["fs.remove('/D/F')", "", "true", "-/d/f=text"],
+    ["fs.mkdir('/D/N. /')", "", "true", "+/d/N/"],
+    ["fs.mkdir('/D')", "", "true"],
+    ["fs.write('/D/F', 't')", "", "true", "-/d/f=text +/d/f=t"],
+    ["fs.write('/D\\\\N', 't')", "", "true", "+/d/N=t"],
+    ["fs.write('/' + 'x'.repeat(255), 't')", "", "true", "+/" + "x".repeat(255) + "=t"],
+    ["fs.append('/d//f.', 't')", "", "true", "-/d/f=text +/d/f=textt"],
+    ["fs.rename('/D/F', '/E/N.')", "", "true", "-/d/f=text +/e/N=text"],
+    ["fs.rename('/d/f', '/D/F')", "", "true", "-/d/f=text +/d/F=text"],
+    ["fs.rename('/d/f', '/E')", "", "false"],
+  ]) row(...args);
+  // A conversion can change what the call is about, which is looked up only after the last.
+  for (const args of [
+    ["fs.read(arg('path', '/d/f', () => fs.write('/d/f', 'new')))", "path", '"new"', "-/d/f=text +/d/f=new"],
+    ["fs.size(arg('path', '/d/f', () => fs.remove('/d/f')))", "path", "null", "-/d/f=text"],
+    ["fs.exists(arg('path', '/n', () => fs.mkdir('/n')))", "path", "true", "+/n/"],
+    ["fs.isDir(arg('path', '/e', () => fs.remove('/e')))", "path", "false", "-/e/"],
+    ["fs.list(arg('path', '/e', () => fs.write('/e/n', '')))", "path", "[n]", "+/e/n="],
+    ["fs.remove(arg('path', '/d/f', () => fs.remove('/d/f')))", "path", "false", "-/d/f=text"],
+    ["fs.mkdir(arg('path', '/e/n', () => fs.remove('/e')))", "path", "false", "-/e/"],
+    ["fs.write('/e/n', arg('text', 't', () => fs.remove('/e')))", "text", "false", "-/e/"],
+    ["fs.write('/D/F', arg('text', 't', () => fs.remove('/d/f')))", "text", "true", "-/d/f=text +/d/F=t"],
+    ["fs.append('/d/f', arg('text', '+', () => fs.write('/d/f', 'new')))", "text", "true", "-/d/f=text +/d/f=new+"],
+    ["fs.rename('/d/f', arg('to', '/n', () => fs.write('/n', 'new')))", "to", "false", "+/n=new"],
+    ["fs.rename('/n', arg('to', '/e/n', () => fs.write('/n', 'new')))", "to", "true", "+/e/n=new"],
+  ]) once(...args);
+
+  // A file can be one byte too large, which is taken away again before anyone looks.
+  const most = 256 * 1024;
+  for (const [n, end] of [[0, "262144"], [1, "RangeError: file larger than the 262144 byte read limit"]])
+    check("fs.read() of " + (most + n) + " bytes", () => {
+      fs.write("/n", "x".repeat(most + n));
+      try { return fs.read("/n").length; } finally { fs.remove("/n"); }
+    }, ["", end, ""]);
+
+  // ---- sys
+  for (const name of ["fps", "uptime", "battery", "time"]) row("typeof sys." + name + "(arg('more'))", "", '"number"');
+  row("sys.heap(arg('more'))", "", "internal,psram,internalLargest,psramLargest,internalMin,psramMin");
+  row("sys.gc(arg('more'))", "", "bytes,objects,blocks");
+  row("sys.info(arg('more'))", "", "model,rev,cores,mhz,flashMB,psramMB,lvgl,quickjs,lvglFree,commit,built");
+  row("sys.backlight()", "", "50");
+  for (const [level, now] of [["0", 0], ["100", 100], ["62.7", 62], ["-5", 0], ["999", 100], ["Infinity", 100], ["20, arg('more')", 20]])
+    row("sys.backlight(" + level + ")", "", "undefined", "-level=50 +level=" + now);
+  for (const level of ["undefined", "null", "true", "({})", "5n", "Symbol('5')", "new Number(5)", "arg('v', 5)"])
+    row("sys.backlight(" + level + ")", "", "TypeError: backlight(pct) needs a number");
+  row("sys.backlight('80')", "", "TypeError: backlight(pct) needs a number, so convert the string first");
+  row("sys.backlight(NaN)", "", "TypeError: backlight(pct) needs a number, not NaN");
+  row("sys.timezone()", "", "null");
+  row("sys.timezone('CET-1', arg('more'))", "", "true", "-zone=null +zone=CET-1");
+  row("sys.timezone(null)", "", "true");
+  row("(sys.timezone('CET-1'), sys.timezone())", "", '"CET-1"', "-zone=null +zone=CET-1");
+  row("(sys.timezone('CET-1'), sys.timezone(null))", "", "true");
+  row("sys.utcOffset('CET-1', 0, arg('more'))", "", "60");
+  row("sys.utcOffset(null, 0)", "", "0");
+  const zones = [["sys.timezone(Z)", "timezone(tz)"], ["sys.utcOffset(Z, 0)", "utcOffset(tz, ms)"], ["sys.utcOffset(Z)", "utcOffset(tz, ms)"]];
+  for (const [call, name] of zones) {
+    for (const zone of ["undefined", "0", "true", "({})", "new String('CET-1')", "Symbol('CET-1')", "arg('tz', 'CET-1')"])
+      row(call.replace("Z", zone), "", "TypeError: " + name + " needs a string, or null for UTC");
+    for (const zone of ["''", "'Europe/Berlin'", "'CET-1\\0'", "'CET-25'"])
+      row(call.replace("Z", zone), "", "TypeError: " + name + ' needs a POSIX time zone, e.g. "CET-1CEST,M3.5.0,M10.5.0/3"');
+  }
+  row("sys.utcOffset()", "", "TypeError: utcOffset(tz, ms) needs a string, or null for UTC");
+  for (const ms of ["", ", undefined", ", null", ", '0'", ", 0n", ", NaN", ", 1e99", ", Symbol('0')", ", arg('ms', 0)"])
+    row("sys.utcOffset('CET-1'" + ms + ")", "", "TypeError: utcOffset(tz, ms) needs a time in milliseconds since 1970");
+  row("sys.launch()", "", "TypeError: launch(name) needs a script path");
+  row("sys.launch(Symbol('/a'))", "", "no Symbol");
+  for (const path of ["'a'", "undefined", "'x'.repeat(127)", "'/a\\0' + 'x'.repeat(128)"]) row("sys.launch(" + path + ")", "", "undefined");
+  for (const path of ["'x'.repeat(128)", "'\\u00e9'.repeat(64)"]) row("sys.launch(" + path + ")", "", "RangeError: script path is too long");
+  row("sys.launch(arg('path', '/last.js'), arg('more'))", "path", "undefined");
+  row("sys.pin()", "", "TypeError: pin(path) needs a script path");
+  row("sys.pin(Symbol('/a'))", "", "no Symbol");
+  row("sys.pin(arg('path', '/a'), arg('more'))", "path", "true", "-pin=null +pin=/a");
+  row("sys.pin(arg('path', 'a'))", "path", NOT_ABSOLUTE);
+  for (const path of ["undefined", "''", "'flash:'", "'flash:a'", "'FLASH:/a'", "'x'.repeat(128)"]) row("sys.pin(" + path + ")", "", NOT_ABSOLUTE);
+  for (const path of ["flash:/a", "/a.upload-new", "/" + "x".repeat(126)]) row("sys.pin('" + path + "')", "", "true", "-pin=null +pin=" + path);
+  row("sys.pin('/a\\0' + 'x'.repeat(128))", "", "true", "-pin=null +pin=/a");
+  for (const path of ["'x'.repeat(127)", "'\\u00e9'.repeat(64)"]) row("(sys.pin('/a'), sys.pin('/' + " + path + "))", "", "false", "-pin=null +pin=/a");
+  row("sys.pinned(arg('more'))", "", "null");
+  row("sys.unpin(arg('more'))", "", "true");
+  row("(sys.pin('/a'), sys.unpin())", "", "true");
+  row("sys.onExit(hear, arg('more'))", "", "a function");
+  row("sys.onExit(hear)(arg('more'))", "", "undefined");
+  for (const fn of ["", "undefined", "null", "'f'", "({})", "arg('fn')"]) row("sys.onExit(" + fn + ")", "", "TypeError: onExit(fn) needs a function");
+
+  // ---- wifi, and a fetch() that is refused
+  row("wifi.status(arg('more'))", "", "connected,ssid,ip,rssi,saved,error,attempts");
+  row("wifi.save()", "", "TypeError: save(ssid, password) needs an ssid");
+  row("wifi.save(arg('ssid', 'other'), arg('password'), arg('more'))", "ssid password", "true", NET + "true,other,true,true,true,,0");
+  for (const [args, ssid] of [["'a', undefined", "a"], ["undefined", "undefined"], ["5, null", "5"], ["'a\\0b', 'c\\0d'", "a"]])
+    row("wifi.save(" + args + ")", "", "true", NET + "true," + ssid + ",true,true,true,,0");
+  row("wifi.save('')", "", "true", NET + "false,,false,false,true,,0");
+  row("(wifi.save(''), wifi.connect())", "", "false", NET + "false,,false,false,true,,0");
+  row("wifi.save(Symbol('a'), arg('password'))", "", "no Symbol");
+  row("wifi.save(arg('ssid', 'a'), Symbol('b'))", "ssid", "no Symbol");
+  once("wifi.save('a', arg('password', 'b', () => wifi.save('inner')))", "password", "true", NET + "true,a,true,true,true,,0");
+  row("wifi.connect(arg('more'))", "", "true");
+  row("wifi.forget(arg('more'))", "", "undefined", OFFLINE);
+  row("(wifi.forget(), wifi.connect())", "", "false", OFFLINE);
+  for (const fn of ["", "undefined", "null", "'f'", "({})", "arg('fn')"]) row("wifi.scan(" + fn + ")", "", "TypeError: scan(fn) needs a function");
+  row("fetch()", "", "TypeError: fetch(url) needs a url");
+  row("fetch(Symbol('http://a/'))", "", "no Symbol");
+  once("fetch(arg('url', 'http://a/', raise))", "url", "own");
+  once("(wifi.forget(), fetch(arg('url', 'http://a/', raise)))", "url", "own", OFFLINE);
+  once("(wifi.forget(), fetch(arg('url', 'http://a/')))", "url", "InternalError: not connected to wifi", OFFLINE);
+  once("fetch(arg('url', 'http://a/', () => wifi.forget()))", "url", "InternalError: not connected to wifi", OFFLINE);
+
+  // ---- console, which hands on nothing that is thrown
+  for (const name of ["log", "error"]) {
+    once("console." + name + "()", "", "undefined");
+    once("console." + name + "(arg('a'), arg('b', 1, raise), Symbol('c'), arg('d'))", "a b d", "undefined");
+  }
+
+  // A function that was added has to be given its rows.
+  for (const [name, all] of Object.entries({ fs, sys, wifi, console }))
+    for (const k of Object.getOwnPropertyNames(all))
+      if (typeof all[k] === "function" && !tried.some(code => code.includes(name + "." + k + "("))) wrong ??= "no row calls " + name + "." + k + "()";
+}
+
+// ---- what is answered later
+const why = url => fetch(url).then(() => "an answer", e => [e instanceof Error, e.name, ...Object.entries(e).flat()].join());
+const LATER = {
+  "a scan": [async () => {
+    let first, second, third, none, heard = 0;
+    const found = await new Promise(done => { first = wifi.scan(done, arg("more")); second = wifi.scan(() => heard++); none = outcome(() => wifi.scan()); });
+    await new Promise(done => wifi.scan(() => { third = wifi.scan(done); }));
+    const { ssid, rssi, open } = found[0];
+    return [first, second, none, third, heard, Object.keys(found[0]), typeof ssid, rssi < 0, typeof open].join();
+  }, "true,false,TypeError: scan(fn) needs a function,true,0,ssid,rssi,open,string,true,boolean"],
+  "a fetch": [async () => {
+    const p = fetch(arg("url", "http://a/\0b"), arg("more")), again = outcome(() => fetch(arg("second", "http://b/", () => wifi.forget())));
+    const { status, ok, body, ...more } = await p;
+    return [log, p instanceof Promise, again, status, ok, body, Object.keys(more)].join();
+  }, "url,second,true,InternalError: a fetch is already in flight,200,true,http://a/,"],
+  "its url, which starts another": [async () => {
+    let inner;
+    const outer = outcome(() => fetch(arg("url", "http://outer/", () => { inner = fetch("http://inner/"); })));
+    return outer + " " + (await inner).body;
+  }, "InternalError: a fetch is already in flight http://inner/"],
+  "a fetch after a fetch": [async () => (await fetch("http://a/").then(() => fetch("http://b/"))).body, "http://b/"],
+  "a fetch of what is no url": [() => why("ftp://a/"), "true,Error,message,bad url,status,-1000"],
+  "a fetch of a large answer": [() => why("http://large/"), "true,Error,message,response too large,status,-1001"],
+  "a url that is too long": [async () => (await fetch("http://" + "x".repeat(600))).body.length, 511],
+};
+(async () => {
+  for (const [what, [f, want]] of storage ? Object.entries(LATER) : []) {
+    reset();
+    log = [];
+    let got;
+    try { got = await f(); } catch (e) { got = e.name + ": " + e.message; }
+    if (got !== want) wrong ??= what + ": " + got + ", not " + want;
+  }
+  reset();
+  console.log("modules=" + (calls > (storage ? 700 : 200)) + " " + (wrong ?? "all as it says"));
+})();
+)JS";
+
+// What a console prints for a call. tools/test-lv-mock.mjs reads these too.
+const struct { const char *call, *line; } kPrinted[] = {
+    {"console.log()", ""},
+    {"console.log('a', 1, true, undefined, null, [1, [2]], 5n)", "a 1 true undefined null 1,2 5"},
+    {"console.error('a', '', 'b')", "a  b"},
+    {"console.log('a\\0b', 'c')", "a c"},
+    {"console.log('a', Symbol('s'), 'b')", "a b"},
+    {"console.log({ toString() { throw new Error('no'); } }, 'b')", " b"},
+};
+
+void every_call_is_taken_as_its_row_says() {
+  static fs::FS sd, flash;
+  for (const bool storage : {true, false}) {
+    const std::string name = storage ? "modules: " : "modules, without storage: ";
+    jsvm_set_filesystem(storage ? &sd : nullptr, storage ? &flash : nullptr);
+    const size_t base = host_heap_live_bytes();
+    const size_t mark = host_serial_mark();
+    check((name + "the script evaluates").c_str(), run_script(kModules));
+    for (int i = 0; i < 100 && !host_serial_contains_since(mark, "modules="); i++) deliver();
+    check_printed((name + "what a call converts, refuses, returns and changes is what its row has").c_str(), mark, "modules", "true all as it says");
+    finish();
+    check_eq((name + "nothing is leaked").c_str(), host_heap_live_bytes(), base);
+    const char *next = jsvm_take_pending_launch();
+    check_eq((name + "the last launch() counts").c_str(), std::string(next ? next : "") == (storage ? "/last.js" : ""), true);
+  }
+  jsvm_set_filesystem(nullptr, nullptr);
+  for (const auto &p : kPrinted) {
+    const size_t mark = host_serial_mark();
+    check((std::string("console: ") + p.call + " evaluates").c_str(), run_script((std::string("console.log('<'); ") + p.call + "; console.log('>');").c_str()));
+    check((std::string("console: what ") + p.call + " prints").c_str(),
+          host_serial_contains_since(mark, (std::string("<\n") + p.line + "\n>\n").c_str()));
+    finish();
+  }
+}
+
 String stored(const char *key) {
   Preferences p;
   p.begin("jsvm-wifi", true);
@@ -419,6 +802,8 @@ void saving_is_all_or_nothing() {
   jsvm_repl_line("wifi.save('open')");
   check("wifi: a network without one is saved", strcmp(stored("ssid").c_str(), "open") == 0);
   check("wifi: with an empty password", stored("pass").isEmpty());
+  jsvm_repl_line("wifi.save('open', undefined)");
+  check("wifi: which undefined is too", stored("pass").isEmpty());
   finish();
 }
 
@@ -544,6 +929,7 @@ int main() {
   a_loop_of_calls_is_ended_in_time();
   every_function_asks_or_is_fast();
   every_function_is_known();
+  every_call_is_taken_as_its_row_says();
   a_sketch_that_asks_itself_is_left_alone();
   the_board_sketch_chooses_the_server();
 

@@ -9,7 +9,12 @@
 
 class HTTPClient {
  public:
-  bool begin(const char *url) { url_ = String(url); return true; }
+  // The core takes these two protocols. What "large" answers is more than fetch() takes.
+  bool begin(const char *url) {
+    const std::string s(url);
+    url_ = String(s == "http://large/" ? std::string(128 * 1024 + 1, 'x').c_str() : url);
+    return s.rfind("http:", 0) == 0 || s.rfind("https:", 0) == 0;
+  }
   bool begin(NetworkClientSecure &, const char *url) { return begin(url); }
   void setTimeout(uint16_t) {}
   int GET() { return strncmp(url_.c_str(), "http://down/", 12) == 0 ? -1 : 200; }
