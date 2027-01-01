@@ -2,7 +2,7 @@
 //
 //   .\push.ps1 app\selftest.js -Dest /app.js -Until 'SELFTEST \d+ passed'
 //
-// or from the SD card, watching the monitor at 115200. Takes about 16 seconds and
+// or from the SD card, watching the monitor at 115200. Takes about 18 seconds and
 // ends with a SELFTEST line giving the count;
 // anything other than "0 failed" means the binding layer regressed.
 //
@@ -508,6 +508,48 @@ check("dropdown keeps its selection when given the options it has", () => {
   dd.set({ options: ["one", "two", "three"], value: 1 }).set({ options: ["one", "two", "three"] });
   return dd.value() === 1;
 });
+
+// Where the list is and how far it is scrolled cannot be read back: the host build sees that.
+// What a finger makes of a list that a script opens or closes is in tools/drive-check.ps1.
+const shown = lv.tabview(scr, { w: 200, h: 90, y: 24, bar: 20 });
+const [listTab, otherTab] = ["a", "b"].map(name => shown.addTab(name).set({ pad: 0 }));
+const opener = lv.dropdown(listTab, { options: ["one", "two", "three"], value: 1 });
+const second = lv.dropdown(listTab, { x: 100, w: 60 });
+const openerHeard = [];
+for (const e of ["ready", "cancel", "change"]) opener.on(e, () => openerHeard.push(e));
+await drawn();
+check("a dropdown's list opens and closes, which isOpen() says", () =>
+  [opener.isOpen(), opener.open() === opener, opener.isOpen(), opener.close() === opener, opener.isOpen()].join()
+    === "false,true,true,true,false");
+check("one list is open at a time", () =>
+  opener.open().isOpen() && second.open().isOpen() && !opener.isOpen() && !second.close().isOpen());
+check("other options, or the same again, leave an open list open and its selection as it was", () => {
+  const seen = [["one", "two", "three"], ["zero", "one", "two", "three"], "two"]
+    .map(options => { opener.open().set({ options }); return opener.isOpen() + " " + opener.value(); });
+  opener.close().set({ options: ["one", "two", "three"], value: 1 });
+  return seen.join() === "true 1,true 2,true 0" || seen.join();
+});
+for (const [name, away, back] of [
+  ["hidden", () => opener.set({ hidden: true }), () => opener.set({ hidden: false })],
+  ["in something hidden", () => listTab.set({ hidden: true }), () => listTab.set({ hidden: false })],
+  ["on another tab", () => shown.value(1), () => shown.value(0)],
+  ["disabled", () => opener.set({ disabled: true }), () => opener.set({ disabled: false })],
+]) {
+  check(`a dropdown that is ${name} has no list open, and opens none`, () => {
+    const was = opener.open().isOpen();
+    away();
+    const then = opener.isOpen(), again = opener.open().isOpen();
+    back();
+    return was && !then && !again && !opener.isOpen() && opener.open().close() === opener;
+  });
+}
+opener.open().set({ x: 1000 });
+await pause(100);
+check("nor does one that is moved out of sight", () => !opener.isOpen() && !opener.open().isOpen());
+check("none of which raises an event", () => openerHeard.length === 0 || openerHeard.join());
+check("only a dropdown has a list to open", () =>
+  ["open", "close", "isOpen"].every(method => { try { otherTab[method](); } catch (e) { return e instanceof TypeError; } }));
+shown.delete();
 
 // Whether a roller goes round cannot be read back, so what these see of `infinite` is
 // that the selection comes through it.

@@ -591,7 +591,7 @@ static void widget_set_text(lv_obj_t *obj, const char *text) {
 // the one .on() may add first of all: see EventHub in jsvm_core.cpp. So everything
 // a textarea, a tabview, a keyboard, a dropdown, a slider, a roller, an arc, a spinner or
 // a chart needs is put on it by js_lv_make().
-static lv_obj_t *g_muted = nullptr;  // the textarea being set, the dropdown being refitted, or end_press()'s
+static lv_obj_t *g_muted = nullptr;  // the textarea being set, a dropdown that the layer opens or closes, or end_press()'s
 
 static void mute_event_cb(lv_event_t *e) {
   if (lv_event_get_current_target(e) == g_muted) lv_event_stop_processing(e);
@@ -613,6 +613,8 @@ static void tabview_scrolled_cb(lv_event_t *e) {
   lv_event_stop_processing(e);
 }
 
+static void close_list_out_of_sight();  // a dropdown's, which can be on any tab
+
 // A `value` past the last tab shows the last one, and is kept in user_data, one higher so
 // that 0 is none, for the tabs that are still to be added: a tabview has none when it is
 // made. What a person picks or a script says after that takes its place.
@@ -621,7 +623,9 @@ static void tabview_select(lv_obj_t *obj, int32_t tab) {
   lv_obj_set_user_data(obj, tab > last ? reinterpret_cast<void *>(static_cast<uintptr_t>(tab) + 1) : nullptr);
   const uint32_t held = static_cast<uint32_t>(LV_MAX(0, LV_MIN(tab, last)));
   // Not when it is there already, or a finger that is swiping would lose the pages.
-  if (held != lv_tabview_get_tab_active(obj)) lv_tabview_set_active(obj, held, LV_ANIM_OFF);
+  if (held == lv_tabview_get_tab_active(obj)) return;
+  lv_tabview_set_active(obj, held, LV_ANIM_OFF);
+  close_list_out_of_sight();
 }
 
 static void tabview_change_cb(lv_event_t *e) {
@@ -1125,9 +1129,11 @@ static void list_hold_on_screen(lv_obj_t *dropdown) {
 // "cancel", which LVGL does check. The one that waits is kept in user_data.
 //
 // LVGL closes a dropdown's list whenever the dropdown loses the focus, and raises "cancel"
-// then even if the list is closed. So whether its "ready" has come is kept there too, and
-// only the "cancel" after one is a script's to hear.
-static constexpr uintptr_t kListOpen = 0x10000;  // above every event code
+// then even if the list is closed. So only the "cancel" of g_open is a script's to hear.
+static lv_obj_t *g_open = nullptr;  // the dropdown whose list is open, whoever opened it
+static lv_point_t g_open_scroll;    // how far the screen was scrolled then
+
+static void dropdown_close(lv_obj_t *obj);
 
 static void postpone_event_cb(lv_event_t *e) {
   static char again;  // its address marks an event as raised here
@@ -1138,19 +1144,29 @@ static void postpone_event_cb(lv_event_t *e) {
   const bool too_early = lv_obj_check_type(obj, &lv_dropdown_class)
                              ? code == LV_EVENT_READY || code == LV_EVENT_CANCEL
                              : code == LV_EVENT_VALUE_CHANGED;
-  const uintptr_t kept = reinterpret_cast<uintptr_t>(lv_obj_get_user_data(obj));
+  const uintptr_t waiting = reinterpret_cast<uintptr_t>(lv_obj_get_user_data(obj));
+  if (code == LV_EVENT_DELETE && obj == g_open) g_open = nullptr;
   if (too_early) {
     lv_event_stop_processing(e);
+    const bool muted = obj == g_muted, was_open = obj == g_open;
     if (code == LV_EVENT_READY) {  // LVGL is about to size the list, less what it is scrolled past
+      // Another can be open still, if a script opened it while the finger was on its way here.
+      if (g_open && !was_open) dropdown_close(g_open);
+      g_open = obj;
+      // New options open a list again that is open, and the screen can have been scrolled since.
+      if (!was_open) g_open_scroll = {lv_obj_get_scroll_x(lv_obj_get_screen(obj)), lv_obj_get_scroll_y(lv_obj_get_screen(obj))};
       lv_obj_t *list = lv_dropdown_get_list(obj);
       lv_obj_scroll_to_x(list, 0, LV_ANIM_OFF);
       lv_obj_set_style_max_width(list, LV_PCT(100), LV_PART_MAIN);
     }
     // The list has just been hidden. One that reached into the padding of the screen let a
     // finger scroll that by as much.
-    if (code == LV_EVENT_CANCEL && (kept & kListOpen)) lv_obj_readjust_scroll(lv_obj_get_screen(obj), LV_ANIM_OFF);
-    if (obj == g_muted || (code == LV_EVENT_CANCEL && !(kept & kListOpen))) return;
-    lv_obj_set_user_data(obj, reinterpret_cast<void *>(code | (code == LV_EVENT_READY ? kListOpen : 0)));
+    if (code == LV_EVENT_CANCEL && was_open) {
+      g_open = nullptr;
+      lv_obj_readjust_scroll(lv_obj_get_screen(obj), LV_ANIM_OFF);
+    }
+    if (muted || (code == LV_EVENT_CANCEL && !was_open)) return;
+    lv_obj_set_user_data(obj, reinterpret_cast<void *>(static_cast<uintptr_t>(code)));
     return;
   }
 
@@ -1168,9 +1184,8 @@ static void postpone_event_cb(lv_event_t *e) {
     default:  // LVGL may still be in the middle: it raises others while it opens a list
       return;
   }
-  const uintptr_t waiting = kept & ~kListOpen;
   if (!waiting) return;
-  lv_obj_set_user_data(obj, reinterpret_cast<void *>(kept & kListOpen));
+  lv_obj_set_user_data(obj, nullptr);
   if (waiting == LV_EVENT_READY) list_hold_on_screen(obj);
   lv_obj_send_event(obj, static_cast<lv_event_code_t>(waiting), &again);  // may delete obj
 }
@@ -1381,11 +1396,7 @@ static void set_disabled(lv_obj_t *obj, bool disabled) {
   }
   lv_obj_add_style(obj, &kDisabled, static_cast<lv_style_selector_t>(LV_PART_MAIN) | static_cast<lv_style_selector_t>(LV_STATE_DISABLED));
   lv_obj_add_state(obj, LV_STATE_DISABLED);
-  if (!lv_obj_check_type(obj, &lv_dropdown_class) || !lv_dropdown_is_open(obj)) return;
-  g_muted = obj;
-  lv_dropdown_close(obj);
-  g_muted = nullptr;
-  lv_obj_set_user_data(obj, reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(lv_obj_get_user_data(obj)) & ~kListOpen));
+  if (obj == g_open) dropdown_close(obj);
 }
 
 // A one-line textarea is as tall as its line. LVGL does that by writing over the height,
@@ -1496,6 +1507,72 @@ static void end_presses(lv_obj_t *obj, const Prop<bool> &hide, const Prop<bool> 
     if ((hidden && is_in(whole_of(on), obj)) || (untouchable && whole_of(on) == obj) ||
         (untouchable && scrolled && scrolled != obj && whole_of(scrolled) == obj) || (held && scrolled == obj))
       end_press(in);
+  }
+}
+
+// ---------------------------------------------------------------- opening and closing a list
+
+// What the layer does to a list is no person's doing, so neither of these raises anything.
+
+// A finger that is on the dropdown or its list would close what has just been opened, or the
+// other way round, when it lifts. And a list that was thrown scrolls on, open or not.
+static void dropdown_let_go(lv_obj_t *obj) {
+  lv_obj_t *list = lv_dropdown_get_list(obj);
+  for (lv_indev_t *in = lv_indev_get_next(nullptr); in; in = lv_indev_get_next(in)) {
+    const bool down = in->state != LV_INDEV_STATE_RELEASED;
+    if (down && in->pointer.act_obj && whole_of(in->pointer.act_obj) == obj) end_press(in);
+    else if (!in->pointer.act_obj && in->pointer.scroll_obj == list) lv_indev_reset(in, list);
+  }
+}
+
+static void dropdown_close(lv_obj_t *obj) {
+  dropdown_let_go(obj);
+  g_muted = obj;
+  lv_dropdown_close(obj);
+  g_muted = nullptr;
+}
+
+// Whether any of a dropdown is on the panel. A list moves along when the screen scrolls, as a
+// person does to see more of it, so that counts for nothing while it is open.
+static bool dropdown_in_sight(lv_obj_t *obj) {
+  lv_obj_update_layout(obj);
+  lv_obj_t *screen = lv_obj_get_screen(obj);
+  lv_area_t seen = obj->coords;
+  for (lv_obj_t *in = obj; in != screen; in = lv_obj_get_parent(in))
+    if (lv_obj_has_flag(in, LV_OBJ_FLAG_HIDDEN) || !lv_area_intersect(&seen, &seen, &in->coords)) return false;
+  if (obj == g_open) lv_area_move(&seen, lv_obj_get_scroll_x(screen) - g_open_scroll.x, lv_obj_get_scroll_y(screen) - g_open_scroll.y);
+  return lv_area_intersect(&seen, &seen, &screen->coords);
+}
+
+// Not where a person could not open it either.
+static void dropdown_open(lv_obj_t *obj) {
+  if (obj == g_open || lv_obj_has_state(obj, LV_STATE_DISABLED) || !dropdown_in_sight(obj)) return;
+  dropdown_let_go(obj);
+  // After a "press" LVGL takes the focus from what that finger was on last, and a dropdown that
+  // loses it closes its list. jsvm_follow_open_list() gives it to this one when the pass is over.
+  for (lv_indev_t *in = lv_indev_get_next(nullptr); in; in = lv_indev_get_next(in))
+    if (in->type == LV_INDEV_TYPE_POINTER && in->pointer.last_pressed == obj) in->pointer.last_pressed = nullptr;
+  g_muted = obj;
+  lv_dropdown_open(obj);
+  g_muted = nullptr;
+  list_hold_on_screen(obj);
+}
+
+// LVGL has the list on the screen, and tells it nothing of what becomes of its dropdown.
+static void close_list_out_of_sight() {
+  if (g_open && !dropdown_in_sight(g_open)) dropdown_close(g_open);
+}
+
+// LVGL closes a list when its dropdown loses the focus, which a finger gives to what it is
+// put down on. So a dropdown that a script has opened is given it here, and not in the call
+// that opens it, which can be from a handler that LVGL runs as it gives the focus away.
+void jsvm_follow_open_list() {
+  close_list_out_of_sight();
+  for (lv_indev_t *in = lv_indev_get_next(nullptr); g_open && in; in = lv_indev_get_next(in)) {
+    lv_obj_t *last = in->pointer.last_pressed;
+    if (in->type != LV_INDEV_TYPE_POINTER || last == g_open) continue;
+    in->pointer.last_pressed = g_open;
+    if (last) lv_obj_send_event(last, LV_EVENT_DEFOCUSED, in);
   }
 }
 
@@ -1824,6 +1901,7 @@ static void apply_props(lv_obj_t *obj, const Props &p) {
   // After every prop above that takes a widget's touch away, whichever it was.
   if (p.hidden.given || p.clickable.given || p.knob.given || p.scroll.given || p.disabled.given)
     end_presses(obj, p.hidden, p.clickable, p.knob, p.scroll, p.disabled);
+  if (p.hidden.given && p.hidden.v) close_list_out_of_sight();
 }
 
 // ---------------------------------------------------------------- what the props cost
@@ -2095,6 +2173,36 @@ static const char *made_of_parts(lv_obj_t *obj) {
   return nullptr;
 }
 
+// dropdown.open() — opens its list as a tap does, but for the events.
+static JSValue js_widget_open(JSContext *ctx, JSValueConst this_val, int, JSValueConst *) {
+  lv_obj_t *obj = jsvm_arg_widget(ctx, this_val);
+  if (!obj) return JS_EXCEPTION;
+  if (!lv_obj_check_type(obj, &lv_dropdown_class))
+    return JS_ThrowTypeError(ctx, "open() only works on lv.dropdown widgets");
+  if (!jsvm_lvgl_room(ctx, JsvmLvglUse::kChange)) return JS_EXCEPTION;
+  dropdown_open(obj);
+  return JS_DupValue(ctx, this_val);
+}
+
+// dropdown.close() — asks for no room in LVGL's heap: what it takes of that is next to
+// nothing and does not add up, and a list can be closed when there is none left too.
+static JSValue js_widget_close(JSContext *ctx, JSValueConst this_val, int, JSValueConst *) {
+  lv_obj_t *obj = jsvm_arg_widget(ctx, this_val);
+  if (!obj) return JS_EXCEPTION;
+  if (!lv_obj_check_type(obj, &lv_dropdown_class))
+    return JS_ThrowTypeError(ctx, "close() only works on lv.dropdown widgets");
+  if (obj == g_open) dropdown_close(obj);
+  return JS_DupValue(ctx, this_val);
+}
+
+static JSValue js_widget_is_open(JSContext *ctx, JSValueConst this_val, int, JSValueConst *) {
+  lv_obj_t *obj = jsvm_arg_widget(ctx, this_val);
+  if (!obj) return JS_EXCEPTION;
+  if (!lv_obj_check_type(obj, &lv_dropdown_class))
+    return JS_ThrowTypeError(ctx, "isOpen() only works on lv.dropdown widgets");
+  return JS_NewBool(ctx, obj == g_open);
+}
+
 // widget.clean() — delete all children (their event bindings are released by
 // the LV_EVENT_DELETE hooks).
 static JSValue js_widget_clean(JSContext *ctx, JSValueConst this_val, int, JSValueConst *) {
@@ -2166,6 +2274,7 @@ static JSValue js_widget_index(JSContext *ctx, JSValueConst this_val, int argc, 
   if (!obj) return JS_EXCEPTION;
   if (argc < 1) return JS_NewInt32(ctx, static_cast<int32_t>(lv_obj_get_index(obj)));
   lv_obj_move_to_index(obj, n);
+  close_list_out_of_sight();  // a tab's page that is moved leaves the tab to another
   return JS_DupValue(ctx, this_val);
 }
 
@@ -2392,6 +2501,9 @@ void js_install_lv(JSContext *ctx) {
   JS_SetPropertyStr(ctx, wproto, "addTab", JS_NewCFunction(ctx, js_widget_add_tab, "addTab", 1));
   JS_SetPropertyStr(ctx, wproto, "push", JS_NewCFunction(ctx, js_widget_push, "push", 1));
   JS_SetPropertyStr(ctx, wproto, "target", JS_NewCFunction(ctx, js_widget_target, "target", 1));
+  JS_SetPropertyStr(ctx, wproto, "open", JS_NewCFunction(ctx, js_widget_open, "open", 0));
+  JS_SetPropertyStr(ctx, wproto, "close", JS_NewCFunction(ctx, js_widget_close, "close", 0));
+  JS_SetPropertyStr(ctx, wproto, "isOpen", JS_NewCFunction(ctx, js_widget_is_open, "isOpen", 0));
   JS_SetPropertyStr(ctx, wproto, "clean", JS_NewCFunction(ctx, js_widget_clean, "clean", 0));
   JS_SetPropertyStr(ctx, wproto, "delete", JS_NewCFunction(ctx, js_widget_delete, "delete", 0));
   JS_SetPropertyStr(ctx, wproto, "index", JS_NewCFunction(ctx, js_widget_index, "index", 1));

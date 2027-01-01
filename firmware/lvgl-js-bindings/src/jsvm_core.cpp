@@ -1106,6 +1106,7 @@ void jsvm_pump() {
   if (!g_rt) return;
   follow_heard_press();
   run_jobs();
+  jsvm_follow_open_list();  // after the last of the script that could have hidden it
   end_timer_pass();
 }
 

@@ -61,6 +61,7 @@ const only = m => [...(model.classesOfMethod.get(m) ?? [])].sort();
 eq(only("push"), ["chart"], "push() is chart-only");
 eq(only("add"), ["list"], "add() is list-only");
 eq(only("addTab"), ["tabview"], "addTab() is tabview-only");
+for (const m of ["open", "close", "isOpen"]) eq(only(m), ["dropdown"], `${m}() is dropdown-only`);
 eq(only("target"), ["keyboard"], "target() is keyboard-only, its textarea guard being on the argument");
 
 // The methods that work on anything must not pick up a restriction, or every

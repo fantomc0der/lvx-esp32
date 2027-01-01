@@ -312,6 +312,8 @@ void every_kind() {
     {"infinite roller", "w.roller.set({ infinite: true, value: 2 })", "roller", "\"text\":\"d\",\"value\":2}"},
     {"dropdown", "w.dropdown.set({ options: ['a', 'bc', 'd'], value: 1 })", "dropdown", "\"text\":\"bc\",\"value\":1,\"open\":false}"},
     {"dropdown at its last", "w.dropdown.value(2)", "dropdown", "\"text\":\"d\",\"value\":2,\"open\":false}"},
+    {"dropdown that is open", "w.dropdown.open()", "dropdown", "\"text\":\"d\",\"value\":2,\"open\":true}"},
+    {"dropdown that was", "w.dropdown.close()", "dropdown", "\"text\":\"d\",\"value\":2,\"open\":false}"},
     {"textarea", "w.textarea.set({ value: 'typed' })", "textarea", "\"text\":\"typed\"}"},
     {"empty textarea", "w.textarea.set({ value: '', placeholder: 'name' })", "textarea", "\"text\":\"\"}"},
     {"password", "w.textarea.set({ password: true, value: 'se\u00B0ret' })", "textarea", ",\"password\":6}"},
@@ -735,6 +737,14 @@ void two_fingers(const char *order, Person &person, const char *heard) {
   check((at + "one opened in the middle of a tap").c_str(), !widget(kOpen).empty());
   person.tap(240, 30);
   check((at + "closes as well").c_str(), widget(kOpen).empty());
+  // And one that no finger opened, by either.
+  repl("d.open(); 0");
+  person.tap(240, 120);
+  check((at + "one that the script opened closes there").c_str(), widget(kOpen).empty());
+  repl("d.open(); 0");
+  check((at + "opened again").c_str(), !widget(kOpen).empty());
+  answer(kElsewhere);
+  check((at + "closes here").c_str(), widget(kOpen).empty());
 }
 
 // ---------------------------------------------------------------- under the finger

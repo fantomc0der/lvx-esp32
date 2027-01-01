@@ -7,7 +7,7 @@
 # does for a person. Then it goes through the launcher to the Vitals app, which has to be
 # in /apps, and back by the firmware's corner button. It ends with
 #
-#   DRIVECHECK 68 passed, 0 failed
+#   DRIVECHECK 80 passed, 0 failed
 #
 # The exit code is 0 if none failed and 1 otherwise, or push.ps1's when the push failed.
 #
@@ -163,6 +163,34 @@ try {
     $dropdown = Find-Widget { $_.kind -eq 'dropdown' }
     Assert-Equal 'a tap beside an open list closes it' "$($dropdown.value) $($dropdown.open)" '2 False'
     Assert-Equal 'and is a cancel' (Ask 'take()') 'dropdown:ready dropdown:cancel'
+
+    # ---- a list that the script opens or closes
+    Assert-Equal 'a script opens it' (Ask 'colors.open().isOpen()') 'true'
+    Assert-Equal 'which the tree says' (Find-Widget { $_.kind -eq 'dropdown' }).open 'True'
+    $rows = Find-Widget { $_.kind -eq 'dropdown-list' -and -not $_.hidden }
+    $row = "$([int]($rows.x + 20)) $([int][Math]::Floor($rows.y + $rows.h / 6))"
+    Assert-Equal 'and no event' (Ask 'take()') ''
+    Touch "tap $row"
+    Assert-Equal 'a finger picks a row of it' (Ask 'take()') 'dropdown:cancel dropdown:change=0'
+    $null = Ask 'colors.open()'
+    Touch 'tap 10 165'
+    Assert-Equal 'or closes it with a tap beside it' (Ask "take() + ' ' + colors.isOpen()") 'dropdown:cancel false'
+    $null = Ask 'colors.value(2).open()'
+    Touch "down $row"
+    $null = Ask 'colors.close()'
+    Touch 'up'
+    Assert-Equal 'one that closes under a finger has nothing picked' (Ask "take() + ' ' + colors.value() + ' ' + colors.isOpen()") ' 2 false'
+    foreach ($way in @(@('hidden', 'colors.set({ hidden: true })', 'colors.set({ hidden: false })'), @('on another tab', 'tabs.value(1)', 'tabs.value(0)'))) {
+        Touch "tap $(Center $dropdown)"
+        Assert-Equal 'a tap opens it again' (Ask "take() + ' ' + colors.isOpen()") 'dropdown:ready true'
+        $null = Ask $way[1]
+        $lists = @(Get-BoardTree | Where-Object { $_.kind -eq 'dropdown-list' -and -not $_.hidden })
+        Assert-Equal "with the dropdown $($way[0]) there is no list" $lists.Count 0
+        Touch "tap $row"
+        $null = Ask $way[2]
+        Assert-Equal 'nor anything to pick where it was' (Ask "colors.value() + ' ' + colors.isOpen()") '2 false'
+        $null = Ask 'take()'
+    }
 
     # ---- a widget that deletes itself under the finger
     $gone = Find-Widget { $_.text -eq 'Delete me' }
