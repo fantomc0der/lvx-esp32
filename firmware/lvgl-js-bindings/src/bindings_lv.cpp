@@ -501,13 +501,13 @@ static bool read_props(JSContext *ctx, JSValueConst props, const lv_obj_class_t 
   in.flag("fixedDigits", &p->fixed_digits);
   in.pair("range", &p->range);
   in.value("value", cls, &p->value);
-  in.number("pad", &p->pad);
-  in.number("radius", &p->radius);
+  in.held_number("pad", &p->pad);
+  in.held_number("radius", &p->radius);
   in.flag("scroll", &p->scroll);
   in.flag("hidden", &p->hidden);
   in.word("flex", kFlexFlows, &p->flex);
   in.flex_align("flexAlign", &p->flex_align);
-  in.number("border", &p->border);
+  in.held_number("border", &p->border);
   in.color("borderColor", &p->border_color);
   in.flag("clickable", &p->clickable);
   in.theme_word("textAlign", kTextAligns, &p->text_align);
@@ -944,7 +944,6 @@ static bool hold_radius(lv_draw_task_t *t) {
     hold(&fill->radius);
   } else if (lv_draw_border_dsc_t *border = lv_draw_task_get_border_dsc(t)) {
     hold(&border->radius);
-    return border->width >= 0;  // or its inner edge has the larger radius, and nothing shows
   } else if (const lv_draw_box_shadow_dsc_t *shadow = lv_draw_task_get_box_shadow_dsc(t)) {
     const int32_t half = LV_MIN(lv_area_get_width(&t->area), lv_area_get_height(&t->area)) / 2 + shadow->spread;
     return LV_MIN(shadow->radius, half) + shadow->width <= kMaxShadowCorner;
@@ -1248,6 +1247,11 @@ static void set_background(lv_obj_t *obj, const Themed<Fill> &bg) {
 // More than a panel is wide, and far from where the sum over many children would not fit in
 // LVGL's coordinates.
 static constexpr int32_t kMaxGap = 1000;
+
+// The same for what goes round a widget. LVGL adds both sides of it to sizes and places, and
+// draws a border on round corners line by line, those off the screen included, in a call that
+// no limit on scripts can end.
+static constexpr int32_t kMaxEdge = 1000;
 
 // Between the children of a flex layout, and between its lines if it wraps.
 static void set_gap(lv_obj_t *obj, const Themed<int32_t> &gap) {
@@ -1725,8 +1729,9 @@ static void apply_props(lv_obj_t *obj, const Props &p) {
   }
 
   if (p.value.given && !lv_obj_check_type(obj, &lv_textarea_class)) widget_set_value(obj, p.value.v);
-  if (p.pad.given) lv_obj_set_style_pad_all(obj, p.pad.v, 0);
-  if (p.radius.given) lv_obj_set_style_radius(obj, p.radius.v, 0);
+  if (p.pad.given) lv_obj_set_style_pad_all(obj, LV_CLAMP(-kMaxEdge, p.pad.v, kMaxEdge), 0);
+  // Below 0 LVGL draws past the widget. hold_radius() sees to the other end.
+  if (p.radius.given) lv_obj_set_style_radius(obj, LV_MAX(0, p.radius.v), 0);
   if (p.scroll.given) lv_obj_set_flag(obj, LV_OBJ_FLAG_SCROLLABLE, p.scroll.v);
   if (p.hidden.given) lv_obj_set_flag(obj, LV_OBJ_FLAG_HIDDEN, p.hidden.v);
 
@@ -1746,7 +1751,7 @@ static void apply_props(lv_obj_t *obj, const Props &p) {
 
   if (p.gap.given) set_gap(obj, p.gap.v);
 
-  if (p.border.given) lv_obj_set_style_border_width(obj, p.border.v, 0);
+  if (p.border.given) lv_obj_set_style_border_width(obj, LV_CLAMP(0, p.border.v, kMaxEdge), 0);
   if (p.border_color.given) lv_obj_set_style_border_color(obj, p.border_color.v, 0);
 
   if (p.indicator_color.given) indicator_set_color(obj, p.indicator_color.v);

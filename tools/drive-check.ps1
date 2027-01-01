@@ -7,7 +7,7 @@
 # does for a person. Then it goes through the launcher to the Vitals app, which has to be
 # in /apps, and back by the firmware's corner button. It ends with
 #
-#   DRIVECHECK 65 passed, 0 failed
+#   DRIVECHECK 68 passed, 0 failed
 #
 # The exit code is 0 if none failed and 1 otherwise, or push.ps1's when the push failed.
 #
@@ -76,10 +76,11 @@ function Get-Row([string]$Text) {
     throw "there is no row '$Text'"
 }
 
-# A point on the ring of an arc of 100, clockwise from its right.
+# A point on the ring of a square arc, clockwise from its right.
 function On-Ring($Arc, [int]$Angle) {
     $turn = $Angle * [Math]::PI / 180
-    return "$([int]($Arc.x + 50 + 44 * [Math]::Cos($turn))) $([int]($Arc.y + 50 + 44 * [Math]::Sin($turn)))"
+    $half = $Arc.w / 2
+    return "$([int]($Arc.x + $half + ($half - 6) * [Math]::Cos($turn))) $([int]($Arc.y + $half + ($half - 6) * [Math]::Sin($turn)))"
 }
 
 function Start-Script {
@@ -274,6 +275,19 @@ try {
     Assert-Board 'a drag that starts on a column scrolls the list' ($list.beyond[1] -ge 60) "$($list.beyond)"
     $heard = Ask 'take()'
     Assert-Board 'and is no click' ($heard -cnotmatch 'click') $heard
+
+    # ---- a dial at -32768, LVGL's mark for one that was given no value
+    $tab = Find-Widget { $_.kind -eq 'button' -and $_.part -and $_.text -eq 'Turn' }
+    Touch "tap $(Center $tab)"
+    Start-Sleep -Milliseconds 700
+    $null = Ask 'take()'
+    $low = Find-Widget { $_.kind -eq 'arc' -and $_.w -eq 66 }
+    Assert-Equal 'a dial can be at -32768' $low.value -32768
+    Touch "hold $(On-Ring $low 270) 1000"
+    $steps = [int[]]@([regex]::Matches((Ask 'take()'), 'low:change=(-\d+)') | ForEach-Object { $_.Groups[1].Value })
+    Assert-Board 'and a finger turns it up from there' ($steps.Count -ge 3 -and $steps[0] -lt -32740 -and "$steps" -ceq "$($steps | Sort-Object)") "$steps"
+    $value = (Find-Widget { $_.kind -eq 'arc' -and $_.w -eq 66 }).value
+    Assert-Board 'as far as the middle, where the finger is' ($value -ge -32721 -and $value -le -32715) $value
 
     # ---- what the board refuses
     Assert-Equal 'a tap off the screen is refused' (Invoke-Board "touch tap $($size[0]) 5").Answer "[touch] refused tap $($size[0]) 5: that is not on the screen"

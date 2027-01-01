@@ -484,6 +484,21 @@ check("visibleRows outside 1 to 1000 is the nearest of the two", () => {
   r.delete();
   return got.join() === "1000,1000,1000,1000,1000,1,1" || got.join();
 });
+// bounds() is the room inside both, and LVGL makes a roller as high as its rows and its border.
+check("a border is held to 0 to 1000, and a pad to -1000 to 1000", () => {
+  const r = lv.roller(scr, { options: ["a", "b"], border: 0, pad: 0, visibleRows: 1, hidden: true });
+  const { x, y, h } = r.bounds(), got = [];
+  for (const border of [7, 1001, 2 ** 28, 2 ** 30, 3e9, -50, -(2 ** 31)]) {
+    const b = r.set({ border, visibleRows: 1 }).bounds();
+    got.push(b.x - x, b.y - y, b.h - h);
+  }
+  r.set({ border: 0, visibleRows: 1 });
+  for (const pad of [1001, 3e9, -5, -1001, -3e9]) got.push(r.set({ pad }).bounds().x - x);
+  r.delete();
+  const both = n => [n, n, 0];
+  const want = [7, 1000, 1000, 1000, 1000, 0, 0].flatMap(both).concat(1000, 1000, -5, -1000, -1000);
+  return got.join() === want.join() || got.join();
+});
 
 const dd = lv.dropdown(forms, { options: ["one", "two", "three"], value: 2 });
 check("dropdown takes options and a selection in one call", () => dd.value() === 2);

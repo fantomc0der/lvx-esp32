@@ -594,7 +594,7 @@ it("false is no value for a prop that takes a word, a pair or \"theme\", and 0 f
   for (const k of ["pad", "border", "x", "maxLength", "brightness"]) {
     const { w, update } = mountTag("obj", { [k]: 5 });
     update({ [k]: false });
-    eq(w.props[k], false, `${k} is sent, for the board to take as 0`);
+    eq(+w.props[k], 0, `${k} is sent, for the board to take as 0`);
   }
   const { flow, w, update } = mountTag("obj", { flex: "column", flexAlign: "center" });
   update({ flex: false, flexAlign: "center" });

@@ -69,8 +69,9 @@ Accepted at creation and via `.set(props)`. Unknown keys are ignored (scripts sh
 | `visibleRows`, `infinite` | roller only: how many rows show, from 1 to 1000 (one outside that is the nearest), and whether it wraps around. Each can be set alone, and new `options` leave both [as they are](#what-a-picker-has-selected) |
 | `brightness` | led only: how bright it is while it is on, 0–255, and a number outside that is held to it. 255 until set |
 | `duration`, `sweep` | spinner only: milliseconds per turn, and the arc's length in degrees |
-| `pad`, `radius` | style shorthands, pixels. A corner is never rounder than [a radius of 921](#round-parts-of-something-huge) |
-| `border`, `borderColor` | border width (pixels) and color |
+| `pad` | pixels between the edge of a widget, its border included, and what is in it, on all four sides, from -1000 to 1000 (one outside that is the nearest). Less than 0 gives the content more room than the widget has |
+| `radius` | how round the corners are, in pixels: 0 or less is square, and half of the shorter side is as round as it gets. A corner is never rounder than [a radius of 921](#round-parts-of-something-huge) |
+| `border`, `borderColor` | border width in pixels, from 0 to 1000 (one outside that is the nearest), and color |
 | `scroll` | boolean: whether a drag scrolls what does not fit. [What it starts as](#touch-and-scrolling) depends on the widget |
 | `clickable` | boolean: whether the widget takes touches. Most do [until told otherwise](#touch-and-scrolling), a plain `lv.obj` included. An arc also needs [its knob](#an-arcs-knob) |
 | `disabled` | boolean, `false` until set: grays out a button, list row, slider, switch, arc, checkbox, roller, dropdown or textarea and [lets nobody use it](#disabled). Does nothing on the other kinds |
