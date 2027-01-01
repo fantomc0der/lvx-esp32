@@ -19,6 +19,7 @@
 
 #include "stubs/FS.h"
 #include "stubs/Preferences.h"
+#include "fat_path.h"
 #include "write_file.h"
 
 using namespace host_test;
@@ -791,6 +792,72 @@ void fs_exists_of_a_file_that_cannot_be_opened() {
   g_sd.host_clear();
 }
 
+// What kModules in test_wifi.cpp cannot show on the fakes: the short name that is made for a
+// long one, a card that a PC has written to, errors, and what is read for the answer.
+void fs_names_that_fatfs_takes_for_another() {
+  const auto lay = [] {
+    g_sd.host_clear();
+    g_flash.host_clear();
+    jsvm_set_filesystem(&g_sd, &g_flash);
+  };
+  lay();
+  const char kTry[] = R"JS(
+    const ask = p => [fs.exists(p), fs.read(p), fs.size(p), fs.remove(p), ...[() => fs.write(p, "n"), () => fs.append(p, "n"), () => fs.mkdir(p), () => fs.rename("/other", p)].map(f => {
+      try { return f(); } catch (e) { return e.name === "TypeError" && /same short name/.test(e.message); }
+    })].join();
+  )JS";
+  const std::string made = std::string(kTry) + "fs.write('/other', 'o');\n", refused = "false,,,false,true,true,true,true";
+  expect_output("fs: the short name of a long one leads nowhere, and is taken",
+                (made + "fs.write('/cafe-list.txt', '1'); fs.write('/cafe-lisbon.txt', '2'); fs.write('/a.b.c', '3'); fs.write('/\\u0436\\u0443\\u043a.txt', '4');\n"
+                 "console.log('short=' + ['/CAFE-L~1.TXT', '/cafe-l~2.txt', '/ab~1.c', '/___~1.txt'].map(ask).join(' '));").c_str(),
+                ("short=" + refused + " " + refused + " " + refused + " " + refused).c_str());
+  expect_output("fs: and the long ones have what they had",
+                "console.log('long=' + ['/cafe-list.txt', '/cafe-lisbon.txt', '/a.b.c', '/\\u0436\\u0443\\u043a.txt', '/other'].map(p => fs.read(p)));", "long=1,2,3,4,o");
+
+  // A PC keeps the accent in the short name, so it can write both. FatFs takes the first that
+  // fits, and that is the other one for the name with the accent.
+  lay();
+  expect_output("fs: a card with both, before the other is there", "console.log('pc=' + fs.write('/cafe.txt', 'plain'));", "pc=true");
+  g_sd.host_written_by_a_pc("/caf\u00e9.txt", "CAF\x90    TXT", "accent");
+  check("fs: FatFs gives the first of the two for the second", g_sd.open("/caf\u00e9.txt").size() == 5);
+  expect_output("fs: the second of them leads nowhere, and is taken",
+                (made + "console.log('second=' + ask('/caf\\u00e9.txt'));").c_str(), ("second=" + refused).c_str());
+  expect_output("fs: and the first is as it was", "console.log('first=' + fs.read('/cafe.txt'));", "first=plain");
+
+  // With an error on the way nobody knows, so nothing is done and nothing is denied.
+  lay();
+  expect_output("fs: a file before the errors", "fs.mkdir('/d'); console.log('before=' + fs.write('/d/f', 'x'));", "before=true");
+  for (const bool opens : {false, true}) {
+    for (const char *call : {"fs.exists('/d/f') === true", "fs.exists('/none') === true", "fs.read('/d/f') === null", "fs.size('/d/f') === null", "fs.list('/d') === null", "fs.isDir('/d') === false",
+                             "fs.write('/d/f', 'new') === false", "fs.append('/d/f', 'new') === false", "fs.remove('/d/f') === false", "fs.mkdir('/n') === false",
+                             "fs.rename('/d/f', '/d/long name') === false", "fs.rename('/d/f', '/n') === false"}) {
+      const auto fail = [&](int error) { opens ? g_sd.host_fail_readdir(error) : g_sd.host_fail_opendir(error); };
+      fail(EIO);
+      expect_output((std::string("fs: an error of ") + (opens ? "readdir" : "opendir") + ", and " + call).c_str(), (std::string("console.log('io=' + (") + call + "));").c_str(), "io=true");
+      fail(0);
+    }
+  }
+  g_sd.host_fail_opendir(EIO);
+  expect_output("fs: a name that is no short one needs no folder", "console.log('long=' + fs.write('/a long name', 'x'));", "long=true");
+  g_sd.host_fail_opendir(0);
+  expect_output("fs: and the file is as it was", "console.log('after=' + [fs.read('/d/f'), fs.list('/d')]);", "after=x,f");
+
+  // A folder is read for a name that has the form of a short one, and for no other.
+  const struct { const char *path; int folders; } kRead[] = {
+      {"/a", 1}, {"/tasks.js", 1}, {"/abcdefgh.abc", 1}, {"/abcdefghi.abc", 0}, {"/abcdefghi", 0}, {"/abcdefgh.abcd", 0}, {"/tasks.json", 0}, {"/a.b.c", 0}, {"/.a", 0}, {"/.abc.a", 0}, {"/ a", 0}, {"/a b", 0},
+      {"/a.b c", 0}, {"/a.. ", 1}, {"/a+b", 0}, {"/a,b", 0}, {"/a;b", 0}, {"/a=b", 0}, {"/a[b", 0}, {"/a]b", 0}, {"/a~1", 1}, {"/!#$%&'()", 1}, {"/!#$%&'()-", 0}, {"/)-@^_`{}", 1}, {"/)-@^_`{}~", 0},
+      {"/a*b", 0}, {"/a:b", 0}, {"/a?b", 0}, {"/a\"b", 0}, {"/a<b", 0}, {"/a>b", 0}, {"/a|b", 0}, {"/a\x7f", 0}, {"/.", 0}, {"/..", 0}, {"/", 0}, {"//", 0},
+      {"/\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9.\u00e9\u00e9\u00e9", 1}, {"/\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9", 0}, {"/\u00ff", 1}, {"/\u0178", 0}, {"/\u0436", 0}, {"/a\u20ac", 0}, {"/\u00f1", 1}, {"/\U0001f600", 0},
+      {"/d/f", 2}, {"/d/f.html", 1}, {"/d//f/", 2}, {"/d\\f", 2}, {"/a long name/f", 0}, {"/d/d/f", 2},
+  };
+  for (const auto &row : kRead) {
+    const size_t before = g_sd.host_dirs_read();
+    jsvm_follow_path(g_sd, row.path, false);
+    check_eq((std::string("fs: folders read for ") + row.path).c_str(), static_cast<int>(g_sd.host_dirs_read() - before), row.folders);
+  }
+  g_sd.host_clear();
+}
+
 void fs_size_and_rename() {
   g_sd.host_clear();
   g_flash.host_clear();
@@ -1142,6 +1209,7 @@ int main() {
   the_file_in_the_docs_that_is_replaced_as_a_whole();
   fs_read_that_comes_up_short();
   fs_exists_of_a_file_that_cannot_be_opened();
+  fs_names_that_fatfs_takes_for_another();
   fs_size_and_rename();
 
   const int rc = report("test_modules");

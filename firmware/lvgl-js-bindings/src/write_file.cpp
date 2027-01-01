@@ -18,6 +18,8 @@
 #include <algorithm>
 #include <vector>
 
+#include "fat_path.h"
+
 const char kJsvmControlCharInPath[] = "path has a control character in it, and the filesystem would end it there";
 
 bool jsvm_has_control_char(const char *text, size_t len) {
@@ -29,9 +31,7 @@ const char *jsvm_path_refusal(const char *path, size_t len, size_t most) {
   return len > most ? "path is too long, and the filesystem would cut it" : nullptr;
 }
 
-// The path as open() and stat() take it, for the caller to free. Null if the filesystem is
-// not mounted, or without memory: a script decides how long the path is.
-static char *full_path(fs::FS &fs, const char *path) {
+char *jsvm_full_path(fs::FS &fs, const char *path) {
   const char *mount = fs.mountpoint();
   if (!mount) return nullptr;
   const size_t mount_len = strlen(mount);
@@ -47,7 +47,7 @@ static char *full_path(fs::FS &fs, const char *path) {
 // has ENOENT for a name or a folder that is not there, and EINVAL for a name that no file can
 // have. Anything else is an error on the way there.
 bool jsvm_may_exist(fs::FS &fs, const char *path) {
-  char *full = full_path(fs, path);
+  char *full = jsvm_full_path(fs, path);
   if (!full) return true;
   struct stat st;
   const bool gone = stat(full, &st) != 0 && (errno == ENOENT || errno == EINVAL);
@@ -92,7 +92,7 @@ static bool write_in_place(const char *full, const char *data, size_t len, size_
 }
 
 bool jsvm_write_file(fs::FS &fs, const char *path, const char *data, size_t len, bool append, size_t sector) {
-  char *full = full_path(fs, path);
+  char *full = jsvm_full_path(fs, path);
   if (!full) return false;
   bool ok = false;
   if (!append && len && write_in_place(full, data, len, sector, &ok)) {
@@ -186,8 +186,9 @@ void jsvm_finish_files(fs::FS &fs, const char *dir, const char *prefix) {
     path.remove(path.length() - strlen(over ? kOver : kNew));
     // Not with jsvm_may_exist(): an old file that is there and cannot be opened must not cost
     // the new one, which may be the only one that can be read. rename() replaces nothing, so
-    // both stay then, and the next start tries again.
-    const bool whole = over && !fs.exists(path.c_str());
+    // both stay then, and the next start tries again. So do they if what is found there is
+    // another file, which has the same short name.
+    const bool whole = over && (jsvm_follow_path(fs, path.c_str(), false) != JsvmPath::kNamed || !fs.exists(path.c_str()));
     const bool ok = whole ? fs.rename(temp.c_str(), path.c_str()) : fs.remove(temp.c_str());
     Serial.printf("[app] an upload to %s%s was cut off, %s%s\n", prefix, path.c_str(),
                   whole ? "putting the new file in place" : "removing what came of it", ok ? "" : " FAILED");

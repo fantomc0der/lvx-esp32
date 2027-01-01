@@ -207,6 +207,31 @@ void every_slow_native_call() {
   )JS", "in");
 }
 
+// One call is enough in a large folder too, since it is read through for the name.
+void a_folder_too_large_to_read() {
+  const struct { int files; bool ended; } rows[] = {{200, false}, {400, true}};
+  for (const auto &row : rows) {
+    const std::string name = "a folder of " + std::to_string(row.files) + " files";
+    g_sd.mkdir("/many");
+    for (int i = 0; i < row.files; i++) g_sd.open(("/many/f" + std::to_string(i)).c_str(), FILE_WRITE).write(reinterpret_cast<const uint8_t *>("x"), 1);
+    const size_t mark = host_serial_mark();
+    check((name + ": evaluates").c_str(), run_script((std::string(kAt) + "sys.onExit(() => at('left'));\n"
+          "lv.timer(20, () => { at('in'); try { fs.exists('/many/last'); } catch (e) { at('caught'); } at('out'); }, { once: true });").c_str()));
+    const int64_t before = jsvm_uptime_ms();
+    g_sd.host_readdir_takes(20000);
+    host_tick(40);
+    g_sd.host_readdir_takes(0);
+    const int64_t took = jsvm_uptime_ms() - before;
+    if (row.ended && (took < 5000 || took > 6000)) bad((name + ": in time").c_str(), std::to_string(took) + " ms");
+    else ok((name + ": in time").c_str());
+    check_eq((name + (row.ended ? ": is ended" : ": is read")).c_str(), jsvm_script_ended(), row.ended);
+    check_trail(name, mark, row.ended ? "in" : "in,out");
+    jsvm_stop();
+    host_settle();
+  }
+  g_sd.host_clear();
+}
+
 // A font that takes 10 us for each character, on a clock that no script reads.
 bool slow_glyph_cb(const lv_font_t *font, lv_font_glyph_dsc_t *out, uint32_t letter, uint32_t next) {
   static int n = 0;
@@ -614,6 +639,7 @@ int main() {
   every_loop_from_every_place();
   every_slow_native_call();
   a_text_too_long_to_measure();
+  a_folder_too_large_to_read();
   where_it_was_is_reported();
   one_inside_another();
   the_others_of_the_same_pass();

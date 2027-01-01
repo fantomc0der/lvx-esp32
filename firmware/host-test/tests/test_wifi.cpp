@@ -513,7 +513,7 @@ for (const [call, nothing, before, after, puts] of [
     for (const path of ["'flash:/x.upload-new'", "'/d/f\\tx'", "'/' + 'x/'.repeat(512)"]) row(at(path), "", NO_STORAGE);
     continue;
   }
-  for (const path of ["'/none/f'", "'/d/f/x'", "'/d/f/'  + 'x'", "'/a*b'", "'/a:b'", "'/a?b'", "'/a\"b'", "'/a<b'", "'/a>b'", "'/a|b'", "'/a\\x7fb'",
+  for (const path of ["'/none/f'", "'/d/f/x'", "'/d/f/'  + 'x'", "'/a*b'", "'/a*b/f'", "'/a:b'", "'/a?b'", "'/a\"b'", "'/a<b'", "'/a>b'", "'/a|b'", "'/a\\x7fb'",
                       "'/\\x7fb'", "'/d/\\x7f'", "'/a\\ud800b'", "'/d/.'", "'/d/../n'", "'/...'",
                       // A name has at most 255 units of UTF-16, and a dot at its end is one of them.
                       "'/' + 'x'.repeat(256)", "'/' + 'x'.repeat(255) + '.'", "'/' + '\\u00e9'.repeat(256)", "'/' + '\\u{1f600}'.repeat(128)",
@@ -593,7 +593,7 @@ if (storage) {
     ["fs.rename('/d/f', 'flash:/n')", "", "false"],
     ["fs.rename('flash:/f', '/n')", "", "false"],
     // How FAT takes a name.
-    ["fs.read('//d\\\\F. /')", "", '"text"'],
+    ["fs.read('//d\\\\F. ')", "", '"text"'],
     ["fs.size('FLASH:/f'.toLowerCase())", "", "5"],
     ["fs.exists('/D/F')", "", "true"],
     ["fs.list('/D//')", "", "[empty,f]"],
@@ -608,7 +608,7 @@ if (storage) {
     ["fs.write('/' + '\\u00e9'.repeat(128), 't')", "", "true", "+/" + "\u00e9".repeat(128) + "=t"],
     ["fs.write('/' + '\\u00e9'.repeat(255), 't')", "", "true", "+/" + "\u00e9".repeat(255) + "=t"],
     ["fs.mkdir('/' + '\\u{1f600}'.repeat(127) + 'x')", "", "true", "+/" + "\u{1f600}".repeat(127) + "x/"],
-    ["(fs.write('/\\u00e9', 't'), fs.read('/\\u00c9'))", "", '"t"', "+/\u00e9=t"],
+    ["(fs.write('/d/\\u00e9', 't'), fs.read('/d/\\u00c9'))", "", '"t"', "+/d/\u00e9=t"],
     ["(fs.write('/\\u0436', 't'), fs.append('/\\u0416.', 't'))", "", "true", "+/\u0436=tt"],
     ["(fs.write('/\\u00ff', 't'), fs.exists('/\\u0178'))", "", "true", "+/\u00ff=t"],
     ["(fs.write('/\\u00df', 't'), fs.exists('/\\u1e9e'))", "", "false", "+/\u00df=t"],
@@ -620,6 +620,49 @@ if (storage) {
     ["fs.rename('/d/f', '/D/F')", "", "true", "-/d/f=text +/d/F=text"],
     ["fs.rename('/d/f', '/E')", "", "false"],
   ]) row(...args);
+  // Two names with one short name, which FatFs finds a file by as well. The one that is there
+  // stays what it is, whatever is asked of the other.
+  const TAKEN = "TypeError: another file or folder there has the same short name, and the filesystem cannot hold both";
+  const pairs = all => all.flatMap(([a, b]) => [[a, b], [b, a]]);
+  for (const [a, b] of pairs([
+    ["cafe.txt", "caf\u00e9.txt"], ["u", "\u00fa"], ["\u00f9", "\u00fa"], ["uber.js", "\u00fcber.js"], ["i", "\u0131"], ["c", "\u00e7"], ["o", "\u00f8"], ["y", "\u00fd"],
+    ["x.e", "x.\u00e9"], ["cafeabcd.txt", "caf\u00e9abcd.txt"], ["Cafe", "CAF\u00c9"], ["a-b_c~1", "\u00e1-b_c~1"],
+  ])) {
+    const made = "fs.write('/" + a + "', 't')", B = "'/" + b + "'", file = "+/" + a + "=t";
+    row("(" + made + ", [fs.exists(" + B + "), fs.read(" + B + "), fs.size(" + B + "), fs.list(" + B + "), fs.isDir(" + B + "), fs.remove(" + B + "), fs.rename(" + B + ", '/n')].join())", "", '"false,,,,false,false,false"', file);
+    for (const call of ["fs.write(" + B + ", 'n')", "fs.append(" + B + ", 'n')", "fs.mkdir(" + B + ")", "fs.rename('/d/f', " + B + ")", "fs.rename('/none', " + B + ")", "fs.rename('flash:/f', " + B + ")", "fs.rename('/" + a + "/', " + B + ")"])
+      row("(" + made + ", " + call + ")", "", TAKEN, file);
+    row("(" + made + ", [fs.write(" + B + " + '/', 'n'), fs.rename('/d/f', " + B + " + '/')].join())", "", '"false,false"', file);
+    row("(" + made + ", fs.rename('/" + a + "', " + B + "))", "", "true", "+/" + b + "=t");
+    const folder = "fs.mkdir('/" + a + "'), fs.write('/" + a + "/f', 't')", files = "+/" + a + "/ +/" + a + "/f=t", below = "'/" + b + "/f'";
+    row("(" + folder + ", [fs.exists(" + B + "), fs.isDir(" + B + " + '/'), fs.list(" + B + "), fs.read(" + below + "), fs.write(" + below + ", 'n'), fs.write('/" + b + "/n', 'n'), fs.mkdir('/" + b + "/n'), fs.rename('/d/f', '/" + b + "/n'), fs.remove(" + below + ")].join())",
+        "", '"false,false,,,false,false,false,false,false"', files);
+    for (const call of ["fs.write(" + B + ", 'n')", "fs.mkdir(" + B + ")", "fs.mkdir(" + B + " + '/')", "fs.rename('/" + a + "', " + B + ")"]) row("(" + folder + ", " + call + ")", "", TAKEN, files);
+  }
+  // And two that are two: a letter that keeps its accent or is in no short name, and names that
+  // lose something else by it, which are looked for by the long name only.
+  for (const [a, b] of pairs([
+    ["n", "\u00f1"], ["ae", "\u00e6"], ["s", "\u00df"], ["ss", "\u00df"], ["s", "\u0161"], ["zhuk.txt", "\u0436\u0443\u043a.txt"], ["abc", "\u03b1\u03b2\u03b3"], ["cafe-list.txt", "caf\u00e9-list.txt"], ["cafeabcde.txt", "caf\u00e9abcde.txt"],
+    ["e.html", "\u00e9.html"], ["ca fe", "ca f\u00e9"], ["ca+e", "ca+\u00e9"], ["e.b.c", "\u00e9.b.c"], [".e", ".\u00e9"], ["a.b", "a.b.c"], ["ab", "a.b"], ["e\u20ac", "\u00e9\u20ac"],
+  ])) row("[fs.write('/" + a + "', 't'), fs.write('/" + b + "', 'n'), fs.read('/" + a + "'), fs.remove('/" + b + "')].join()", "", '"true,true,t,true"', "+/" + a + "=t");
+  row("[fs.write('/u', 't'), fs.write('flash:/\\u00fa', 'n'), fs.write('/d/\\u00fa', 'n'), fs.remove('/u')].join()", "", '"true,true,true,true"', "+/d/\u00fa=n +flash:/\u00fa=n");
+
+  // A slash at the end: a folder, or nothing. Each after a listing of that folder, since the
+  // board's stat() takes what that was the last to see for a file with this path.
+  for (const end of ["/", "//", "\\\\", "/\\\\/"]) for (const [call, folder, file] of [
+    ["fs.exists(P)", "true", "false"], ["fs.isDir(P)", "true", "false"], ["fs.list(P)", "[empty,f]", "null"], ["fs.mkdir(P)", "true", "false"], ["fs.read(P)", "null", "null"], ["fs.size(P)", "null", "null"],
+    ["fs.remove(P)", "false", "false"], ["fs.write(P, 't')", "false", "false"], ["fs.append(P, 't')", "false", "false"], ["fs.rename(P, '/n')", "false", "false"], ["fs.rename('flash:/f', 'flash:/n' + '" + end + "')", "false", "false"],
+  ]) {
+    row("(fs.list('/d'), " + call.replace("P", "'/d" + end + "'") + ")", "", folder);
+    row("(fs.list('/d'), " + call.replace("P", "'/d/f" + end + "'") + ")", "", file);
+  }
+  row("fs.remove('/e/')", "", "true", "-/e/");
+  row("fs.mkdir('/e/n/')", "", "true", "+/e/n/");
+  for (const call of ["fs.write('/d/n/', 't')", "fs.append('/d/n/', 't')", "fs.rename('/d/f', '/d/n/')", "fs.exists('/d/n/')", "fs.write('//', 't')"]) row(call, "", "false");
+  for (const root of ["/", "//", "flash:/", "flash://"]) row("[fs.isDir('" + root + "'), fs.exists('" + root + "'), fs.mkdir('" + root + "'), fs.list('" + root + "').length > 0].join()", "", '"true,true,true,true"');
+  // What a look at a folder left behind is not taken for what is there.
+  row("(fs.write('/a.txt', 't'), fs.read('/a.txt'), fs.remove('/a.txt'), fs.exists('/a.txt'))", "", "false");
+
   // A conversion can change what the call is about, which is looked up only after the last.
   for (const args of [
     ["fs.read(arg('path', '/d/f', () => fs.write('/d/f', 'new')))", "path", '"new"', "-/d/f=text +/d/f=new"],

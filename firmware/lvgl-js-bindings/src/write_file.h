@@ -29,6 +29,11 @@ extern const char kJsvmControlCharInPath[];  // what is said of a path that has 
 // is asked of a filesystem. The path is as for jsvm_write_file().
 const char *jsvm_path_refusal(const char *path, size_t len, size_t most = kJsvmMaxPath);
 
+// The path as open() and stat() take it, for the caller to free. Null if the filesystem is
+// not mounted, or without memory: a script decides how long the path is. The path is as for
+// jsvm_write_file().
+char *jsvm_full_path(fs::FS &fs, const char *path);
+
 // Writes len bytes to the file, or adds them at its end. The path is absolute and has
 // no "flash:" in front. True means that the filesystem took every byte and closed the
 // file without an error, or that the file held just these bytes already. After a false the

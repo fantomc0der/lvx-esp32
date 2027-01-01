@@ -1253,21 +1253,69 @@ check("a name has 255 units and a path 1024 bytes, and case does not count", () 
 
 await pause();
 
-// FatFs compares the short names as well, and those have no accents. tools/lv-mock.mjs does not.
-check("a short name with an accent is the one without", () => {
+// FatFs finds a file by its short name too, which has no accents, and by the one it makes for a
+// long name. The first of each pair is there, and the last says whether the second leads nowhere.
+check("a path leads to the file it names, or to none", () => {
   if (!fs.available()) return new Skip("no storage");
-  const d = "/selftest-names", said = [];
+  const d = "/selftest-names", wrong = [];
+  const is = (what, got, want) => { if (got !== want) wrong.push(`${what}: ${got}`); };
+  const taken = f => { try { return f(); } catch (e) { return /same short name/.test(e.message) && e instanceof TypeError; } };
   fs.mkdir(d);
-  for (const [a, b] of [["cafe.txt", "caf\u00e9.txt"], ["\u00fcber.js", "uber.js"], ["i", "\u0131"], ["cafebabe1", "caf\u00e9babe1"]]) {  // check-js-api: undrawable character on purpose
-    fs.write(d + "/" + a, "old");
-    fs.write(d + "/" + b, "new");
-    said.push(fs.read(d + "/" + a));
-    fs.remove(d + "/" + a);
-    fs.remove(d + "/" + b);
+  fs.write(d + "/other", "other");
+  for (const [a, b, none] of [["cafe.txt", "caf\u00e9.txt", true], ["caf\u00e9.txt", "cafe.txt", true], ["\u00fcber.js", "uber.js", true], ["i", "\u0131", true], ["cafe-list.txt", "CAFE-L~1.TXT", true], ["\u0436\u0443\u043a.txt", "___~1.txt", true],  // check-js-api: undrawable character on purpose
+    ["cafebabe1", "caf\u00e9babe1", false], ["n", "\u00f1", false], ["a.b", "a.b.c", false]]) {  // check-js-api: undrawable character on purpose
+    const what = `${escape(b)} beside ${escape(a)}`, p = d + "/" + a, q = d + "/" + b;
+    fs.write(p, "old");
+    if (none) {
+      is(what, [fs.exists(q), fs.read(q), fs.size(q), fs.isDir(q), fs.list(q), fs.remove(q), fs.rename(q, d + "/n")].join(), "false,,,false,,false,false");
+      is(what + ", put there", [() => fs.write(q, "new"), () => fs.append(q, "new"), () => fs.mkdir(q), () => fs.rename(d + "/other", q)].map(taken).join(), "true,true,true,true");
+    } else {
+      is(what, [fs.write(q, "new"), fs.read(q), fs.remove(q)].join(), "true,new,true");
+    }
+    is(what + ", the first", fs.read(p), "old");
+    fs.remove(p);
   }
-  if (said.join() !== "new,new,new,old") return said.join();
-  return fs.remove(d) || "the folder is not empty";
+  const long = d + "/" + "\u00e9".repeat(128);  // check-js-api: undrawable character on purpose
+  fs.write(long, "old");
+  const short = fs.list(d).find(name => name !== "other");
+  is("a name of 256 bytes by what fs.list() gives", short.length < 9 && fs.read(d + "/" + short), "old");
+  fs.remove(long);
+  fs.write(d + "/cafe", "old");
+  is("a file that gets an accent", fs.rename(d + "/cafe", d + "/caf\u00e9") && fs.list(d).sort().join(), "caf\u00e9,other");  // check-js-api: undrawable character on purpose
+  is("nothing is left", fs.remove(d + "/caf\u00e9") && fs.remove(d + "/other") && fs.remove(d), true);  // check-js-api: undrawable character on purpose
+  return wrong.length === 0 || wrong.join("; ");
 });
+
+// Each after a listing, since ESP-IDF's stat() takes what that was the last to see for a file
+// with this path.
+check("a path with a slash at the end is that of a folder", () => {
+  if (!fs.available()) return new Skip("no storage");
+  const d = "/selftest-slash", f = d + "/f", wrong = [];
+  const is = (what, got, want) => { if (got !== want) wrong.push(`${what}: ${got}`); };
+  fs.mkdir(d);
+  fs.write(f, "old");
+  for (const end of ["/", "//", "\\"]) {
+    for (const [what, call, folder, file] of [
+      ["list", p => String(fs.list(p)), "f", "null"], ["isDir", fs.isDir, true, false], ["exists", fs.exists, true, false], ["mkdir", fs.mkdir, true, false],
+      ["read", fs.read, null, null], ["size", fs.size, null, null], ["write", p => fs.write(p, "new"), false, false], ["append", p => fs.append(p, "new"), false, false],
+      ["rename", p => fs.rename(p, d + "/n"), false, false], ["rename to", p => fs.rename(f, p), false, false], ["remove", fs.remove, false, false],
+    ]) {
+      fs.list(d);
+      is(`${what} of a folder with ${end}`, call(d + end), folder);
+      fs.list(d);
+      is(`${what} of a file with ${end}`, call(f + end), file);
+    }
+  }
+  is("a new file", fs.write(d + "/n/", "new"), false);
+  is("the file", fs.read(f), "old");
+  is("the folder", fs.list(d).join(), "f");
+  fs.remove(f);
+  is("a file that is gone", fs.exists(f), false);
+  is("remove of an empty folder", fs.remove(d + "/"), true);
+  return wrong.length === 0 || wrong.join("; ");
+});
+
+await pause();
 
 // Three things go through the filesystem in parts: a text, what is added to it, and the read.
 check("fs.write and fs.append store a long text whole", () => {

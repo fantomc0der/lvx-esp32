@@ -654,6 +654,76 @@ void a_path_that_would_be_cut() {
   }
 }
 
+// FatFs finds a file by its short name as well, which has no accents. What runs, is written and
+// is removed is what was named, or nothing. So it is with a slash at the end, which only the path
+// of a folder can have.
+void a_path_that_leads_to_another() {
+  const std::string it = "/apps/it.js", accent = "/apps/ít.js", old = "console.log('up=old');";
+  const std::string taken = "[fs] another file or folder there has the same short name, and the filesystem cannot hold both\n";
+  const std::string slash = "[fs] path ends in a slash, and only that of a folder can\n";
+  for (fs::FS *f : {&g_sd, &g_flash}) for (const bool first : {false, true}) {
+    const std::string at = f == &g_sd ? "" : "flash:", there = first ? accent : it, other = first ? it : accent;
+    const std::string name = "another, " + at + other + " for " + there + ": ", dir = "/ápps";
+    boot(kLauncher, nullptr);
+    put(there, old, *f);
+    const std::string before = names("/apps", *f);
+    check_text(name + "the filesystem here takes one for the other", read(other.c_str(), *f) + names(dir.c_str(), *f), old + before);
+    // Sends this, which has one answer and changes nothing.
+    const auto refused = [&](const std::string &what, const std::string &text, const std::string &answer, const std::string &why = "") {
+      f->host_cut_after(100);
+      const size_t mark = host_serial_mark();
+      send(text);
+      check_eq((name + what + " changes nothing").c_str(), static_cast<int>(f->host_cut_after(SIZE_MAX)), 100);
+      check_eq((name + what + " says so").c_str(), times(mark, answer), 1);
+      check_eq((name + what + " says why").c_str(), times(mark, taken) + times(mark, slash), why.empty() ? 0 : times(mark, why));
+      check_eq((name + what + " says why once").c_str(), why.empty() ? 1 : times(mark, why), 1);
+      check_text(name + what + " leaves the launcher", current(), "/app.js");
+    };
+    const auto failed = [&](const std::string &path) { return "[app] write to " + at + path + " FAILED\n"; };
+    refused("an upload", upload(at + other, "1;"), failed(other), taken);
+    refused("an upload to the other folder", upload(at + dir + "/new.js", "1;"), failed(dir + "/new.js"), taken);
+    refused("an upload to a folder below it", upload(at + dir + "/more/new.js", "1;"), failed(dir + "/more/new.js"), taken);
+    refused("an upload with a slash", upload(at + there + "/", "1;"), failed(there + "/"), slash);
+    refused("a new upload with a slash", upload(at + "/apps/new.js/", "1;"), failed("/apps/new.js/"), slash);
+    refused("an upload to a folder with a slash", upload(at + "/apps/", "1;"), failed("/apps/"), slash);
+    refused("rm", "rm " + at + other + "\n", "[fs] rm " + at + other + " FAILED\n");
+    refused("rm in the other folder", "rm " + at + dir + "/" + there.substr(6) + "\n", "[fs] rm " + at + dir + "/" + there.substr(6) + " FAILED\n");
+    refused("rm with a slash", "rm " + at + there + "/\n", "[fs] rm " + at + there + "/ FAILED\n");
+    refused("ls", "ls " + at + dir + "\n", "[fs] " + at + dir + " is not a directory\n");
+    size_t mark = host_serial_mark();
+    send("ls " + at + "/apps\nls " + at + "/apps/\nls " + at + "/apps\\\n");
+    check_eq((name + "ls takes a slash").c_str(), times(mark, "  " + there.substr(6) + " "), 3);
+    for (const std::string &path : {at + other, at + there + "/"}) {
+      mark = host_serial_mark();
+      jsvm_app_request(path.c_str());
+      turn();
+      check_eq((name + "a launch of " + path + " finds nothing").c_str(), times(mark, "[app] " + path + " not found\n"), 1);
+      check_eq((name + "and runs nothing").c_str(), times(mark, "up=old\n"), 0);
+      check_text(name + "but the launcher", current(), "/app.js");
+    }
+    jsvm_set_pinned_app((at + other).c_str());
+    mark = start();
+    check_eq((name + "nor does a pin").c_str(), times(mark, "[app] " + at + other + " not found\n"), 1);
+    jsvm_set_pinned_app(nullptr);
+    check_text(name + "all is as it was", names("/apps", *f) + read(there.c_str(), *f), before + old);
+
+    // Cut off before its old file was removed, and then a PC gave that another name.
+    put(other + ".upload-over", "2;", *f);
+    mark = start();
+    check_eq((name + "a start cannot put a new file in its place").c_str(), times(mark, "[app] an upload to " + at + other + " was cut off, putting the new file in place FAILED\n"), 1);
+    check_text(name + "and keeps both", read((other + ".upload-over").c_str(), *f) + read(there.c_str(), *f), "2;" + old);
+    f->remove((other + ".upload-over").c_str());
+    f->mkdir("/apps/empty");
+    mark = host_serial_mark();
+    send("rm " + at + "/apps/empty/\n");
+    check_eq((name + "rm takes the slash of a folder").c_str(), times(mark, "[fs] rm " + at + "/apps/empty/ ok\n"), 1);
+  }
+  boot(nullptr, nullptr);
+  put("/ápp.js", kLauncher);
+  start();
+  check_text("another: the launcher is what it is called", current(), "built-in");
+}
+
 // A folder can have one all the same: made on a PC, or by firmware that did not refuse it.
 void a_folder_that_has_such_a_name() {
   for (fs::FS *f : {&g_sd, &g_flash})
@@ -748,8 +818,12 @@ void an_upload_that_meets_a_file_it_cannot_open() {
     lay(false, false);
     f->host_fail_lookup(EIO);
     mark = send_it();
-    check_eq((where + "a path that cannot be looked up is named").c_str(), times(mark, in_the_way(path)), 1);
+    check_eq((where + "a path that cannot be followed is refused").c_str(), times(mark, "[fs] the filesystem gives an error for that path\n"), 1);
     check_text(where + "and nothing is written", names("/apps", *f), "");
+    f->host_fail_lookup(EIO, 2);
+    mark = send_it();
+    check_eq((where + "a path that cannot be looked up is named").c_str(), times(mark, in_the_way(path)), 1);
+    check_text(where + "and nothing is written either", names("/apps", *f), "");
     lay(true, false);
     f->host_fail_lookup(EIO);
     mark = send_it();
@@ -988,6 +1062,7 @@ int main() {
   what_a_start_finishes();
   a_name_that_is_the_firmwares();
   a_path_that_would_be_cut();
+  a_path_that_leads_to_another();
   a_folder_that_has_such_a_name();
   an_upload_that_meets_a_file_it_cannot_open();
   a_script_that_is_read_short();
