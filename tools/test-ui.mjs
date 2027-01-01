@@ -5764,6 +5764,9 @@ it("the built tasks app saves nothing over a store that it could not read", asyn
   const open = fs.fail("open");
   eq(await use(files, fs), { rows: 5, started: stored, tapped: stored, said: [LEFT] }, "one that cannot be opened");
   open();
+  const shut = [fs.fail("read"), fs.fail("size")];
+  eq(await use(files, fs), { rows: 5, started: stored, tapped: stored, said: [LEFT] }, "one that can be opened again when the app would save");
+  for (const undo of shut) undo();
   const again = await use(files, fs);
   eq([again.rows, again.started, again.said], [1, stored, []], "the next start reads it");
   eq(JSON.parse(again.tapped), [{ id: 9, text: "From storage", done: true }], "and saves");
