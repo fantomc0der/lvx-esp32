@@ -470,7 +470,7 @@ it("what fs, sys, wifi, fetch and console make of a call is what the host test f
     clockSet(1798761600000);
     const said = () => printed.filter(line => line.startsWith("modules="));
     new Function("fs", "sys", "wifi", "fetch", "console", script)(
-      fs, sys, wifi, makeFetch(url => ({ status: 200, body: url === "http://large/" ? "x".repeat(128 * 1024 + 1) : url }), wifi), makeConsole(line => printed.push(line)));
+      fs, sys, wifi, makeFetch(url => ({ status: +(/^http:\/\/status\/(.*)/.exec(url)?.[1] ?? 200), body: url === "http://large/" ? "x".repeat(128 * 1024 + 1) : url }), wifi), makeConsole(line => printed.push(line)));
     for (let i = 0; i < 100 && !said().length; i++) { deliver(); await new Promise(r => setImmediate(r)); }
     eq(said(), ["modules=true all as it says"], storage ? "with storage" : "without");
   }
@@ -1249,7 +1249,7 @@ it("an exit handler cannot launch, and the app after it can", () => {
 it("launch() is given the path as the board takes it, and a pin is there for the next app", () => {
   const launched = [];
   const sys = makeSys({ launch: path => { launched.push(path); return true; } });
-  eq([sys.launch({ toString: () => "/a.js\0x" }), sys.launch(5)], [undefined, undefined], "nothing is returned");
+  eq([sys.launch({ toString: () => "/a.js" }), sys.launch(5)], [undefined, undefined], "nothing is returned");
   eq(launched, ["/a.js", "5"]);
   let late;
   sys.onExit(() => { try { sys.launch("x".repeat(128)); } catch (e) { late = e.message; } });
@@ -1908,9 +1908,15 @@ it("write(), append(), rename() and mkdir() refuse the names of an upload, as on
   eq(fs.write("/x.upload-new.js", ""), true, "one that only looks like it");
 });
 
-it("the check of the fs table that runs on the board passes here as well", () => {
-  const [, body] = readFileSync("app/selftest.js", "utf8").match(/check\("fs calls give back what the docs say", \(\) => \{\r?\n([^]*?)\n\}\);/);
-  eq(new Function("fs", body)(makeFs()), true);
+it("the checks of fs and of its names that run on the board pass here as well", () => {
+  const selftest = readFileSync("app/selftest.js", "utf8");
+  const threw = fn => { try { fn(); return false; } catch { return true; } };
+  for (const name of ["fs calls give back what the docs say", "a path that the filesystem would cut is refused, and the file it would be cut to is left alone",
+                      "a name has 255 units and a path 1024 bytes, and case does not count"]) {
+    const fs = makeFs();
+    const body = selftest.split(`check("${name}", () => {\n`)[1].split("\n});")[0];
+    eq([new Function("fs", "threw", `{ ${body} }`)(fs, threw), fs.files, fs.dirs], [true, {}, {}], name);
+  }
 });
 
 it("size() counts bytes, and rename() stays on one filesystem and keeps the listings right", () => {

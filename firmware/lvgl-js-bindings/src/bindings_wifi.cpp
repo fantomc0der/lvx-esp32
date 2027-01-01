@@ -23,6 +23,7 @@
 #if JSVM_WITH_WIFI
 
 #include "wifi_retry.h"
+#include "write_file.h"
 
 #include <atomic>
 
@@ -492,8 +493,11 @@ static JSValue js_fetch(JSContext *ctx, JSValueConst, int argc, JSValueConst *ar
   // Ahead of the checks, because it can run script that calls fetch() itself.
   JsvmText url;
   if (!url.read(ctx, argv[0]) || !jsvm_in_time(ctx)) return JS_EXCEPTION;
+  // HTTPClient sends a URL as it is, so a line break in it would begin a header.
+  const size_t len = url.length();
+  if (jsvm_has_control_char(url.c_str(), len))
+    return JS_ThrowTypeError(ctx, "fetch(url) takes no url with a control character in it");
   // The start of a URL is a request for something else.
-  const size_t len = strlen(url.c_str());
   if (len >= sizeof(g_fetch_url))
     return JS_ThrowTypeError(ctx, "fetch(url) takes a url of at most %u bytes, and this one has %u",
                              (unsigned)(sizeof(g_fetch_url) - 1), (unsigned)len);

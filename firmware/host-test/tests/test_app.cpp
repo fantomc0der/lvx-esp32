@@ -594,6 +594,62 @@ void a_name_that_is_the_firmwares() {
   check_text("names: which is not made", names("/a"), "");
 }
 
+// FatFs ends a path at a control character, and one that is too long where its buffer ends. So
+// the file that is there has the path that would be left.
+void a_path_that_would_be_cut() {
+  using namespace std::string_literals;
+  const std::string file = "/apps/it.js", old = "console.log('up=old');";
+  const std::string control = "[fs] path has a control character in it, and the filesystem would end it there\n";
+  const std::string too_long = "[fs] path is too long, and the filesystem would cut it\n";
+  std::string deep;
+  for (int i = 0; i < 5; i++) deep += "/" + std::string(200, 'y');
+  for (fs::FS *f : {&g_sd, &g_flash}) {
+    const std::string at = f == &g_sd ? "" : "flash:";
+    // Sends a line or an upload that is refused for this reason and changes nothing.
+    const auto refused = [&](const std::string &what, const std::string &text, const std::string &why, const std::string &answer) {
+      f->host_cut_after(100);
+      const size_t mark = host_serial_mark();
+      send(text);
+      const std::string name = "cut off, " + what + (f == &g_sd ? ", card" : ", flash");
+      check_eq((name + ": nothing is changed").c_str(), static_cast<int>(f->host_cut_after(SIZE_MAX)), 100);
+      check_eq((name + ": the reason is said").c_str(), times(mark, why), 1);
+      check_eq((name + ": and that it failed").c_str(), times(mark, answer), 1);
+      check_text(name + ": the launcher goes on", current(), "/app.js");
+    };
+    boot(kLauncher, nullptr);
+    put(file, old, *f);
+    check_text("cut off: the filesystem here ends a path as the board's does", read("/apps/it.js\tx", *f) + read("/apps/it.js\x1f/x", *f) + names("/apps\n/x", *f) + names("/\x01x", *f).substr(0, 4), old + old + "it.js " + (f == &g_sd ? "app." : "apps"));
+    for (const std::string &tail : {"\t"s, "\tx"s, "\x01x"s, "\x1f"s, "\0"s, "\0x"s}) {
+      // A line on serial shows a path as far as C reads it.
+      const std::string path = at + file + tail, shown = path.c_str();
+      const std::string what = std::to_string(tail[0]) + (tail.size() == 1 ? " at the end" : " in the middle");
+      refused("an upload to one with " + what, upload(path, "1;"), control, "[app] write to " + shown + " FAILED\n");
+      refused("rm of one with " + what, "rm " + path + "\n", control, "[fs] rm " + shown + " FAILED\n");
+      refused("ls of one with " + what, "ls " + at + "/apps" + tail + "\n", control, " is not a directory\n");
+    }
+    refused("an upload with one in a folder", upload(at + "/new\t/x/it.js", "1;"), control, "/x/it.js FAILED\n");
+    check_text("cut off: the file is as it was", read(file.c_str(), *f), old);
+
+    const std::string longest = deep + "/" + std::string(18, 'x');  // 1024 bytes
+    put(longest, old, *f);
+    refused("rm of one that is a byte too long", "rm " + at + longest + "x\n", too_long, "x FAILED\n");
+    check_text("cut off: a path of 1024 bytes is whole", read(longest.c_str(), *f), old);
+    check_text("cut off: and the filesystem here cuts one that is longer", read((longest + "x").c_str(), *f), old);
+    const size_t mark = host_serial_mark();
+    send("rm " + at + longest + "\n");
+    check_eq("cut off: and can be removed", times(mark, "x ok\n"), 1);
+    check_text("cut off: as it is then", names(deep.c_str(), *f), "");
+    // Twelve of them are for what comes behind the name of an upload until it is whole.
+    refused("an upload to one that is a byte too long", upload(at + deep + "/it12.js", "1;"), too_long, "/it12.js FAILED\n");
+    const size_t sent = host_serial_mark();
+    send(upload(at + deep + "/it1.js", "1;"));
+    send(upload(at + deep + "/it1.js", "2;"));
+    check_eq("cut off: an upload to one of 1012 bytes is stored, over an old one too", times(sent, "[app] wrote 3 bytes to "), 2);
+    check_text("cut off: under its name", names(deep.c_str(), *f), "it1.js ");
+    check_text("cut off: and whole", read((deep + "/it1.js").c_str(), *f), "2;\n");
+  }
+}
+
 // A folder can have one all the same: made on a PC, or by firmware that did not refuse it.
 void a_folder_that_has_such_a_name() {
   for (fs::FS *f : {&g_sd, &g_flash})
@@ -758,6 +814,13 @@ void what_pin_takes() {
     check_text(name, jsvm_pinned_app() ? jsvm_pinned_app() : "", row.taken ? row.path : "");
     check_eq((name + (row.taken ? ", with no complaint" : ", with the reason")).c_str(), times(mark, kRefused), row.taken ? 0 : 1);
   }
+  for (const std::string &path : {std::string("/apps/it.js\tx"), std::string("flash:/apps/it.js\x1f"), std::string("/apps/it.js\0", 12)}) {
+    const size_t mark = boot(kLauncher, "1;");
+    send("pin " + path + "\n");
+    const std::string name = "pin: one with a " + std::to_string(path[path.find_first_of(std::string("\t\x1f\0", 3))]) + " in it";
+    check((name + " is not pinned").c_str(), !jsvm_pinned_app());
+    check_eq((name + ", with the reason").c_str(), times(mark, "[app] pin refused: the path has a control character in it, and the filesystem would end it there\n"), 1);
+  }
   jsvm_set_pinned_app(nullptr);
 }
 
@@ -920,6 +983,7 @@ int main() {
   an_upload_that_meets_an_error();
   what_a_start_finishes();
   a_name_that_is_the_firmwares();
+  a_path_that_would_be_cut();
   a_folder_that_has_such_a_name();
   an_upload_that_meets_a_file_it_cannot_open();
   a_script_that_is_read_short();

@@ -154,6 +154,8 @@ class FS {
   size_t changes_left_ = SIZE_MAX;
   bool unmounted_ = false;
 
+  static constexpr size_t kMaxPath = 1024;
+
   // Path -> contents, and the directories but the root.
   std::map<std::string, std::vector<uint8_t>> files_;
   std::vector<std::string> dirs_;
@@ -161,7 +163,8 @@ class FS {
   // Where FAT finds the path: upper and lower case are the same, a backslash is a slash,
   // several of them are one, and a dot or a space at the end of a name is no part of it. A
   // name keeps the case it was made with, or has the one in `raw` with `anew`. "" for a name
-  // that no file can have.
+  // that no file can have. The path ends at a character below U+0020 and after kMaxPath bytes,
+  // and what is left of it is looked up.
   std::string place(const char *raw, bool anew = false) const;
   bool may_change();
   bool refuses(const std::string &path) const { return refuse_open_ && (refuse_path_.empty() || refuse_path_ == path); }

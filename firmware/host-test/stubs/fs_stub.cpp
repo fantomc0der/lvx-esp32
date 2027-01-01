@@ -4,13 +4,15 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <locale.h>
+#include <stdlib.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <wctype.h>
 
 #include <algorithm>
 #include <cstdarg>
 #include <cstring>
-#include <strings.h>
 
 namespace fs {
 
@@ -75,20 +77,56 @@ bool FS::may_change() {
   return true;
 }
 
-// The board's card was asked what becomes of each of these. Only ASCII has an upper and a
-// lower case here.
+// A name or a path in UTF-16 and in upper case, or an empty one if it is not UTF-8. FatFs takes
+// a letter for its upper case if that is one unit too, and no other letter for one in ASCII.
+// The C library knows a few pairs that FatFs's older table lacks.
+static std::u16string in_upper_case(const std::string &text) {
+  static const locale_t kUnicode = newlocale(LC_CTYPE_MASK, "C.UTF-8", nullptr);
+  if (!kUnicode) abort();
+  std::u16string out;
+  for (size_t i = 0; i < text.size();) {
+    const unsigned char lead = text[i++];
+    const int more = lead < 0x80 ? 0 : (lead & 0xE0) == 0xC0 ? 1 : (lead & 0xF0) == 0xE0 ? 2 : (lead & 0xF8) == 0xF0 ? 3 : -1;
+    if (more < 0) return {};
+    char32_t c = more ? lead & (0x3F >> more) : lead;
+    for (int k = 0; k < more; k++, i++) {
+      if (i == text.size() || (text[i] & 0xC0) != 0x80) return {};
+      c = c << 6 | (text[i] & 0x3F);
+    }
+    if ((more && c < 0x80) || (c >= 0xD800 && c < 0xE000) || c >= 0x110000) return {};
+    if (c >= 0x10000) {
+      out += static_cast<char16_t>(0xD7C0 + (c >> 10));
+      out += static_cast<char16_t>(0xDC00 + (c & 0x3FF));
+      continue;
+    }
+    const char32_t upper = towupper_l(c, kUnicode);
+    out += static_cast<char16_t>(upper > 0xFFFF || (upper < 0x80 && c >= 0x80) ? c : upper);
+  }
+  return out;
+}
+
+// The board's card and its flash were asked what becomes of each of these. What they do and
+// this does not: a name of more than 255 bytes is listed there under a short one, "EEEEEE~2".
 std::string FS::place(const char *raw, bool anew) const {
+  const std::string path(raw, strnlen(raw, kMaxPath));
+  raw = path.c_str();
   std::string at;
-  const auto there = [&](const std::string &p) { return strcasecmp(p.c_str(), at.c_str()) == 0; };
-  while (*raw) {
-    std::string name(raw, strcspn(raw, "/\\"));
+  std::u16string wanted;
+  const auto there = [&](const std::string &p) { return in_upper_case(p) == wanted; };
+  while (static_cast<unsigned char>(*raw) >= ' ') {
+    const char *end = raw;
+    while (static_cast<unsigned char>(*end) >= ' ' && !strchr("/\\", *end)) end++;
+    std::string name(raw, end);
     raw += name.size();
     raw += strspn(raw, "/\\");
     if (name.empty()) continue;
+    const size_t units = in_upper_case(name).size();
+    if (units == 0 || units > 255) return "";
     name.erase(name.find_last_not_of(". ") + 1);
-    if (name.empty() || name.size() > 255 || name.find_first_of("\"*:<>?|\x7f") != std::string::npos) return "";
+    if (name.empty() || name.find_first_of("\"*:<>?|\x7f") != std::string::npos) return "";
     at += "/" + name;
-    if (anew && !*raw) return at;
+    if (anew && static_cast<unsigned char>(*raw) < ' ') return at;
+    wanted = in_upper_case(at);
     const auto file = std::find_if(files_.begin(), files_.end(), [&](const auto &kv) { return there(kv.first); });
     const auto dir = std::find_if(dirs_.begin(), dirs_.end(), there);
     if (file != files_.end()) at = file->first;

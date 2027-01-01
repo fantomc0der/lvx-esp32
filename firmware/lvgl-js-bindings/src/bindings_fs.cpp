@@ -48,7 +48,8 @@ static fs::FS *resolve(const char *path, const char **out_path) {
 // Leaves a JS exception pending and returns false when it fails.
 static bool arg_path(JSContext *ctx, JSValueConst v, fs::FS **out_fs,
                      const char **out_path, const char **out_cstr) {
-  const char *raw = JS_ToCString(ctx, v);
+  size_t len;
+  const char *raw = JS_ToCStringLen(ctx, &len, v);
   if (!raw) return false;
   fs::FS *fs_ptr = resolve(raw, out_path);
   if (!fs_ptr) {
@@ -59,6 +60,12 @@ static bool arg_path(JSContext *ctx, JSValueConst v, fs::FS **out_fs,
   if (**out_path != '/') {
     JS_FreeCString(ctx, raw);
     JS_ThrowTypeError(ctx, "path must be absolute, e.g. \"/apps/clock.js\"");
+    return false;
+  }
+  // Not left to the filesystem, which would go on with the file that the start of the path names.
+  if (const char *why = jsvm_path_refusal(*out_path, len - (*out_path - raw))) {
+    JS_FreeCString(ctx, raw);
+    JS_ThrowTypeError(ctx, "%s", why);
     return false;
   }
   if (!jsvm_in_time(ctx)) {

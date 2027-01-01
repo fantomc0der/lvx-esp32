@@ -13,6 +13,22 @@ constexpr size_t kJsvmFlashSector = CONFIG_WL_SECTOR_SIZE;
 constexpr size_t kJsvmFlashSector = 512;
 #endif
 
+// The longest path that FatFs is given whole, in bytes and without the "flash:". ESP-IDF's
+// vfs_fat.c copies each one into a buffer and cuts what does not fit without a word.
+constexpr size_t kJsvmMaxPath = 1024;
+// And for an upload, which needs a longer name beside the file: see jsvm_replace_file().
+constexpr size_t kJsvmMaxUploadPath = kJsvmMaxPath - 12;
+
+// Whether a text has a character below U+0020 in it. FatFs takes the first one in a path for
+// its end, and in a URL it can begin another line of the request. The length is what shows
+// a NUL.
+bool jsvm_has_control_char(const char *text, size_t len);
+extern const char kJsvmControlCharInPath[];  // what is said of a path that has one
+
+// What is wrong with a path that would be taken for another, shorter one, or null. Nothing
+// is asked of a filesystem. The path is as for jsvm_write_file().
+const char *jsvm_path_refusal(const char *path, size_t len, size_t most = kJsvmMaxPath);
+
 // Writes len bytes to the file, or adds them at its end. The path is absolute and has
 // no "flash:" in front. True means that the filesystem took every byte and closed the
 // file without an error, or that the file held just these bytes already. After a false the
