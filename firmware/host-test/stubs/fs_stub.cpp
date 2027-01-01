@@ -2,6 +2,7 @@
 
 #include "FS.h"
 
+#include <errno.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -118,20 +119,15 @@ File FS::open(const char *path, const char *mode) {
   if (!writing) {
     if (is_directory(p)) return File(this, p, true, nullptr, false);
     auto it = files_.find(p);
-    if (it == files_.end()) return File();
+    if (it == files_.end() || refuse_open_) return File();
     return File(this, p, false, &it->second, false);
   }
 
   // Writing to a directory path fails, as it does on a real filesystem, and so does writing
   // under one that is not there.
-  if (is_directory(p) || !has_directory(p)) return File();
+  if (is_directory(p) || !has_directory(p) || refuse_open_) return File();
   if (mode[0] == 'w') files_[p].clear();
   return File(this, p, false, &files_[p], append);
-}
-
-bool FS::exists(const char *path) {
-  const std::string p = normalize(path);
-  return files_.count(p) != 0 || is_directory(p);
 }
 
 bool FS::remove(const char *path) {
@@ -154,7 +150,8 @@ bool FS::mkdir(const char *path) {
 
 bool FS::rename(const char *from, const char *to) {
   const std::string a = normalize(from), b = normalize(to);
-  if (!exists(from) || (a != b && exists(to))) return false;
+  const auto there = [&](const std::string &p) { return files_.count(p) != 0 || is_directory(p); };
+  if (!there(a) || (a != b && there(b))) return false;
   if (!has_directory(b)) return false;
   if ((fail_rename_ && --fail_rename_ == 0) || !may_change()) return false;
   const auto moved = [&](const std::string &p) {
@@ -174,6 +171,8 @@ void FS::host_clear() {
   fail_close_ = false;
   fail_remove_ = false;
   fail_stat_ = false;
+  refuse_open_ = false;
+  fail_lookup_ = 0;
   fail_rename_ = 0;
   read_limit_ = SIZE_MAX;
   changes_left_ = SIZE_MAX;
@@ -198,12 +197,28 @@ const char *FS::mountpoint() {
 
 int FS::host_open(const std::string &path, int flags) {
   const std::string p = normalize(path.c_str());
+  if (refuse_open_) return -1;
   if (is_directory(p) || (!files_.count(p) && !((flags & O_CREAT) && has_directory(p)))) return -1;
   if (((flags & O_TRUNC) || !files_.count(p)) && !may_change()) return -1;
   if (flags & O_TRUNC) files_[p].clear();
   files_[p];
   handles_.push_back({p, true, 0, (flags & O_APPEND) != 0});
   return handles_.size() - 1;
+}
+
+int FS::host_stat(const std::string &path, struct stat *st) {
+  const std::string p = normalize(path.c_str());
+  const auto it = files_.find(p);
+  const bool there = it != files_.end() || is_directory(p);
+  const int error = std::exchange(fail_lookup_, 0);
+  if (error || !there) {
+    errno = error ? error : ENOENT;
+    return -1;
+  }
+  *st = {};
+  st->st_mode = it == files_.end() ? S_IFDIR : S_IFREG;
+  st->st_size = it == files_.end() ? 0 : it->second.size();
+  return 0;
 }
 
 size_t FS::host_open_files() const {
@@ -261,8 +276,22 @@ static fs::FS *stub_of(int fd) {
   return fd < kFirstFd ? nullptr : fs::mounted()[(fd - kFirstFd) / kFdsEach];
 }
 
+// Which stub filesystem a path is on, or -1. *rest is the path there.
+static int stub_at(const char *path, std::string *rest) {
+  const std::vector<fs::FS *> &list = fs::mounted();
+  for (size_t i = 0; i < list.size(); i++) {
+    if (!list[i]->mountpoint()) continue;
+    const std::string mount = list[i]->mountpoint();
+    if (strncmp(path, (mount + "/").c_str(), mount.size() + 1) != 0) continue;
+    *rest = path + mount.size();
+    return i;
+  }
+  return -1;
+}
+
 extern "C" {
 int __real_open(const char *path, int flags, ...);
+int __real_stat(const char *path, struct stat *st);
 ssize_t __real_write(int fd, const void *data, size_t len);
 int __real_close(int fd);
 ssize_t __real_pread(int fd, void *data, size_t len, off_t at);
@@ -270,19 +299,23 @@ int __real_fstat(int fd, struct stat *st);
 int __real_ftruncate(int fd, off_t len);
 
 int __wrap_open(const char *path, int flags, ...) {
-  const std::vector<fs::FS *> &list = fs::mounted();
-  for (size_t i = 0; i < list.size(); i++) {
-    if (!list[i]->mountpoint()) continue;
-    const std::string mount = list[i]->mountpoint();
-    if (strncmp(path, (mount + "/").c_str(), mount.size() + 1) != 0) continue;
-    const int fd = list[i]->host_open(path + mount.size(), flags);
-    return fd < 0 ? -1 : kFirstFd + static_cast<int>(i) * kFdsEach + fd;
+  std::string rest;
+  const int stub = stub_at(path, &rest);
+  if (stub >= 0) {
+    const int fd = fs::mounted()[stub]->host_open(rest, flags);
+    return fd < 0 ? -1 : kFirstFd + stub * kFdsEach + fd;
   }
   va_list args;
   va_start(args, flags);
   const int mode = flags & O_CREAT ? va_arg(args, int) : 0;
   va_end(args);
   return __real_open(path, flags, mode);
+}
+
+int __wrap_stat(const char *path, struct stat *st) {
+  std::string rest;
+  const int stub = stub_at(path, &rest);
+  return stub < 0 ? __real_stat(path, st) : fs::mounted()[stub]->host_stat(rest, st);
 }
 
 ssize_t __wrap_write(int fd, const void *data, size_t len) {

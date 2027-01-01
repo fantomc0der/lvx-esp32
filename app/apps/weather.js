@@ -32,6 +32,7 @@ const place = (() => {
   const fallback = { name: "Philadelphia, PA", lat: 39.95, lon: -75.17 };
   try {
     const raw = fs.available() && fs.read(CONFIG);
+    if (raw === null && fs.exists(CONFIG)) console.log("weather: could not read " + CONFIG + ", using default");
     return raw ? Object.assign(fallback, JSON.parse(raw)) : fallback;
   } catch (e) {
     console.log("weather: bad config, using default —", e.message);

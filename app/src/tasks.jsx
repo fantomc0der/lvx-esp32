@@ -41,8 +41,8 @@ function load() {
   } catch (e) {
     console.log("tasks: " + e.message);  // too large, or no memory for it
   }
-  // null is also what a file that is not there gives, and only that has no size.
-  if (raw === null && fs.size(STORE) !== null) {
+  // null is also what a file that is not there gives, and exists() is false only for that.
+  if (raw === null && fs.exists(STORE)) {
     unread = true;
     console.log("tasks: could not read " + STORE + ", so it is left as it is and no change is saved");
   }
@@ -59,7 +59,7 @@ function load() {
 
 function save(items) {
   if (unread || !fs.available()) return;
-  fs.write(STORE, JSON.stringify(items));
+  if (!fs.write(STORE, JSON.stringify(items))) console.log("tasks: could not write " + STORE + ", so the list is not saved");
 }
 
 const S = lv.size();

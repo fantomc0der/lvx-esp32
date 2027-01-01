@@ -130,7 +130,7 @@ The board does not write an upload over the old file. It writes the text beside 
 | after that | the new file | nothing |
 | at any time before a file that is new has its name | a part of it or all of it as `.upload-new` | removes that |
 
-It says what it does: `[app] an upload to /app.js was cut off, putting the new file in place`, or `removing what came of it`, with ` FAILED` behind it if that did not work. In any other folder nothing is looked for. There a file can be left under its temporary name, for `rm` to remove or `fs.rename()` to put in place.
+It says what it does: `[app] an upload to /app.js was cut off, putting the new file in place`, or `removing what came of it`, with ` FAILED` behind it if that did not work. In flash the path is `flash:/app.js`. In any other folder nothing is looked for. There a file can be left under its temporary name, for `rm` to remove or `fs.rename()` to put in place.
 
 **The two endings are the firmware's**, in every folder. The board goes by the name alone when it starts, so in the folders where it looks it would remove a file of an app's own just the same, and a file or a folder of that name anywhere can be in the way of an upload. `fs.write()`, `fs.append()`, `fs.rename()` and `fs.mkdir()` [refuse to put one there](binding-api.md#what-each-call-gives-back), in upper case as well, which is the same name on the card. (One in upper case that a PC put on the card is left alone at the start.) An upload to such a name, or into a folder of such a name that is not there yet, fails too, with `[fs] names ending in .upload-new and .upload-over are the firmware's`.
 
