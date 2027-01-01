@@ -269,6 +269,27 @@ static void a_timer_is_not_restarted_without_room() {
   stop();
 }
 
+// What is open can be closed all the same, and to ask takes nothing.
+static void a_list_is_not_opened_without_room() {
+  const size_t mark = host_serial_mark();
+  start("a dropdown's list", std::string(kPrelude) + R"js(
+    const shut = lv.dropdown(scr, { options: ["a", "b"] }), open = lv.dropdown(scr, { x: 160, options: ["a", "b"] }).open();
+    const at = lv.obj(scr, { w: 1, h: 1 }), all = [];
+    until(() => all.push(lv.label(at, { text: "l" })));
+    until(i => all[i % all.length].set({ text: text(100 + i) }));
+    globalThis.fill = event => { until(i => all[all.length - 1 - i].on(event, () => {})); };
+    fill("press");
+    globalThis.lists = () => console.log("lists=" + [shut.isOpen(), open.isOpen(), open.close().isOpen()]);
+  )js");
+  draw();
+  jsvm_repl_line("fill('click')");  // what drawing the open list has given back
+  check_refused("a dropdown's list", "shut.open()");
+  jsvm_repl_line("lists()");
+  check_printed("one that is open closes without room", mark, "lists", "false,true,false");
+  draw();
+  stop();
+}
+
 // LVGL draws the round ends of an arc from a square of memory as wide as its line, or as half
 // the arc. For these that would be 160 KB each, and they are drawn with little left.
 static void a_wide_arc_is_drawn_in_what_is_left() {
@@ -422,6 +443,7 @@ int main() {
   a_mode_too_dear_throws();
   changes_stop_later();
   a_timer_is_not_restarted_without_room();
+  a_list_is_not_opened_without_room();
   a_wide_arc_is_drawn_in_what_is_left();
   an_opacity_is_drawn_in_what_is_left();
   a_huge_widget_is_drawn_in_what_is_left();

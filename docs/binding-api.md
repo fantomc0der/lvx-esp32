@@ -371,9 +371,9 @@ The other kinds take from 130 bytes (led, list, a button without a text) to 470 
 
 **An app gets slow long before it is full.** Each new widget takes longer than the last, and so does laying them out. A list took 0.1 s to make 50 rows, 0.4 s for 150 and 0.9 s for 300, and the frame after its 349th row came 2.6 s later. Nothing runs in the meantime, touch included. With many of the cheapest kind it is worse: 1,934 plain containers in a flex column took 22 s to come up. This screen shows five or six rows at a time, so show a page of a long list and fill it again (`.clean()`, then `.add()`) as a person goes on. An app that only ever adds, a log for instance, has to delete its oldest: `rows.push(list.add(line)); if (rows.length > 50) rows.shift().delete();`.
 
-**What still works when it is full.** `.set()`, `.on()`, `.value(text)` on a textarea and `.restart()` of a timer that is not running go on until three quarters are taken, so an app that caught the error can say so in a label it already has. Then they throw the same error. `.delete()`, `.clean()` and the methods that read never throw it, and what is deleted makes room at once. A timer is a new thing as well, so make the one that is to clean up before it is needed.
+**What still works when it is full.** `.set()`, `.on()`, `.value(text)` on a textarea, `.open()` on a dropdown and `.restart()` of a timer that is not running go on until three quarters are taken, so an app that caught the error can say so in a label it already has. Then they throw the same error. `.delete()`, `.clean()`, a dropdown's `.close()` and the methods that read never throw it, and what is deleted makes room at once. A timer is a new thing as well, so make the one that is to clean up before it is needed.
 
-**A refused call changes nothing.** That goes for all of these calls (a maker, `.add()`, `.addTab()`, `lv.timer()`, `.set()`, `.on()`, `.value(text)` and `.restart()`), whether it is the memory that is short or the nesting that is too deep. No widget, row, tab, timer or handler is made, a widget keeps every prop and the text it had, and none of the memory is taken, so a script can try the same call again as often as it likes.
+**A refused call changes nothing.** That goes for all of these calls (a maker, `.add()`, `.addTab()`, `lv.timer()`, `.set()`, `.on()`, `.value(text)`, `.open()` and `.restart()`), whether it is the memory that is short or the nesting that is too deep. No widget, row, tab, timer or handler is made, a widget keeps every prop and the text it had, and none of the memory is taken, so a script can try the same call again as often as it likes.
 
 **A long text is held to the same limits**, by itself: one that would leave less than that is refused. A `password` counts 8 times, and the `options` of an `infinite` roller 32 times, since LVGL makes that many copies of them.
 
@@ -451,7 +451,7 @@ Options and a mode that are the same as before change nothing when no `value` co
 
 On firmware older than these rules, `options` without a `value` select the first one and turn `infinite` off unless it is in the same call, `infinite` alone does nothing, and an infinite roller takes a `value` past the end for a row further round. Passing `value` and `infinite` with every change of `options` works on both.
 
-A dropdown's options may be set while the user has its list open, by a timer or a `fetch()` for instance. The list stays open, shows the new options, and is resized and placed to fit them. It also stays where the user scrolled it, unless a `value` in the same call selects another row, in which case it scrolls to that. A finger that is on the list at that moment picks whatever row is under it when it lifts, and nothing if the new list does not reach that far. Hiding a dropdown, or what contains it, does not close its list, which LVGL keeps on the screen itself, though it does [take a finger off it](#touch-and-scrolling); deleting either one takes the list along.
+A dropdown's options may be set while the user has its list open, by a timer or a `fetch()` for instance. The list stays open, shows the new options, and is resized and placed to fit them. It also stays where the user scrolled it, unless a `value` in the same call selects another row, in which case it scrolls to that. A finger that is on the list at that moment picks whatever row is under it when it lifts, and nothing if the new list does not reach that far. What [closes the list](#what-else-closes-it) is something else.
 
 ### A dropdown's list
 
@@ -482,7 +482,7 @@ function Picker() {
 render(<Picker />);
 ```
 
-Only a finger opens the list, and there is no prop or method for that, or for the side it opens on. A finger closes it too, and so does [`disabled: true`](#disabled). The numbers in this section are for this board, as measured in [the host build](host-test.md).
+Only the closed button is the dropdown itself. What opens over the screen is a list that LVGL makes. A finger opens and closes it, and so can [a script](#from-a-script). There is no prop for that, nor for the side it opens on. The numbers in this section are for this board, as measured in [the host build](host-test.md).
 
 #### Where it opens and how large it is
 
@@ -510,7 +510,42 @@ The list is a child of the screen, wherever the dropdown is. So the dropdown's c
 
 Being last, an open list is over everything the screen had by then, and takes the touches there. A widget made on the screen while it is open goes on top of it. [The firmware's corner button](#apps-and-getting-back) is always on top, and a tap on it leaves the app, so the part of a list that is under it cannot be used. Under the component runtime the list stays on top, whatever [a render adds](ui-runtime.md#how-the-reconciler-works-and-where-it-stops).
 
-**Deleting the dropdown takes the list along, open or not**, and so does deleting or emptying anything it is in, or starting another script. **Hiding does not.** The open list of a dropdown that gets hidden, that is in something that does, or that is on a tab that is no longer shown stays on the screen, and a row of it can still be picked. A dropdown that has to disappear while its list may be open is better deleted.
+**Deleting the dropdown takes the list along, open or not**, and so does deleting or emptying anything it is in, or starting another script.
+
+#### What else closes it
+
+**No list stays open when nothing of its dropdown can be seen any more.** What a script does to the dropdown, or to anything it is in, closes the list as well:
+
+| What a script does | When the list closes |
+|---|---|
+| hides the dropdown or something it is in | in the same call |
+| shows another tab, with `value` or by deleting the one that is shown | in the same call |
+| moves the dropdown out of view, or makes what it is in too small to show any of it, or something above it pushes it out | before the next frame, or the one after that |
+| [disables](#disabled) the dropdown | in the same call |
+
+It closes without a `"cancel"`, as with everything a script does, and it stays closed when the dropdown comes back. A dropdown that is still partly in view keeps its list, and so does one with another widget drawn over it, and one that left the view because the screen itself was scrolled, which takes the list along.
+
+On firmware older than this only the last of these closes it. The list of a dropdown that gets hidden or is on another tab stays on the screen there, and a row of it can still be picked.
+
+#### From a script
+
+`.open()` opens the list and `.close()` closes it. Both return the dropdown, and `.isOpen()` says whether its list is open, whoever opened it. A button that opens a picker:
+
+```js
+const pick = lv.dropdown(lv.screen(), { align: "top-mid", y: 4, options: ["5 min", "10 min", "20 min"] });
+const change = lv.button(lv.screen(), { align: "bottom-mid", text: "Change" });
+change.on("click", () => pick.open());
+```
+
+- **The list is the same one**, in the same place and with the same rows as after a tap, and a person uses it like any other: picking a row, tapping the dropdown or touching the screen beside it closes it, and is heard as in the table below.
+- **Neither raises anything.** There is no `"ready"` for a list that a script opens, and no `"cancel"` for one that a script closes. A `"cancel"` can therefore come without a `"ready"` before it.
+- **`.open()` does nothing where a person could not open the list**: on a dropdown that is disabled, or of which nothing can be seen, because it is hidden, on another tab or out of view. Nothing opens later either, when that is over. Nor does it do anything to a list that is open already, which stays where it is scrolled. Ask `.isOpen()` where it matters.
+- **One list is open at a time**, so opening one closes another, without a `"cancel"`.
+- **A finger that is on the dropdown or its list [is let go of](#touch-and-scrolling)** when one of them changes something. So a list that closes under a finger has no row picked when that lifts, and one that the dropdown's own `"press"` handler opens is not closed again by the same tap.
+- **Both can be called from any handler**, the dropdown's own included. One that opens the list again in `"cancel"` keeps it open through a pick and a touch beside it, though a tap on another dropdown still closes it and opens that one.
+- **What has the focus loses it** to a dropdown that is opened, as when it is tapped, once no finger is down.
+
+On any other kind of widget they throw a `TypeError`, and on firmware older than this there are no such methods: `if (pick.open) pick.open()` works on both.
 
 #### What a finger does
 
@@ -523,7 +558,7 @@ Being last, an open list is over everything the screen had by then, and takes th
 | taps the dropdown again, which closes the list as it lifts | `"press"`, `"cancel"`, `"release"`, `"click"` | the selected row |
 | comes down on anything else but a keyboard, which closes the list at once | `"cancel"` | the selected row |
 
-There is a `"pressing"` after each `"press"` too, as on [any widget](#events). A finger that comes down on the list, or beside it, is not a press of the dropdown, so the dropdown raises no `"release"` for it. While the list is open `.value()` is the row that is selected, not the one under the finger, until that is picked. Nothing a script does to an open list raises any of these, [new options](#what-a-picker-has-selected) included.
+There is a `"pressing"` after each `"press"` too, as on [any widget](#events). A finger that comes down on the list, or beside it, is not a press of the dropdown, so the dropdown raises no `"release"` for it. While the list is open `.value()` is the row that is selected, not the one under the finger, until that is picked. Nothing a script does raises any of these, [opening and closing the list](#from-a-script) and giving it [new options](#what-a-picker-has-selected) included.
 
 **A touch beside the list is not used up by closing it.** The widget there gets it as well, so a tap meant only to dismiss the list presses the button it lands on. A tap on a second dropdown closes the first and opens the second: `"cancel"` on the one as the finger comes down, then `"ready"`, `"release"` and `"click"` on the other as it lifts. No two are open at a time.
 
@@ -735,14 +770,14 @@ On firmware older than these rules, `knob: true` does nothing once the knob is g
 | `"release"` | any clickable widget | once for each `"press"`, when that finger lifts, [however the press went on](#one-release-for-each-press) |
 | `"click"` | any clickable widget | the finger lifts and has scrolled nothing. It need not lift on the widget, and it may have been a long press or a drag along a slider. A roller that was turned raises none |
 | `"change"` | slider, switch, arc, chart, tabview, textarea, keyboard, checkbox, roller, dropdown, spinner | a person did what counts as a change for that kind of widget, which [Who raises change](#who-raises-change) lists. A value that it changed is already the new one |
-| `"ready"` | textarea, keyboard, dropdown | the tick key of a keyboard is let go: on the keyboard, then on the textarea it types into. Enter in a textarea with `oneLine`: on the textarea only, as the key goes down and again each time it repeats. A dropdown: its list has opened |
-| `"cancel"` | textarea, keyboard, dropdown | the key of a keyboard that shows a keyboard or a cross is let go: on the keyboard, then on the textarea. A dropdown: its list has closed |
+| `"ready"` | textarea, keyboard, dropdown | the tick key of a keyboard is let go: on the keyboard, then on the textarea it types into. Enter in a textarea with `oneLine`: on the textarea only, as the key goes down and again each time it repeats. A dropdown: a tap has opened its list |
+| `"cancel"` | textarea, keyboard, dropdown | the key of a keyboard that shows a keyboard or a cross is let go: on the keyboard, then on the textarea. A dropdown: a pick or a touch has closed its list |
 
 Clickable is [a prop](#touch-and-scrolling), and which kinds start with it differs. The bar and the pages of a tabview cover it, so a finger only reaches the tabview itself where a `pad` leaves room.
 
 **What the handler is given.** `fn(widget, x, y)` while an input device is dispatching, with the current touch point in screen coordinates; otherwise just `fn(widget)`. `x, y` is where the finger is, which need not be on this widget: a textarea's `"change"` comes with the place of the key that typed.
 
-**Every event is a person's doing.** Nothing a script does raises one, and that includes giving an open dropdown new options.
+**Every event is a person's doing.** Nothing a script does raises one, and that includes opening and closing a dropdown's list and giving it new options.
 
 **A widget acts on a touch before its handlers hear of it.** So a `"change"`, `"ready"` or `"cancel"` comes before the `"press"`, `"pressing"`, `"release"` or `"click"` that the same moment raises on that widget. A tap on a slider is `"press"`, `"change"`, `"release"`, `"click"`, and one on a chart is `"change"`, `"press"`, `"release"`, `"click"`, each with its `"pressing"` right after the `"press"`.
 
@@ -750,7 +785,7 @@ Clickable is [a prop](#touch-and-scrolling), and which kinds start with it diffe
 
 **`"ready"` and `"cancel"` leave the keyboard and the text as they are.** Neither hides the one nor changes the other, so what the keys mean is up to the handler.
 
-**A dropdown's `"cancel"` is not the opposite of a pick.** It says that the list has closed, once for each `"ready"` unless the dropdown is deleted first. The list also closes when a row is picked, and then `"cancel"` comes first, with `.value()` already the new row, and `"change"` after it. The other ways to close it are a second tap on the dropdown and a touch on anything but the list or a keyboard. On older firmware such a touch raises a `"cancel"` even if the list is closed already, or never opened.
+**A dropdown's `"cancel"` is not the opposite of a pick.** It says that a person has closed the list, whoever opened it, and comes once each time. There is none when [a script closes it](#from-a-script), or [what a script does](#what-else-closes-it) has it closed, or the dropdown is deleted. The list also closes when a row is picked, and then `"cancel"` comes first, with `.value()` already the new row, and `"change"` after it. The other ways to close it are a second tap on the dropdown and a touch on anything but the list or a keyboard. On older firmware such a touch raises a `"cancel"` even if the list is closed already, or never opened.
 
 **The screen does not hold on to a finger, and every other widget does.** One that comes down on `lv.screen()` itself and slides onto a widget, without scrolling the screen, raises `"pressing"` and `"longpress"` there, without a `"press"` before them or a `"release"` or `"click"` after. The screen, which had the `"press"`, gets the `"release"` when the finger lifts.
 
@@ -830,6 +865,7 @@ On firmware older than this rule, setting a textarea's text raises `"change"` as
 - `.addTab(name)` — tabviews only; returns the tab's content container
 - `.push(n)` — charts only; appends to the series, shifting left when full. A number outside the `range` is drawn at its edge, one [too large for 32 bits](#how-wide-a-range-can-be) too. 2147483647 itself is LVGL's mark for no value, and leaves a gap
 - `.target(textarea)` — keyboards only; types into that field from now on. `null` detaches the keyboard, so its keys type nowhere. Anything else throws a `TypeError`, `undefined` and a missing argument included. Deleting the field detaches the keyboard by itself, and a handler of either one may delete the other as well as its own
+- `.open()` / `.close()` / `.isOpen()` — dropdowns only; open and close the list, and say whether it is open. The first two return the widget and [raise no event](#from-a-script)
 - `.clean()` — deletes all children (their callbacks are released via the DELETE hooks). Throws a `TypeError` on a textarea, a roller and a tabview, which LVGL builds out of children they cannot do without. The other fifteen kinds, list rows and tab pages allow it
 - `.delete()` — deletes this one widget and its subtree, leaving its siblings alone. Any handler may delete its own widget, or anything that contains it, on the spot, with this or with `.clean()`: the rest of the handler still runs, the widget's other handlers do not, and every handle to what was deleted throws from then on. Deleting a tab page takes its tab out of the bar as well. The page that is shown stays, and if it is the one deleted, the next takes its place, or the one before when there is none after. No `"change"` is raised, and a tabview with no tabs left takes new ones. Firmware older than this rule leaves the tab in the bar, where it and those after it each show the page of the next. Throws on the screen itself
 - `.index()` / `.index(n)` — read or set this widget's position among its parent's children. Moving an existing widget is how a reordered list keeps the widgets it already had. A negative `n` counts from the end. With `count` children, any `n >= count` or `n < -count` does nothing. Two moves mean more than the order of drawing and layout: a button's or a row's `text` goes to the first label inside it, so a label of yours moved ahead of the caption takes over the next `.set({ text })`, and a tab page moved among its tabview's pages is shown by the tab whose place it took, since the tabs stay where they are (and that is the tab that goes if the page is deleted)

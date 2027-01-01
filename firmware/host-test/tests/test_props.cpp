@@ -3117,7 +3117,7 @@ void a_charts_line_is_in_place_however_wide_its_range() {
 
 // ---- a dropdown's list ------------------------------------------------------
 
-// What "A dropdown's list" in docs/binding-api.md says of the list a finger opens. LVGL
+// What "A dropdown's list" in docs/binding-api.md says of the list. LVGL
 // makes it, as a child of the screen, and places it each time it opens. What a script may
 // do to a dropdown whose list is open is in test_ownership.cpp.
 
@@ -3227,10 +3227,12 @@ void check_list_at(const std::string &name, const char *want) {
 struct ListPlace { const char *props, *at; int32_t rows; };
 
 void check_places(const std::string &screen, const ListPlace *places, size_t count) {
-  for (size_t i = 0; i < count; i++) {
-    const std::string name = screen + ", { " + places[i].props + " }";
-    start_dropdown(std::string("lv.dropdown(s, { ") + places[i].props + " })");
-    tap(dropdown());
+  // By a finger, and by the script that has just made it, which LVGL has not laid out yet.
+  for (size_t n = 0; n < 2 * count; n++) {
+    const size_t i = n / 2;
+    const std::string name = screen + ", { " + places[i].props + " }" + (n % 2 ? ", opened by the script" : "");
+    start_dropdown(std::string("lv.dropdown(s, { ") + places[i].props + " })" + (n % 2 ? ".open()" : ""));
+    if (n % 2 == 0) tap(dropdown());
     check(("list: " + name + ", is open").c_str(), lv_dropdown_is_open(dropdown()));
     check_list_at(name + ", is at", places[i].at);
     check_eq(("list: " + name + ", rows in view").c_str(), rows_in_view(dropdown()), places[i].rows);
@@ -3608,7 +3610,8 @@ void a_long_option_scrolls_the_list_and_not_the_screen() {
 // Padding of the screen counts as past the end of what it shows, and a list reaches into it.
 void a_list_that_closes_leaves_the_screen_as_it_was() {
   static const struct { const char *name, *js; } kWays[] = {
-      {"a row is picked", nullptr}, {"it is disabled", "d.set({ disabled: true })"}, {"it is deleted", "d.delete()"}};
+      {"a row is picked", nullptr}, {"it is disabled", "d.set({ disabled: true })"}, {"it is deleted", "d.delete()"},
+      {"a script closes it", "d.close()"}, {"it is hidden", "d.set({ hidden: true })"}};
   for (const auto &c : kWays) {
     start_dropdown("s.set({ pad: 10 }); globalThis.d = lv.dropdown(s, { y: 10, options: O(3) })");
     tap(dropdown());
@@ -3635,27 +3638,295 @@ void a_list_that_closes_leaves_the_screen_as_it_was() {
   end_dropdown();
 }
 
-void a_hidden_dropdown_leaves_its_list() {
-  static const struct { const char *name, *js; } kWays[] = {
-      {"the dropdown hidden", "d.set({ hidden: true })"}, {"its page hidden", "p.set({ hidden: true })"},
-      {"another tab shown", "t.value(1)"}};
+// A list that is on the screen while its dropdown is not could still be picked from.
+void a_dropdown_out_of_sight_has_no_list() {
+  // `now` is whether the list has closed when the call returns, or only after the pass.
+  static const struct { const char *name, *js; bool now; } kWays[] = {
+      {"the dropdown hidden", "d.set({ hidden: true })", true},
+      {"its page hidden", "p.set({ hidden: true })", true},
+      {"the tabview hidden", "t.set({ hidden: true })", true},
+      {"the dropdown hidden and shown again", "d.set({ hidden: true }).set({ hidden: false })", true},
+      {"another tab shown", "t.value(1)", true},
+      {"another tab shown by .set()", "t.set({ value: 2 })", true},
+      {"a tab that was waited for", "t.value(3); t.addTab('d')", true},
+      {"its page moved to another tab", "p.index(2)", false},
+      {"the dropdown moved out of its page", "d.set({ x: 400 })", false},
+      {"the dropdown pushed out by what is above it", "p.set({ flex: 'column' }); lv.obj(p, { h: 400 }).index(0)", false},
+      {"its page cut to nothing", "t.set({ h: 30 })", false},
+  };
   for (const auto &c : kWays) {
+    for (const bool by_script : {false, true}) {
+      start_dropdown(R"JS(
+        globalThis.t = lv.tabview(s, { bar: 30 });
+        globalThis.p = t.addTab("a");
+        for (const n of ["b", "c"]) t.addTab(n);
+        globalThis.d = hear(lv.dropdown(p, { options: O(3) }));
+      )JS");
+      if (by_script) jsvm_repl_line("d.open()");
+      else tap(dropdown());
+      host_tick(50);
+      const std::string name = std::string(c.name) + (by_script ? ", opened by the script" : "");
+      const int32_t x = list_of(dropdown())->coords.x1 + 20, y = middle_of_row(dropdown(), 1);
+      check(("list: open, before " + name).c_str(), lv_obj_is_visible(list_of(dropdown())));
+      jsvm_repl_line("heard = []");
+      jsvm_repl_line(c.js);
+      check_says(name + ", is closed " + (c.now ? "at once" : "after the pass"), "d.isOpen()", c.now ? "false" : "true");
+      host_settle();
+      check_says(name + ", is closed", "d.isOpen()", "false");
+      check(("list: " + name + ", is off the screen").c_str(), !lv_obj_is_visible(list_of(dropdown())));
+      host_tick(300);
+      tap(x, y);
+      check_says(name + ", and there is nothing to pick from or to hear", "[d.value(), heard.filter(e => /ready|cancel|change/.test(e))]", "0,");
+      end_dropdown();
+    }
+  }
+
+  // A tab that goes leaves the tabview on its own page or on another.
+  for (const bool own : {false, true}) {
     start_dropdown(R"JS(
+      globalThis.t = lv.tabview(s, { bar: 30 });
+      globalThis.a = t.addTab("a");
+      globalThis.p = t.addTab("b");
+      globalThis.d = lv.dropdown(p, { options: O(3) });
+      t.value(1);
+      d.open();
+    )JS");
+    check_says("open on the second tab", "d.isOpen()", "true");
+    jsvm_repl_line(own ? "p.index(0); d.open(); globalThis.was = d.isOpen(); t.value(0); d.open(); a.delete()" : "a.delete()");
+    check_says(own ? "and after another tab has gone" : "and when the first has gone", "[d.isOpen(), t.value()]", "true,0");
+    end_dropdown();
+  }
+
+  // On the screen itself, which a person scrolls to see the rest of a list, the two move together.
+  for (const bool moved : {false, true}) {
+    start_dropdown("globalThis.d = lv.dropdown(s, { y: 20, options: O(3) }).open(); lv.obj(s, { y: 600 })");
+    host_tick(50);
+    lv_obj_scroll_to_y(lv_screen_active(), 70, LV_ANIM_OFF);
+    host_tick(50);
+    check_says("open when the screen is scrolled past the dropdown", "d.isOpen()", "true");
+    check_list_at("and the list with it", "0,-14 130x110");
+    if (moved) jsvm_repl_line("d.set({ y: 300 })");
+    host_tick(50);
+    check_says("and only closed when that is moved", "d.isOpen()", moved ? "false" : "true");
+    jsvm_repl_line("d.close().set({ y: 20 }).open()");
+    check_says("but not opened there", "d.isOpen()", "false");
+    end_dropdown();
+  }
+
+  // What leaves some of the dropdown in view leaves the list too.
+  for (const char *js : {"d.set({ y: -20 })", "d.set({ x: 250 })", "d.set({ hidden: false })", "d.set({ clickable: false })",
+                         "lv.obj(lv.screen(), { w: '100%', h: '100%' })", "t.value(0)", "t.addTab('d')", "lv.label(p, { hidden: true })"}) {
+    start_dropdown(R"JS(
+      globalThis.t = lv.tabview(s, { bar: 30 });
+      globalThis.p = t.addTab("a").set({ pad: 0 });
+      t.addTab("b");
+      globalThis.d = hear(lv.dropdown(p, { options: O(3) })).open();
+    )JS");
+    host_tick(50);
+    jsvm_repl_line(js);
+    host_tick(300);
+    check_says(std::string("still open after ") + js, "[d.isOpen(), heard]", "true,");
+    end_dropdown();
+  }
+}
+
+// What a script's .open() and .close() do, and that a list which it has opened is a person's
+// to use like any other.
+void a_script_opens_and_closes_a_list() {
+  const char *const kTwo = R"JS(
+    globalThis.d = hear(lv.dropdown(s, { options: O(30), value: 20 }));
+    globalThis.e = hear(lv.dropdown(s, { x: 180, options: O(3) }), "2nd ");
+    globalThis.b = hear(lv.button(s, { x: 200, y: 130, w: 60, h: 40 }), "button ");
+  )JS";
+  const auto start = [&](const char *more) {
+    start_dropdown(std::string(kTwo) + more);
+    host_tick(50);
+  };
+  start("globalThis.said = [d.isOpen(), d.open() === d, d.isOpen(), d.close() === d, d.isOpen(), d.close() === d, d.isOpen()];");
+  check_says("open and closed in one go", "said", "false,true,true,true,false,true,false");
+  check_heard("none of which is heard", "");
+  check("list: and it is off the screen", !lv_obj_is_visible(list_of(dropdown())));
+
+  const auto scrolled = [] { return lv_obj_get_scroll_y(list_of(dropdown())); };
+  jsvm_repl_line("d.open()");
+  check_eq("list: it opens with the selected row at its top", scrolled(), 640);
+  lv_obj_scroll_to_y(list_of(dropdown()), 100, LV_ANIM_OFF);
+  jsvm_repl_line("d.open()");
+  check_eq("list: and when it is open already it stays where it is scrolled", scrolled(), 100);
+  tap(60, middle_of_row(dropdown(), 4));
+  check_heard("a person picks a row of it", "cancel4,change4");
+  jsvm_repl_line("d.open()");
+  host_tick(50);
+  tap(300, 100);
+  check_heard("or touches the screen beside it", "cancel4");
+  check("list: which closes it", !lv_dropdown_is_open(dropdown()));
+  jsvm_repl_line("d.open()");
+  host_tick(50);
+  tap(230, 150);
+  check_heard("or a button", "button press,cancel4,button release,button click");
+  jsvm_repl_line("d.open()");
+  tap(dropdown());
+  check_heard("or the dropdown", "press4,cancel4,release4,click4");
+  jsvm_repl_line("d.open()");
+  tap(dropdown(1));
+  check_heard("or another one", "2nd press0,cancel4,2nd ready0,2nd release0,2nd click0");
+  jsvm_repl_line("d.open()");
+  check("list: there is one open at a time", lv_dropdown_is_open(dropdown()) && !lv_dropdown_is_open(dropdown(1)));
+  check_heard("and the other closes unheard", "");
+  end_dropdown();
+
+  // The focus goes from what had it to the dropdown.
+  start("globalThis.field = lv.textarea(s, { x: 180, y: 50, w: 100, h: 40 });");
+  lv_obj_t *field = on_screen(-1);
+  tap(230, 70);
+  check("list: a field that was tapped has the focus", lv_obj_has_state(field, LV_STATE_FOCUSED));
+  jsvm_repl_line("d.open()");
+  host_tick(50);
+  check("list: and loses it to a dropdown that is opened", !lv_obj_has_state(field, LV_STATE_FOCUSED));
+  end_dropdown();
+
+  // Where a person could not open it, nor does a script. It opens as soon as they could.
+  static const struct { const char *name, *off, *on; } kNot[] = {
+      {"disabled", "d.set({ disabled: true })", "d.set({ disabled: false })"},
+      {"hidden", "d.set({ hidden: true })", "d.set({ hidden: false })"},
+      {"in something hidden", "p.set({ hidden: true })", "p.set({ hidden: false })"},
+      {"on another tab", "t.value(1)", "t.value(0)"},
+      {"out of view", "d.set({ y: 500 })", "d.set({ y: 0 })"},
+      {"of no size", "d.set({ w: 0, h: 0, pad: 0, border: 0 })", "d.set({ w: 50, h: 20 })"},
+  };
+  for (const auto &c : kNot) {
+    start_dropdown(std::string(R"JS(
       globalThis.t = lv.tabview(s, { bar: 30 });
       globalThis.p = t.addTab("a");
       t.addTab("b");
       globalThis.d = hear(lv.dropdown(p, { options: O(3) }));
-    )JS");
-    tap(dropdown());
-    jsvm_repl_line("heard = []");
-    jsvm_repl_line(c.js);
-    host_tick(500);
-    check_heard(std::string(c.name) + ", is not heard", "");
-    check((std::string("list: with ") + c.name + " is still there").c_str(), lv_obj_is_visible(list_of(dropdown())));
-    tap(list_of(dropdown())->coords.x1 + 20, middle_of_row(dropdown(), 1));
-    check_heard(std::string(c.name) + ", and a row can be picked", "cancel1,change1");
+    )JS") + c.off + "; d.open(); globalThis.was = d.isOpen(); " + c.on + "; globalThis.then = d.isOpen(); d.open();");
+    check_says(std::string("a dropdown ") + c.name + " does not open", "[was, then, d.isOpen(), heard]", "false,false,true,");
     end_dropdown();
   }
+
+  start_dropdown("globalThis.d = lv.dropdown(s, { options: [] }).open(); globalThis.l = lv.label(s);");
+  check_says("one with no options has one empty row", "d.isOpen()", "true");
+  check_list_at("like one that is tapped", "0,36 130x46");
+  check_says("nor is it for any other kind",
+             "['open', 'close', 'isOpen'].map(m => { try { l[m](); return 'ok'; } catch (e) { return e.name + ' ' + e.message; } }).join('/')",
+             "TypeError open() only works on lv.dropdown widgets/TypeError close() only works on lv.dropdown widgets/"
+             "TypeError isOpen() only works on lv.dropdown widgets");
+  jsvm_repl_line("d.open().delete()");
+  host_tick(50);
+  check_says("a deleted one throws", "(() => { try { d.isOpen(); } catch (e) { return e.message; } })()", "widget has been deleted");
+  end_dropdown();
+}
+
+// From every handler and from a timer, with the finger that got it there still down or just up.
+void a_list_is_opened_and_closed_under_a_finger() {
+  const auto start = [](const std::string &more) {
+    start_dropdown(R"JS(
+      globalThis.d = hear(lv.dropdown(s, { options: O(30), value: 2 }));
+      globalThis.b = lv.button(s, { x: 200, y: 130, w: 60, h: 40 });
+      globalThis.e = lv.dropdown(s, { x: 180, options: O(3) });
+      const once = (w, event, fn) => { let ran = false; w.on(event, () => { if (!ran) { ran = true; fn(); } }); };
+      const soon = fn => lv.timer(100, fn, { once: true });
+    )JS" + more);
+    host_tick(20);
+  };
+  // `heard` of the dropdown from one tap of 600 ms, and whether its list is open after that.
+  static const struct { const char *name, *js; bool open_before, on_button; const char *heard; bool open; } kTaps[] = {
+      {"opened by its own press", "once(d, 'press', () => d.open())", false, false, "press2,release2", true},
+      {"opened by its own long press", "once(d, 'longpress', () => d.open())", false, false, "press2,release2", true},
+      {"opened by a timer under the finger", "soon(() => d.open())", false, false, "press2,release2", true},
+      {"opened by its own click", "once(d, 'click', () => d.close().open())", false, false, "press2,ready2,release2,click2", true},
+      {"closed by its own ready", "once(d, 'ready', () => d.close())", false, false, "press2,ready2,release2,click2", false},
+      {"closed by its own release", "once(d, 'release', () => d.close())", false, false, "press2,ready2,release2,click2", false},
+      {"closed by its own press", "once(d, 'press', () => d.close())", true, false, "press2,release2", false},
+      {"closed by a timer under the finger", "soon(() => d.close())", true, false, "press2,release2", false},
+      {"opened again by its own cancel", "once(d, 'cancel', () => d.open())", true, false, "press2,cancel2,release2,click2", true},
+      {"opened by a button's press", "once(b, 'press', () => d.open())", false, true, "", true},
+      {"opened by a button's long press", "once(b, 'longpress', () => d.open())", false, true, "", true},
+      {"opened by a button's release", "once(b, 'release', () => d.open())", false, true, "", true},
+      {"opened by a button's click", "once(b, 'click', () => d.open())", false, true, "", true},
+      {"opened again when a touch closes it", "once(d, 'cancel', () => d.open())", true, true, "cancel2", true},
+  };
+  for (const auto &c : kTaps) {
+    start(c.js);
+    if (c.open_before) jsvm_repl_line("d.open()");
+    host_tick(20);
+    if (c.on_button) put_down(230, 150);
+    else put_down(60, 18);
+    host_tick(600);
+    lift();
+    const std::string name = std::string(c.name);
+    check_heard(name, c.heard);
+    check(("list: " + name + ", then " + (c.open ? "open" : "closed")).c_str(), lv_dropdown_is_open(dropdown()) == c.open);
+    host_tick(500);
+    if (c.open) {
+      tap(300, 100);
+      check_heard(name + ", and a touch beside it closes it", "cancel2");
+      check(("list: " + name + ", which it does").c_str(), !lv_dropdown_is_open(dropdown()));
+    }
+    tap(dropdown());
+    check_heard(name + ", and a tap is heard as ever", "press2,ready2,release2,click2");
+    end_dropdown();
+  }
+
+  // A finger on a row.
+  for (const char *js : {"d.close()", "d.close().open()", "e.open()", "d.set({ hidden: true })"}) {
+    start("d.open()");
+    put_down(60, middle_of_row(dropdown(), 3));
+    jsvm_repl_line((std::string("soon(() => ") + js + ")").c_str());
+    host_tick(200);
+    lift();
+    check_says(std::string("a finger on a row picks nothing after ") + js, "[d.value(), heard]", "2,");
+    check_says(std::string("and the list is as it was left by ") + js, "d.isOpen()", strstr(js, "d.close().open()") ? "true" : "false");
+    end_dropdown();
+  }
+
+  // A row that is picked closes the list first, and its "change" comes whatever that does.
+  for (const char *event : {"cancel", "change"}) {
+    start(std::string("once(d, '") + event + "', () => d.open()); d.open()");
+    tap(60, middle_of_row(dropdown(), 3));
+    check_heard(std::string("a pick whose ") + event + " opens the list again", "cancel3,change3");
+    check("list: and it is open", lv_dropdown_is_open(dropdown()));
+    tap(60, middle_of_row(dropdown(), 4));
+    check_heard("for the next pick", "cancel4,change4");
+    end_dropdown();
+  }
+
+  // The first one comes back while a finger is on its way to open the second.
+  start("once(d, 'cancel', () => d.open()); d.open(); hear(e, '2nd ')");
+  host_tick(20);
+  tap(dropdown(1));
+  check_heard("a second dropdown is tapped, and the first opened again meanwhile", "2nd press0,cancel2,2nd ready0,2nd release0,2nd click0");
+  check("list: the second is open alone", !lv_dropdown_is_open(dropdown()) && lv_dropdown_is_open(dropdown(1)));
+  tap(20, 150);
+  check_heard("until a touch", "2nd cancel0");
+  end_dropdown();
+
+  // One that a finger has thrown would scroll on in the list that is opened next.
+  start("d.open()");
+  put_down(60, 150);
+  slide(0, -8);
+  lift();
+  const int32_t thrown = lv_obj_get_scroll_y(list_of(dropdown()));
+  host_tick(20);
+  check("list: it was thrown", lv_obj_get_scroll_y(list_of(dropdown())) != thrown);
+  jsvm_repl_line("d.close().open()");
+  host_tick(600);
+  check_eq("list: a thrown one that is opened again is at the selected row", lv_obj_get_scroll_y(list_of(dropdown())), 64);
+  end_dropdown();
+
+  // A roller goes back to where it was when it loses the focus, so it does not while it turns.
+  start("globalThis.r = lv.roller(s, { x: 200, y: 40, options: O(20), value: 5 }); globalThis.turned = []; r.on('change', () => turned.push(r.value()))");
+  lv_obj_t *roller = on_screen(-1);
+  const int32_t middle = (roller->coords.y1 + roller->coords.y2) / 2;
+  put_down(roller->coords.x1 + 20, middle);
+  slide(0, -4);
+  jsvm_repl_line("d.open()");
+  slide(0, -4);
+  lift();
+  host_tick(800);
+  check_says("a roller that turns while a list opens turns on", "turned.length === 1 && turned[0] === r.value() && r.value() > 5", "true");
+  end_dropdown();
 }
 
 // The runtime puts its widgets in the order of the tree with .index(), among which the list is.
@@ -3698,7 +3969,9 @@ void a_dropdowns_list_is_as_the_docs_say() {
   a_finger_that_slides_on_a_short_list_picks_where_it_lifts();
   a_long_option_scrolls_the_list_and_not_the_screen();
   a_list_that_closes_leaves_the_screen_as_it_was();
-  a_hidden_dropdown_leaves_its_list();
+  a_dropdown_out_of_sight_has_no_list();
+  a_script_opens_and_closes_a_list();
+  a_list_is_opened_and_closed_under_a_finger();
   a_render_leaves_an_open_list_on_top();
   lv_indev_delete(finger);
 }

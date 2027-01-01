@@ -207,6 +207,8 @@ Without one only the options are sent, and the firmware [keeps the option that i
 
 `ref` gives you the widget handle itself, for the things a tree cannot express: `chart.push(n)`, `keyboard.target(field)`, reading `textarea.value()`, measuring with `.bounds()`. Pass an object from `useRef(null)` and read `.current`, or pass a function to be called with the widget (and with `null` when it goes away). When one ref is handed from a widget to another in the same render, an object ref always ends on the widget that took it, while a function ref can be called with the new widget and then with `null`, depending on which of the two the diff reaches first. Prefer `useRef` for a ref that is shared or moved.
 
+A dropdown's list is opened through a ref too, with [`.open()`](binding-api.md#from-a-script): `<button onClick={() => pick.current.open()}>Change</button>`. There is no `open` prop, because the list closes by itself: by a touch beside it, a pick, or anything that puts the dropdown out of sight, the last without an event. So a prop would soon say something else than the screen, and a controlled one would open the list again under the person who dismissed it. For the same reason keep no state of it, and ask `.isOpen()` when it matters.
+
 A function ref is called as soon as its widget is made, before the widget has its children, where React first puts the whole tree in place. What needs the children belongs in an effect. What the function returns is ignored, so the cleanup that React 19 takes from a ref does nothing here. As in React, one that is written inline is a new function each time, so every render calls the last one with `null` and the new one with the widget.
 
 ```jsx

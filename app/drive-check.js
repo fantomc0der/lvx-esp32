@@ -35,7 +35,7 @@ const first = tabs.addTab("Touch").set({ pad: 0, scroll: false });
 listen(lv.button(first, { x: 8, y: 6, w: 90, h: 36, text: "Tap me" }), "button", ...TOUCH);
 listen(lv.switch(first, { x: 110, y: 8, w: 60, h: 30 }), "switch", "change");
 listen(lv.slider(first, { x: 20, y: 60, w: 150, h: 12, range: [0, 100], value: 10 }), "slider", "press", "release", "change");
-listen(lv.dropdown(first, { x: 185, y: 6, w: 120, options: ["red", "green", "blue"] }), "dropdown", "ready", "change", "cancel");
+const colors = listen(lv.dropdown(first, { x: 185, y: 6, w: 120, options: ["red", "green", "blue"] }), "dropdown", "ready", "change", "cancel");
 listen(lv.checkbox(first, { x: 8, y: 95, text: "Check me" }), "checkbox", "change");
 // Gone with the first touch, while LVGL is in the middle of it.
 const gone = listen(lv.button(first, { x: 185, y: 60, w: 100, h: 34, text: "Delete me" }), "gone", "press");
