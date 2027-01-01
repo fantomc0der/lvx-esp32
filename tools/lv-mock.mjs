@@ -26,7 +26,9 @@
 //   * A props object is read in full before anything is done with it, and every value in
 //     it converted (READS), so a getter or a toString() that throws leaves a widget as it
 //     was, or unmade, and one that deletes the widget makes .set() throw. A Symbol throws
-//     where the board needs a number or a string.
+//     where the board needs a number or a string. The board's order decides which of two
+//     conversions runs first, not the order the app wrote them in. A prop that the board
+//     does not ask for is in w.props if it is a plain value, and its getter is never run.
 //   * A button's or a list row's `text` goes into the first label inside it,
 //     whoever made that, or a new one if there is none, so widget counts match. A row
 //     that add() makes without a text has none.
@@ -392,21 +394,20 @@ const PLACEHOLDER = { label: "Text", checkbox: "Check box" };
 // How many options LVGL puts in a new picker, "Option 1" and so on.
 const PLACEHOLDER_ROWS = { roller: 5, dropdown: 3 };
 
-// The rows an `options` prop comes to once it is converted, or null for something that is
-// not a list.
+// The rows an `options` prop comes to once it is converted.
 function rowsOf(options) {
-  if (options.length === undefined) return null;
   return (typeof options === "string" ? options : options.join("\n")).split("\n");
 }
 
 // The props that the board asks a props object for, each with the PropReader method that
-// reads it in read_props() in the C: "" has those of every kind, and the rest are by tag.
+// reads it, in the order of read_props() in the C, which is the order they are read in here:
+// those of every kind under "" first, and then the ones of its tag.
 export const READS = {
-  "": { w: "size", h: "size", align: "word", x: "number", y: "number", text: "text", font: "number",
-        range: "pair", value: "value", pad: "held_number", radius: "held_number", flex: "word",
-        flexAlign: "flex_align", border: "held_number", textAlign: "theme_word", gap: "theme_number", opacity: "theme_fraction",
-        bg: "theme_fill", color: "color", borderColor: "color", fixedDigits: "flag", scroll: "flag", hidden: "flag",
-        clickable: "flag" },
+  "": { w: "size", h: "size", align: "word", x: "number", y: "number", text: "text",
+        bg: "theme_fill", color: "color", font: "number", fixedDigits: "flag", range: "pair", value: "value",
+        pad: "held_number", radius: "held_number", scroll: "flag", hidden: "flag", flex: "word",
+        flexAlign: "flex_align", border: "held_number", borderColor: "color", clickable: "flag",
+        textAlign: "theme_word", gap: "theme_number", opacity: "theme_fraction" },
   label: { longMode: "word" },
   button: { disabled: "flag" },
   row: { disabled: "flag" },
@@ -414,17 +415,20 @@ export const READS = {
   slider: { disabled: "flag", indicatorColor: "theme_color", knobColor: "theme_color" },
   switch: { disabled: "flag", indicatorColor: "theme_color", knobColor: "theme_color" },
   bar: { indicatorColor: "theme_color" },
-  arc: { rotation: "number", angles: "pair", arcWidth: "theme_number", disabled: "flag", knob: "flag",
+  arc: { disabled: "flag", rotation: "number", angles: "pair", knob: "flag", arcWidth: "theme_number",
          trackColor: "theme_color", indicatorColor: "theme_color", knobColor: "theme_color" },
   chart: { points: "held_number", divs: "pair" },
   tabview: { bar: "number" },
-  roller: { options: "options", visibleRows: "held_number", disabled: "flag", infinite: "flag" },
-  dropdown: { options: "options", disabled: "flag" },
+  roller: { disabled: "flag", options: "options", infinite: "flag", visibleRows: "held_number" },
+  dropdown: { disabled: "flag", options: "options" },
   led: { brightness: "held_number" },
-  spinner: { duration: "number", sweep: "number", arcWidth: "theme_number", trackColor: "theme_color",
-             indicatorColor: "theme_color" },
-  textarea: { placeholder: "text", maxLength: "number", disabled: "flag", password: "flag", oneLine: "flag" },
+  spinner: { arcWidth: "theme_number", trackColor: "theme_color", indicatorColor: "theme_color",
+             duration: "number", sweep: "number" },
+  textarea: { disabled: "flag", placeholder: "text", password: "flag", oneLine: "flag", maxLength: "number" },
 };
+
+// What a maker asks for once those are read, and .set() does not: js_lv_make() in the C.
+const MAKER_READS = { chart: { seriesColor: "color" } };
 
 // The methods that never run script and never throw: an object is true, or no color.
 export const PLAIN = ["flag", "color", "theme_color", "theme_fill"];
@@ -432,7 +436,8 @@ export const PLAIN = ["flag", "color", "theme_color", "theme_fill"];
 // A value as the board converts it, before it looks at the widget. What cannot run script is
 // returned as it was given, so that w.props has what the app wrote, but for a pair: the board
 // reads entries 0 and 1 of anything, and a number, a boolean or a Symbol has none, which is 0.
-// Those of a `flexAlign` that is no string are read as well, and not converted.
+// Those of a `flexAlign` that is no string are read as well, and not converted. Options
+// without a length are no list, and undefined: as good as not given.
 function convert(tag, how, v) {
   if (how === "value")
     how = tag === "textarea" ? "text" : [...RANGED, "roller", "dropdown", "tabview"].includes(tag) ? "number" : null;
@@ -443,7 +448,8 @@ function convert(tag, how, v) {
   else if (how === "flex_align") return typeof v === "string" ? v : [v[0], v[1]];
   else if (how === "options") {
     const { length } = v;
-    if (length !== undefined) to = Array.from({ length }, (_, i) => `${v[i]}`);
+    if (length === undefined) return undefined;
+    to = Array.from({ length }, (_, i) => `${v[i]}`);
   } else if (how) to = +v;
   return Object(v) === v ? to : v;
 }
@@ -560,21 +566,29 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
 
   const die = () => { throw new TypeError("widget has been deleted"); };
 
-  // The C layer's `has()` check: undefined and null mean "not given". It asks for all
-  // of READS, so one that p does not have is looked for in what p inherits from.
-  function readProps(tag, p) {
+  // The C layer's PropReader: it asks for all of READS in that order, each once, and what
+  // throws ends it. undefined and null mean "not given". One that p does not have is looked
+  // for in what p inherits from.
+  function readProps(tag, p, more) {
+    const reads = { ...READS[""], ...READS[tag], ...more }, read = new Map();
+    for (const [k, how] of Object.entries(reads)) {
+      const v = p[k];
+      if (v !== undefined && v !== null) read.set(k, convert(tag, how, v));
+    }
+    // w.props has them in the order the app wrote them, with what the board never asks for
+    // where that can be had without running a getter.
     const given = [], keys = new Set();
     for (const k in p) keys.add(k);
-    for (const k in { ...READS[""], ...READS[tag] }) keys.add(k);
+    for (const k of read.keys()) keys.add(k);
     for (const k of keys) {
-      const v = p[k];
-      if (v !== undefined && v !== null) given.push([k, convert(tag, READS[""][k] ?? READS[tag]?.[k], v)]);
+      const v = k in reads ? read.get(k) : Object.getOwnPropertyDescriptor(p, k)?.value;
+      if (v !== undefined && v !== null) given.push([k, v]);
     }
     return given;
   }
 
-  function makeWidget(tag, parent, props) {
-    const given = props && readProps(tag, props);
+  // `given` is what readProps() returns, or null for a widget that was given no props.
+  function makeWidget(tag, parent, given) {
     if (parent?.dead) die();
     if (tag !== "tab" && MADE_OF_PARTS.includes(parent?.tag))   // a tab is LVGL's own
       throw new TypeError(`an lv.${parent.tag} cannot have other widgets inside it`);
@@ -672,13 +686,13 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
       const text = args.length ? `${args[0]}` : null;
       live();
       if (tag !== "list") throw new TypeError("add() only works on lv.list widgets");
-      return makeWidget("row", w, { text });
+      return makeWidget("row", w, text === null ? [] : [["text", text]]);
     };
 
     w.addTab = name => {
       live();
       if (tag !== "tabview") throw new TypeError("addTab() only works on lv.tabview widgets");
-      const page = makeWidget("tab", w, { name });
+      const page = makeWidget("tab", w, name === undefined || name === null ? [] : [["name", name]]);
       if (w.waiting !== null) selectTab(w, w.waiting);
       return page;
     };
@@ -782,7 +796,7 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
   function pickRow(w, row, given) {
     const { options, value } = Object.fromEntries(given);
     const old = w.rows;
-    if (options !== undefined) w.rows = rowsOf(options) ?? old;
+    if (options !== undefined) w.rows = rowsOf(options);
     if (value !== undefined) row = value;
     else if (old.join("\n") !== "" && w.rows[row] !== old[row] && w.rows.includes(old[row]))
       row = w.rows.indexOf(old[row]);
@@ -976,7 +990,7 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
   for (const tag of ["obj", "button", "label", "slider", "switch", "arc", "list",
                      "chart", "tabview", "textarea", "keyboard", "bar", "checkbox",
                      "roller", "dropdown", "spinner", "led", "box"]) {
-    lv[tag] = (parent, props) => makeWidget(tag, parent, props);
+    lv[tag] = (parent, props) => makeWidget(tag, parent, props && readProps(tag, props, MAKER_READS[tag]));
   }
 
   return {
