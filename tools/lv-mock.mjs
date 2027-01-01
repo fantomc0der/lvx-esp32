@@ -28,7 +28,7 @@
 //     carries a RESET table.
 //   * `x`, `y` and `align` each keep the other two, in w.props, and a new widget that is not
 //     given an `x` or a `y` has none there, which is 0 on the board. An `align` that is
-//     none of the names the board has is ignored, and so is a `font` of another size.
+//     none of the names the board has is ignored.
 //   * A props object is read in full before anything is done with it, and every value in
 //     it converted (READS), so a getter or a toString() that throws leaves a widget as it
 //     was, or unmade, and one that deletes the widget makes .set() throw. A Symbol throws
@@ -53,6 +53,7 @@
 //     a turn or two of the circle there.
 //   * The props that take "theme" have that in w.props once given it. What is no color, no
 //     `opacity`, or none of the names of a `textAlign` or a `longMode` leaves the last one.
+//     So does a `font` of a size that the board has not.
 //   * .on() takes the names that the board takes, on any widget, and throws for another.
 //     fire() throws as well for an event that this kind of widget never raises (RAISES).
 //   * .index(n) counts a negative n from the end, and does nothing for one that is out
@@ -654,10 +655,10 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
       const row = w.props.value;
       for (const [k, v] of given) {
         if (k === "align" && !ALIGNS.includes(v)) continue;
-        if (k === "font" && !FONTS.includes(v | 0)) continue;
         if (THEME_COLORS.includes(k) && !["string", "number"].includes(typeof v)) continue;
         if (Object.hasOwn(WORDS, k) && !WORDS[k].includes(v)) continue;
         if (k === "opacity" && v !== "theme" && Number.isNaN(+v)) continue;
+        if (k === "font" && !FONTS.includes(v | 0)) continue;
         w.props[k] = v;
         if (k === "text" && (tag === "button" || tag === "row")) ensureLabel(w, v);
         if (k === "flexAlign") w.flow ??= "row";
