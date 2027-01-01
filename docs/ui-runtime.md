@@ -536,6 +536,8 @@ The same fake runs a whole app: evaluate its built file with `lv`, `sys`, `fs`, 
 - **Network.** `makeWifi(nets)` is a radio that is on a network, joins at once what it is given, and stays off after `wifi.forget()`. `nets` is what a scan finds, or `null` for one that fails, and the callback runs when the test calls `wifi.deliver()`. `makeFetch(answer, wifi)` is a `fetch` on that radio: `answer(url)` returns the `{ status, body }` of the server, or `null` if there is none. The promise settles on a later tick, and a second call before that throws.
 - **Console.** `makeConsole(print)` hands `print` each line as the board writes it.
 
+**A promise that is rejected and that nothing handles** ends a test by itself: Node prints the error and exits with code 1, where the board [prints a line and goes on](binding-api.md#an-error-that-nothing-catches). So the fake does not count them.
+
 The fake never runs out of [room for widgets](binding-api.md#how-many-widgets-fit) or of levels to nest them in. Both limits come from the board's memory and from what LVGL takes of it, which the fake has no model of, so an app that shows as much as it is given wants a try on the board with a long list.
 
 To see what an app has built on a real panel, and what it does when it is touched, no person is needed either: [`tree` and `touch`](build-and-deploy.md#what-is-on-the-screen) over the serial port print every widget and move a finger. Leaving debug objects in an app's globals for the REPL to look at is only needed for state that is not on the screen, since a bundled app keeps its own variables to itself.
