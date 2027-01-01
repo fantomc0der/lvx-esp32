@@ -1242,6 +1242,8 @@ check("a name has 255 units and a path 1024 bytes, and case does not count", () 
   is("folders", folders.slice(1).every(path => fs.mkdir(path)), true);
   const longest = folders.at(-1) + "/" + "x".repeat(1023 - folders.at(-1).length);
   is("a path of 1024 bytes", fs.write(longest, "old") && fs.read(longest), "old");
+  // The same path is cut the same way for a write and for a read, so the name that is there says it.
+  is("under its whole name", fs.list(folders.at(-1)).join(), "x".repeat(1023 - folders.at(-1).length));
   is("one of 1025", threw(() => fs.write(longest + "x", "new")), true);
   is("the other after that", fs.read(longest), "old");
   fs.remove(longest);
@@ -1263,7 +1265,8 @@ check("a short name with an accent is the one without", () => {
     fs.remove(d + "/" + a);
     fs.remove(d + "/" + b);
   }
-  return said.join() === "new,new,new,old" && fs.remove(d) || said.join();
+  if (said.join() !== "new,new,new,old") return said.join();
+  return fs.remove(d) || "the folder is not empty";
 });
 
 // Three things go through the filesystem in parts: a text, what is added to it, and the read.
