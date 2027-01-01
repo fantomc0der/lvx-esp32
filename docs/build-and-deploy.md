@@ -4,7 +4,7 @@ Building the firmware and getting `app.js` onto the board. Toolchain setup, the 
 
 ## Building the firmware
 
-`flash.ps1` at the repo root wraps everything (`-BuildOnly`, `-Port COMx`, `-Monitor` as usual, plus `-Board` to pick one of `firmware/boards/*`). What it does that a bare compile does not: the two Arduino libraries live in `firmware/` rather than in the Arduino libraries folder, so both are linked explicitly:
+`flash.ps1` at the repo root wraps everything (`-BuildOnly`, `-Port COMx`, `-Monitor` and `-NoMonitor` as usual, plus `-Board` to pick one of `firmware/boards/*`). What it does that a bare compile does not: the two Arduino libraries live in `firmware/` rather than in the Arduino libraries folder, so both are linked explicitly:
 
 ```powershell
 $fqbn = 'esp32:esp32:esp32s3:PSRAM=opi,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,CDCOnBoot=cdc,FlashMode=qio,USBMode=hwcdc'
@@ -15,6 +15,16 @@ arduino-cli upload  -b $fqbn -p COM4 .\firmware\boards\waveshare-s3-touch-147
 Omitting either `--library` fails fast, with `js_bindings.h: No such file or directory` for the bindings or `quickjs.h` for the engine. The `app3M_fat9M_16MB` partition scheme matters doubly here: it also provides the 9.9 MB FATFS partition the runtime can load scripts from.
 
 Both libraries compile against the **sketch-local** `lv_conf.h`, because the sketch folder is on the include path for library units. A new board sketch therefore needs its own `lv_conf.h`, or LVGL and the bindings will disagree about its configuration.
+
+### Flashing from another script
+
+`flash.ps1` opens the serial monitor after an upload, and the monitor keeps the port until somebody presses Ctrl+C or its input ends. A script, a scheduled task or an agent that starts `flash.ps1` has nobody to do that, so start it with `-NoMonitor`: it then ends after the upload and leaves the port free. Started as below, its exit code is 0 if all went well and 1 if anything failed.
+
+```powershell
+pwsh -NoProfile -File .\flash.ps1 -Port COM4 -NoMonitor
+```
+
+Without the switch the monitor is also left out when the input of `flash.ps1` is redirected, from a file, a pipe or nothing at all, and the last line says so. That does not cover `Start-Process` on its own, which gives `flash.ps1` a console window like the one a person types in. `-Monitor`, which opens the monitor and does nothing else, does so whatever the input is.
 
 ### Which build a board runs
 
@@ -36,7 +46,7 @@ A second `flash.ps1` in the same folder stops with a message while the first one
 
 The commit covers what is in the repository. The ESP32 core, LVGL and the display library are installed on the PC, and a different version of one, or a change made to it there, does not make a build `-dirty`. The boot line has LVGL's version; the versions to install are in [`BUILDING.md`](../BUILDING.md#one-time-setup).
 
-[`tools/test-flash.ps1`](../tools/test-flash.ps1) tests this without a board or a compiler, in small git repositories of its own. CI runs it in PowerShell 7, so after a change to `flash.ps1` run it in Windows PowerShell as well: `powershell.exe -ExecutionPolicy Bypass -File tools\test-flash.ps1`.
+[`tools/test-flash.ps1`](../tools/test-flash.ps1) tests this, and when the monitor opens, without a board or a compiler, in small git repositories of its own. CI runs it in PowerShell 7, so after a change to `flash.ps1` run it in Windows PowerShell as well: `powershell.exe -ExecutionPolicy Bypass -File tools\test-flash.ps1`.
 
 ## Deploying app.js
 

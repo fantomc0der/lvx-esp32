@@ -8,16 +8,20 @@
 #   .\flash.ps1 -Board other-board         # build a different board
 #   .\flash.ps1 -Port COM7                 # force a port
 #   .\flash.ps1 -BuildOnly                 # compile only
+#   .\flash.ps1 -NoMonitor                 # build and upload, for use from another script
 #   .\flash.ps1 -Monitor                   # just open the serial monitor
 
 param(
     [string]$Board = 'waveshare-s3-touch-147',
     [string]$Port,
     [switch]$BuildOnly,
+    [switch]$NoMonitor,
     [switch]$Monitor
 )
 
 $ErrorActionPreference = 'Stop'
+
+if ($Monitor -and $NoMonitor) { throw 'Pick one of -Monitor and -NoMonitor.' }
 
 $Firmware   = Join-Path $PSScriptRoot 'firmware'
 $SketchPath = Join-Path $Firmware "boards/$Board"
@@ -105,6 +109,15 @@ function Write-BuildStamp([string]$Commit) {
     [IO.File]::SetLastWriteTimeUtc($BuildInfo, [DateTime]::UtcNow)
 }
 
+# What .NET reports for a file that another process has locked: a sharing violation on
+# Windows, and elsewhere the system's own number for EWOULDBLOCK, which is 11 on Linux and
+# 35 on macOS and the BSDs. Each of the two is another error to the other system.
+function Get-LockedCode($Windows, $Linux) {
+    if ($Windows) { return 0x80070020 }
+    if ($Linux) { return 11 }
+    return 35
+}
+
 # Keeps every other run in this folder out until what it puts in $Held is closed. What
 # holds them off is that the file is open, not that it exists, so one that was left behind
 # is in nobody's way.
@@ -116,8 +129,10 @@ function Write-BuildStamp([string]$Commit) {
 # arduino-cli inherits is a second file, which whoever has the lock opens for itself alone
 # once, to see that no arduino-cli has it. Any file that is there for every build will do.
 #
-# The two numbers are what .NET reports for a file that another process has locked: a
-# sharing violation on Windows and EWOULDBLOCK on Linux.
+# One gap is left on Linux, where the name of a lock file goes before the lock does. A run
+# that opened the file before that and locks it after has a lock on a file without a name,
+# and a third run can make a new one. Both get in only if the third also looks at
+# build_info.cpp before the other one holds it, and all of that takes microseconds.
 function Lock-Folder {
     $windows = $env:OS -eq 'Windows_NT'
     $share = if ($windows) { [IO.FileShare]::Inheritable } else { [IO.FileShare]::None }
@@ -128,7 +143,7 @@ function Lock-Folder {
             $Held.Add([IO.File]::Open($BuildInfo, 'Open', 'Read', 'Inheritable'))
         }
     } catch [IO.IOException] {
-        if ($_.Exception.HResult -notin 0x80070020, 11) { throw }
+        if ($_.Exception.HResult -ne (Get-LockedCode $windows $IsLinux)) { throw }
         throw 'Another build or upload is running in this folder. Wait for it, or build in another git worktree. If its flash.ps1 was killed, its arduino-cli is still running.'
     }
 }
@@ -183,5 +198,14 @@ Note the port number often CHANGES in bootloader mode - re-check with -Port.
     foreach ($file in $Held) { $file.Dispose() }
 }
 
+# A monitor ends when its input does or when somebody stops it. Without a person at the
+# keyboard that can be never, and nothing else can open the port until then. Input that is
+# redirected gives such a run away, but one that has a console window of its own looks like
+# a person's, so a script that starts this one should say -NoMonitor.
+if ($NoMonitor) { Write-Host "`nupload OK - NoMonitor set, not opening the monitor."; return }
+if ([Console]::IsInputRedirected) {
+    Write-Host "`nupload OK - input is redirected, not opening the monitor. -Monitor opens it."
+    return
+}
 Write-Host "`nupload OK - opening monitor (Ctrl+C to stop)`n"
 & $cli monitor -p $Port --config baudrate=115200
