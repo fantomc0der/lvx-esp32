@@ -1,10 +1,12 @@
-# test-flash.ps1 - what flash.ps1 tells a build about the source it is made from.
+# test-flash.ps1 - what flash.ps1 tells a build about the source it is made from, whom it
+# keeps out meanwhile, and when it opens the monitor.
 #
 #   .\tools\test-flash.ps1      # in Windows PowerShell 5.1 and in PowerShell 7
 #
 # CI runs it in PowerShell 7 on Linux, so Windows PowerShell is yours to run. The
 # whole of flash.ps1 runs here, in small repositories made for it, with an
-# arduino-cli that compiles nothing and keeps the build_stamp.h it finds. Needs git.
+# arduino-cli that compiles nothing and keeps the build_stamp.h it finds. Needs git, and
+# on Linux script(1) of util-linux, for a terminal.
 
 $ErrorActionPreference = 'Stop'
 
@@ -16,6 +18,8 @@ $Uploads = Join-Path $Temp 'uploads.txt'
 $Second = Join-Path $Temp 'second.txt'
 $Fqbn = Join-Path $Temp 'fqbn.txt'
 $Blocked = Join-Path $Temp 'blocked.txt'
+$Monitors = Join-Path $Temp 'monitors.txt'
+$Output = Join-Path $Temp 'output.txt'
 $Slow = Join-Path $Temp 'slow'
 $Board = 'waveshare-s3-touch-147'
 $PathBefore = $env:PATH
@@ -71,6 +75,39 @@ function Get-Told([string]$At, [string]$Works = 'compile upload monitor', [hasht
     return 'none'
 }
 
+# Runs flash.ps1 in a process of its own and says what the monitor was started with.
+# $From is its input: a 'console', as for a person, or a 'pipe' that nobody writes to or
+# closes. The input of this test is either, depending on who runs it.
+function Get-Watched([string]$At, [string]$From, [string]$Options, [string]$Works = 'compile upload monitor') {
+    Write-Text (Join-Path $Bin 'works.txt') $Works
+    foreach ($file in $Monitors, $Output) { if (Test-Path $file) { Remove-Item $file } }
+    $run = Join-Path $Temp 'run.ps1'
+    Write-Text $run "& '$At/flash.ps1' $Options *> '$Output'"
+    $start = New-Object Diagnostics.ProcessStartInfo (Get-Process -Id $PID).Path
+    $start.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$run`""
+    $start.UseShellExecute = $false
+    if ($From -eq 'pipe') {
+        $start.RedirectStandardInput = $true
+    } elseif ($env:OS -eq 'Windows_NT') {
+        # Only this way does it get a console of its own.
+        $start.UseShellExecute = $true
+        $start.WindowStyle = 'Hidden'
+    } else {
+        $start.Arguments = "-qec `"'$($start.FileName)' -NoProfile -File '$run'`" /dev/null"
+        $start.FileName = 'script'
+        $start.RedirectStandardInput = $true
+    }
+    # What does not go to the file is the shell's own, such as the progress of a copy.
+    $start.RedirectStandardOutput = -not $start.UseShellExecute
+    $process = [Diagnostics.Process]::Start($start)
+    if ($start.RedirectStandardOutput) { $null = $process.StandardOutput.ReadToEndAsync() }
+    if (-not $process.WaitForExit(60000)) { $process.Kill(); return 'it does not end' }
+    $script:code = $process.ExitCode
+    $script:said = if (Test-Path $Output) { [IO.File]::ReadAllText($Output) } else { '' }
+    if (Test-Path $Monitors) { return [IO.File]::ReadAllText($Monitors) }
+    return 'no monitor'
+}
+
 try {
     Write-Text (Join-Path $Bin 'arduino-cli.ps1') @'
 # A monitor is not told the sketch.
@@ -81,6 +118,7 @@ if ($args[0] -eq 'compile') { [IO.File]::WriteAllText((Join-Path $PSScriptRoot '
 $stamp = Join-Path $sketch '../../lvgl-js-bindings/src/build_stamp.h'
 $second = Join-Path $PSScriptRoot '../second.txt'
 if ($args[0] -eq 'upload') { [IO.File]::WriteAllText((Join-Path $PSScriptRoot '../uploads.txt'), "stamp: $(Test-Path $stamp)") }
+if ($args[0] -eq 'monitor') { [IO.File]::AppendAllText((Join-Path $PSScriptRoot '../monitors.txt'), "$args") }
 if ((Test-Path $second) -and [IO.File]::ReadAllText($second) -eq $args[0]) {
     [IO.File]::WriteAllText($second, 'it ran')
     if ($args[0] -eq 'compile') { [IO.File]::AppendAllText($stamp, '// of the first') }
@@ -160,6 +198,7 @@ exit 1
     # Open is enough, whatever the other one allows, or two that start together both get in.
     $open = [IO.File]::Open("$at/$lock", 'OpenOrCreate', 'Read', 'ReadWrite, Delete')
     Is 'but one that is open does' (Get-Told $at) 'no stamp was there'
+    Is 'which says why' ($script:threw -match '^Another build or upload is running') True
     $open.Dispose()
     Is 'until it is closed' (Get-Told $at) "$head-dirty"
     # The other way round, a run that starts in between would lose its stamp to this one.
@@ -199,25 +238,60 @@ public class Deletions {
     Is 'and its stamp is gone by then' ([IO.File]::ReadAllText($Uploads)) 'stamp: False'
     Is 'and others are kept out until it is on the board' ([IO.File]::ReadAllText($Second) -match '^Another build or upload is running') True
     Write-Text $Second 'monitor'
-    $null = Get-Told $at -Options $upload
+    $null = Get-Watched $at 'console' '-Port COM99'
     Is 'but not while it is watched' ([IO.File]::ReadAllText($Second)) 'it ran'
     Remove-Item $Second
     $null = Get-Told $at 'compile' $upload
     Is 'an upload that fails says so' ($script:threw -match '^Upload failed\.') True
     Is 'and does not keep the next build out' (Get-Told $at) "$head-dirty"
 
+    # Who gets a monitor after the upload, which keeps the port until somebody ends it.
+    $monitor = 'monitor -p COM99 --config baudrate=115200'
+    Is 'a person gets a monitor after the upload' (Get-Watched $at 'console' '-Port COM99') $monitor
+    Is 'and is told' ($script:said -match 'upload OK - opening monitor') True
+    Is 'but not with -NoMonitor' (Get-Watched $at 'console' '-Port COM99 -NoMonitor') 'no monitor'
+    Is 'which says so' ($script:said -match 'upload OK - NoMonitor set') True
+    Is 'and is no error' $script:code 0
+    Is 'a run whose input is redirected gets none either' (Get-Watched $at 'pipe' '-Port COM99') 'no monitor'
+    Is 'and says why' ($script:said -match 'upload OK - input is redirected') True
+    Is 'and is no error' $script:code 0
+    Is 'unless it asks for nothing else' (Get-Watched $at 'pipe' '-Port COM99 -Monitor') $monitor
+    Is 'and then nothing is uploaded' ($script:said -match 'upload OK|compiling') False
+    Is 'nobody gets one after an upload that fails' (Get-Watched $at 'console' '-Port COM99' 'compile') 'no monitor'
+    Is 'and that is an error' $script:code 1
+    Is 'nor after a build that is not uploaded' (Get-Watched $at 'console' '-BuildOnly') 'no monitor'
+    Is 'which is none' $script:code 0
+    Is 'a monitor and none at once' (Get-Watched $at 'console' '-Port COM99 -Monitor -NoMonitor') 'no monitor'
+    $null = Get-Told $at -Options @{ Port = 'COM99'; Monitor = $true; NoMonitor = $true }
+    Is 'is refused' $script:threw 'Pick one of -Monitor and -NoMonitor.'
+
+    # On Linux two files are open, and the next run wants the lock first.
+    $closed = Join-Path $Temp 'closed.txt'
+    $close = '$file.Dispose()'
+    Write-Text "$at/flash.ps1" $flash.Replace($close, "$close; [IO.File]::AppendAllText('$closed', (Split-Path -Leaf `$file.Name) + ' ')")
+    $null = Get-Told $at
+    Is 'the lock is closed last' ([IO.File]::ReadAllText($closed)) $(if ($env:OS -eq 'Windows_NT') { 'flash.lock ' } else { 'build_info.cpp flash.lock ' })
+    Write-Text "$at/flash.ps1" $flash
+
+    # The number for a locked file is the system's own, so only a table has them all.
+    $parsed = [Management.Automation.Language.Parser]::ParseInput($flash, [ref]$null, [ref]$null)
+    . ([scriptblock]::Create($parsed.Find({ $args[0].Name -eq 'Get-LockedCode' }, $false).Extent.Text))
+    Is 'a locked file is a sharing violation on Windows' (Get-LockedCode $true $null) 0x80070020
+    Is 'and EWOULDBLOCK on Linux' (Get-LockedCode $false $true) 11
+    Is 'and EWOULDBLOCK on macOS' (Get-LockedCode $false $false) 35
+
     # What is wrong with these is not another build. The errors differ between the shells.
     foreach ($name in ('long' * 75), 'nowhere/flash.lock') {
         Write-Text "$at/flash.ps1" $flash.Replace("'flash.lock'", "'$name'")
         Is "a lock that cannot be made ($($name.Substring(0, 7))...) stops the build" (Get-Told $at) 'no stamp was there'
-        Is 'and is not put down to another one' ($script:threw -and $script:threw -notmatch '^Another') True
+        Is 'and is not put down to another one' ($script:threw -notmatch '^Another') True
+        Is 'but to what is wrong' ($script:threw -match 'longlong|too long|nowhere') True
     }
-    Is 'but to what is wrong' ($script:threw -match 'nowhere') True
     Write-Text "$at/flash.ps1" $flash
 
     Write-Text $Blocked ''
     Is 'a stamp that cannot be removed' (Get-Told $at) 'the stamp is still there'
-    Is 'is an error' ($script:threw -ne '') True
+    Is 'is an error' ($script:threw -match 'build_stamp\.h') True
     Remove-Item $Blocked
     Remove-Item "$at/$path"
     Is 'that does not keep the next build out' (Get-Told $at) "$head-dirty"
@@ -246,7 +320,7 @@ public class Deletions {
         Is 'which say why' ($script:threw -match '^Another build or upload is running') True
         $killed.Kill()
         # Without a limit it also waits for the output, which the compiler holds open on Linux.
-        $null = $killed.WaitForExit(10000)
+        Is 'one that is killed is gone' $killed.WaitForExit(10000) True
         Is 'as does its compiler when it is killed' (Get-Told $at) 'the stamp is still there'
         Is 'and they say why' ($script:threw -match '^Another build or upload is running') True
     } finally {
