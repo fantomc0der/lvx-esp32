@@ -548,7 +548,7 @@ void a_folder_that_has_such_a_name() {
           f->host_cut_after(100);
           send(upload((f == &g_sd ? "" : "flash:") + std::string("/apps/it.js"), "console.log('up=new');"));
           check_eq((name + ": nothing is changed").c_str(), static_cast<int>(f->host_cut_after(SIZE_MAX)), 100);
-          check_eq((name + ": it is said to be in the way").c_str(), times(mark, "[fs] " + dir + " is a folder, and in the way of the upload\n"), 1);
+          check_eq((name + ": it is said to be in the way").c_str(), times(mark, "[fs] " + std::string(f == &g_sd ? "" : "flash:") + dir + " is a folder, and in the way of the upload\n"), 1);
           check_eq((name + ": and the upload to have failed").c_str(), times(mark, "[app] write to " + std::string(f == &g_sd ? "" : "flash:") + "/apps/it.js FAILED\n"), 1);
           start();
           check_text(name + ": it is there after a start", names("/apps", *f), before);
@@ -560,6 +560,14 @@ void a_folder_that_has_such_a_name() {
           send(upload((f == &g_sd ? "" : "flash:") + std::string("/apps/it.js"), "console.log('up=new');"));
           check_eq((name + ": without it the upload is stored").c_str(), times(mark, "up=new\n"), 1);
         }
+
+  // Without a card a path with no prefix is in flash as well.
+  boot(nullptr, nullptr);
+  put("/app.js", kLauncher, g_flash);
+  g_flash.mkdir("/apps");
+  const size_t mark = start(nullptr);
+  send(upload("/apps", "1;"));
+  check_eq("folder: with no card it is said to be in flash", times(mark, "[fs] flash:/apps is a folder, and in the way of the upload\n"), 1);
 }
 
 // A part of a script can be a script as well.

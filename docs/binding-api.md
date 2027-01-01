@@ -933,7 +933,7 @@ Everything but `list`, `read` and `size` returns a boolean, and `false` comes wi
 
 ### A read that comes up short
 
-A card with an error can give the first part of a file and then no more. `fs.read()` returns `null` then, as it does for a file that cannot be opened, and never that part: half of a list is a list too, and an app would go on with it, and save it, as if it were all. `fs.size(path)` tells the two reasons for `null` apart, since it is `null` for a file that is not there and a number for one that could not be read. An app that writes defaults when it finds no file should ask that first.
+A card with an error can give the first part of a file and then no more. `fs.read()` returns `null` then, as it does for a file that cannot be opened, and never that part: half of a list is a list too, and an app would go on with it, and save it, as if it were all. `fs.size(path)` tells the two reasons for `null` apart, since it is `null` for a file that is not there and a number for one that could not be read. An app that writes defaults when it finds no file should ask that first, and save nothing over a file that it could not read, as [`tasks.jsx`](../app/src/tasks.jsx) does.
 
 ### What a write promises
 

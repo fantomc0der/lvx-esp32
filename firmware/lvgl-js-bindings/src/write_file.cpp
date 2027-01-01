@@ -100,14 +100,14 @@ bool jsvm_is_upload_name(const char *path) {
   return false;
 }
 
-bool jsvm_replace_file(fs::FS &fs, const char *path, const char *data, size_t len) {
+bool jsvm_replace_file(fs::FS &fs, const char *path, const char *data, size_t len, const char *prefix) {
   String temp(path), over(path);
   if (!temp.concat(kNew) || !over.concat(kOver)) return false;
   // A folder at any of the three is somebody's, and remove() takes an empty one too. So this
   // is before anything is changed.
   for (const char *place : {path, temp.c_str(), over.c_str()}) {
     if (!fs.open(place).isDirectory()) continue;
-    Serial.printf("[fs] %s is a folder, and in the way of the upload\n", place);
+    Serial.printf("[fs] %s%s is a folder, and in the way of the upload\n", prefix, place);
     return false;
   }
   const bool there = fs.exists(path);
