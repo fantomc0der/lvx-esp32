@@ -519,7 +519,7 @@ Being last, an open list is over everything the screen had by then, and takes th
 | What a script does | When the list closes |
 |---|---|
 | hides the dropdown or something it is in | in the same call |
-| shows another tab | in the same call |
+| shows another tab, or moves a widget among its siblings with `.index(n)` so that the dropdown is on no tab that shows or is pushed out of view | in the same call |
 | moves the dropdown out of view, or makes what it is in too small to show any of it, or something above it pushes it out | before the next frame, or the one after that |
 | [disables](#disabled) the dropdown | in the same call |
 

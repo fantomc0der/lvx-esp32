@@ -3649,9 +3649,10 @@ void a_dropdown_out_of_sight_has_no_list() {
       {"another tab shown", "t.value(1)", true},
       {"another tab shown by .set()", "t.set({ value: 2 })", true},
       {"a tab that was waited for", "t.value(3); t.addTab('d')", true},
-      {"its page moved to another tab", "p.index(2)", false},
+      {"its page moved to another tab", "p.index(2)", true},
       {"the dropdown moved out of its page", "d.set({ x: 400 })", false},
-      {"the dropdown pushed out by what is above it", "p.set({ flex: 'column' }); lv.obj(p, { h: 400 }).index(0)", false},
+      {"the dropdown pushed out by what is moved above it", "p.set({ flex: 'column' }); lv.obj(p, { h: 400 }).index(0)", true},
+      {"the dropdown pushed out by what grows above it", "p.set({ flex: 'column' }); globalThis.o = lv.obj(p, { h: 10 }).index(0); o.set({ h: 400 })", false},
       {"its page cut to nothing", "t.set({ h: 30 })", false},
   };
   for (const auto &c : kWays) {
@@ -3716,6 +3717,18 @@ void a_dropdown_out_of_sight_has_no_list() {
     check_says("and only closed when that is moved", "d.isOpen()", moved ? "false" : "true");
     jsvm_repl_line("d.close().set({ y: 20 }).open()");
     check_says("but not opened there", "d.isOpen()", "false");
+    end_dropdown();
+  }
+
+  // New options fit the list again, which is no new opening: it stays where the screen took it.
+  for (const char *js : {"d.set({ options: O(4) })", "d.set({ options: O(3) })", "d.set({ bg: 'ff0000' })"}) {
+    start_dropdown("globalThis.d = lv.dropdown(s, { y: 20, options: O(3) }).open(); lv.obj(s, { y: 600 })");
+    host_tick(50);
+    lv_obj_scroll_to_y(lv_screen_active(), 70, LV_ANIM_OFF);
+    host_tick(50);
+    jsvm_repl_line(js);
+    host_tick(50);
+    check_says(std::string("open on a screen scrolled past the dropdown, after ") + js, "d.isOpen()", "true");
     end_dropdown();
   }
 

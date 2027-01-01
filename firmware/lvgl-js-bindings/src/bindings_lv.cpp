@@ -1153,7 +1153,8 @@ static void postpone_event_cb(lv_event_t *e) {
       // Another can be open still, if a script opened it while the finger was on its way here.
       if (g_open && !was_open) dropdown_close(g_open);
       g_open = obj;
-      g_open_scroll = {lv_obj_get_scroll_x(lv_obj_get_screen(obj)), lv_obj_get_scroll_y(lv_obj_get_screen(obj))};
+      // New options open a list again that is open, and the screen can have been scrolled since.
+      if (!was_open) g_open_scroll = {lv_obj_get_scroll_x(lv_obj_get_screen(obj)), lv_obj_get_scroll_y(lv_obj_get_screen(obj))};
       lv_obj_t *list = lv_dropdown_get_list(obj);
       lv_obj_scroll_to_x(list, 0, LV_ANIM_OFF);
       lv_obj_set_style_max_width(list, LV_PCT(100), LV_PART_MAIN);
@@ -2267,6 +2268,7 @@ static JSValue js_widget_index(JSContext *ctx, JSValueConst this_val, int argc, 
   if (!obj) return JS_EXCEPTION;
   if (argc < 1) return JS_NewInt32(ctx, static_cast<int32_t>(lv_obj_get_index(obj)));
   lv_obj_move_to_index(obj, n);
+  close_list_out_of_sight();  // a tab's page that is moved leaves the tab to another
   return JS_DupValue(ctx, this_val);
 }
 
