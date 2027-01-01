@@ -230,6 +230,8 @@ int FS::look_at(const std::string &path, struct stat *st) {
   *st = {};
   st->st_mode = dir ? S_IFDIR : S_IFREG;
   st->st_size = it == files_.end() ? 0 : it->second.size();
+  const auto at = times_.find(p);
+  st->st_mtime = at == times_.end() ? 0 : at->second;
   return 0;
 }
 
@@ -256,6 +258,8 @@ std::vector<std::string> FS::children_of(const std::string &path) const {
     if (d.find('/', prefix.size()) == std::string::npos) out.push_back(d);
   }
   std::sort(out.begin(), out.end());
+  const auto rank = [&](const std::string &kid) { return std::find(first_.begin(), first_.end(), kid) - first_.begin(); };
+  std::stable_sort(out.begin(), out.end(), [&](const std::string &a, const std::string &b) { return rank(a) < rank(b); });
   return out;
 }
 
@@ -322,6 +326,8 @@ void FS::host_clear() {
   files_.clear();
   dirs_.clear();
   shorts_.clear();
+  times_.clear();
+  first_.clear();
   cached_path_.clear();
   capacity_ = SIZE_MAX;
   fail_close_ = false;
@@ -391,9 +397,17 @@ bool FS::host_opendir(const std::string &path, std::vector<std::string> *names) 
   return true;
 }
 
-void FS::host_written_by_a_pc(const std::string &path, const std::string &short_name, const std::string &text) {
-  files_[path].assign(text.begin(), text.end());
-  shorts_[path] = short_name;
+void FS::host_written_by_a_pc(const std::string &path, const std::string &short_name, const std::string &text, time_t at) {
+  const std::string p = path.substr(0, path.find_last_not_of('/') + 1);
+  if (p == path) files_[p].assign(text.begin(), text.end());
+  else dirs_.push_back(p);
+  shorts_[p] = short_name;
+  times_[p] = at;
+}
+
+std::string FS::host_text(const std::string &path) const {
+  const auto it = files_.find(path);
+  return it == files_.end() ? "none" : std::string(it->second.begin(), it->second.end());
 }
 
 size_t FS::host_open_files() const {

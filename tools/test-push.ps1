@@ -23,6 +23,8 @@ if ($Firmware -notmatch 'kUploadIdleMs = (\d+);') { throw 'kUploadIdleMs not fou
 $IdleMs = [int]$Matches[1]
 if ($Firmware -notmatch 'kUploadGoneMs = (\d+);') { throw 'kUploadGoneMs not found' }
 $GoneMs = [int]$Matches[1]
+if ([IO.File]::ReadAllText((Join-Path $Src 'write_file.h')) -notmatch '(?s)kJsvmMaxPath = (\d+);.*kJsvmMaxUploadPath = kJsvmMaxPath - (\d+);') { throw 'kJsvmMaxUploadPath not found' }
+$MaxPath = [int]$Matches[1] - [int]$Matches[2]
 $Reasons = [regex]::Matches($Firmware, 'abortUpload\("([^"]+)"\)') | ForEach-Object { $_.Groups[1].Value }
 if (@($Reasons).Count -lt 4) { throw "$(@($Reasons).Count) reasons to abort an upload in the firmware" }
 
@@ -377,6 +379,13 @@ try {
     Test-Push 'a file that is not there' @{} 1 'no-such-file.js' '' @{ Path = 'no-such-file.js' }
     Test-Push 'a file outside app with no -Dest' @{} 1 'Pass -Dest' '' @{ Dest = '' }
     foreach ($bad in 0, 9, 10, 31) { Test-Push "a -Dest with a U+00$('{0:X2}' -f $bad)" @{} 1 "-Dest has a control character in it, U+00$('{0:X2}' -f $bad)" '' @{ Dest = "/apps/x.js$([char]$bad)y" } }
+    # In bytes of UTF-8, and without the prefix, which the board takes off first.
+    $accents = '/' + ([string][char]0xE9) * (($MaxPath - 2) / 2)
+    foreach ($root in '', 'flash:') {
+        Test-Push "a -Dest as long as one can be, '$root'" @{} 0 'verified: ' $Whole @{ Dest = "$root$accents" + 'x' }
+        Test-Push "a -Dest of a byte more, '$root'" @{} 1 "-Dest is $($MaxPath + 1) bytes, and the board takes no path over $MaxPath" '' @{ Dest = "$root$accents" + 'xy' }
+    }
+    Test-Push 'a prefix in capitals is part of the path' @{} 1 "-Dest is $($MaxPath + 6) bytes" '' @{ Dest = "FLASH:$accents" + 'x' }
     Test-Push 'an -Until that is no regex' @{} 1 '-Until' '' @{ Until = '(' }
     foreach ($bad in 0, 86401, 'soon') { Test-Push "-TimeoutSec $bad" @{} 1 '-TimeoutSec' '' @{ TimeoutSec = $bad } }
     Test-Push '-TimeoutSec that is not whole is rounded' @{ begin = $Silent } 6 'did not answer app-begin in 1 s' 'app-begin gave up' @{ TimeoutSec = '0.6' }

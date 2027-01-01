@@ -173,7 +173,9 @@ const NOT_ABSOLUTE = 'path must be absolute, e.g. "/apps/clock.js"';
 // is no part of it. So /D//F. is /d/f. There is no "." and no "..". A name has at most 255
 // units of UTF-16, those dots included. What the board does and this does not: it lists a name
 // of more than 255 bytes under a short one, such as "EEEEEE~2", and the short name that it
-// makes for a long one, such as CAFE-L~1.TXT for cafe-list.txt, is taken too. A path with a
+// makes for a long one, such as CAFE-L~1.TXT for cafe-list.txt, is taken too. Nor does
+// this know what a PC wrote: every name has the short one that the board would give it, so an
+// accent is always in the way here, and not on a card where a PC made the file. A path with a
 // slash at its end is that of a folder, and never of a file.
 //
 // Two methods are the test's, not the board's:

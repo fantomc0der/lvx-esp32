@@ -112,6 +112,8 @@ class FS {
   void host_refuse_path(const std::string &path) { refuse_open_ = true; refuse_path_ = path; }
   // The n-th stat() of a path from here fails with this errno.
   void host_fail_lookup(int error, int nth = 1) { fail_lookup_ = error; fail_lookup_in_ = nth; }
+  // Whether that one is still to come.
+  bool host_lookup_will_fail() const { return fail_lookup_ != 0; }
   // And the next opendir() and the next readdir_r().
   void host_fail_opendir(int error) { fail_opendir_ = error; }
   void host_fail_readdir(int error) { fail_readdir_ = error; }
@@ -119,8 +121,16 @@ class FS {
   void host_readdir_takes(int64_t us) { readdir_us_ = us; }
   // How many folders opendir() has opened.
   size_t host_dirs_read() const { return dirs_read_; }
-  // A file with a short name that FatFs would not have given it, 8 characters and 3.
-  void host_written_by_a_pc(const std::string &path, const std::string &short_name, const std::string &text);
+  // A file with a short name that FatFs would not have given it, 8 characters and 3, or a
+  // folder if the path has a slash at its end. What the board writes has the time 0.
+  void host_written_by_a_pc(const std::string &path, const std::string &short_name, const std::string &text, time_t at = 0);
+  // What the file with this very name has in it, whatever FatFs finds first.
+  std::string host_text(const std::string &path) const;
+  // FatFs goes through a folder in the order that its entries have on the card. Here these
+  // come first, in this order, and then the others in the alphabet's.
+  void host_lists_first(const std::vector<std::string> &paths) { first_ = paths; }
+  // The entries of a folder in that order.
+  std::vector<std::string> host_listed(const std::string &path) const { return children_of(path); }
   // Only this many changes still happen, as when the power goes after them: a file made or
   // emptied, a piece of a text written, a file cut to a length, a file removed or renamed, a
   // directory made. Says how many were left.
@@ -177,6 +187,8 @@ class FS {
   std::map<std::string, std::vector<uint8_t>> files_;
   std::vector<std::string> dirs_;
   mutable std::map<std::string, std::string> shorts_;  // the short name of each
+  std::map<std::string, time_t> times_;                // and the time of what a PC wrote
+  std::vector<std::string> first_;
   const std::string &short_of(const std::string &path) const;
 
   // What ESP-IDF's vfs_fat.c keeps from the last readdir() of a File, and the folder that it was of.

@@ -1514,6 +1514,9 @@ check("pin/pinned/unpin round-trip", () => {
 check("pin() rejects a relative path", () => threw(() => sys.pin("apps/x.js")));
 check("pin() rejects a path that the filesystem would end early", () =>
   ["/apps/x.js\tx", "/apps/x.js\0x", "flash:/apps/x.js\n"].every(path => threw(() => sys.pin(path))));
+// One that is taken would end this run, before the line that push.ps1 -Until waits for.
+check("sys.launch refuses a path with a control character in it", () =>
+  ["/selftest-none.js\tx", "/selftest-none.js\0x", "flash:/selftest-none.js\n"].every(path => threw(() => sys.launch(path))));
 check("pin() rejects a missing argument", () => threw(() => sys.pin()));
 
 if (pinnedBefore) sys.pin(pinnedBefore);
