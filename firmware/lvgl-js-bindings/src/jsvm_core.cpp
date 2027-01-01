@@ -1136,11 +1136,11 @@ void jsvm_stop() {
   // disabled scroll. Left in place they would show through the next app
   // wherever it does not set the same thing. Strip them back to what a freshly
   // created screen has: theme styles, and the flags lv_obj's constructor gives
-  // a parentless object.
+  // a parentless object. A touch has left it focused and hovered as well.
+  lv_obj_remove_state(screen, LV_STATE_ANY);
   lv_obj_remove_style_all(screen);
   lv_theme_apply(screen);
   lv_obj_add_flag(screen, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE));
-  lv_obj_remove_flag(screen, LV_OBJ_FLAG_HIDDEN);
 
   // Whatever remains was bound to the screen object itself, which
   // lv_obj_clean() does not delete. Detach and release it explicitly.
