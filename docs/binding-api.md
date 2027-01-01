@@ -1041,19 +1041,19 @@ An upload over serial [does it another way](build-and-deploy.md#when-an-upload-i
 
 **`true` means that the filesystem took all of the text and closed the file without an error**, or, for a small `fs.write()`, that the file held just this text already, and then nothing is written. `false` can come from a full card or one that is no longer there, and then a part of the text may be in the file: after `fs.write()` what was there before may be gone, and after `fs.append()` it is still there, with whatever did fit behind it. So writing once more is right after `fs.write()`, and can leave half a line in front of the new one after `fs.append()`.
 
-**Flash is much slower than a card, and nothing is drawn and no touch is read while a call runs.** These are medians on this board, in milliseconds:
+**Flash is much slower than a card, and nothing is drawn and no touch is read while a call runs.** These are medians on this board, in milliseconds, for a file with a short name in a folder of few:
 
 | | Card | Flash | Sectors in flash |
 |---|---|---|---|
-| `fs.write()`, old and new text in the first sector | 8 | 78 | 2 |
+| `fs.write()`, old and new text in the first sector | 7 | 78 | 2 |
 | `fs.write()` of the text that is there already, in the first sector | 3 | 3 | 0 |
-| `fs.write()` of 100 bytes to a new file | 15 | 214 | 5 |
+| `fs.write()` of 100 bytes to a new file | 17 | 214 | 5 |
 | `fs.write()` of 5,000 bytes over 5,000 | 24 | 332 | 8 |
-| `fs.write()` of 64 KB over 64 KB | 46 | 840 | 22 |
-| `fs.append()` of 60 bytes | 6 | 76 | 2 |
-| `fs.append()` of 60 bytes past the end of a sector | 8 | 200 | 5 |
-| `fs.rename()` | 5 | 49 | 1 |
-| `fs.remove()` of a small file | 9 | 132 | 3 |
+| `fs.write()` of 64 KB over 64 KB | 57 | 840 | 22 |
+| `fs.append()` of 60 bytes | 8 | 76 | 2 |
+| `fs.append()` of 60 bytes past the end of a sector | 9 | 200 | 5 |
+| `fs.rename()` | 9 | 49 | 1 |
+| `fs.remove()` of a small file | 11 | 132 | 3 |
 
 The time in flash is that of its sectors. Whatever changes in one, all 4096 bytes are erased and written again, which takes 30 to 45 ms. The filesystem changes the sector with the text, the one with the directory entry and, when a file gets longer by a sector, shorter by one, or is new, both copies of its table of sectors. After every 16 sectors one takes twice as long, because wear levelling moves another. So in an app that may run without a card:
 
