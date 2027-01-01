@@ -470,7 +470,7 @@ it("what fs, sys, wifi, fetch and console make of a call is what the host test f
     clockSet(1798761600000);
     const said = () => printed.filter(line => line.startsWith("modules="));
     new Function("fs", "sys", "wifi", "fetch", "console", script)(
-      fs, sys, wifi, makeFetch(url => ({ status: 200, body: url }), wifi), makeConsole(line => printed.push(line)));
+      fs, sys, wifi, makeFetch(url => ({ status: 200, body: url === "http://large/" ? "x".repeat(128 * 1024 + 1) : url }), wifi), makeConsole(line => printed.push(line)));
     for (let i = 0; i < 100 && !said().length; i++) { deliver(); await new Promise(r => setImmediate(r)); }
     eq(said(), ["modules=true all as it says"], storage ? "with storage" : "without");
   }

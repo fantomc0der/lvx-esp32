@@ -385,12 +385,12 @@ void every_function_is_known() {
 // It is one script and in this suite because only here are all of them compiled in, so that it
 // can fail for any function that no row calls.
 //
-// Not in it is what only one of the two can show. A card that is full, broken or pulled, a
-// file that is too large, a card without flash or the other way round, NVS that is full and a
-// battery that cannot be read are in test_modules, as are the values of sys.time(),
-// sys.timezone() and sys.utcOffset(). What the radio does while it does not get through is for
-// the board, and the time limits are in the rest of this suite. What a console prints is
-// kPrinted, since no script can read it.
+// Not in it is what only one of the two can show, or what a test has to bring about. A card
+// that is full, broken or pulled, flash without a card and a battery that cannot be read are in
+// test_modules, as are the values of sys.time(), sys.timezone() and sys.utcOffset(). The time
+// limits are in every_function_asks_or_is_fast(). A radio that does not get through, and a
+// worker that has not finished when the next app calls fetch(), are for the board. What a
+// console prints is kPrinted, since no script can read it.
 const char *kModules = R"JS(
 const OWN = new Error("thrown by a step"), storage = fs.available();
 let log = [], act = () => {}, calls = 0, wrong;
@@ -595,6 +595,14 @@ if (storage) {
     ["fs.rename('/n', arg('to', '/e/n', () => fs.write('/n', 'new')))", "to", "true", "+/e/n=new"],
   ]) once(...args);
 
+  // A file can be one byte too large, which is taken away again before anyone looks.
+  const most = 256 * 1024;
+  for (const [n, end] of [[0, "262144"], [1, "RangeError: file larger than the 262144 byte read limit"]])
+    check("fs.read() of " + (most + n) + " bytes", () => {
+      fs.write("/n", "x".repeat(most + n));
+      try { return fs.read("/n").length; } finally { fs.remove("/n"); }
+    }, ["", end, ""]);
+
   // ---- sys
   for (const name of ["fps", "uptime", "battery", "time"]) row("typeof sys." + name + "(arg('more'))", "", '"number"');
   row("sys.heap(arg('more'))", "", "internal,psram,internalLargest,psramLargest,internalMin,psramMin");
@@ -679,6 +687,7 @@ if (storage) {
 }
 
 // ---- what is answered later
+const why = url => fetch(url).then(() => "an answer", e => [e instanceof Error, e.name, ...Object.entries(e).flat()].join());
 const LATER = {
   "a scan": [async () => {
     let first, second, third, none, heard = 0;
@@ -698,6 +707,8 @@ const LATER = {
     return outer + " " + (await inner).body;
   }, "InternalError: a fetch is already in flight http://inner/"],
   "a fetch after a fetch": [async () => (await fetch("http://a/").then(() => fetch("http://b/"))).body, "http://b/"],
+  "a fetch of what is no url": [() => why("ftp://a/"), "true,Error,message,bad url,status,-1000"],
+  "a fetch of a large answer": [() => why("http://large/"), "true,Error,message,response too large,status,-1001"],
   "a url that is too long": [async () => (await fetch("http://" + "x".repeat(600))).body.length, 511],
 };
 (async () => {
