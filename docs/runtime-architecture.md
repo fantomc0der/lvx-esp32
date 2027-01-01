@@ -335,6 +335,8 @@ A range may go down, with the larger end first. LVGL takes that as it is for a s
 
 LVGL marks an arc that has been given no value with -32768, and works out no angles for one that has it. An arc whose range includes that number can really be there, and would then keep the ring and the knob where the value before it had put them, for a finger to turn on from as well. What is drawn depends only on how far the value is into the range, so `arc_place_knob()` makes all three one higher while LVGL works the angles out, and puts them back. It runs after everything that can change the value, the range or the angles: a prop, `.value()`, and LVGL's own handling of a finger.
 
+A border and a padding are added up rather than multiplied: LVGL takes both sides of each off the size of a widget to get the room inside, and makes a roller's height of its rows and two borders. Near the end of 32 bits those sums come round, and a roller then has a height in percent or below nothing. A wide border costs time before that. On round corners LVGL draws it line by line, those off the screen included, about 1.3 ms for every thousand on the board, and no limit on scripts reaches into that loop. This is so for every kind, and both numbers come from nowhere but the prop, so `apply_props()` holds them there, to `kMaxEdge`.
+
 An arc's `rotation` and `angles` are not multiplied but counted down, 360 at a time: the first as it is set, which takes the board 0.2 s for 2147483647, and the others in every frame. `within_turns()` takes the whole turns off before LVGL gets them.
 
 ### A finger past the end of an arc or a list
