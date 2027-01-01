@@ -103,6 +103,10 @@ bool jsvm_led_is_on(lv_obj_t *led);
 // LVGL has read it as released.
 void jsvm_end_press(lv_indev_t *in);
 
+// Once a pass, for a dropdown whose list is open, if there is one: closes the list when the
+// dropdown is out of sight, and otherwise sees that a touch beside the list closes it.
+void jsvm_follow_open_list();
+
 // The class of the widget, checked the same way. Unlike the widget, it is constant
 // data that script cannot take away.
 const lv_obj_class_t *jsvm_arg_class(JSContext *ctx, JSValueConst v);

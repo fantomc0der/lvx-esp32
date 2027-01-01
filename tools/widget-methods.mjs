@@ -1,6 +1,6 @@
 // widget-methods.mjs — which widget methods a script may call on which widget.
 //
-// All 17 widget methods sit on one shared prototype, so `.push()` exists on
+// All the widget methods sit on one shared prototype, so `.push()` exists on
 // every handle and only refuses at runtime: `lv.label(p, {}).push(3)` parses,
 // pushes, and then throws on the panel. The pairing that would have caught it
 // is already written down in C, twice over, so it is derived here rather than

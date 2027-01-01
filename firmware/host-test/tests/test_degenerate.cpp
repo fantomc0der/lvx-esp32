@@ -245,7 +245,7 @@ void one_case(const Kind &k, const State &s, const char *when) {
     globalThis.heard = 0;
     globalThis.box = lv.obj(lv.screen(), { )JS") + base_box + (made ? std::string(", ") + s.box : "") + R"JS( });
     globalThis.w = )JS" + make + R"JS(;
-    const tag = ")JS" + k.tag + R"JS(";
+    globalThis.tag = ")JS" + k.tag + R"JS(";
     if (tag === "tabview") { for (const n of ["a", "b", "c"]) lv.label(w.addTab(n), { text: n }); w.value(1); }
     if (tag === "list") for (const n of ["a", "b", "c"]) w.add(n);
     if (tag === "chart") for (const n of [3, 60, 20]) w.push(n);
@@ -270,7 +270,7 @@ void one_case(const Kind &k, const State &s, const char *when) {
   draw_a_frame();
   host_tick(400);
   // Everything a script can still ask of it.
-  std::string problem = js_value("(() => { try { w.bounds(); w.value(w.value()); w.set({ pad: 0 }); w.set({ " + std::string(s.props) +
+  std::string problem = js_value("(() => { try { w.bounds(); w.value(w.value()); if (tag === 'dropdown') w.open().bounds(); w.set({ pad: 0 }); w.set({ " + std::string(s.props) +
                                  " }); return ''; } catch (e) { return e.message; } })()");
   if (!held && strcmp(k.tag, "tabview") == 0 && js_value("w.value()") != "1") problem += " the tab moved";
   touch_all_over(w);
