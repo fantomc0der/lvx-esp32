@@ -5389,8 +5389,9 @@ const { ok: OK, bullet: BULLET } = makeLv().lv.symbol;
 function runBuiltApp(path, files, { fs = makeFs(files), console: out = console } = {}) {
   const env = makeLv();
   const src = readFileSync(path, "utf8");
-  new Function("lv", "fs", "console", src)(env.lv, fs, out);
-  return { ...env, fs };
+  const sys = makeSys();
+  new Function("lv", "fs", "sys", "console", src)(env.lv, fs, sys, out);
+  return { ...env, fs, sys };
 }
 
 // ---------------------------------------------------------------- leaving the app
@@ -5666,8 +5667,12 @@ it("the store in the docs is shared by its screens, and by what is no component"
   eq(texts(), [], "and nothing is left of it");
 });
 
+// What the tasks app waits after the last change, and what it says on the screen besides its list.
+const SAVED = 1000;
+const noteOf = screen => screen.kids.filter(w => w.tag === "label").map(w => w.props.text).join();
+
 it("the built tasks app renders, reorders and persists", async () => {
-  const { screen, dump, fire, stats, fs } = runBuiltApp("app/apps/tasks.js", {});
+  const { screen, dump, fire, stats, fs, advance } = runBuiltApp("app/apps/tasks.js", {});
 
   const list = screen.kids.find(w => w.tag === "list");
   ok(list, "the app rendered a list");
@@ -5699,6 +5704,7 @@ it("the built tasks app renders, reorders and persists", async () => {
   eq(stats.deleted - deleted, 0, "widgets deleted by the reorder");
   eq(list.kids[4].id, firstRow.id, "the moved row is the same widget");
 
+  await advance(SAVED);
   const saved = JSON.parse(fs.read("/tasks.json"));
   eq(saved.filter(t => t.done).length, 3, "done tasks written to storage");
 });
@@ -5745,52 +5751,74 @@ it("the built tasks app saves nothing over a store that it could not read", asyn
   const LEFT = "tasks: could not read /tasks.json, so it is left as it is and no change is saved";
   const stored = JSON.stringify([{ id: 9, text: "From storage", done: false }]);
   const large = JSON.stringify([{ id: 9, text: "x".repeat(256 * 1024), done: false }]);
-  // Starts the app, taps the first row, and returns what is stored after each, and what was said.
+  const NOTE = "Changes are not saved";
+  // Starts the app, taps the first row, leaves, and returns what is stored after each, what was
+  // said, and what the screen says at the start and after the tap.
   const use = async (files, fs = makeFs(files)) => {
     const said = [], say = (...a) => said.push(a.join(" "));
-    const { screen, fire } = runBuiltApp("app/apps/tasks.js", files, { fs, console: { log: say, error: say } });
+    const { screen, fire, advance, sys } = runBuiltApp("app/apps/tasks.js", files, { fs, console: { log: say, error: say } });
     const list = screen.kids.find(w => w.tag === "list");
-    await settle();
+    const notes = [noteOf(screen)];
+    await advance(SAVED);
     const started = files["/tasks.json"];
     fire(list.kids[0], "click");
+    await advance(SAVED);
+    notes.push(noteOf(screen));
+    const tapped = files["/tasks.json"];
+    fire(list.kids[0], "click");
     await settle();
-    return { rows: list.kids.length, started, tapped: files["/tasks.json"], said };
+    sys.nextApp();
+    return { rows: list.kids.length, started, tapped, left: files["/tasks.json"], said, notes };
   };
 
   const files = { "/tasks.json": stored }, fs = makeFs(files);
   const mend = fs.fail("read");
-  eq(await use(files, fs), { rows: 5, started: stored, tapped: stored, said: [LEFT] }, "a read that fails");
+  const untouched = { rows: 5, started: stored, tapped: stored, left: stored, said: [LEFT], notes: [NOTE, NOTE] };
+  eq(await use(files, fs), untouched, "a read that fails");
   mend();
   const open = fs.fail("open");
-  eq(await use(files, fs), { rows: 5, started: stored, tapped: stored, said: [LEFT] }, "one that cannot be opened");
+  eq(await use(files, fs), untouched, "one that cannot be opened");
   open();
   const shut = [fs.fail("read"), fs.fail("size")];
-  eq(await use(files, fs), { rows: 5, started: stored, tapped: stored, said: [LEFT] }, "one that can be opened again when the app would save");
+  eq(await use(files, fs), untouched, "one that can be opened again when the app would save");
   for (const undo of shut) undo();
   const again = await use(files, fs);
-  eq([again.rows, again.started, again.said], [1, stored, []], "the next start reads it");
+  eq([again.rows, again.started, again.said, again.notes], [1, stored, [], ["", ""]], "the next start reads it");
   eq(JSON.parse(again.tapped), [{ id: 9, text: "From storage", done: true }], "and saves");
 
   eq(await use({ "/tasks.json": large }),
-    { rows: 5, started: large, tapped: large, said: ["tasks: file larger than the 262144 byte read limit", LEFT] }, "one too large to read");
+    { rows: 5, started: large, tapped: large, left: large, said: ["tasks: file larger than the 262144 byte read limit", LEFT], notes: [NOTE, NOTE] }, "one too large to read");
+
+  const none = makeFs({});
+  none.available = () => false;
+  for (const call of ["read", "write", "exists", "rename", "remove"]) none[call] = () => { throw new TypeError("no storage"); };
+  eq(await use({}, none), { rows: 5, started: undefined, tapped: undefined, left: undefined, said: [], notes: [NOTE, NOTE] }, "no storage at all");
 
   // Here there is no list to lose, so the demo list is stored.
   for (const [name, files, lines] of [["no file", {}, 0], ["an empty one", { "/tasks.json": "" }, 0], ["a damaged one", { "/tasks.json": '[{"id":9,' }, 1]]) {
-    const { started, tapped, said } = await use(files);
+    const { started, tapped, said, notes } = await use(files);
+    eq(notes, ["", ""], `${name}: nothing on the screen`);
     eq([JSON.parse(started).length, JSON.parse(tapped).filter(t => t.done).length], [5, 3], name);
     eq([said.length, said.includes(LEFT)], [lines, false], `${name}: what is said`);
   }
 });
 
 it("the built tasks app keeps the old list when a save fails, and says so each time", async () => {
-  const LOST = "tasks: could not write /tasks.json, so the list is not saved";
+  const LOST = "tasks: could not write /tasks.json, so the list may not be saved";
+  const NOTE = "The last save failed";
   const STORE = "/tasks.json", BESIDE = "/tasks.json.new";
   const list = done => JSON.stringify([{ id: 9, text: "From storage", done }]);
   const open = (files, fs = makeFs(files)) => {
     const said = [];
-    const { screen, fire } = runBuiltApp("app/apps/tasks.js", files, { fs, console: { log: s => said.push(s), error: s => said.push(s) } });
-    const row = () => screen.kids.find(w => w.tag === "list").kids[0];
-    return { said, files, fs, text: () => row().props.text, tap: async () => { fire(row(), "click"); await settle(); } };
+    const { screen, fire, advance, sys } = runBuiltApp("app/apps/tasks.js", files, { fs, console: { log: s => said.push(s), error: s => said.push(s) } });
+    const list = screen.kids.find(w => w.tag === "list"), row = () => list.kids[0], height = list.props.h;
+    return {
+      said, files, fs, text: () => row().props.text, wait: () => advance(SAVED),
+      // The list makes room for what the screen says, and takes it back.
+      note: () => { const note = noteOf(screen); eq(list.props.h, height - (note ? 20 : 0), `room for "${note}"`); return note; },
+      tap: async (wait = SAVED) => { fire(row(), "click"); await (wait ? advance(wait) : settle()); },
+      leave: () => sys.nextApp(),
+    };
   };
 
   // What a save that fails leaves, and what the next start shows and leaves.
@@ -5799,26 +5827,83 @@ it("the built tasks app keeps the old list when a save fails, and says so each t
     ["the old file's removal", ["remove", { path: STORE }], { [STORE]: list(false), [BESIDE]: list(true) }, false],
     ["the rename", ["rename"], { [BESIDE]: list(true) }, true],
   ]) {
-    const app = open({ [STORE]: list(false) });
-    await settle();
-    const mend = app.fs.fail(...failure);
-    await app.tap();
-    eq([app.said, app.files], [[LOST], left], `${name} fails`);
-    const later = open({ ...app.files });
-    await settle();
-    eq([later.text(), later.files, later.said], [(next ? OK : BULLET) + "  From storage", { [STORE]: list(next) }, []], `${name} failed: the next start`);
-    await app.tap();
-    eq(app.said, [LOST, LOST], `${name} fails again`);
-    mend();
-    await app.tap();
-    eq([app.said.length, app.files], [2, { [STORE]: list(true) }], `${name} works again: the next change is saved, in one file`);
+    // With a change and a pause, and with a change that is saved when the app is left.
+    for (const [how, change] of [["", a => a.tap()], [" at the exit", async a => { await a.tap(0); a.leave(); }]]) {
+      const app = open({ [STORE]: list(false) });
+      await app.wait();
+      eq(app.note(), "", "nothing is wrong yet");
+      const mend = app.fs.fail(...failure);
+      await change(app);
+      eq([app.said, app.files], [[LOST], left], `${name} fails${how}`);
+      const later = open({ ...app.files });
+      await later.wait();
+      eq([later.text(), later.files, later.said], [(next ? OK : BULLET) + "  From storage", { [STORE]: list(next) }, []], `${name} failed${how}: the next start`);
+      if (how) continue;
+      eq(app.note(), NOTE, `${name} fails: what the screen says`);
+      await app.wait();
+      eq(app.said, [LOST], `${name} fails: no other try before the next change`);
+      await app.tap();
+      eq([app.said, app.note()], [[LOST, LOST], NOTE], `${name} fails again`);
+      mend();
+      await app.tap();
+      eq([app.said.length, app.files, app.note()], [2, { [STORE]: list(true) }, ""], `${name} works again: the next change is saved, in one file`);
+    }
   }
+
+  // Leaving tries once more what could not be saved.
+  const again = open({ [STORE]: list(false) });
+  const mend = again.fs.fail("write");
+  await again.tap();
+  mend();
+  again.leave();
+  eq([again.said, again.files], [[LOST], { [STORE]: list(true) }], "a save that failed, at the exit");
 
   const files = {}, full = makeFs(files);
   full.fail("write", { part: 4 });
   const first = open(files, full);
-  await settle();
-  eq([first.said, first.files], [[LOST], {}], "the first list cannot be written");
+  await first.wait();
+  eq([first.said, first.files, first.note()], [[LOST], {}, NOTE], "the first list cannot be written");
+});
+
+it("the built tasks app saves a burst of taps once, when it is over or when the app is left", async () => {
+  const STORE = "/tasks.json";
+  const list = (...done) => JSON.stringify(done.map((d, i) => ({ id: i + 1, text: "task " + (i + 1), done: d })));
+  const open = async files => {
+    const fs = makeFs(files), wrote = [], write = fs.write;
+    fs.write = (path, text) => { wrote.push(text); return write(path, text); };
+    const env = runBuiltApp("app/apps/tasks.js", files, { fs });
+    await env.advance(SAVED);
+    eq(wrote, [], "a start writes nothing");
+    const row = n => env.screen.kids.find(w => w.tag === "list").kids.find(r => r.props.text.endsWith("task " + n));
+    return { ...env, wrote, tap: n => env.fire(row(n), "click") };
+  };
+  const start = () => open({ [STORE]: list(false, false, false) });
+
+  const app = await start();
+  for (const n of [1, 2, 3]) { app.tap(n); await app.advance(SAVED - 10); }
+  eq([app.wrote, app.fs.read(STORE)], [[], list(false, false, false)], "each tap puts the save off");
+  await app.advance(10);
+  eq(app.wrote, [list(true, true, true)], "one save, a second after the last");
+  app.tap(2);
+  await app.advance(SAVED);
+  eq(app.wrote, [list(true, true, true), list(true, false, true)], "and one for the next change");
+  app.sys.nextApp();
+  await app.advance(5 * SAVED);
+  eq(app.wrote.length, 2, "nothing is left for the exit");
+
+  const quick = await start();
+  for (const n of [1, 2]) { quick.tap(n); await quick.advance(100); }
+  quick.tap(3);
+  await settle();   // as the firmware does: promise work that is due comes before the app is left
+  quick.sys.nextApp();
+  eq([quick.wrote, quick.fs.exists(STORE + ".new")], [[list(true, true, true)], false], "left right after the last tap");
+  await quick.advance(5 * SAVED);
+  eq([quick.wrote.length, quick.timers.size], [1, 0], "and no timer is left to do it again");
+
+  const back = await start();
+  for (const wait of [100, SAVED]) { back.tap(1); await back.advance(wait); }
+  back.sys.nextApp();
+  eq(back.wrote, [], "a tap that is taken back changes nothing");
 });
 
 it("the built tasks app finds the right list after a save that was cut off, and writes no more than it must", async () => {
@@ -5827,12 +5912,12 @@ it("the built tasks app finds the right list after a save that was cut off, and 
   const start = async (files, fs = makeFs(files)) => {
     const wrote = [], said = [], say = (...a) => said.push(a.join(" ")), write = fs.write;
     fs.write = (path, text) => { wrote.push(path); return write(path, text); };
-    const { screen, fire } = runBuiltApp("app/apps/tasks.js", files, { fs, console: { log: say, error: say } });
-    await settle();
+    const { screen, fire, advance } = runBuiltApp("app/apps/tasks.js", files, { fs, console: { log: say, error: say } });
+    await advance(SAVED);
     const rows = screen.kids.find(w => w.tag === "list").kids;
     const out = { rows: rows.map(r => r.props.text.slice(3)), files: { ...files }, wrote: [...wrote], said };
     fire(rows[0], "click");
-    await settle();
+    await advance(SAVED);
     return { ...out, later: wrote.slice(out.wrote.length), tapped: files };
   };
   const one = { [STORE]: list("old") }, fresh = { [STORE]: list("new") };
