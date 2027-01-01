@@ -51,8 +51,14 @@
 //     of range.
 //   * New options for a roller or a dropdown keep the option that is selected, by its
 //     text, or else the row, and a value is held to the rows there are. `infinite`
-//     stays as it was last given, in w.props. A dropdown's list is not modelled, open or
-//     not. On the board it is a child of the screen, so there an .index() on the screen can
+//     stays as it was last given, in w.props.
+//   * A dropdown's list is open or closed, one at a time, and that is all there is of it.
+//     open() does nothing for a dropdown that is disabled, hidden or on another tab, and
+//     what makes an open one any of those closes its list, without an event. fire() of its
+//     "ready" opens it and of its "cancel" closes it, for a person who does, and change()
+//     closes it. A touch beside it does not, so a test fires that "cancel" itself. Nor does
+//     anything but that count as out of sight, such as a dropdown that is scrolled away. On
+//     the board the list is a child of the screen, so there an .index() on the screen can
 //     be one higher for each dropdown that has not been opened yet.
 //   * .value() returns what the board does, whatever was written: a whole number, held
 //     to the range there is, a boolean or a string. Without a value it is 0, held the same
@@ -661,6 +667,7 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
       live();
       patches.push({ tag: w.tag, keys: Object.keys(p).sort() });
       apply(given);
+      closeListOutOfSight();
       return w;
     };
 
@@ -723,6 +730,24 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
       if (ta.tag !== "textarea") throw new TypeError(needs);
       return w;
     };
+    const dropdownOnly = method => {
+      live();
+      if (tag !== "dropdown") throw new TypeError(`${method}() only works on lv.dropdown widgets`);
+    };
+    w.open = () => {
+      dropdownOnly("open");
+      if (canShowList(w)) listOf = w;
+      return w;
+    };
+    w.close = () => {
+      dropdownOnly("close");
+      if (listOf === w) listOf = null;
+      return w;
+    };
+    w.isOpen = () => {
+      dropdownOnly("isOpen");
+      return listOf === w;
+    };
     w.bounds = () => { live(); return { x: 0, y: 0, ...size, ...(w.rect ?? bounds(w)) }; };
 
     w.clean = () => {
@@ -759,6 +784,7 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
       kids.splice(at, 1);
       kids.splice(n, 0, w);
       if (tag === "tab") kids.forEach((k, i) => { k.props.name = names[i]; });
+      closeListOutOfSight();
       return w;
     };
 
@@ -782,6 +808,7 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
   function selectTab(w, v) {
     w.waiting = nearest32(v) >= w.kids.length ? nearest32(v) : null;
     w.active = heldTo(w.kids, v);
+    closeListOutOfSight();
     return w;
   }
 
@@ -824,6 +851,16 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
 
   const disabled = w => !!w.props.disabled && CAN_BE_DISABLED.includes(w.tag);
 
+  let listOf = null;   // the dropdown whose list is open
+
+  const onShownTab = w => !w || ((w.tag !== "tab" || w.parent.kids[w.parent.active] === w) && onShownTab(w.parent));
+
+  const canShowList = w => !disabled(w) && shown(w) && onShownTab(w);
+
+  function closeListOutOfSight() {
+    if (listOf && !canShowList(listOf)) listOf = null;
+  }
+
   function reachable(w) {
     const { clickable = !MADE_WITHOUT.clickable.includes(w.tag), knob = true } = w.props;
     return !!clickable && (w.tag !== "arc" || !!knob) && !disabled(w) && shown(w);
@@ -857,6 +894,8 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
       if (w.dead || !reachable(w)) return;   // the handler took the widget away
     }
     if (event === "press") pressed = w;
+    if (w.tag === "dropdown" && event === "ready") listOf = w;
+    if (listOf === w && event === "cancel") listOf = null;
     raise(w, event, x, y);
   }
 
@@ -1027,6 +1066,7 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
       if (!TOUCHABLE.includes(w.tag) || (w.tag === "textarea" ? disabled(w) : !reachable(w)))
         throw new Error(`nobody can change this ${w.tag} by touching it`);
       w.props.value = w.tag === "textarea" ? fieldText(w, value) : value;
+      if (listOf === w) listOf = null;
       fire(w, "change", x, y);
     },
     // A person taps a tab or swipes to it: `change` is raised if it is another one.

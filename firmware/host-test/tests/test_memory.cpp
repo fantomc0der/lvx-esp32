@@ -200,8 +200,10 @@ void large_garbage_is_collected_in_time() {
 void running_out_is_said() {
   const char kSaid[] = "[js] the script ran out of memory, and a promise or a catch has the error\n";
   struct { const char *name, *body; bool said; } const kCases[] = {
+      // It can go on after an allocation has failed, with a collection at every step: a few bytes
+      // decide that. The clock stands still here, so it takes a count to end it.
       {"out: a promise chain that keeps every step",
-       "const kept = 'x'.repeat(7e6); const next = () => Promise.resolve().then(next); next();", true},
+       "const kept = 'x'.repeat(7e6); let n = 4000; const next = () => n-- && Promise.resolve().then(next); next();", true},
       {"out: an async function", "(async () => { 'x'.repeat(1e7); })();", true},
       {"out: a script that catches it", "try { 'x'.repeat(1e7); } catch (e) {}", true},
       {"out: not beside the error itself", "lv.timer(10, () => 'x'.repeat(1e7), { once: true });", false},

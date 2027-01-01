@@ -1457,6 +1457,85 @@ it("a picker keeps the option it has selected when it is given others", () => {
      "LVGL starts them with this many options");
 });
 
+it("a dropdown's list opens and closes as a script says, and an event comes only of a person", () => {
+  const { lv, fire, change } = makeLv();
+  const heard = [];
+  const make = (at, name, props) => {
+    const w = lv.dropdown(at, { options: ["a", "b", "c"], ...props });
+    for (const e of ["ready", "cancel", "change"]) w.on(e, () => heard.push(name + e));
+    return w;
+  };
+  const d = make(lv.screen(), ""), other = make(lv.screen(), "other ");
+  eq([d.isOpen(), d.open() === d, d.isOpen(), d.open().isOpen(), d.close() === d, d.isOpen(), d.close().isOpen()],
+     [false, true, true, true, true, false, false]);
+  d.open();
+  eq([other.open().isOpen(), d.isOpen()], [true, false], "one at a time");
+  eq([d.close().isOpen(), other.isOpen()], [false, true], "closing one that is closed leaves the other");
+  eq(heard.splice(0), [], "none of which is heard");
+
+  fire(d, "ready");
+  eq([d.isOpen(), other.isOpen()], [true, false], "a person opens it");
+  change(d, 2);
+  eq([d.isOpen(), d.value()], [false, 2], "and picks");
+  d.open();
+  fire(other, "cancel");
+  eq(d.isOpen(), true, "another's cancel is not its own");
+  fire(d, "cancel");
+  eq(d.isOpen(), false, "or goes elsewhere");
+  eq(heard.splice(0), ["ready", "change", "other cancel", "cancel"]);
+
+  for (const tag of ["label", "roller", "obj"])
+    for (const method of ["open", "close", "isOpen"])
+      throws(() => lv[tag](lv.screen())[method](), TypeError, `${method}() only works on lv.dropdown widgets`);
+  d.open().delete();
+  throws(() => d.isOpen(), TypeError, "deleted");
+  const box = lv.obj(lv.screen());
+  make(box, "").open();
+  box.clean();
+  eq(other.open().isOpen(), true, "after one that went with what it was in");
+});
+
+it("a dropdown that is out of sight or disabled has no open list", () => {
+  const start = () => {
+    const { lv } = makeLv();
+    const box = lv.obj(lv.screen()), t = lv.tabview(box);
+    const [first, p] = ["a", "b", "c"].map(name => t.addTab(name));
+    const heard = [];
+    const d = lv.dropdown(p, { options: ["a", "b"] });
+    for (const e of ["ready", "cancel", "change"]) d.on(e, () => heard.push(e));
+    t.value(1);
+    return { lv, box, t, first, p, d, heard };
+  };
+  const ways = [
+    ["hidden", s => s.d.set({ hidden: true }), s => s.d.set({ hidden: false })],
+    ["in something hidden", s => s.box.set({ hidden: true }), s => s.box.set({ hidden: false })],
+    ["disabled", s => s.d.set({ disabled: true }), s => s.d.set({ disabled: false })],
+    ["on another tab", s => s.t.value(0), s => s.t.value(1)],
+    ["on another tab, by a prop", s => s.t.set({ value: 2 }), s => s.t.set({ value: 1 })],
+    ["on a tab that is moved", s => s.p.index(2), s => s.p.index(1)],
+  ];
+  for (const [name, away, back] of ways) {
+    const s = start();
+    eq(s.d.open().isOpen(), true, `${name}: open`);
+    away(s);
+    eq(s.d.isOpen(), false, `${name}: closed`);
+    eq(s.d.open().isOpen(), false, `${name}: and stays so`);
+    back(s);
+    eq([s.d.isOpen(), s.d.open().isOpen()], [false, true], `${name}: until it is opened again`);
+    eq(s.heard, [], `${name}: nothing is heard`);
+  }
+  const s = start();
+  s.d.open();
+  s.t.value(3);
+  eq(s.d.isOpen(), false, "the last tab, for now");
+  s.t.value(1);
+  s.d.open();
+  s.first.delete();
+  eq([s.t.value(), s.d.isOpen()], [0, true], "its tab is still shown when one before it has gone");
+  s.lv.label(s.p, { hidden: true });
+  eq(s.d.isOpen(), true, "something else is hidden");
+});
+
 it("an led is as bright as it was set to be while it is on, and dark while it is off", () => {
   const { lv, lamp } = makeLv();
   const led = lv.led(lv.screen());
