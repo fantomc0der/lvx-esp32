@@ -5386,11 +5386,10 @@ it("a new range does not leave an input or a bar off its prop", () => {
 
 const { ok: OK, bullet: BULLET } = makeLv().lv.symbol;
 
-function runBuiltApp(path, files) {
+function runBuiltApp(path, files, { fs = makeFs(files), console: out = console } = {}) {
   const env = makeLv();
-  const fs = makeFs(files);
   const src = readFileSync(path, "utf8");
-  new Function("lv", "fs", "console", src)(env.lv, fs, console);
+  new Function("lv", "fs", "console", src)(env.lv, fs, out);
   return { ...env, fs };
 }
 
@@ -5740,6 +5739,41 @@ it("the built tasks app starts from whatever is on the card", () => {
   const { screen } = runBuiltApp("app/apps/tasks.js", { "/tasks.json": stored });
   const list = screen.kids.find(w => w.tag === "list");
   eq(list.kids.map(r => r.props.text), [BULLET + "  From storage"], "rows from the stored file");
+});
+
+it("the built tasks app saves nothing over a store that it could not read", async () => {
+  const LEFT = "tasks: could not read /tasks.json, so it is left as it is and no change is saved";
+  const stored = JSON.stringify([{ id: 9, text: "From storage", done: false }]);
+  const large = JSON.stringify([{ id: 9, text: "x".repeat(256 * 1024), done: false }]);
+  // Starts the app, taps the first row, and returns what is stored after each, and what was said.
+  const use = async (files, fs = makeFs(files)) => {
+    const said = [], say = (...a) => said.push(a.join(" "));
+    const { screen, fire } = runBuiltApp("app/apps/tasks.js", files, { fs, console: { log: say, error: say } });
+    const list = screen.kids.find(w => w.tag === "list");
+    await settle();
+    const started = files["/tasks.json"];
+    fire(list.kids[0], "click");
+    await settle();
+    return { rows: list.kids.length, started, tapped: files["/tasks.json"], said };
+  };
+
+  const files = { "/tasks.json": stored }, fs = makeFs(files);
+  const mend = fs.fail("read");
+  eq(await use(files, fs), { rows: 5, started: stored, tapped: stored, said: [LEFT] }, "a read that fails");
+  mend();
+  const again = await use(files, fs);
+  eq([again.rows, again.started, again.said], [1, stored, []], "the next start reads it");
+  eq(JSON.parse(again.tapped), [{ id: 9, text: "From storage", done: true }], "and saves");
+
+  eq(await use({ "/tasks.json": large }),
+    { rows: 5, started: large, tapped: large, said: ["tasks: file larger than the 262144 byte read limit", LEFT] }, "one too large to read");
+
+  // Here there is no list to lose, so the demo list is stored.
+  for (const [name, files, lines] of [["no file", {}, 0], ["an empty one", { "/tasks.json": "" }, 0], ["a damaged one", { "/tasks.json": '[{"id":9,' }, 1]]) {
+    const { started, tapped, said } = await use(files);
+    eq([JSON.parse(started).length, JSON.parse(tapped).filter(t => t.done).length], [5, 3], name);
+    eq([said.length, said.includes(LEFT)], [lines, false], `${name}: what is said`);
+  }
 });
 
 // ---------------------------------------------------------------- run

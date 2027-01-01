@@ -389,7 +389,7 @@ static bool writeScript(const char *path, const String &text) {
     }
   }
 
-  return jsvm_replace_file(*dest, p, text.c_str(), text.length());
+  return jsvm_replace_file(*dest, p, text.c_str(), text.length(), dest == g_cfg.flash ? "flash:" : "");
 }
 
 // An upload that was cut off as it was written may have left the launcher or an app under
