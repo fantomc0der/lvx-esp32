@@ -239,7 +239,7 @@ export function makeFs(files = {}, dirs = {}) {
   const onFlash = p => p.startsWith("flash:");
   const hasParent = p => p !== "" && (isRoot(parentOf(p)) || parentOf(p) in dirs);
 
-  // arg_path() in the C, which looks at storage before it looks at the path.
+  // PathArg::read() in the C, which looks at storage before it looks at the path.
   function argPath(v) {
     const p = `${v}`;
     if (!mounted) throw new TypeError("no filesystem mounted for that path");
