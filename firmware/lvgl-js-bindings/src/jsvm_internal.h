@@ -158,6 +158,15 @@ class JsvmText {
   const char *s_ = nullptr;
 };
 
+// What a native function returns after it has filled `v` with JS_SetPropertyStr() and the
+// like: those can run a setter that a script put on Object.prototype, and need memory, so the
+// exception of any of them is what comes out instead.
+inline JSValue jsvm_filled(JSContext *ctx, JSValue v) {
+  if (!JS_HasException(ctx)) return v;
+  JS_FreeValue(ctx, v);
+  return JS_EXCEPTION;
+}
+
 // ---------------------------------------------------------------- owned bindings
 // Each of these hands a JS callback to the core, which dups it, calls it, and frees
 // it at exactly one release point. A module

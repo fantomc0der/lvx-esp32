@@ -224,6 +224,26 @@ void running_out_is_said() {
   }
 }
 
+// Memory is filled with smaller and smaller pieces until none fits, and there is still a line.
+void a_full_memory_can_be_said() {
+  expect_output("full: a script says so", R"JS(
+    let kept = null, said = "nothing", failed = 0;
+    for (let size = 1 << 20; size >= 1; size >>= 1) {
+      try { while (true) { const o = { kept, size: new ArrayBuffer(size) }; kept = o; } } catch (e) { failed++; }
+    }
+    try { console.log("got=full", 1, true, null, undefined, "a", "b", "c"); said = "a line"; } catch (e) { said = "an error"; }
+    kept = null;
+    console.log("then=" + [said, failed]);
+  )JS", "got=full 1 true null undefined a b c\nthen=a line,21");
+  // More arguments than that take memory of their own.
+  expect_output("full: a line of one more", "console.log('got=', 1, 2, 3, 4, 5, 6, 7, 8);", "got= 1 2 3 4 5 6 7 8");
+  expect_output("full: a line of many arguments", "console.log('got=', ...Array(1000).fill('x'));", ("got=" + [] {
+    std::string all;
+    for (int i = 0; i < 1000; i++) all += " x";
+    return all;
+  }()).c_str());
+}
+
 // The example under "Looking for a leak", on the engine and the timers it is written for.
 void the_recipe_in_the_docs() {
   std::ifstream file(BINDING_API_PATH);
@@ -270,6 +290,7 @@ int main() {
   what_the_script_holds();
   large_garbage_is_collected_in_time();
   running_out_is_said();
+  a_full_memory_can_be_said();
   the_recipe_in_the_docs();
 
   const int rc = report("test_memory");

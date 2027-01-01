@@ -22,6 +22,9 @@ class WifiRetry {
   // The link is up, so the next failure starts the backoff from the beginning.
   void connected() { attempts_ = 0; }
 
+  // Nothing is tried any more, so what failed is not news.
+  void stop() { attempts_ = 0; }
+
   bool due() const { return jsvm_uptime_ms() >= next_at_; }
 
   // Counts an attempt made now, and returns the milliseconds until the next.
@@ -36,7 +39,7 @@ class WifiRetry {
     return backoff;
   }
 
-  // Attempts since the link was last up, or since start(). Holds at 255.
+  // Attempts since the link was last up, or since start() or stop(). Holds at 255.
   uint8_t attempts() const { return attempts_; }
 
   // Where "not there right now" becomes "not there". The 6th attempt is due

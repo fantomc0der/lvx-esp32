@@ -1,4 +1,5 @@
-// WiFi.h — a radio that joins whatever it is told to at once and hears one network.
+// WiFi.h — a radio that joins whatever it is told to at once and hears one network, until
+// host_refuse() says why it cannot.
 #pragma once
 
 #include <stdint.h>
@@ -23,11 +24,11 @@ class HostWiFi {
  public:
   int status() const { return joined_ ? WL_CONNECTED : WL_IDLE_STATUS; }
   // No network has an empty name, which the core refuses.
-  void begin(const char *ssid, const char *) { ssid_ = String(ssid); joined_ = *ssid != 0; }
-  void reconnect() { joined_ = true; }
+  void begin(const char *ssid, const char *) { ssid_ = String(ssid); joined_ = *ssid != 0 && !refused_; }
+  void reconnect() { joined_ = !refused_; }
   void disconnect() { joined_ = false; }
   void mode(int) {}
-  void onEvent(void (*)(WiFiEvent_t, WiFiEventInfo_t)) {}
+  void onEvent(void (*fn)(WiFiEvent_t, WiFiEventInfo_t)) { heard_ = fn; }
   IPAddress localIP() const { return {}; }
   String SSID() const { return ssid_; }
   String SSID(int) const { return String("host"); }
@@ -37,8 +38,17 @@ class HostWiFi {
   int16_t scanComplete() const { return 1; }
   void scanDelete() {}
 
+  // Drops the connection for this reason, and takes no other until it is called with 0.
+  void host_refuse(uint8_t reason) {
+    refused_ = reason != 0;
+    if (!refused_) return;
+    joined_ = false;
+    if (heard_) heard_(ARDUINO_EVENT_WIFI_STA_DISCONNECTED, {{reason}});
+  }
+
  private:
-  bool joined_ = false;
+  bool joined_ = false, refused_ = false;
+  void (*heard_)(WiFiEvent_t, WiFiEventInfo_t) = nullptr;
   String ssid_;
 };
 inline HostWiFi WiFi;

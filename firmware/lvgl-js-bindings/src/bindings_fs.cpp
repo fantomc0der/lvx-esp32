@@ -115,7 +115,7 @@ static JSValue js_fs_read(JSContext *ctx, JSValueConst, int argc, JSValueConst *
 
 // Shared by write() and append().
 static JSValue fs_write_common(JSContext *ctx, int argc, JSValueConst *argv, bool append) {
-  if (argc < 2) return JS_ThrowTypeError(ctx, "needs (path, text)");
+  if (argc < 2) return JS_ThrowTypeError(ctx, "%s(path, text) needs a path and a text", append ? "append" : "write");
   fs::FS *fs_ptr; const char *path; const char *raw;
   if (!arg_target(ctx, argv[0], &fs_ptr, &path, &raw)) return JS_EXCEPTION;
 
@@ -224,7 +224,7 @@ static JSValue js_fs_list(JSContext *ctx, JSValueConst, int argc, JSValueConst *
   }
   dir.close();
   JS_FreeCString(ctx, raw);
-  return arr;
+  return jsvm_filled(ctx, arr);
 }
 
 static JSValue js_fs_is_dir(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {

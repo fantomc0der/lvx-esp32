@@ -2222,6 +2222,8 @@ it("a radio joins what it is given, and joins nothing once that is forgotten", (
 it("fetch() rejects as the board does when there is no good answer, and is free by then", async () => {
   const c = readFileSync("firmware/lvgl-js-bindings/src/bindings_wifi.cpp", "utf8");
   const most = Number(c.match(/kMaxBody = (\d+) \* 1024;/)[1]) * 1024;
+  const room = Number(c.match(/char g_fetch_url\[(\d+)\];/)[1]);
+  throws(() => makeFetch(() => null)("x".repeat(room)), TypeError, `at most ${room - 1} bytes, and this one has ${room}`);
   const answers = { "http://none/": null, "http://refused/": { status: -1 }, "http://empty/": { status: 204 }, "http://gone/": { status: 404, body: "gone" },
                     "https://full/": { status: 299, body: "x".repeat(most) }, "http://over/": { status: 200, body: "\u00e9".repeat(most / 2) + "x" },
                     "http://moved/": { status: 300, body: "" } };

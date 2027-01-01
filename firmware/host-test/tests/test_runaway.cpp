@@ -127,6 +127,9 @@ void ends(const std::string &name, const std::string &body, const std::string &w
   host_settle();
 }
 
+// A loop that the engine asks about only after 10,000 turns, and the allocator hooks at each.
+#define SLOW_CALLS "const text = JSON.stringify(Array(9).fill('x'.repeat(900))); while (true) { sys.uptime(); JSON.parse(text); }"
+
 void every_loop_from_every_place() {
   struct { const char *name, *body; } const kLoops[] = {
       {"a loop", "while (true) {}"},
@@ -146,13 +149,21 @@ void every_loop_from_every_place() {
       {"a loop of slow native calls", "while (true) { sys.uptime(); fs.read('/x'); }"},
       {"a loop of them that catches everything", "while (true) { try { sys.uptime(); fs.size('/x'); } catch (e) { at('caught'); } }"},
       {"a loop that changes a widget", "while (true) { sys.uptime(); lv.screen().set({ bg: '#000000' }); }"},
-      {"a loop of slow calls of the engine's own", "const text = JSON.stringify(Array(9).fill('x'.repeat(900))); while (true) { sys.uptime(); JSON.parse(text); }"},
+      {"a loop of slow calls of the engine's own", SLOW_CALLS},
       {"a regular expression", "/^(a+)+$/.test('a'.repeat(60) + 'b');"},
       {"a getter among the props", "lv.label(lv.screen(), { get text() { while (true) {} } });"},
       {"a value that is converted", "lv.screen().set({ x: { valueOf() { while (true) {} } } });"},
       {"text that is logged", "while (true) console.log({ toString() { while (true) {} } });"},
+      {"text that is logged by slow calls of the engine's own, in a try",
+       "try { console.log('half', { toString() { " SLOW_CALLS " } }); at('after'); } catch (e) { at('caught'); }"},
       {"an error that cannot be printed",
        "throw { toString() { while (true) {} }, get stack() { while (true) {} } };"},
+      {"an error whose text loops over slow calls of the engine's own",
+       "throw { toString() { " SLOW_CALLS " } };"},
+      {"an error whose stack does",
+       "throw { get stack() { " SLOW_CALLS " } };"},
+      {"a loop, with an error for it whose text does",
+       "Error.prototype.toString = () => { " SLOW_CALLS " }; while (true) {}"},
   };
   struct { const char *name, *body; bool at_start; } const kPlaces[] = {
       {"the top level", "hang();", true},
@@ -295,26 +306,143 @@ void what_is_not_ended() {
     check((std::string(c.name) + ": is not ended").c_str(), !jsvm_script_ended() && !times(mark, "ERROR"));
     jsvm_stop();
   }
-  // One that throws just before its time is up has its error put into words after it, which
-  // takes memory from the allocator that looks at the time.
-  settled_heap();
-  size_t mark = host_serial_mark();
-  run_script(kAt);
-  JSValue global = JS_GetGlobalObject(jsvm_ctx);
-  JS_SetPropertyStr(jsvm_ctx, global, "throwLate", JS_NewCFunction(jsvm_ctx, js_throw_late, "throwLate", 0));
-  JS_FreeValue(jsvm_ctx, global);
-  jsvm_repl_line("lv.timer(20, () => throwLate(), { once: true }); 0");
-  host_tick(40);
-  check("an error that is reported late: has its text and its place",
-        host_serial_contains_since(mark, ("[js] ERROR: TypeError: " + kLongReason + "\n").c_str()) &&
-            host_serial_contains_since(mark, "at throwLate (native)\n"));
-  check("an error that is reported late: does not end the script", !jsvm_script_ended() && !times(mark, kEnded));
-  jsvm_stop();
   ends("but a job that leaves another waiting is late",
        "sys.onExit(() => at('left'));\n"
        "const spend = n => { while (n--) sys.uptime(); };\n"
        "lv.timer(20, () => { Promise.resolve().then(() => { at('one'); spend(50); }).then(() => at('two')); }, { once: true });",
        "one");
+}
+
+void add_throw_late() {
+  JSValue global = JS_GetGlobalObject(jsvm_ctx);
+  JS_SetPropertyStr(jsvm_ctx, global, "throwLate", JS_NewCFunction(jsvm_ctx, js_throw_late, "throwLate", 0));
+  JS_SetPropertyStr(jsvm_ctx, global, "click", JS_NewCFunction(jsvm_ctx, js_click, "click", 1));
+  JS_FreeValue(jsvm_ctx, global);
+}
+
+// An error that is thrown just before the time is up has its text and its place put into
+// words after it, which takes memory from the allocator that looks at the time and can take
+// script. It has a moment for that, and no more.
+void an_error_that_is_reported_late() {
+  const std::string place = "at throwLate (native)\n";
+  const struct { const char *name, *text; std::string said; } rows[] = {
+      {"an error that is reported late", "", "[js] ERROR: TypeError: " + kLongReason + "\n"},
+      {"one whose text takes many turns of a loop",
+       "Error.prototype.toString = function () { for (let i = 0; i < 30000; i++); return 'slow ' + this.message.length; };",
+       "[js] ERROR: slow 201\n"},
+      {"one whose text asks for the time in a native function",
+       "Error.prototype.toString = () => 'size ' + fs.size('/none');", "[js] ERROR: size null\n"},
+  };
+  for (const auto &row : rows) {
+    const std::string name = row.name;
+    settled_heap();
+    const size_t mark = host_serial_mark();
+    run_script((std::string(kAt) + row.text).c_str());
+    add_throw_late();
+    jsvm_repl_line("lv.timer(20, () => throwLate(), { once: true }); 0");
+    host_tick(40);
+    check((name + ": has its text and its place").c_str(),
+          host_serial_contains_since(mark, row.said.c_str()) && host_serial_contains_since(mark, place.c_str()));
+    check((name + ": does not end the script").c_str(), !jsvm_script_ended() && !times(mark, kEnded));
+    jsvm_stop();
+  }
+
+  for (const char *what : {"text", "stack"}) {
+    const bool stack = strcmp(what, "stack") == 0;
+    const std::string name = std::string("one that is late and whose ") + what + " never comes";
+    settled_heap();
+    const size_t mark = host_serial_mark();
+    run_script((std::string(kAt) + "const spin = () => { while (true) { sys.uptime(); JSON.parse(text); } };\n"
+                "const text = JSON.stringify(Array(9).fill('x'.repeat(900)));\n" +
+                (stack ? "const late = { toString: () => 'text', get stack() { spin(); } };"
+                       : "const late = { toString: spin };") +
+                "lv.timer(20, () => { try { throwLate(); } catch (e) { throw late; } }, { once: true });").c_str());
+    add_throw_late();
+    const int64_t before = jsvm_uptime_ms();
+    host_clock_run(10);
+    host_tick(40);
+    host_clock_run(0);
+    const int64_t took = jsvm_uptime_ms() - before - 6000;
+    check((name + ": ends the script").c_str(), jsvm_script_ended() && times(mark, kEnded) == 1);
+    if (took >= 250 && took < 400) ok((name + ": after a quarter of a second").c_str());
+    else bad((name + ": after a quarter of a second").c_str(), std::to_string(took) + " ms");
+    jsvm_stop();
+  }
+
+  // That moment is for the words, and not for what the call, or the exit handlers, do next.
+  settled_heap();
+  size_t mark = host_serial_mark();
+  run_script((std::string(kAt) + "const a = lv.button(lv.screen()), b = lv.button(lv.screen());\n"
+              "a.on('click', () => { at('outer'); click(b); at('after'); });\n"
+              "b.on('click', () => throwLate());").c_str());
+  add_throw_late();
+  click_the_first();
+  check_trail("late inside another: what the outer call goes on with is late", mark, "outer");
+  check("late inside another: and it is ended", jsvm_script_ended() && times(mark, kEnded) == 1);
+  jsvm_stop();
+
+  settled_heap();
+  mark = host_serial_mark();
+  run_script((std::string(kAt) + "sys.onExit(() => { throw new Error('the next'); });\nsys.onExit(() => throwLate());").c_str());
+  add_throw_late();
+  jsvm_stop();
+  check("late in an exit handler: no other runs", !times(mark, "the next"));
+  check("late in an exit handler: and that is said",
+        host_serial_contains_since(mark, place.c_str()) && times(mark, "[js] the exit handlers had 2000 ms and were not done") == 1);
+}
+
+// The reasons of rejected promises share the time of one call, and the last of them gets no
+// more than is left.
+void a_rejection_that_is_reported_late() {
+  settled_heap();
+  const size_t mark = host_serial_mark();
+  run_script("const text = JSON.stringify(Array(9).fill('x'.repeat(900)));\n"
+             "lv.timer(20, () => {\n"
+             "  Promise.reject({ toString() { for (let i = 0; i < 498; i++) sys.uptime(); return 'slow'; } });\n"
+             "  Promise.reject({ toString() { while (true) { sys.uptime(); JSON.parse(text); } } });\n"
+             "}, { once: true });");
+  const int64_t before = jsvm_uptime_ms();
+  host_clock_run(10);
+  host_tick(40);
+  host_clock_run(0);
+  const int64_t took = jsvm_uptime_ms() - before;
+  check("a late rejection: the one before it is said", times(mark, "nothing handled it: slow\n") == 1);
+  check("a late rejection: ends the script", jsvm_script_ended());
+  if (took >= 5000 && took < 5150) ok("a late rejection: when the time of the call is up");
+  else bad("a late rejection: when the time of the call is up", std::to_string(took) + " ms");
+  jsvm_stop();
+}
+
+// Nothing of a line is printed if its script was ended before all of it was there.
+void a_log_that_is_ended() {
+  settled_heap();
+  size_t mark = host_serial_mark();
+  const char kLog[] = "try { console.log('half', { toString() { while (true) {} } }); at('after'); } catch (e) { at('caught'); }";
+  run_script((std::string(kAt) + "lv.timer(20, () => { " + kLog + " });").c_str());
+  host_clock_run(100);
+  host_tick(40);
+  host_clock_run(0);
+  check_trail("log: a text that never comes cannot be caught", mark, "");
+  check("log: and leaves no half line", jsvm_script_ended() && !times(mark, "half"));
+  check("log: where it was is reported", times(mark, "at toString (<test>:2:") == 1);
+  jsvm_stop();
+
+  // Here it runs out in the allocator, which takes the stack away: a script could catch that.
+  ends("log: one that is ended by a hook", R"JS(
+    let caught = false;
+    sys.onExit(() => at(caught ? "caught" : "left"));
+    lv.timer(20, () => { at("in"); try { console.log({ toString() { )JS" SLOW_CALLS R"JS( } }); } catch (e) { caught = true; } });
+  )JS", "in");
+
+  // The time of script is up here, and that of native functions is not.
+  settled_heap();
+  mark = host_serial_mark();
+  run_script((std::string(kAt) + "sys.onExit(() => { " + kLog + " });").c_str());
+  host_clock_run(100);
+  jsvm_stop();
+  host_clock_run(0);
+  check_trail("log: nor in an exit handler", mark, "");
+  check("log: which leaves no half line either", !times(mark, "half"));
 }
 
 // The line is a person's, who is there to see what became of it.
@@ -325,8 +453,16 @@ void a_line_over_serial() {
   host_clock_run(100);
   jsvm_repl_line("at('in'); while (true) {}");
   jsvm_repl_line("new Promise(() => { while (true) {} }); 7");
+  for (const char *line : {"({ toString() { " SLOW_CALLS " } })", "throw { toString() { " SLOW_CALLS " } }"}) {
+    const int64_t before = jsvm_uptime_ms();
+    jsvm_repl_line(line);
+    const int64_t took = jsvm_uptime_ms() - before;
+    if (took >= 5000 && took < 5500) ok("line: an answer whose text never comes is stopped in time");
+    else bad("line: an answer whose text never comes is stopped in time", std::to_string(took) + " ms");
+  }
   host_clock_run(0);
-  check_eq("line: each is stopped", times(mark, kStopped), 2);
+  check_eq("line: each is stopped", times(mark, kStopped), 4);
+  check_eq("line: and answered", times(mark, "[repl] (unprintable)\n"), 1);
   check("line: the script is not ended", !jsvm_script_ended() && !times(mark, kEnded));
   jsvm_repl_line("(n => { const f = n => n ? f(n - 1) : 'deep'; return f(n); })(30)");
   check("line: the next one has its stack", host_serial_contains_since(mark, "[repl] deep\n"));
@@ -482,6 +618,9 @@ int main() {
   one_inside_another();
   the_others_of_the_same_pass();
   what_is_not_ended();
+  an_error_that_is_reported_late();
+  a_rejection_that_is_reported_late();
+  a_log_that_is_ended();
   a_line_over_serial();
   an_exit_handler_that_hangs_as_well();
   an_exit_handler_with_slow_native_calls();

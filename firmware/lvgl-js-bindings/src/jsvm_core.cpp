@@ -40,6 +40,9 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
+#include <algorithm>
+#include <iterator>
+
 #include "jsvm_internal.h"
 #include <lvgl_private.h>  // whether a press is still in progress, and how layers are allocated
 
@@ -212,12 +215,9 @@ static bool native_late() {
   return g_call_depth > 0 && xTaskGetTickCount() - g_began >= g_native_ticks;
 }
 
-// An error is being put into words, which takes both memory and stack.
-static bool g_reporting = false;
-
 // A hook cannot throw. With no stack left the script's next call does.
 static void end_if_late() {
-  if (!g_overdue && !g_reporting && native_late()) end_time();
+  if (native_late()) end_time();
 }
 
 bool jsvm_in_time(JSContext *ctx) {
@@ -255,18 +255,52 @@ JsvmScriptCall::~JsvmScriptCall() {
 
 // ---------------------------------------------------------------- diagnostics
 
-// Frees `error`. `rejected` is for one that a promise has, and not a call that threw.
+// A value as text for a person to read, as String() makes it: a Symbol has one too. Null with
+// an exception pending if it has none. The caller frees it with JS_FreeCString().
+static const char *words_of(JSContext *ctx, JSValueConst v) {
+  if (!JS_IsSymbol(v)) return JS_ToCString(ctx, v);
+  const JSAtom atom = JS_ValueToAtom(ctx, v);
+  const char *name = JS_AtomToCString(ctx, atom);
+  JS_FreeAtom(ctx, atom);
+  if (!name) return nullptr;
+  static const char kFormat[] = "Symbol(%s)";
+  const size_t room = strlen(name) + sizeof(kFormat);
+  char *buf = static_cast<char *>(js_malloc(ctx, room));
+  if (buf) snprintf(buf, room, kFormat, name);
+  JS_FreeCString(ctx, name);
+  if (!buf) return nullptr;
+  JSValue text = JS_NewString(ctx, buf);
+  js_free(ctx, buf);
+  const char *words = JS_ToCString(ctx, text);
+  JS_FreeValue(ctx, text);
+  return words;
+}
+
+static const char kNoWords[] = "(unprintable)";
+
+static void drop_exception(JSContext *ctx) { JS_FreeValue(ctx, JS_GetException(ctx)); }
+
+// An error that is thrown when the time of its call is up, or nearly, has this long to be put
+// into words: its text can be a function of the script's, and takes memory from the allocator
+// that looks at the time. One whose text goes on for ever keeps the board for no longer.
+static const int64_t kErrorTextMs = 250;
+
+// Frees `error`. `rejected` is for one that a promise has, and not a call that threw. Its text
+// has the time of the call that says it, together with the others, and no more.
 static void report_error(JSValue error, bool rejected) {
-  // Putting an error into words can call functions of the script's, which takes stack. The
-  // time that is left for it, if any, is that of the call that threw.
+  // The functions of the script's that this can call need their stack.
   JS_SetMaxStackSize(g_rt, g_script_stack);
-  // A call that threw can be past its time and is still put into words. A rejection has the
-  // time of the call that says it, so a reason whose text goes on for ever is ended.
-  const bool was_reporting = g_reporting;
-  if (!rejected) g_reporting = true;
-  const char *msg = JS_ToCString(jsvm_ctx, error);
+  const int64_t deadline = g_deadline;
+  const TickType_t native_ticks = g_native_ticks;
+  if (!rejected) {
+    const TickType_t so_far = xTaskGetTickCount() - g_began;
+    g_deadline = std::max(g_deadline, jsvm_uptime_ms() + kErrorTextMs);
+    g_native_ticks = std::max<TickType_t>(g_native_ticks, so_far + pdMS_TO_TICKS(kErrorTextMs));
+  }
+  const char *msg = words_of(jsvm_ctx, error);
+  if (!msg) drop_exception(jsvm_ctx);
   Serial.printf(rejected ? "[js] ERROR: a promise was rejected and nothing handled it: %s\n" : "[js] ERROR: %s\n",
-                msg ? msg : "(unprintable)");
+                msg ? msg : kNoWords);
   // Any other error is not what says that the memory ran out.
   if (msg && strstr(msg, "out of memory")) g_alloc_failed = false;
   JS_FreeCString(jsvm_ctx, msg);
@@ -289,9 +323,12 @@ static void report_error(JSValue error, bool rejected) {
       JS_FreeCString(jsvm_ctx, s);
     }
     JS_FreeValue(jsvm_ctx, stack);
+    if (JS_HasException(jsvm_ctx)) drop_exception(jsvm_ctx);  // of the getter, or for want of memory
   }
   JS_FreeValue(jsvm_ctx, error);
-  g_reporting = was_reporting;
+  // What is left of the call, or of the exit handlers, has the time it had.
+  g_deadline = deadline;
+  g_native_ticks = native_ticks;
   if (g_overdue) JS_SetMaxStackSize(g_rt, 1);
 }
 
@@ -534,15 +571,41 @@ const char *jsvm_take_pending_launch() {
 
 // ---------------------------------------------------------------- console
 
+// A value that has no text, or whose toString() throws, is not what stops an app that only
+// wanted to say something, so its error goes no further. The one exception is the error that
+// ends the script.
+//
+// All are converted before anything is printed, because a toString() can print lines of its
+// own, and one that the script is ended in would leave half a line.
 static JSValue js_console_log(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
   if (!jsvm_in_time(ctx)) return JS_EXCEPTION;
+  // A script that has run out of memory can still say so.
+  const char *few[8] = {};
+  const char **words = few;
+  if (argc > static_cast<int>(std::size(few))) {
+    words = static_cast<const char **>(js_mallocz(ctx, argc * sizeof(*words)));
+    if (!words) return JS_EXCEPTION;
+  }
+  bool ended = false;
+  for (int i = 0; i < argc && !ended; i++) {
+    words[i] = words_of(ctx, argv[i]);
+    if (words[i]) continue;
+    ended = g_overdue;
+    if (!ended) drop_exception(ctx);
+  }
   for (int i = 0; i < argc; i++) {
-    const char *s = JS_ToCString(ctx, argv[i]);
-    if (s) {
+    if (!ended) {
       if (i) Serial.print(' ');
-      Serial.print(s);
-      JS_FreeCString(ctx, s);
+      Serial.print(words[i] ? words[i] : kNoWords);
     }
+    JS_FreeCString(ctx, words[i]);
+  }
+  if (words != few) js_free(ctx, words);
+  if (ended) {
+    // With the stack taken away it can be one that script could catch.
+    JSValue error = JS_GetException(ctx);
+    JS_SetUncatchableError(ctx, error);
+    return JS_Throw(ctx, error);
   }
   Serial.println();
   return JS_UNDEFINED;
@@ -1167,8 +1230,9 @@ void jsvm_repl_line(const char *src) {
   if (JS_IsException(r)) {
     jsvm_report_exception();
   } else {
-    const char *s = JS_ToCString(jsvm_ctx, r);
-    Serial.printf("[repl] %s\n", s ? s : "(unprintable)");
+    const char *s = words_of(jsvm_ctx, r);
+    if (!s) drop_exception(jsvm_ctx);
+    Serial.printf("[repl] %s\n", s ? s : kNoWords);
     JS_FreeCString(jsvm_ctx, s);
   }
   JS_FreeValue(jsvm_ctx, r);
