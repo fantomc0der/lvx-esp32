@@ -3719,6 +3719,16 @@ void a_dropdown_out_of_sight_has_no_list() {
     end_dropdown();
   }
 
+  start_dropdown("globalThis.d = lv.dropdown(s, { y: 300, options: O(3) }); lv.obj(s, { y: 600 })");
+  lv_obj_scroll_to_y(lv_screen_active(), 290, LV_ANIM_OFF);
+  tap(dropdown());
+  host_tick(50);
+  check_says("open on a screen that was scrolled before", "d.isOpen()", "true");
+  jsvm_repl_line("d.set({ y: 0 })");
+  host_tick(50);
+  check_says("and closed when the dropdown is moved up out of view", "d.isOpen()", "false");
+  end_dropdown();
+
   // What leaves some of the dropdown in view leaves the list too.
   for (const char *js : {"d.set({ y: -20 })", "d.set({ x: 250 })", "d.set({ hidden: false })", "d.set({ clickable: false })",
                          "lv.obj(lv.screen(), { w: '100%', h: '100%' })", "t.value(0)", "t.addTab('d')", "lv.label(p, { hidden: true })"}) {
@@ -3782,6 +3792,11 @@ void a_script_opens_and_closes_a_list() {
   host_tick(50);
   tap(300, 100);
   check_heard("nor is the one that opened heard until a touch closes it", "cancel4");
+  jsvm_repl_line("e.open(); d.open()");
+  host_tick(50);
+  jsvm_repl_line("d.close()");
+  tap(300, 100);
+  check_heard("and not at all if the script does", "");
   end_dropdown();
 
   // The focus goes from what had it to the dropdown.
@@ -3924,7 +3939,7 @@ void a_list_is_opened_and_closed_under_a_finger() {
   check_eq("list: a thrown one that is opened again is at the selected row", lv_obj_get_scroll_y(list_of(dropdown())), 64);
   end_dropdown();
 
-  // A roller goes back to where it was when it loses the focus, so it does not while it turns.
+  // The dropdown takes the focus from what the finger is on, which goes on with it all the same.
   int32_t rows[2];
   for (const bool opens : {false, true}) {
     start("globalThis.r = lv.roller(s, { x: 200, y: 40, options: O(20), value: 5 })");

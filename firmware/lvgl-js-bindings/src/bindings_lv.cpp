@@ -1559,15 +1559,13 @@ static void close_list_out_of_sight() {
 }
 
 // LVGL closes a list when its dropdown loses the focus, which a finger gives to what it is
-// put down on. So a dropdown that a script has opened is given it here. Not while a finger is
-// down: LVGL may be about to give it to what is under that one, and a roller that loses it
-// goes back to the row it started from.
+// put down on. So a dropdown that a script has opened is given it here, and not in the call
+// that opens it, which can be from a handler that LVGL runs as it gives the focus away.
 void jsvm_follow_open_list() {
   close_list_out_of_sight();
   for (lv_indev_t *in = lv_indev_get_next(nullptr); g_open && in; in = lv_indev_get_next(in)) {
-    if (in->type != LV_INDEV_TYPE_POINTER || in->state != LV_INDEV_STATE_RELEASED) continue;
     lv_obj_t *last = in->pointer.last_pressed;
-    if (last == g_open) continue;
+    if (in->type != LV_INDEV_TYPE_POINTER || last == g_open) continue;
     in->pointer.last_pressed = g_open;
     if (last) lv_obj_send_event(last, LV_EVENT_DEFOCUSED, in);
   }

@@ -543,7 +543,7 @@ change.on("click", () => pick.open());
 - **One list is open at a time**, so opening one closes another, without a `"cancel"`.
 - **A finger that is on the dropdown or its list [is let go of](#touch-and-scrolling)** when one of them changes something. So a list that closes under a finger has no row picked when that lifts, and one that the dropdown's own `"press"` handler opens is not closed again by the same tap.
 - **Both can be called from any handler**, the dropdown's own included. One that opens the list again in `"cancel"` keeps it open through a pick and a touch beside it, though a tap on another dropdown still closes it and opens that one.
-- **What has the focus loses it** to a dropdown that is opened, as when it is tapped, once no finger is down.
+- **What has the focus loses it** to a dropdown that is opened, as when it is tapped.
 
 On any other kind of widget they throw a `TypeError`, and on firmware older than this there are no such methods: `if (pick.open) pick.open()` works on both.
 
