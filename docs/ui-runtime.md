@@ -376,7 +376,7 @@ function Settings() {
 }
 ```
 
-What is to be written is kept in a ref, because a cleanup sees the state of the render it came from: the one with `[]` would write the level of the first. An effect that writes on every change, as [`tasks.jsx`](../app/src/tasks.jsx) does, has nothing waiting and needs none of this.
+What is to be written is kept in a ref, because a cleanup sees the state of the render it came from: the one with `[]` would write the level of the first. [`tasks.jsx`](../app/src/tasks.jsx) does it with one effect and no ref: for each change of its list the effect gives the same function to the timer and to [`sys.onExit()`](binding-api.md#when-the-app-is-left), and its cleanup takes both back.
 
 ## The build step
 

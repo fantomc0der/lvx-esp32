@@ -473,7 +473,7 @@ There is no event loop in the usual sense. Two mechanisms cover what scripts nee
 
 | Region | Contents |
 |---|---|
-| Flash (3 MB app partition) | firmware, 1.98 MB (66%), of which the QuickJS engine is ~429 KB |
+| Flash (3 MB app partition) | firmware, about 2 MB (two thirds), of which the QuickJS engine is ~429 KB |
 | Flash (9.9 MB FATFS) | `app.js` when deployed to internal storage |
 | Internal SRAM | two LVGL draw buffers, 13,440 bytes each, which **must** be internal and DMA-capable because SPI DMA cannot reach PSRAM; the first 48 KB of LVGL's heap, with its object tree, styles and texts; the WiFi stack; ~350 bytes of QuickJS bookkeeping |
 | PSRAM | the entire JS heap, ~80 KB at rest, via the custom `JSMallocFunctions`; the `app.js` source buffer while loading; 256 KB more of LVGL's heap, which it uses once the first 48 KB are full |
