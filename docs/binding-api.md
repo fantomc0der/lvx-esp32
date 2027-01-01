@@ -1028,6 +1028,8 @@ A new file goes where there is room in the folder, which can be before the old o
 
 The other calls take about as much longer as `exists()` does, `rename()` for each of its paths. For a file in the root of the card or the flash it is well under a millisecond while there are few. An app with a handful of files does not feel it, and one that keeps hundreds in a folder is better off with longer names.
 
+The filesystem goes to each of those folders from the root, so the look grows with the square of the depth. On a card, `fs.exists()` takes 26 ms for a path through 10 folders with such names, 440 ms through 50 and 1.7 s through 100, and 5 and 19 ms through 10 and 50 with longer names. The time is looked at before each part, so a path that would take longer than [a call has](#a-call-has-5-seconds) ends the app, as anything else that takes so long does.
+
 ### A read that comes up short
 
 A card with an error can give the first part of a file and then no more. `fs.read()` returns `null` then, as it does for a file that cannot be opened, and never that part: half of a list is a list too, and an app would go on with it, and save it, as if it were all. `fs.size()` is no help there, since it is `null` too for a file that cannot be opened.
