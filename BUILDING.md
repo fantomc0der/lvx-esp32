@@ -34,7 +34,7 @@ The two you must never change: `PSRAM=opi` (the S3**R8** has octal PSRAM; anythi
 
 ## Building and flashing
 
-`flash.ps1` encodes the FQBN, finds the port, compiles, uploads, and opens a monitor. Flags: `-BuildOnly`, `-Port COMx`, `-Monitor`, and `-Board` to pick one of `firmware/boards/*`.
+`flash.ps1` encodes the FQBN, finds the port, compiles, uploads, and opens a monitor. Flags: `-BuildOnly`, `-Port COMx`, `-Monitor` (only the monitor), `-NoMonitor` (none after the upload, for use [from another script](docs/build-and-deploy.md#flashing-from-another-script)), and `-Board` to pick one of `firmware/boards/*`.
 
 ### The firmware — [`firmware/`](firmware/README.md)
 
