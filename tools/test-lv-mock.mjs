@@ -7,7 +7,7 @@
 // `change`, how storage fails) are pinned down here.
 
 import { readFileSync } from "node:fs";
-import { makeLv, makeFs, makeSys, makeWifi, makeFetch, makeConsole, MADE_OF_PARTS, ALIGNS, RAISES, READS, PLAIN, START_BACKLIGHT, WORDS } from "./lv-mock.mjs";
+import { makeLv, makeFs, makeSys, makeWifi, makeFetch, makeConsole, MADE_OF_PARTS, ALIGNS, RAISES, READS, PLAIN, START_BACKLIGHT, WORDS, CODE_PAGE, shortName } from "./lv-mock.mjs";
 import { docBlocks } from "./doc-blocks.mjs";
 import { deriveModel } from "./widget-methods.mjs";
 
@@ -1908,11 +1908,20 @@ it("write(), append(), rename() and mkdir() refuse the names of an upload, as on
   eq(fs.write("/x.upload-new.js", ""), true, "one that only looks like it");
 });
 
+it("a letter has the one in a short name that the board's table gives it", () => {
+  const table = [...readFileSync("firmware/lvgl-js-bindings/src/fat_path.cpp", "utf8").match(/kUpper\[128\] = \{([^}]*)\}/)[1].matchAll(/0x(..)/g)].map(m => parseInt(m[1], 16));
+  eq([table.length, [...CODE_PAGE].length], [128, 128], "both are the upper half of the page");
+  for (const [i, c] of [...CODE_PAGE].entries()) {
+    const want = table[i] < 0x80 ? String.fromCharCode(table[i]) : CODE_PAGE[table[i] - 0x80];
+    eq(shortName(c), want, `${i + 128}, ${c}`);
+  }
+});
+
 it("the checks of fs and of its names that run on the board pass here as well", () => {
   const selftest = readFileSync("app/selftest.js", "utf8");
   const threw = fn => { try { fn(); return false; } catch { return true; } };
   for (const name of ["fs calls give back what the docs say", "a path that the filesystem would cut is refused, and the file it would be cut to is left alone",
-                      "a name has 255 units and a path 1024 bytes, and case does not count"]) {
+                      "a name has 255 units and a path 1024 bytes, and case does not count", "a path with a slash at the end is that of a folder"]) {
     const fs = makeFs();
     const body = selftest.split(`check("${name}", () => {\n`)[1].split("\n});")[0];
     eq([new Function("fs", "threw", `{ ${body} }`)(fs, threw), fs.files, fs.dirs], [true, {}, {}], name);

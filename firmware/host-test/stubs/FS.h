@@ -16,7 +16,8 @@
 // between any two changes.
 // Corruption, a re-mount and a card that is pulled mid-read are not modelled, and stay the
 // board's business. So does a power cut in the middle of one change.
-// stat() goes here too, for a file that is there and cannot be opened.
+// stat() goes here too, for a file that is there and cannot be opened, and opendir() with what
+// takes its result, for the names in a folder.
 #pragma once
 
 #include <stddef.h>
@@ -109,8 +110,17 @@ class FS {
   // path, as with an error of the card. A directory can.
   void host_refuse_open(bool refuse = true) { refuse_open_ = refuse; refuse_path_.clear(); }
   void host_refuse_path(const std::string &path) { refuse_open_ = true; refuse_path_ = path; }
-  // The next stat() of a path fails with this errno.
-  void host_fail_lookup(int error) { fail_lookup_ = error; }
+  // The n-th stat() of a path from here fails with this errno.
+  void host_fail_lookup(int error, int nth = 1) { fail_lookup_ = error; fail_lookup_in_ = nth; }
+  // And the next opendir() and the next readdir_r().
+  void host_fail_opendir(int error) { fail_opendir_ = error; }
+  void host_fail_readdir(int error) { fail_readdir_ = error; }
+  // The time that readdir_r() takes for an entry.
+  void host_readdir_takes(int64_t us) { readdir_us_ = us; }
+  // How many folders opendir() has opened.
+  size_t host_dirs_read() const { return dirs_read_; }
+  // A file with a short name that FatFs would not have given it, 8 characters and 3.
+  void host_written_by_a_pc(const std::string &path, const std::string &short_name, const std::string &text);
   // Only this many changes still happen, as when the power goes after them: a file made or
   // emptied, a piece of a text written, a file cut to a length, a file removed or renamed, a
   // directory made. Says how many were left.
@@ -121,10 +131,12 @@ class FS {
   // How many of the files that open() opened are not closed. The board has room for ten.
   size_t host_open_files() const;
 
-  // Behind open(), stat(), pread(), fstat(), write(), ftruncate() and close(). -1 for an error, as
-  // there. host_size() is what fstat() gives, or -1.
+  // Behind open(), stat(), pread(), fstat(), write(), ftruncate(), close(), opendir() and
+  // readdir_r(). -1 or false for an error, as there. host_size() is what fstat() gives, or -1.
   int host_open(const std::string &path, int flags);
   int host_stat(const std::string &path, struct stat *st);
+  bool host_opendir(const std::string &path, std::vector<std::string> *names);
+  int host_readdir_error();
   long host_read(int fd, void *data, size_t len, size_t at);
   long host_size(int fd) { return std::exchange(fail_stat_, false) ? -1 : static_cast<long>(files_[handles_[fd].path].size()); }
   int host_truncate(int fd, size_t len);
@@ -149,6 +161,11 @@ class FS {
   bool refuse_open_ = false;
   std::string refuse_path_;  // empty for every file
   int fail_lookup_ = 0;  // 0 for none
+  int fail_lookup_in_ = 0;
+  int fail_opendir_ = 0;
+  int fail_readdir_ = 0;
+  size_t dirs_read_ = 0;
+  int64_t readdir_us_ = 0;
   int fail_rename_ = 0;  // 0 for none
   size_t read_limit_ = SIZE_MAX;
   size_t changes_left_ = SIZE_MAX;
@@ -159,8 +176,18 @@ class FS {
   // Path -> contents, and the directories but the root.
   std::map<std::string, std::vector<uint8_t>> files_;
   std::vector<std::string> dirs_;
+  mutable std::map<std::string, std::string> shorts_;  // the short name of each
+  const std::string &short_of(const std::string &path) const;
 
-  // Where FAT finds the path: upper and lower case are the same, a backslash is a slash,
+  // What ESP-IDF's vfs_fat.c keeps from the last readdir() of a File, and the folder that it was of.
+  std::string cached_path_, dir_path_ = "/";
+  bool cached_dir_ = false;
+  void last_seen(const std::string &name, bool dir = false);  // "" after the last
+  // stat() of a path. With no `st`, 1 for a folder and 0 for a file. -1 for an error.
+  int look_at(const std::string &path, struct stat *st);
+
+  // Where FAT finds the path: by its long names or its short ones, which are in both cases
+  // the same in upper and lower case. A backslash is a slash,
   // several of them are one, and a dot or a space at the end of a name is no part of it. A
   // name keeps the case it was made with, or has the one in `raw` with `anew`. "" for a name
   // that no file can have. The path ends at a character below U+0020 and after kMaxPath bytes,

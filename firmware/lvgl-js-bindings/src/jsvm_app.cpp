@@ -31,6 +31,7 @@
 #include <algorithm>
 #include <utility>
 
+#include "fat_path.h"
 #include "js_bindings.h"
 #include "tree_dump.h"
 #include "virtual_touch.h"
@@ -68,6 +69,8 @@ static const size_t kMaxScript = 256 * 1024;
 // one filesystem, but with a line of its own for a file that is there and
 // cannot be loaded, and *there set.
 static char *readAll(fs::FS &fs, const char *path, size_t *len, bool *there) {
+  const size_t typed = strlen(path);
+  if (jsvm_path_length(path, typed) < typed || jsvm_follow_path(fs, path, false) != JsvmPath::kNamed) return nullptr;
   File f = fs.open(path, FILE_READ);
   if (!f || f.isDirectory()) return nullptr;
   *there = true;
@@ -365,24 +368,46 @@ static bool isFirmwares(const char *path) {
 // What a line on serial has in front of a path, to say which filesystem it is on.
 static const char *prefixOf(const fs::FS *fs) { return fs == g_cfg.flash ? "flash:" : ""; }
 
-// resolveFs() for a path that came over serial. Null, with the reason said, for one that the
-// filesystem would take for another: `rm` would delete a file that nobody named.
-static fs::FS *typedFs(const String &path, const char **out_path, size_t most = kJsvmMaxPath) {
-  fs::FS *fs = resolveFs(path.c_str(), out_path);
-  if (!fs) return nullptr;
-  const char *why = jsvm_path_refusal(*out_path, path.length() - (*out_path - path.c_str()), most);
-  if (!why) return fs;
-  Serial.printf("[fs] %s\n", why);
-  return nullptr;
-}
+// A path that came over serial, looked up as the fs bindings do it: `rm` must not delete a
+// file that nobody named.
+struct TypedPath {
+  fs::FS *fs = nullptr;  // null, with the reason said, for one that the filesystem would cut
+  String text;           // without the prefix and the slashes at its end
+  bool folder = false;   // it had some
+  JsvmPath leads = JsvmPath::kNothing;
+
+  explicit TypedPath(const String &path, size_t most = kJsvmMaxPath) {
+    const char *p;
+    fs::FS *on = resolveFs(path.c_str(), &p);
+    if (!on) return;
+    const size_t len = path.length() - (p - path.c_str()), kept = jsvm_path_length(p, len);
+    if (const char *why = jsvm_path_refusal(p, len, most)) {
+      Serial.printf("[fs] %s\n", why);
+      return;
+    }
+    fs = on;
+    text = p;
+    text.remove(kept);
+    folder = kept < len && kept > 1;
+    leads = jsvm_follow_path(*fs, text.c_str(), folder);
+  }
+  bool named() const { return fs && leads == JsvmPath::kNamed; }
+};
 
 static bool writeScript(const String &path, const String &text) {
-  const char *p;
-  fs::FS *dest = typedFs(path, &p, kJsvmMaxUploadPath);
+  const TypedPath to(path, kJsvmMaxUploadPath);
+  fs::FS *dest = to.fs;
+  const char *p = to.text.c_str();
   if (!dest) return false;
 
   if (!*p) return false;  // "flash:" with nothing after it leaves p empty
   if (isFirmwares(p)) return false;
+  // Before a folder is made for it.
+  if (to.folder || !to.named()) {
+    Serial.printf("[fs] %s\n", to.folder ? "path ends in a slash, and only that of a folder can"
+                               : to.leads == JsvmPath::kUnknown ? "the filesystem gives an error for that path" : kJsvmNameTaken);
+    return false;
+  }
 
   // Writing a file creates no directories, so uploading /apps/x.js to a freshly
   // formatted card would report only "write FAILED", which reads as a broken card
@@ -603,8 +628,8 @@ static void pollSerialRepl() {
 #endif
     } else if (line == "ls" || line.startsWith("ls ")) {
       const String dir = (line.length() > 3) ? line.substring(3) : String("/");
-      const char *p; fs::FS *f = typedFs(dir, &p);
-      File d = f ? f->open(p) : File();
+      const TypedPath at(dir);
+      File d = at.named() ? at.fs->open(at.text.c_str()) : File();
       if (!d || !d.isDirectory()) {
         Serial.printf("[fs] %s is not a directory\n", dir.c_str());
       } else {
@@ -617,9 +642,9 @@ static void pollSerialRepl() {
       if (d) d.close();
     } else if (line.startsWith("rm ")) {
       const String target = line.substring(3);
-      const char *p; fs::FS *f = typedFs(target, &p);
+      const TypedPath at(target);
       Serial.printf("[fs] rm %s %s\n", target.c_str(),
-                    (f && f->remove(p)) ? "ok" : "FAILED");
+                    at.named() && at.fs->remove(at.text.c_str()) ? "ok" : "FAILED");
     } else if (line == "tree" || line.startsWith("tree ")) {
       jsvm_tree_command(line.c_str() + 4, g_current_app[0] ? g_current_app : "the built-in screen");
     } else if (line == "touch" || line.startsWith("touch ")) {
