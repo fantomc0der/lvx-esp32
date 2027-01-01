@@ -105,8 +105,10 @@ class FS {
   void host_cut_read(size_t bytes) { read_limit_ = bytes; }
   // The next fstat() of a file fails.
   void host_fail_stat() { fail_stat_ = true; }
-  // From now on no file can be opened, as with too many open already. A directory can.
-  void host_refuse_open(bool refuse = true) { refuse_open_ = refuse; }
+  // From now on no file can be opened, as with too many open already, or not the one with this
+  // path, as with an error of the card. A directory can.
+  void host_refuse_open(bool refuse = true) { refuse_open_ = refuse; refuse_path_.clear(); }
+  void host_refuse_path(const std::string &path) { refuse_open_ = true; refuse_path_ = path; }
   // The next stat() of a path fails with this errno.
   void host_fail_lookup(int error) { fail_lookup_ = error; }
   // Only this many changes still happen, as when the power goes after them: a file made or
@@ -145,6 +147,7 @@ class FS {
   bool fail_remove_ = false;
   bool fail_stat_ = false;
   bool refuse_open_ = false;
+  std::string refuse_path_;  // empty for every file
   int fail_lookup_ = 0;  // 0 for none
   int fail_rename_ = 0;  // 0 for none
   size_t read_limit_ = SIZE_MAX;
@@ -156,6 +159,7 @@ class FS {
   std::vector<std::string> dirs_;
 
   bool may_change();
+  bool refuses(const std::string &path) const { return refuse_open_ && (refuse_path_.empty() || refuse_path_ == path); }
   bool is_directory(const std::string &path) const;
   bool has_directory(const std::string &path) const;  // the one that the path is in
   std::vector<std::string> children_of(const std::string &path) const;
