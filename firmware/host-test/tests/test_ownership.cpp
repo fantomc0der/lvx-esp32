@@ -1341,7 +1341,7 @@ uint32_t lists_on_screen() {
 
 // What a script can do to an open dropdown, with the options and the selection it
 // should be left with. A null `options` is for the ones that take it away.
-struct WhileOpen { const char *js, *options; int32_t selected; };
+struct WhileOpen { const char *js, *options; int32_t selected; bool closes = false; };
 const char *const kSixOptions = "o0\no1\no2\no3\no4\no5";
 const WhileOpen kWhileOpen[] = {
     {"d.set({ options: ['a', 'b', 'c', 'd'] })", "a\nb\nc\nd", 2},
@@ -1364,9 +1364,12 @@ const WhileOpen kWhileOpen[] = {
     {"d.set({ x: 9, y: 9 })", kSixOptions, 2},
     {"d.set({ bg: 'ff0000', color: '00ff00', border: 2, borderColor: '0000ff', pad: 4, radius: 3 })", kSixOptions, 2},
     {"d.set({ flex: 'row', flexAlign: 'center', scroll: false, clickable: false, range: [0, 9] })", kSixOptions, 2},
-    {"d.set({ hidden: true })", kSixOptions, 2},
-    {"box.set({ hidden: true })", kSixOptions, 2},
-    {"d.set({ hidden: true, options: ['a', 'b', 'c', 'd'] })", "a\nb\nc\nd", 2},
+    {"d.set({ hidden: true })", kSixOptions, 2, true},
+    {"box.set({ hidden: true })", kSixOptions, 2, true},
+    {"d.set({ hidden: true, options: ['a', 'b', 'c', 'd'] })", "a\nb\nc\nd", 2, true},
+    {"d.close()", kSixOptions, 2, true},
+    {"d.close().set({ options: ['a', 'b', 'c', 'd'] })", "a\nb\nc\nd", 2, true},
+    {"d.open().set({ options: ['a', 'b', 'c', 'd'] }).close()", "a\nb\nc\nd", 2, true},
     {"lv.screen().set({ font: 20 })", kSixOptions, 2},
     {"d.set({ options: ['a', 'b', 'c', 'd'] }); lv.screen().set({ font: 20 })", "a\nb\nc\nd", 2},
     {"d.index(0).bounds()", kSixOptions, 2},
@@ -1423,13 +1426,14 @@ void while_open_case(const WhileOpen &a, ListIs is) {
   } else {
     check((name + ", the options").c_str(), strcmp(lv_dropdown_get_options(dd), a.options) == 0);
     check_eq((name + ", the selection").c_str(), lv_dropdown_get_selected(dd), a.selected);
-    check((name + ", the list stays as it was").c_str(), lv_dropdown_is_open(dd) == (is != ListIs::Closed));
+    check((name + ", the list stays as it was, or closes").c_str(), lv_dropdown_is_open(dd) == (is != ListIs::Closed && !a.closes));
     check_js((name + ", and the script hears nothing of it").c_str(), "events", "");
     if (is == ListIs::Pressed) {
       Finger::down = false;
       draw_a_frame();
     } else {
-      if (is == ListIs::Closed) lv_dropdown_open(dd);
+      if (strstr(a.js, "hidden: true")) jsvm_repl_line("box.set({ hidden: false }); d.set({ hidden: false })");
+      if (is == ListIs::Closed || a.closes) lv_dropdown_open(dd);
       check((name + ", the list shows the options").c_str(), strcmp(lv_label_get_text(list_label(dd)), a.options) == 0);
       const int32_t row = another_row(dd);
       finger.tap(lv_dropdown_get_list(dd)->coords.x1 + 10, row_y(dd, row), 50);
@@ -1437,8 +1441,9 @@ void while_open_case(const WhileOpen &a, ListIs is) {
     }
     // Taking its touch away takes the finger off the list, so lifting it picks nothing. Nor
     // does it when the list has become too short to reach it.
-    const bool let_go = is == ListIs::Pressed && (strstr(a.js, "hidden: true") || strstr(a.js, "clickable: false") ||
-                                                  Finger::at.y > lv_dropdown_get_list(dd)->coords.y2);
+    const bool let_go = is == ListIs::Pressed && !a.closes && (strstr(a.js, "clickable: false") ||
+                                                               Finger::at.y > lv_dropdown_get_list(dd)->coords.y2);
+    if (is == ListIs::Pressed && a.closes) check_eq((name + ", and nothing is picked").c_str(), lv_dropdown_get_selected(dd), a.selected);
     check((name + ", which closes the list").c_str(), lv_dropdown_is_open(dd) == let_go);
     draw_a_frame();
   }
@@ -1761,6 +1766,17 @@ const Gesture kGestures[] = {
     }},
     {"open, pick the same row", [](Finger &f, lv_obj_t *w) {
       open_and_tap(f, w, [](lv_obj_t *dd) { return row_y(dd, lv_dropdown_get_selected(dd)); });
+    }},
+    {"opened by the script, pick another row", [](Finger &f, lv_obj_t *w) {
+      if (!widget_or_null(&lv_dropdown_class, w)) return;
+      jsvm_repl_line("w.open()");
+      f.tap(lv_dropdown_get_list(w)->coords.x1 + 10, row_y(w, another_row(w)), 50);
+    }},
+    {"opened by the script, then elsewhere", [](Finger &f, lv_obj_t *w) {
+      if (!widget_or_null(&lv_dropdown_class, w)) return;
+      jsvm_repl_line("w.open()");
+      host_settle();
+      f.tap(315, 5, 50);
     }},
     {"tap the second tab", [](Finger &f, lv_obj_t *w) {
       // The page a script holds is in the tabview's content, and the bar beside that.
@@ -2129,7 +2145,7 @@ const Gesture *gesture(const char *name) {
 // Every prop a kind reads, found by giving it a Proxy, is set to values of each sort,
 // and every method is called. The screen is laid out and drawn after each, because LVGL
 // leaves some of the work until then.
-void nothing_a_script_does_raises_change() {
+void nothing_a_script_does_raises_change() {  // nor "ready" nor "cancel"
   const Gesture none{"none", [](Finger &, lv_obj_t *) {}};
   for (auto &k : kHandled) {
     const std::string name = std::string("script: ") + k.tag;
@@ -2148,7 +2164,8 @@ void nothing_a_script_does_raises_change() {
       for (const v of any) step(`value(${JSON.stringify(v)})`, () => w.value(v));
       step("options, value and infinite", () => w.set({ options: ["p", "q", "r"], value: 2, infinite: true }));
       step("value and maxLength", () => w.set({ value: "past the end", maxLength: 3 }));
-      const calls = { add: ["row"], addTab: ["tab"], push: [5], target: [null], index: [0], bounds: [], clean: [] };
+      const calls = { add: ["row"], addTab: ["tab"], push: [5], target: [null], index: [0], bounds: [], open: [], isOpen: [], close: [], clean: [] };
+      for (const e of ["ready", "cancel"]) w.on(e, () => heard.push(e));
       const reads = ["set", "on", "value", "delete"];   // above, or nothing to hear afterwards
       const methods = Object.getOwnPropertyNames(Object.getPrototypeOf(w)).filter(m => m !== "constructor");
       for (const m in calls) step(m, () => w[m](...calls[m]));

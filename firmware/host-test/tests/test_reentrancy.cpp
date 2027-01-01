@@ -224,7 +224,7 @@ for (const [name, call, good] of FUNCTIONS) {
 // A binding added later has to be put in one of the lists here, or named as one that
 // converts nothing.
 const CONVERTS_NOTHING = {
-  widget: ["clean", "delete", "bounds", "target"],
+  widget: ["clean", "delete", "bounds", "target", "open", "close", "isOpen"],
   lv: ["screen", "size", "symbol", ...KINDS],
   sys: ["heap", "gc", "battery", "uptime", "time", "timezone", "utcOffset", "fps", "backlight", "info",
         "onExit", "unpin", "pinned"],
