@@ -993,7 +993,7 @@ What the filesystem itself refuses throws nothing. The call returns what it retu
 And what it takes in its own way:
 
 - **Upper and lower case are the same**, `É` and `é` or `Ж` and `ж` too, and a name keeps the case it was first written with. `ẞ` and `ß` are two names.
-- **A `\` is a `/`**, several of them are one, and dots and spaces at the end of a name are dropped. So `/D//F.` is `/d/f`. One at the end says that [a folder is meant](#what-each-call-gives-back).
+- **A `\` is a `/`**, several of them are one, and dots and spaces at the end of a name are dropped. So `/D//F.` is `/d/f`. A slash at the end of a path says that [a folder is meant](#what-each-call-gives-back).
 - **`fs.list()` gives a short name for one of more than 255 bytes**, such as `EEEEEE~2` for 128 times `é`. The file can be reached by either.
 
 `sys.launch()` and `sys.pin()` refuse a control character in the same way.
@@ -1011,14 +1011,14 @@ An app that makes a name out of what a person typed should catch that error, or 
 
 On a card, a PC can have written two such files side by side, since it makes other short names. The filesystem finds the first of them under the name of the second, so the second is not there for an app, although `fs.list()` has it. Rename it on the PC.
 
-**This costs a look through the folders.** For every part of a path that has the form of a short name, `/apps` and `it.js` but not `tasks.json`, the folder is read up to that entry, or to its end if there is none. In milliseconds, for a file three folders down, `/a/b/c/n001.txt`, before this was done and now:
+**This costs a look through the folders.** For every part of a path that has the form of a short name, `/apps` and `it.js` but not `tasks.json`, the folder is read up to that entry, or to its end if there is none. In milliseconds, for a file three folders down, `/a/b/c/n001.txt`, without that look and with it:
 
 | | Card, 5 files | Card, 200 files | Flash, 5 files | Flash, 200 files |
 |---|---|---|---|---|
-| `fs.exists()`, the first file | 1.6, now 4.9 | 1.6, now 4.9 | 2.3, now 7.1 | 2.3, now 7.1 |
-| `fs.exists()`, the last file | 1.6, now 5.1 | 5.2, now 15.6 | 2.3, now 7.3 | 3.4, now 12.8 |
-| `fs.exists()`, no such file | 1.6, now 6.3 | 5.2, now 20.3 | 2.2, now 9.1 | 3.4, now 15.7 |
-| `fs.exists()`, a last name that is no short one | 1.8, now 3.9 | 5.3, now 7.3 | 2.4, now 5.3 | 3.5, now 6.4 |
+| `fs.exists()`, the first file | 1.6 → 4.9 | 1.6 → 4.9 | 2.3 → 7.1 | 2.3 → 7.1 |
+| `fs.exists()`, the last file | 1.6 → 5.1 | 5.2 → 15.6 | 2.3 → 7.3 | 3.4 → 12.8 |
+| `fs.exists()`, no such file | 1.6 → 6.3 | 5.2 → 20.3 | 2.2 → 9.1 | 3.4 → 15.7 |
+| `fs.exists()`, a last name that is no short one | 1.8 → 3.9 | 5.3 → 7.3 | 2.4 → 5.3 | 3.5 → 6.4 |
 
 The other calls take about as much longer as `exists()` does, `rename()` for each of its paths. For a file in the root of the card or the flash it is well under a millisecond while there are few. An app with a handful of files does not feel it, and one that keeps hundreds in a folder is better off with longer names.
 
@@ -1046,7 +1046,7 @@ An upload over serial [does it another way](build-and-deploy.md#when-an-upload-i
 | | Card | Flash | Sectors in flash |
 |---|---|---|---|
 | `fs.write()`, old and new text in the first sector | 8 | 78 | 2 |
-| `fs.write()` of the text that is there already, in the first sector | 2 | 2 | 0 |
+| `fs.write()` of the text that is there already, in the first sector | 3 | 3 | 0 |
 | `fs.write()` of 100 bytes to a new file | 15 | 214 | 5 |
 | `fs.write()` of 5,000 bytes over 5,000 | 24 | 332 | 8 |
 | `fs.write()` of 64 KB over 64 KB | 46 | 840 | 22 |

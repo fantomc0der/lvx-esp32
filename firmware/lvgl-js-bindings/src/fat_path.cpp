@@ -158,7 +158,7 @@ JsvmPath jsvm_follow_path(fs::FS &fs, const char *path, bool folder, const std::
       *end = '\0';
       found = find_part(full, at, asked, go_on);
       *end = after;
-      if (found == JsvmPath::kTaken && end[strspn(end, kSeparators)]) found = JsvmPath::kNothing;
+      if (found == JsvmPath::kTaken && *end) found = JsvmPath::kNothing;
     }
     at = end;
   }

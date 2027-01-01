@@ -7,7 +7,7 @@
 // `change`, how storage fails) are pinned down here.
 
 import { readFileSync } from "node:fs";
-import { makeLv, makeFs, makeSys, makeWifi, makeFetch, makeConsole, MADE_OF_PARTS, ALIGNS, RAISES, READS, PLAIN, START_BACKLIGHT, WORDS } from "./lv-mock.mjs";
+import { makeLv, makeFs, makeSys, makeWifi, makeFetch, makeConsole, MADE_OF_PARTS, ALIGNS, RAISES, READS, PLAIN, START_BACKLIGHT, WORDS, CODE_PAGE, shortName } from "./lv-mock.mjs";
 import { docBlocks } from "./doc-blocks.mjs";
 import { deriveModel } from "./widget-methods.mjs";
 
@@ -1906,6 +1906,15 @@ it("write(), append(), rename() and mkdir() refuse the names of an upload, as on
     for (const call of [() => fs.write(p, "2"), () => fs.append(p, "2"), () => fs.rename("/a", p), () => fs.mkdir(p)]) throws(call, TypeError, "the firmware's");
   eq(fs.files, { "/a": "1" }, "nothing was written or moved");
   eq(fs.write("/x.upload-new.js", ""), true, "one that only looks like it");
+});
+
+it("a letter has the one in a short name that the board's table gives it", () => {
+  const table = [...readFileSync("firmware/lvgl-js-bindings/src/fat_path.cpp", "utf8").match(/kUpper\[128\] = \{([^}]*)\}/)[1].matchAll(/0x(..)/g)].map(m => parseInt(m[1], 16));
+  eq([table.length, [...CODE_PAGE].length], [128, 128], "both are the upper half of the page");
+  for (const [i, c] of [...CODE_PAGE].entries()) {
+    const want = table[i] < 0x80 ? String.fromCharCode(table[i]) : CODE_PAGE[table[i] - 0x80];
+    eq(shortName(c), want, `${i + 128}, ${c}`);
+  }
 });
 
 it("the checks of fs and of its names that run on the board pass here as well", () => {

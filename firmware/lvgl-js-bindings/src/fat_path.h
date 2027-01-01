@@ -7,7 +7,7 @@
 
 // FatFs compares a name with the long names in a folder and with the short ones, of 8 and 3
 // characters. Those have no accents, and one that is made for a long name can be asked for as
-// well. So it takes /cafe.txt for a /café.txt, and /CAFELI~1.TXT for a /cafe-list.txt.
+// well. So it takes /cafe.txt for a /café.txt, and /CAFE-L~1.TXT for a /cafe-list.txt.
 enum class JsvmPath {
   kNamed,    // what it finds is what the path names, or it finds nothing
   kTaken,    // it finds another file or folder, and so can make none with this name

@@ -642,7 +642,7 @@ if (storage) {
   // And two that are two: a letter that keeps its accent or is in no short name, and names that
   // lose something else by it, which are looked for by the long name only.
   for (const [a, b] of pairs([
-    ["n", "\u00f1"], ["ae", "\u00e6"], ["s", "\u00df"], ["s", "\u0161"], ["zhuk.txt", "\u0436\u0443\u043a.txt"], ["abc", "\u03b1\u03b2\u03b3"], ["cafe-list.txt", "caf\u00e9-list.txt"], ["cafeabcde.txt", "caf\u00e9abcde.txt"],
+    ["n", "\u00f1"], ["ae", "\u00e6"], ["s", "\u00df"], ["ss", "\u00df"], ["s", "\u0161"], ["zhuk.txt", "\u0436\u0443\u043a.txt"], ["abc", "\u03b1\u03b2\u03b3"], ["cafe-list.txt", "caf\u00e9-list.txt"], ["cafeabcde.txt", "caf\u00e9abcde.txt"],
     ["e.html", "\u00e9.html"], ["ca fe", "ca f\u00e9"], ["ca+e", "ca+\u00e9"], ["e.b.c", "\u00e9.b.c"], [".e", ".\u00e9"], ["a.b", "a.b.c"], ["ab", "a.b"], ["e\u20ac", "\u00e9\u20ac"],
   ])) row("[fs.write('/" + a + "', 't'), fs.write('/" + b + "', 'n'), fs.read('/" + a + "'), fs.remove('/" + b + "')].join()", "", '"true,true,t,true"', "+/" + a + "=t");
   row("[fs.write('/u', 't'), fs.write('flash:/\\u00fa', 'n'), fs.write('/d/\\u00fa', 'n'), fs.remove('/u')].join()", "", '"true,true,true,true"', "+/d/\u00fa=n +flash:/\u00fa=n");

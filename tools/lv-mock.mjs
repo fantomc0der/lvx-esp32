@@ -149,8 +149,10 @@ const upper = text => text.replace(/[^]/g, c => {
 export function shortName(name) {
   if (!/^[^ .+,;=[\]]{1,8}(\.[^ .+,;=[\]]{1,3})?$/.test(name)) return null;
   if ([...name].some(c => c >= "\x80" && !CODE_PAGE.includes(c))) return null;
-  const bare = c => ({ \u0131: "I", \u00f8: "O", \u00d8: "O", \u00f1: "\u00d1" })[c] ?? c.normalize("NFD")[0];
-  return name.replace(/[^\0-\x7f]/g, c => c === "\u00d1" || bare(c) >= "\x80" ? upper(c) : bare(c)).toUpperCase();
+  return name.replace(/[^]/g, c => {
+    const bare = { \u00f8: "O", \u00d8: "O" }[c] ?? c.normalize("NFD")[0], up = upper(c);
+    return bare < "\x80" && up !== "\u00d1" ? bare.toUpperCase() : c === "\u0131" ? "I" : CODE_PAGE.includes(up) ? up : c;
+  });
 }
 
 const NOT_ABSOLUTE = 'path must be absolute, e.g. "/apps/clock.js"';
@@ -257,14 +259,14 @@ export function makeFs(files = {}, dirs = {}) {
   const TAKES = { path: argPath, target: v => notAnUpload(argPath(v)), text: v => `${v}` };
 
   function put(p, text) {
-    if (!(p in files) && inTheWayOf(p)) throw new TypeError(NAME_TAKEN);
+    if (inTheWayOf(p)) throw new TypeError(NAME_TAKEN);
     if (isDir(p) || (!(p in files) && !hasParent(p))) return false;
     files[p] = text;
     enter(p);
     return true;
   }
 
-  const slashed = path => /[^/\\][/\\]+$/.test(path.replace(/^flash:/, ""));
+  const slashed = path => /[/\\]$/.test(path);
   const PUTS_FILE = ["write", "append"];
 
   const calls = {
