@@ -160,6 +160,39 @@ void an_app_that_hangs() {
   check_text("throw: and that is no hang", noticed(), "");
 }
 
+// It is an error like one that a handler throws: said, and not held against the script.
+void a_rejection_that_nobody_handles() {
+  const std::string said = "[js] ERROR: a promise was rejected and nothing handled it: Error: ";
+  const char kRejects[] = "const fail = async what => { throw new Error(what); }; fail('start'); lv.timer(20, () => { fail('later'); }, { once: true }); sys.onExit(() => { fail('exit'); });";
+  for (const bool launcher : {true, false}) {
+    const std::string name = launcher ? "rejected by the launcher" : "rejected by an app";
+    const char *path = launcher ? "/app.js" : "/apps/it.js";
+    size_t mark = boot(launcher ? kRejects : kLauncher, kRejects, !launcher);
+    turn(5);
+    check_eq((name + ": as it starts").c_str(), times(mark, said + "start\n"), 1);
+    check_eq((name + ": and later").c_str(), times(mark, said + "later\n"), 1);
+    check_text(name + ": it stays", current(), path);
+    check_text(name + ": with no message on the screen", noticed(), "");
+    mark = host_serial_mark();
+    jsvm_app_request("/apps/other.js");
+    put("/apps/other.js", "1;");
+    turn();
+    const std::string got = host_serial_since(mark);
+    check((name + ": one of its exit handler is said before the next one runs").c_str(),
+          got.find(said + "exit\n") < got.find("[app] running /apps/other.js\n"));
+  }
+  size_t mark = boot(nullptr, nullptr);
+  type("Promise.reject(new Error('typed'))\n");
+  turn();
+  check_text("rejected on the built-in screen: which is up", current(), "built-in");
+  check("rejected on the built-in screen: behind the answer",
+        host_serial_contains_since(mark, ("[repl] [object Promise]\n" + said + "typed\n").c_str()));
+  mark = boot(kLauncher, "Promise.reject(new Error('first')); throw new Error('then');", true);
+  turn(3);
+  check_eq("rejected by an app that then throws: it is said too", times(mark, said + "first\n"), 1);
+  check_text("rejected by an app that then throws: and the launcher is up", current(), "/app.js");
+}
+
 // The way out of these must not need a PC.
 void a_board_that_boots_into_it() {
   size_t mark = boot(kLauncher, kHangs, true);
@@ -895,6 +928,7 @@ int main() {
   the_protocol_of_an_upload();
   an_upload_gives_its_memory_back();
   the_card_and_the_flash();
+  a_rejection_that_nobody_handles();
   an_app_that_hangs();
   a_board_that_boots_into_it();
   the_button();

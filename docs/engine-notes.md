@@ -24,6 +24,8 @@ QuickJS treats the reported usable size as *writable capacity* and fills it to t
 
 `JS_ExecutePendingJob` is normally driven by quickjs-libc's event loop, which is not vendored (it needs POSIX). Without pumping it yourself, `.then()` callbacks and `async`/`await` continuations queue forever and never run — everything else works, which makes it easy to miss. The firmware pumps the queue once per `loop()` (`jsvm_pump()`).
 
+The same loop is what reports a rejection that nothing handles. Without it a `throw` in an `async` function is silent, so a host that runs the jobs also has to install `JS_SetHostPromiseRejectionTracker()` ([how the layer does](runtime-architecture.md#promises-that-nothing-handles)).
+
 ## Trap 3: the Xtensa `int32_t` type mismatch (compile errors fixed upstream in v0.17.0; see Trap 5)
 
 This toolchain typedefs `int32_t` as `long int`, not `int`. They're the same width, but GCC 14 hard-errors on mixed `int*`/`int32_t*` arguments, and QuickJS-ng up to v0.16.x tripped that in five places (`find_line_num`, `js_parseInt`, `remainingElementsCount_add`, `js_promise_all_resolve_element`, `js_atomics_notify`), each a local whose type did not match the pointer its callee takes. Through v0.15.1 the vendored copy carried five one-line local-variable type fixes as a local patch, which `tools/vendor-quickjs.ps1` replayed onto each new upstream with a rebase.

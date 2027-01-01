@@ -41,6 +41,7 @@ $Says = @{
     fallback  = '[app] falling back to the launcher'
     builtIn   = '[app] no launcher, using the built-in screen'
     error     = '[js] ERROR: %s'
+    rejected  = '[js] ERROR: a promise was rejected and nothing handled it: %s'
     ended     = '[js] ERROR: the script did not return for '
     instead   = '[app] %s while %s ran, '
     eval      = '[js] %s: eval %s in %lu ms'
@@ -281,6 +282,15 @@ try {
     Test-Push '-Until minds case' $after 7 'NO MATCH' 'app-begin app-end' @{ Until = 'test'; TimeoutSec = 1 }
     Test-Push 'and so during the evaluation' @{ eval = { param($b) "TEST 2 passed`n", (Say eval $b.Dest ok 5) } } 7 'NO MATCH' 'app-begin app-end' @{ Until = 'test'; TimeoutSec = 1 }
     Test-Push '-Until does not wait for a script that threw' @{ eval = $Threw } 3 'EVAL FAILED' $Whole @{ Until = 'TEST'; TimeoutSec = 2 }
+
+    # ---- an error that ends nothing, while -Until listens
+    $named = 'The last error that the board reported meanwhile: '
+    foreach ($kind in 'error', 'rejected') {
+        $line = (Say $kind 'Error: lost').TrimEnd()
+        Test-Push "-Until listens on after an error ($kind)" @{ after = { $line, "`n    at f (/apps/x.js:1:1)`n", "TEST 2 passed`n" }.GetNewClosure() } 0 $line, 'verified: ' $Whole @{ Until = 'TEST' } $named
+        Test-Push "and names it if the line does not come ($kind)" @{ after = { $line, "`n    at f (/apps/x.js:1:1)`n" }.GetNewClosure() } 7 'NO MATCH', "$named$line" 'app-begin app-end' @{ Until = 'TEST'; TimeoutSec = 1 }
+    }
+    Test-Push 'but not one of the script before' @{ write = { param($b) (Say wrote 1 $b.Dest), (Say rejected 'Error: old') } } 7 'NO MATCH', 'Error: old' 'app-begin app-end' @{ Until = 'TEST'; TimeoutSec = 1 } $named
 
     # ---- one that the board ends while -Until listens
     $hangs = @{ after = { param($b) $b.Quiet = 50; "PASS one`n", (Say error 'InternalError: interrupted'), "    at $($b.Dest):1:1", (Say ended 5000), (Say instead $Hung $b.Dest 'opening the launcher'), (Say running /app.js), (Say eval /app.js ok 70) } }

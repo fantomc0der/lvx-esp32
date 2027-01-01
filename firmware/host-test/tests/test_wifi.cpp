@@ -44,6 +44,27 @@ void a_fetch_answers() {
   check_eq("fetch: nothing is leaked", host_heap_live_bytes(), base);
 }
 
+// A request that fails rejects the promise, and serial has it if the script does not handle it.
+void a_fetch_that_fails() {
+  const char kSaid[] = "[js] ERROR: a promise was rejected and nothing handled it: Error: request failed\n";
+  const struct { const char *name, *then; bool said; } rows[] = {
+    {"with no .catch()", "", true},
+    {"with only a .then()", ".then(() => {})", true},
+    {"with a .catch()", ".catch(e => console.log('why=' + e.message))", false},
+  };
+  for (const auto &row : rows) {
+    const std::string name = std::string("fetch that fails, ") + row.name;
+    const size_t base = host_heap_live_bytes();
+    const size_t mark = host_serial_mark();
+    check((name + ": evaluates").c_str(), run_script((std::string("wifi.save('net', 'secret'); fetch('http://down/')") + row.then + ";").c_str()));
+    deliver();
+    check_eq((name + (row.said ? ": is said" : ": is not said")).c_str(), host_serial_contains_since(mark, kSaid), row.said);
+    if (!row.said) check_printed((name + ": reaches it").c_str(), mark, "why", "request failed");
+    finish();
+    check_eq((name + ": leaks nothing").c_str(), host_heap_live_bytes(), base);
+  }
+}
+
 // The inner call is the one in flight by the time the outer one can start, so the
 // outer one is refused the way any second fetch() is.
 void a_fetch_from_the_url_of_another() {
@@ -511,6 +532,7 @@ int main() {
 
   the_time_comes_with_the_network();
   a_fetch_answers();
+  a_fetch_that_fails();
   a_fetch_from_the_url_of_another();
   a_url_that_throws_or_disconnects();
   saving_is_all_or_nothing();
