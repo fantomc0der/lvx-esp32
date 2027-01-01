@@ -112,6 +112,9 @@ if (-not $Dest) {
     }
 }
 
+# The board's filesystem would end the path there, and a line break would end the app-begin.
+if ($Dest -match '[\x00-\x1f]') { throw "-Dest has a control character in it, U+$('{0:X4}' -f [int][char]$Matches[0])." }
+
 function Find-Port {
     $cmd = Get-Command arduino-cli -ErrorAction SilentlyContinue
     if ($cmd) {

@@ -365,9 +365,20 @@ static bool isFirmwares(const char *path) {
 // What a line on serial has in front of a path, to say which filesystem it is on.
 static const char *prefixOf(const fs::FS *fs) { return fs == g_cfg.flash ? "flash:" : ""; }
 
-static bool writeScript(const char *path, const String &text) {
+// resolveFs() for a path that came over serial. Null, with the reason said, for one that the
+// filesystem would take for another: `rm` would delete a file that nobody named.
+static fs::FS *typedFs(const String &path, const char **out_path, size_t most = kJsvmMaxPath) {
+  fs::FS *fs = resolveFs(path.c_str(), out_path);
+  if (!fs) return nullptr;
+  const char *why = jsvm_path_refusal(*out_path, path.length() - (*out_path - path.c_str()), most);
+  if (!why) return fs;
+  Serial.printf("[fs] %s\n", why);
+  return nullptr;
+}
+
+static bool writeScript(const String &path, const String &text) {
   const char *p;
-  fs::FS *dest = resolveFs(path, &p);
+  fs::FS *dest = typedFs(path, &p, kJsvmMaxUploadPath);
   if (!dest) return false;
 
   if (!*p) return false;  // "flash:" with nothing after it leaves p empty
@@ -555,7 +566,7 @@ static void pollSerialRepl() {
     } else if (uploading) {
       if (line == "app-end") {
         uploading = false;
-        if (writeScript(upload_path.c_str(), upload)) {
+        if (writeScript(upload_path, upload)) {
           Serial.printf("[app] wrote %u bytes to %s\n", upload.length(), upload_path.c_str());
           jsvm_app_request(upload_path.c_str());
         } else {
@@ -582,6 +593,8 @@ static void pollSerialRepl() {
       } else if (!target.startsWith("/") && !target.startsWith("flash:/")) {
         // As sys.pin() does.
         Serial.println("[app] pin refused: the path must be absolute, e.g. /apps/clock.js");
+      } else if (jsvm_has_control_char(target.c_str(), target.length())) {
+        Serial.printf("[app] pin refused: the %s\n", kJsvmControlCharInPath);
       } else if (!jsvm_set_pinned_app(target.c_str())) {
         Serial.println("[app] pin FAILED (NVS unavailable)");
       }
@@ -590,7 +603,7 @@ static void pollSerialRepl() {
 #endif
     } else if (line == "ls" || line.startsWith("ls ")) {
       const String dir = (line.length() > 3) ? line.substring(3) : String("/");
-      const char *p; fs::FS *f = resolveFs(dir.c_str(), &p);
+      const char *p; fs::FS *f = typedFs(dir, &p);
       File d = f ? f->open(p) : File();
       if (!d || !d.isDirectory()) {
         Serial.printf("[fs] %s is not a directory\n", dir.c_str());
@@ -604,7 +617,7 @@ static void pollSerialRepl() {
       if (d) d.close();
     } else if (line.startsWith("rm ")) {
       const String target = line.substring(3);
-      const char *p; fs::FS *f = resolveFs(target.c_str(), &p);
+      const char *p; fs::FS *f = typedFs(target, &p);
       Serial.printf("[fs] rm %s %s\n", target.c_str(),
                     (f && f->remove(p)) ? "ok" : "FAILED");
     } else if (line == "tree" || line.startsWith("tree ")) {

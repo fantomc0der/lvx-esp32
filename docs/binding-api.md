@@ -972,12 +972,30 @@ Everything but `list`, `read` and `size` returns a boolean, and `false` comes wi
 | `fs.isDir(path)` | `true` | `false` | `false` | `false` for a file |
 | `fs.list(dir)` | an array of bare names, directories included, in no particular order | `null` | `null` | `null` for a file |
 
-- **Two mistakes throw a `TypeError`, in every call but `available()`:** a path that is not absolute (`"notes.txt"`, `"flash:notes.txt"`), and one on storage that is not mounted. `write()`, `append()` and `rename()` with no second argument throw one too.
+- **Three mistakes throw a `TypeError`, in every call but `available()`:** a path that is not absolute (`"notes.txt"`, `"flash:notes.txt"`), one on storage that is not mounted, and one that [the filesystem would take for another](#which-names-a-path-can-have). `write()`, `append()` and `rename()` with no second argument throw one too.
 - **Names that end in `.upload-new` or `.upload-over` are the firmware's.** It gives them to [an upload that is not done](build-and-deploy.md#when-an-upload-is-cut-off), and removes or renames whatever has one when the board starts. So `write()`, `append()`, `rename()` and `mkdir()` throw a `TypeError` rather than put a file or a directory there, wherever it is, whether the letters are upper or lower case. A file that has such a name can be read, removed and renamed to another.
 - **`text` is written as `String()` makes it**, so an object has to go through `JSON.stringify()`, and an `undefined` that is passed is written as the word. The file is UTF-8, and so is what `read()` expects.
 - **Make the directory before the first write.** `fs.mkdir("/focus")` once, when the app starts, is enough, and does no harm when it is there. For `/focus/logs`, make `/focus` first.
 - **`fs.rename()` replaces nothing**, so `fs.remove(to)` comes first if the old file may go. A file that is renamed to the name it has stays as it is, which is `true`. From the card to flash and back a file only goes with `fs.read()` and `fs.write()`.
 - **There is no call for the date of a file, for reading part of one, or for copying or shortening one.** The only way to make a file smaller is to write it again.
+
+### Which names a path can have
+
+**A path with a control character in it throws a `TypeError`**, and so does one of more than 1024 bytes. That is anything below U+0020: a tab, a line break, a NUL. The filesystem would end the path there, or cut it, and say nothing. So `fs.write("/notes/a\tb", text)` would have written over `/notes/a`, and `fs.remove("/notes/\tb")` would have been about the folder. Nothing is looked at or changed before the error. The bytes are those of UTF-8, and `flash:` does not count. A path comes to have such a character when part of it was typed or read from somewhere, so take them out there: `name.replace(/[\x00-\x1f]/g, "")`.
+
+What the filesystem itself refuses throws nothing. The call returns what it returns for a path with nothing at it, and `write()`, `append()`, `mkdir()` and `rename()` return `false`:
+
+- **A name has at most 255 characters**, where one beyond U+FFFF, such as most emoji, counts as two. It makes no difference how many bytes that is. Dots and spaces at the end of a name count, although they are not kept.
+- **No name has one of `" * : < > ? |` or U+007F in it**, or half of a surrogate pair. Nor is there one that is only dots and spaces, so `.` and `..` lead nowhere.
+
+And what it takes in its own way:
+
+- **Upper and lower case are the same**, `É` and `é` or `Ж` and `ж` too, and a name keeps the case it was first written with. `ẞ` and `ß` are two names.
+- **A `\` is a `/`**, several of them are one, and dots and spaces at the end of a name are dropped. So `/D//F.` is `/d/f`.
+- **`fs.list()` gives a short name for one of more than 255 bytes**, such as `EEEEEE~2` for 128 times `é`. The file can be reached by either.
+- **An accent does not count in a short name.** With up to 8 characters, a dot and up to 3 more, `café.txt` and `cafe.txt` are one file, and so are `über.js` and `uber.js`: writing one writes over the other, and nothing is said. In a longer name, such as `café-list.txt`, it does count. An app that makes a name out of what a person typed is on the safe side with a name that always has more than 8 characters in front of the dot.
+
+`sys.launch()` and `sys.pin()` refuse a control character in the same way.
 
 ### A read that comes up short
 
@@ -1103,7 +1121,7 @@ A power cut can leave half a line at the end, which the next one then continues,
 
 ## fetch — HTTP
 
-`fetch(url)` returns a `Promise` resolving to `{ status, ok, body }`, where `body` is the raw text. It rejects on transport failure, or if there is no memory for the answer, and throws immediately if there is no connection or another request is already in flight (one at a time). "One at a time" spans app switches: an abandoned request keeps the radio until it times out, so the first `fetch()` of a freshly launched app can throw "the previous fetch is still finishing" and is worth retrying a second later. A URL of more than 511 bytes throws a `TypeError` that says so, and nothing is requested. HTTPS works, without certificate validation. Bodies are capped at 128 KB.
+`fetch(url)` returns a `Promise` resolving to `{ status, ok, body }`, where `body` is the raw text. It rejects on transport failure, or if there is no memory for the answer, and throws immediately if there is no connection or another request is already in flight (one at a time). "One at a time" spans app switches: an abandoned request keeps the radio until it times out, so the first `fetch()` of a freshly launched app can throw "the previous fetch is still finishing" and is worth retrying a second later. A URL of more than 511 bytes, or with a control character (below U+0020) in it, throws a `TypeError` that says so, and nothing is requested: the request would be for something else, or have another header in it after a line break. Everything else in a URL is sent as it is, so a space or an `é` in it has to go through `encodeURIComponent()`. HTTPS works, without certificate validation. Bodies are capped at 128 KB.
 
 That is all there is: `fetch()` takes only the URL, every request is a `GET`, and headers can be neither sent nor read.
 
@@ -1146,9 +1164,9 @@ Credentials are write-only by design: a script can set them but no API hands the
 - `sys.backlight()` → the level in force, 0–100: the last one set, after clamping and truncating, so `sys.backlight(sys.backlight())` changes nothing. The firmware remembers it, because the hardware cannot be asked. **Every script starts at the board's own level, which is 80 on this one** (`cfg.backlight` in the board sketch), however it was started and whatever the last script set: a launch, a reload of the same script, the corner button, a long-press of BOOT, a push over serial, or a fallback after a script that failed. So an app that dims the panel has nothing to put back when it is left, and an app that wants another level sets it when it starts
 - `sys.backlight(pct)` → sets the level by PWM, clamped 0–100. `0` is the dimmest level and not off: this board never drives the backlight below 12/255, about 5%, so that the picture stays faintly there. That is still easy to take for a crashed board in a lit room. `pct` must genuinely be a number, and everything else throws a `TypeError` rather than being converted, including `null`, `undefined`, `NaN`, booleans, objects and strings (`sys.backlight("80")` throws; convert it yourself). That is stricter than the rest of the API on purpose. JavaScript sends `null`, `false` and `""` to `0`, and a script that dimmed the panel that far by accident would get no error and no clue, as `sys.backlight(cfg.brightness)` would against a config with `"brightness": null`. An `undefined` that is passed throws too: only a call with no argument at all reads. Asking for `0` deliberately works, it just has to be `0`. `Infinity` clamps to 100, and a fraction truncates, so `62.7` is 62.
 - `sys.info()` → `{ model, rev, cores, mhz, flashMB, psramMB, lvgl, quickjs, lvglFree, commit, built }`. `lvglFree` is the free bytes of [the memory that all widgets share](#how-many-widgets-fit), as of this call. Counting them goes over every widget there is, so read it now and then rather than in a loop. `commit` is the git commit that the firmware was built from, as in `"6c47126"`, with `-dirty` after it if its source had changes that are in no commit. `built` is when that was, in UTC: `"2026-12-30T21:06:05Z"`. Both are for a person or a bug report, and both are `null` in a firmware that was [not built with `flash.ps1`](build-and-deploy.md#which-build-a-board-runs), so ask for the function itself to see whether this firmware has it: `typeof sys.gc === "function"`
-- `sys.launch(path)` → asks the firmware to run a different script. It returns immediately and your app keeps running until the current call finishes; the switch happens after that. It cannot be synchronous, because tearing down the VM mid-call would free the function that is executing. Paths are limited to 127 bytes and a longer one throws a `RangeError` rather than being truncated into a request for some other file.
+- `sys.launch(path)` → asks the firmware to run a different script. It returns immediately and your app keeps running until the current call finishes; the switch happens after that. It cannot be synchronous, because tearing down the VM mid-call would free the function that is executing. Paths are limited to 127 bytes and a longer one throws a `RangeError` rather than being truncated into a request for some other file. One with [a control character](#which-names-a-path-can-have) in it throws a `TypeError`, for the same reason.
 - `sys.onExit(fn)` → calls `fn` when the app is left, so that it can write what it has not written yet. Returns a function that takes `fn` back. [When the app is left](#when-the-app-is-left) has the rules
-- `sys.pin(path)` → makes that script the one the board boots into, instead of the launcher. Stored in NVS, so it survives reboots and reflashes. Returns `true` on success; throws on a relative path. It does not switch apps: pair it with `sys.launch(path)` if you want both. Any existing pin is replaced without warning, and the path is not checked for existence or against the launcher, so pinning is as permissive as the caller.
+- `sys.pin(path)` → makes that script the one the board boots into, instead of the launcher. Stored in NVS, so it survives reboots and reflashes. Returns `true` on success; throws on a relative path, and on one with [a control character](#which-names-a-path-can-have) in it. It does not switch apps: pair it with `sys.launch(path)` if you want both. Any existing pin is replaced without warning, and the path is not checked for existence or against the launcher, so pinning is as permissive as the caller.
 - `sys.unpin()` → clears the pin; the launcher is the boot script again.
 - `sys.pinned()` → the pinned path, or `null`. The path is whatever was pinned, which may name a script that has since been deleted.
 
@@ -1383,6 +1401,8 @@ button.on("click", () => { lv.screen().clean(); showOtherScreen(); });
 - `console.log(...args)` / `console.error(...args)` → USB serial, space-separated.
 
 Each argument is printed as `String()` makes it, so an object is `[object Object]` unless it has a `toString()` of its own, and a `Symbol` is `Symbol(name)`. What has no text, such as `Object.create(null)`, or whose `toString()` throws, is `(unprintable)`, and the other arguments are printed beside it. What it threw is dropped: a line for the person at the serial port does not stop an app. All arguments are turned into text before anything is printed. So a line that a `toString()` prints itself comes first, and a call in which [the time runs out](#a-call-has-5-seconds) prints nothing and ends like any other.
+
+**An argument is printed up to the first NUL in it**, and the arguments behind it follow as usual: `console.log("a\0b", "c")` prints `a c`. Everything else is sent as it is, so a text with a line break in it is two lines to whatever reads the port. `JSON.stringify(text)` shows all of it on one.
 
 ## Ownership and GC rules (why scripts can't crash the firmware)
 

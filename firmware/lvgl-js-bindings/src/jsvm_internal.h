@@ -147,15 +147,17 @@ class JsvmText {
   bool read(JSContext *ctx, JSValueConst v) {
     if (s_) JS_FreeCString(ctx_, s_);
     ctx_ = ctx;
-    s_ = JS_ToCString(ctx, v);
+    s_ = JS_ToCStringLen(ctx, &len_, v);
     return s_ != nullptr;
   }
 
   const char *c_str() const { return s_; }  // null until read() succeeds
+  size_t length() const { return len_; }    // more than strlen() says if there is a NUL in it
 
  private:
   JSContext *ctx_ = nullptr;
   const char *s_ = nullptr;
+  size_t len_ = 0;
 };
 
 // What a native function returns after it has filled `v` with JS_SetPropertyStr() and the

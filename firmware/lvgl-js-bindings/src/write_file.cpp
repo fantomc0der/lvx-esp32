@@ -18,6 +18,17 @@
 #include <algorithm>
 #include <vector>
 
+const char kJsvmControlCharInPath[] = "path has a control character in it, and the filesystem would end it there";
+
+bool jsvm_has_control_char(const char *text, size_t len) {
+  return std::any_of(text, text + len, [](unsigned char c) { return c < ' '; });
+}
+
+const char *jsvm_path_refusal(const char *path, size_t len, size_t most) {
+  if (jsvm_has_control_char(path, len)) return kJsvmControlCharInPath;
+  return len > most ? "path is too long, and the filesystem would cut it" : nullptr;
+}
+
 // The path as open() and stat() take it, for the caller to free. Null if the filesystem is
 // not mounted, or without memory: a script decides how long the path is.
 static char *full_path(fs::FS &fs, const char *path) {
@@ -108,6 +119,7 @@ bool jsvm_write_file(fs::FS &fs, const char *path, const char *data, size_t len,
 // gone, that was removed for it. None ends in .js, or the launcher would list it.
 static const char kOver[] = ".upload-over";
 static const char kNew[] = ".upload-new";
+static_assert(sizeof(kOver) - 1 == kJsvmMaxPath - kJsvmMaxUploadPath && sizeof(kNew) <= sizeof(kOver), "kJsvmMaxUploadPath");
 
 bool jsvm_is_upload_name(const char *path) {
   // To FAT upper case is the same as lower case, and a slash, a dot or a space at the end is

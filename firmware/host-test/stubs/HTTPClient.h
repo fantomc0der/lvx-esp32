@@ -1,7 +1,9 @@
 // HTTPClient.h — answers every request with 200 and the URL that was asked for, so
-// a test can tell which one it was. Only the host "down" gives no answer.
+// a test can tell which one it was. The host "down" gives no answer, and "status" the one
+// that is its path: http://status/404.
 #pragma once
 
+#include <stdio.h>
 #include <string.h>
 
 #include "NetworkClientSecure.h"
@@ -17,7 +19,11 @@ class HTTPClient {
   }
   bool begin(NetworkClientSecure &, const char *url) { return begin(url); }
   void setTimeout(uint16_t) {}
-  int GET() { return strncmp(url_.c_str(), "http://down/", 12) == 0 ? -1 : 200; }
+  int GET() {
+    int status = 200;
+    sscanf(url_.c_str(), "http://status/%d", &status);
+    return strncmp(url_.c_str(), "http://down/", 12) == 0 ? -1 : status;
+  }
   String getString() const { return url_; }
   void end() {}
 
