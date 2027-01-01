@@ -396,8 +396,39 @@ void an_upload_that_is_cut_off() {
     const std::string all = names("/apps");
     apps += all == "other.js " ? "no " : all == "it.js other.js " && read("/apps/it.js") == stored ? "yes " : all;
   }
+  for (const bool card : {true, false}) {
+    const std::string cut = "[app] an upload to " + std::string(card ? "" : "flash:") + "/app.js was cut off, ", name = card ? "cut: on the card, " : "cut: in flash, ";
+    fs::FS &fs = card ? g_sd : g_flash;
+    boot(nullptr, nullptr);
+    put("/app.js.upload-over", kLauncher, fs);
+    size_t mark = start();
+    check_eq((name + "where a file is put in place is said").c_str(), times(mark, cut + "putting the new file in place\n"), 1);
+    put("/app.js.upload-over", kLauncher, fs);
+    fs.host_fail_remove();
+    mark = start();
+    check_eq((name + "and where one could not be removed").c_str(), times(mark, cut + "removing what came of it FAILED\n"), 1);
+  }
   check_text("cut: a new app is not listed before it is whole", listed, "no no no no yes yes ");
   check_text("cut: and what was there of it goes", apps, "no no no no yes yes ");
+}
+
+void an_upload_that_gets_no_folder() {
+  for (const bool card : {true, false}) {
+    const std::string at = card ? "" : "flash:", name = card ? "mkdir: on the card, " : "mkdir: in flash, ";
+    boot(kLauncher, nullptr);
+    fs::FS &fs = card ? g_sd : g_flash;
+    put("/apps", "a file", fs);
+    size_t mark = host_serial_mark();
+    send(upload(at + "/apps/more/it.js", "1;"));
+    check_eq((name + "the folder that could not be made is named with where it is").c_str(), times(mark, "[fs] mkdir " + at + "/apps/more FAILED\n"), 1);
+    check_eq((name + "and the upload has failed").c_str(), times(mark, "[app] write to " + at + "/apps/more/it.js FAILED\n"), 1);
+  }
+  // Without a card a path with no prefix is in flash as well.
+  boot(nullptr, nullptr);
+  put("/apps", "a file", g_flash);
+  const size_t mark = start(nullptr);
+  send(upload("/apps/more/it.js", "1;"));
+  check_eq("mkdir: with no card it is said to be in flash", times(mark, "[fs] mkdir flash:/apps/more FAILED\n"), 1);
 }
 
 void an_upload_that_meets_an_error() {
@@ -774,6 +805,7 @@ int main() {
 
   an_upload_that_does_not_fit();
   an_upload_that_is_cut_off();
+  an_upload_that_gets_no_folder();
   an_upload_that_meets_an_error();
   what_a_start_finishes();
   a_name_that_is_the_firmwares();

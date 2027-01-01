@@ -77,10 +77,14 @@
 
 import { SYMBOLS } from "./font-glyphs.mjs";
 
-// What the board returns from each call when storage refuses it.
+// What the board returns from each call when storage refuses it. exists() is false only
+// when storage says that nothing is there.
 const REFUSED = { read: null, list: null, write: false, append: false,
-                  exists: false, remove: false, mkdir: false, isDir: false,
+                  exists: true, remove: false, mkdir: false, isDir: false,
                   size: null, rename: false };
+
+// The calls that open a file that is there, and so fail when it cannot be opened.
+const OPENS = ["read", "write", "append", "size", "rename"];
 
 const MAX_READ = 256 * 1024;   // kMaxRead in bindings_fs.cpp
 
@@ -99,6 +103,8 @@ const MAX_READ = 256 * 1024;   // kMaxRead in bindings_fs.cpp
 //     none given, for all of them. It returns what the board returns for a
 //     refusal (REFUSED above) and does nothing, or throws `error` if there is
 //     one. The latest matching fail() wins. Returns a function that undoes it.
+//     fail("open") is a file that is there and cannot be opened: every call that opens
+//     it fails, and exists() still says that it is there.
 //   unmount()   no card and no flash: available() is false and the rest throw.
 export function makeFs(files = {}, dirs = {}) {
   let mounted = true;
@@ -194,7 +200,7 @@ export function makeFs(files = {}, dirs = {}) {
     available: () => mounted,
     unmount: () => { mounted = false; },
     fail: (method, { path, error } = {}) => {
-      if (!(method in REFUSED)) throw new Error(`fs.fail: no fs call named "${method}"`);
+      if (!(method in REFUSED) && method !== "open") throw new Error(`fs.fail: no fs call named "${method}"`);
       const f = { method, path, error };
       failures.push(f);
       return () => {
@@ -206,7 +212,8 @@ export function makeFs(files = {}, dirs = {}) {
   for (const method in calls) {
     fs[method] = (p, ...rest) => {
       if (!mounted) throw new TypeError("no filesystem mounted for that path");
-      const f = failures.findLast(f => f.method === method && (f.path === undefined || f.path === p));
+      const fails = f => f.method === method || (f.method === "open" && OPENS.includes(method) && p in files);
+      const f = failures.findLast(f => fails(f) && (f.path === undefined || f.path === p));
       if (!f) return calls[method](p, ...rest);
       if (f.error) throw f.error;
       return REFUSED[method];

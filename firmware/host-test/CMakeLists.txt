@@ -173,7 +173,7 @@ foreach(lib host_bindings host_bindings_wifi host_bindings_heap host_bindings_ar
   target_compile_definitions(${lib} PUBLIC JSVM_WITH_SYS=1 JSVM_WITH_FS=1 JSVM_NO_BUILD_STAMP)
   # fs_stub.cpp answers all but the last for the files of its filesystems, and host_stubs.cpp
   # that one from the clock that the tests move.
-  target_link_options(${lib} INTERFACE -Wl,--wrap=open,--wrap=write,--wrap=close,--wrap=pread,--wrap=fstat
+  target_link_options(${lib} INTERFACE -Wl,--wrap=open,--wrap=write,--wrap=close,--wrap=pread,--wrap=fstat,--wrap=stat
                       -Wl,--wrap=ftruncate,--wrap=gettimeofday)
   # With _FORTIFY_SOURCE, which Ubuntu's compiler turns on, pread() is a call of another name.
   target_compile_options(${lib} PRIVATE -U_FORTIFY_SOURCE)

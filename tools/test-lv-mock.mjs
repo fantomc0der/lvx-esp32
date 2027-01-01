@@ -1750,10 +1750,22 @@ it("a refused call returns what the board returns and changes nothing", () => {
   const undo = ["read", "write", "append", "exists", "remove", "mkdir", "isDir", "list", "size", "rename"].map(m => fs.fail(m));
   eq([fs.read("/a"), fs.write("/a", "new"), fs.append("/a", "+"), fs.exists("/a"), fs.remove("/a"),
       fs.mkdir("/e"), fs.isDir("/d"), fs.list("/d"), fs.size("/a"), fs.rename("/a", "/b")],
-     [null, false, false, false, false, false, false, null, null, false]);
+     [null, false, false, true, false, false, false, null, null, false]);
   eq([fs.files, fs.dirs], [{ "/a": "old" }, { "/d": ["x"] }], "what is stored");
   for (const f of undo) f();
   eq([fs.write("/a", "new"), fs.read("/a"), fs.list("/d")], [true, "new", ["x"]], "once undone");
+});
+
+it("a file that cannot be opened is still there, as on the board", () => {
+  const fs = makeFs({ "/a": "1", "/b": "2" }, { "/d": [] });
+  const mend = fs.fail("open", { path: "/a" });
+  eq([fs.read("/a"), fs.size("/a"), fs.write("/a", "3"), fs.append("/a", "3"), fs.rename("/a", "/c")], [null, null, false, false, false]);
+  eq([fs.exists("/a"), fs.isDir("/a"), fs.list("/a"), fs.list("/")], [true, false, null, ["a", "b", "d"]]);
+  eq([fs.read("/b"), fs.files["/a"]], ["2", "1"], "another file, and what is stored");
+  eq([fs.remove("/a"), fs.exists("/a")], [true, false], "remove() opens nothing");
+  mend();
+  fs.fail("open");
+  eq([fs.read("/b"), fs.exists("/none"), fs.write("/new", "1"), fs.list("/d")], [null, false, true, []], "without a path it is every file that is there");
 });
 
 it("a failure can be one path's, can throw, and the latest wins", () => {

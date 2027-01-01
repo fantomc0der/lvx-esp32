@@ -16,10 +16,12 @@
 // between any two changes.
 // Corruption, a re-mount and a card that is pulled mid-read are not modelled, and stay the
 // board's business. So does a power cut in the middle of one change.
+// stat() goes here too, for a file that is there and cannot be opened.
 #pragma once
 
 #include <stddef.h>
 #include <stdint.h>
+#include <sys/stat.h>
 
 #include <map>
 #include <string>
@@ -76,7 +78,8 @@ class File {
 class FS {
  public:
   File open(const char *path, const char *mode = FILE_READ);
-  bool exists(const char *path);
+  // Opens what is there to find out, as the core's does.
+  bool exists(const char *path) { return open(path); }
   // Takes a directory too, if it is empty.
   bool remove(const char *path);
   bool mkdir(const char *path);
@@ -102,6 +105,10 @@ class FS {
   void host_cut_read(size_t bytes) { read_limit_ = bytes; }
   // The next fstat() of a file fails.
   void host_fail_stat() { fail_stat_ = true; }
+  // From now on no file can be opened, as with too many open already. A directory can.
+  void host_refuse_open(bool refuse = true) { refuse_open_ = refuse; }
+  // The next stat() of a path fails with this errno.
+  void host_fail_lookup(int error) { fail_lookup_ = error; }
   // Only this many changes still happen, as when the power goes after them: a file made or
   // emptied, a piece of a text written, a file cut to a length, a file removed or renamed, a
   // directory made. Says how many were left.
@@ -112,9 +119,10 @@ class FS {
   // How many of the files that open() opened are not closed. The board has room for ten.
   size_t host_open_files() const;
 
-  // Behind open(), pread(), fstat(), write(), ftruncate() and close(). -1 for an error, as
+  // Behind open(), stat(), pread(), fstat(), write(), ftruncate() and close(). -1 for an error, as
   // there. host_size() is what fstat() gives, or -1.
   int host_open(const std::string &path, int flags);
+  int host_stat(const std::string &path, struct stat *st);
   long host_read(int fd, void *data, size_t len, size_t at);
   long host_size(int fd) { return std::exchange(fail_stat_, false) ? -1 : static_cast<long>(files_[handles_[fd].path].size()); }
   int host_truncate(int fd, size_t len);
@@ -136,6 +144,8 @@ class FS {
   bool fail_close_ = false;
   bool fail_remove_ = false;
   bool fail_stat_ = false;
+  bool refuse_open_ = false;
+  int fail_lookup_ = 0;  // 0 for none
   int fail_rename_ = 0;  // 0 for none
   size_t read_limit_ = SIZE_MAX;
   size_t changes_left_ = SIZE_MAX;
