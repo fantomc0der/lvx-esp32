@@ -23,6 +23,7 @@
 //   * `x`, `y` and `align` each keep the other two, in w.props, and a new widget that is not
 //     given an `x` or a `y` has none there, which is 0 on the board. An `align` that is
 //     none of the names the board has is ignored.
+//   * `hidden` is ignored on the screen.
 //   * A props object is read in full before anything is done with it, and every value in
 //     it converted (READS), so a getter or a toString() that throws leaves a widget as it
 //     was, or unmade, and one that deletes the widget makes .set() throw. A Symbol throws
@@ -627,6 +628,7 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
       stats.sets++;
       const row = w.props.value;
       for (const [k, v] of given) {
+        if (k === "hidden" && !w.parent) continue;   // the screen, which is always there
         if (k === "align" && !ALIGNS.includes(v)) continue;
         if (THEME_COLORS.includes(k) && !["string", "number"].includes(typeof v)) continue;
         if (WORDS[k] && !WORDS[k].includes(v)) continue;
