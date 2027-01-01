@@ -1135,7 +1135,7 @@ ok(fsCalls.length >= 10, "a path: the functions of fs are found");
 for (const name of fsCalls) controlled("fs." + name + '("/a\\tb")', ["1:fs." + name + "():9"], "every function of fs, " + name);
 controlled('sys.launch("/a\\tb"); sys.pin("/a\\0");', ["1:sys.launch():9", "1:sys.pin():0"], "what starts an app");
 controlled('fs.rename("/a\\t", "/b\\n", "\\0")', ["1:fs.rename():9", "1:fs.rename():a"], "both of rename()");
-controlled('fs.write("/a", "1\\n"); fs.append(p, "\\t"); sys.timezone("\\t"); lv.label(p, { text: "\\n" }); read("/a\\t"); my.fs.read("/a\\t"); ["fs", "/a\\t"]; fs.read; fs.x.read("/a\\t")', [], "what is no path");
+controlled('fs.write("/a", "1\\n"); fs.append(p, "\\t"); sys.timezone("\\t"); lv.label(p, { text: "\\n" }); read("/a\\t"); my.fs.read("/a\\t"); app.launch("/a\\t"); ["fs", "/a\\t"]; fs.read; fs.x.read("/a\\t")', [], "what is no path");
 controlled('fs.read(d + "/a\\t"); fs.read(x ? "/a\\n" : "/b"); fs.read(x || ("/c\\0"));', ["1:fs.read():9", "1:fs.read():a", "1:fs.read():0"], "a part of one");
 controlled('fs.read("/a\\n".trim()); fs.read(f("\\n")); fs.read(a["\\n"]); fs.read(x === "\\n" ? "/a" : "/b"); fs.read(lines.join("\\n"))', [], "what can come to something else");
 controlled("fs.read(String.raw`/a\\nb`); fs.read(tag`\\n`);", [], "a tagged template");

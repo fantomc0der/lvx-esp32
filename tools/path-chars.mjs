@@ -36,8 +36,7 @@ export function findControlChars(src, written = src) {
   tokens.forEach((t, k) => {
     const name = tokens[k + 2];
     if (!isName(t) || t.dotted || !isPunc(tokens[k + 1], ".") || !isPunc(tokens[k + 3], "(")) return;
-    const close = matchGroup(tokens, k + 3);
-    if (close === -1) return;
+    const close = matchGroup(tokens, k + 3);   // -1 if it never ends, which leaves no argument
     const literals = new Set();
     for (const arg of splitOn(tokens, k + 4, close, ",").slice(0, pathsOf(t.v, name.v))) results(tokens, ...arg, literals);
     for (const literal of literals) {
