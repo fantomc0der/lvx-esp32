@@ -591,10 +591,11 @@ it("false is no value for a prop that takes a word, a pair or \"theme\", and 0 f
     eq(w.props[k], made, `${name}: gone`);
     eq(flow(w), MADE_FLEX[tag] ?? "none", `${name}: and the layout`);
   }
-  for (const k of ["pad", "border", "x", "maxLength", "brightness"]) {
+  // The fake lv keeps what it was sent, but for the two that it holds to limits as the board does.
+  for (const [k, sent] of [["pad", 0], ["border", 0], ["x", false], ["maxLength", false], ["brightness", false]]) {
     const { w, update } = mountTag("obj", { [k]: 5 });
     update({ [k]: false });
-    eq(+w.props[k], 0, `${k} is sent, for the board to take as 0`);
+    eq(w.props[k], sent, `${k} is sent, for the board to take as 0`);
   }
   const { flow, w, update } = mountTag("obj", { flex: "column", flexAlign: "center" });
   update({ flex: false, flexAlign: "center" });
@@ -5386,10 +5387,9 @@ it("a new range does not leave an input or a bar off its prop", () => {
 
 const { ok: OK, bullet: BULLET } = makeLv().lv.symbol;
 
-function runBuiltApp(path, files, { fs = makeFs(files), console: out = console } = {}) {
+function runBuiltApp(path, files, { fs = makeFs(files), sys = makeSys(), console: out = console } = {}) {
   const env = makeLv();
   const src = readFileSync(path, "utf8");
-  const sys = makeSys();
   new Function("lv", "fs", "sys", "console", src)(env.lv, fs, sys, out);
   return { ...env, fs, sys };
 }
@@ -5789,10 +5789,13 @@ it("the built tasks app saves nothing over a store that it could not read", asyn
   eq(await use({ "/tasks.json": large }),
     { rows: 5, started: large, tapped: large, left: large, said: ["tasks: file larger than the 262144 byte read limit", LEFT], notes: [NOTE, NOTE] }, "one too large to read");
 
-  const none = makeFs({});
-  none.available = () => false;
-  for (const call of ["read", "write", "exists", "rename", "remove"]) none[call] = () => { throw new TypeError("no storage"); };
-  eq(await use({}, none), { rows: 5, started: undefined, tapped: undefined, left: undefined, said: [], notes: [NOTE, NOTE] }, "no storage at all");
+  // With no storage the other calls throw. Where only available() says so, what is stored all the same shows.
+  for (const [name, take] of [["no storage at all", fs => fs.unmount()], ["storage that says it is not there", fs => { fs.available = () => false; }]]) {
+    const files = {}, none = makeFs(files);
+    take(none);
+    eq(await use(files, none), { rows: 5, started: undefined, tapped: undefined, left: undefined, said: [], notes: [NOTE, NOTE] }, name);
+    eq(files, {}, `${name}: nothing is stored under any name`);
+  }
 
   // Here there is no list to lose, so the demo list is stored.
   for (const [name, files, lines] of [["no file", {}, 0], ["an empty one", { "/tasks.json": "" }, 0], ["a damaged one", { "/tasks.json": '[{"id":9,' }, 1]]) {
@@ -5897,13 +5900,34 @@ it("the built tasks app saves a burst of taps once, when it is over or when the 
   await settle();   // as the firmware does: promise work that is due comes before the app is left
   quick.sys.nextApp();
   eq([quick.wrote, quick.fs.exists(STORE + ".new")], [[list(true, true, true)], false], "left right after the last tap");
+  eq(quick.timers.size, 0, "and no timer is left to do it again");
   await quick.advance(5 * SAVED);
-  eq([quick.wrote.length, quick.timers.size], [1, 0], "and no timer is left to do it again");
+  eq(quick.wrote.length, 1, "which none does");
 
   const back = await start();
   for (const wait of [100, SAVED]) { back.tap(1); await back.advance(wait); }
   back.sys.nextApp();
   eq(back.wrote, [], "a tap that is taken back changes nothing");
+});
+
+it("the built tasks app saves after the delay on a board that has no sys.onExit()", async () => {
+  const files = { "/tasks.json": JSON.stringify([{ id: 9, text: "From storage", done: false }]) };
+  const said = [], say = (...a) => said.push(a.join(" "));
+  const sys = makeSys({ onExit: undefined });
+  const { screen, fire, advance, timers } = runBuiltApp("app/apps/tasks.js", files, { sys, console: { log: say, error: say } });
+  const done = () => JSON.parse(files["/tasks.json"])[0].done;
+  const tap = () => fire(screen.kids.find(w => w.tag === "list").kids[0], "click");
+  await advance(SAVED);
+  tap();
+  await advance(SAVED - 10);
+  eq([done(), timers.size], [false, 1], "not yet");
+  tap();
+  await settle();
+  eq(timers.size, 1, "another change stops the timer of the one before");
+  tap();
+  await advance(SAVED);
+  eq([done(), timers.size], [true, 0], "the last change is saved");
+  eq([said, noteOf(screen)], [[], ""], "and nothing is said, over serial or on the screen");
 });
 
 it("the built tasks app finds the right list after a save that was cut off, and writes no more than it must", async () => {

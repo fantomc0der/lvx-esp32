@@ -178,9 +178,9 @@ function App() {
   // by the cleanup, which also runs when another change comes.
   useEffect(() => {
     const keep = () => setLost(!save(items));
-    const off = sys.onExit(keep);
     const soon = lv.timer(SAVE_AFTER, keep, { once: true });
-    return () => { soon.stop(); off(); };
+    const off = sys.onExit && sys.onExit(keep);   // older firmware has none
+    return () => { soon.stop(); if (off) off(); };
   }, [items]);
 
   const toggle = id =>

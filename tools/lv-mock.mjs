@@ -12,11 +12,17 @@
 //   * A handle to a deleted widget throws, as a maker's parent too, the way jsvm_arg_widget() does with
 //     lv_obj_is_valid(). A runtime bug that writes through a stale handle fails
 //     here instead of corrupting the heap on the panel.
-//   * lv.screen() is a new handle on every call, so two of them are not ===. Any other
-//     widget has the one handle its maker returned.
-//   * A method called on the wrong kind of widget, target() given anything but a
-//     textarea or null, or a maker given a parent of a kind that takes no widgets
-//     (MADE_OF_PARTS), throws the TypeError the board does.
+//   * lv.screen() is a new handle on every call, so two of them are not ===, and what it
+//     was called on is what a method returns and a handler is given. Any other widget has
+//     the one handle its maker returned.
+//   * A method called on the wrong kind of widget or without an argument it needs, target()
+//     given anything but a textarea or null, or a maker given a parent of a kind that takes
+//     no widgets (MADE_OF_PARTS) or that is no widget, throws the TypeError the board does,
+//     once it has converted what the board converts before that. kArguments in test_props has
+//     the calls, and runs on both.
+//   * A props argument that is no object is ignored, by .set() and by a maker. What is refused
+//     is one for lv.textWidth() and the options of lv.timer().
+//   * A text ends at a NUL.
 //   * .set() ignores undefined and null, so "the prop was removed" and "the
 //     prop was never there" are indistinguishable — the reason the runtime
 //     carries a RESET table.
@@ -29,7 +35,9 @@
 //     was, or unmade, and one that deletes the widget makes .set() throw. A Symbol throws
 //     where the board needs a number or a string. The board's order decides which of two
 //     conversions runs first, not the order the app wrote them in. A prop that the board
-//     does not ask for is in w.props if it is a plain value, and its getter is never run.
+//     does not ask for is in w.props if it is a plain value of the object's own, whatever its
+//     name, and its getter is never run. A Proxy is asked for nothing but what the board asks
+//     for, so w.props has no such prop of one.
 //   * A button's or a list row's `text` goes into the first label inside it,
 //     whoever made that, or a new one if there is none, so widget counts match. A row
 //     that add() makes without a text has none.
@@ -46,6 +54,7 @@
 //     a turn or two of the circle there.
 //   * The props that take "theme" have that in w.props once given it. What is no color, no
 //     `opacity`, or none of the names of a `textAlign` or a `longMode` leaves the last one.
+//     So does a `font` of a size that the board has not.
 //   * .on() takes the names that the board takes, on any widget, and throws for another.
 //     fire() throws as well for an event that this kind of widget never raises (RAISES).
 //   * .index(n) counts a negative n from the end, and does nothing for one that is out
@@ -81,9 +90,11 @@
 // There is no layout engine here, so .bounds() is only ever what a test says it
 // is. What a size in percent comes to, in a parent as large as its content too, is
 // for the board to say. Nor is there a font: to lv.textWidth() every character is 0.6 of
-// the `font` wide, with `fixedDigits` or without. An exception in a callback reaches the test instead of being
+// the `font` wide, or of the screen's, with `fixedDigits` or without. A method works here
+// without the widget it was taken from, which tests use to wrap one, and throws on the board. An exception in a callback reaches the test instead of being
 // reported and swallowed the way the board does it.
 
+import { types } from "node:util";
 import { SYMBOLS } from "./font-glyphs.mjs";
 
 // What the board returns from each call when storage refuses it. exists() is false only
@@ -445,6 +456,9 @@ const MAKER_READS = { chart: { seriesColor: "color" } };
 // The methods that never run script and never throw: an object is true, or no color.
 export const PLAIN = ["flag", "color", "theme_color", "theme_fill"];
 
+// A text as JS_ToCString() gives it to C, which takes a NUL for its end.
+const cString = v => `${v}`.split("\0", 1)[0];
+
 // A value as the board converts it, before it looks at the widget. What cannot run script is
 // returned as it was given, so that w.props has what the app wrote, but for a pair: the board
 // reads entries 0 and 1 of anything, and a number, a boolean or a Symbol has none, which is 0.
@@ -455,15 +469,16 @@ function convert(tag, how, v) {
     how = tag === "textarea" ? "text" : [...RANGED, "roller", "dropdown", "tabview"].includes(tag) ? "number" : null;
   let to = v;
   if (PLAIN.includes(how)) return v;
-  if (how === "text" || how === "word" || how === "theme_word") to = `${v}`;
+  if (how === "options" && typeof v === "string") return cString(v);
+  if (how === "text" || how === "word" || how === "theme_word") to = cString(v);
   else if (how === "pair") return [+v[0], +v[1]];
   else if (how === "flex_align") return typeof v === "string" ? v : [v[0], v[1]];
   else if (how === "options") {
     const { length } = v;
     if (length === undefined) return undefined;
-    to = Array.from({ length }, (_, i) => `${v[i]}`);
+    to = Array.from({ length }, (_, i) => cString(v[i]));
   } else if (how) to = +v;
-  return Object(v) === v ? to : v;
+  return Object(v) === v || typeof to === "string" && typeof v === "string" ? to : v;
 }
 
 // The widgets LVGL builds out of children, kMadeOfParts[] in the C: clean() refuses
@@ -562,6 +577,22 @@ const TOUCHES = ["press", "pressing", "longpress", "click"];
 // The widgets a person can change by touch, or by typing.
 const TOUCHABLE = ["slider", "switch", "arc", "checkbox", "roller", "dropdown", "textarea"];
 
+// Every handle made here, to tell one from any other object.
+const handles = new WeakSet();
+
+const die = () => { throw new TypeError("widget has been deleted"); };
+
+// jsvm_arg_widget() in the C, for a widget that is an argument.
+function argWidget(v) {
+  if (!handles.has(v)) throw new TypeError("LvWidget object expected");
+  if (v.dead) die();
+  return v;
+}
+
+// The props that an app wrote itself, in its order, for what is kept here. The board never asks
+// for them, which a Proxy would notice, so one of those has none to tell.
+const keysOf = p => Object(p) !== p || types.isProxy(p) ? [] : Object.keys(p);
+
 // `size` is the panel. `bounds` is asked for a widget's content area each time
 // the app measures it, which is how a test answers a measurement made while the
 // app is still mounting; any of x, y, w, h it leaves out is the whole panel's,
@@ -574,26 +605,23 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
   // still one call, and it is exactly the thing the diff exists to avoid.
   const patches = [];
   let nextId = 1;
-  const widgets = new WeakSet();   // every handle made here, to tell one from any other object
-
-  const die = () => { throw new TypeError("widget has been deleted"); };
 
   // The C layer's PropReader: it asks for all of READS in that order, each once, and what
   // throws ends it. undefined and null mean "not given". One that p does not have is looked
-  // for in what p inherits from.
+  // for in what p inherits from. What is no object is not asked for anything.
   function readProps(tag, p, more) {
+    if (Object(p) !== p) return [];
     const reads = { ...READS[""], ...READS[tag], ...more }, read = new Map();
     for (const [k, how] of Object.entries(reads)) {
       const v = p[k];
       if (v !== undefined && v !== null) read.set(k, convert(tag, how, v));
     }
     // w.props has them in the order the app wrote them, with what the board never asks for
-    // where that can be had without running a getter.
-    const given = [], keys = new Set();
-    for (const k in p) keys.add(k);
-    for (const k of read.keys()) keys.add(k);
-    for (const k of keys) {
-      const v = k in reads ? read.get(k) : Object.getOwnPropertyDescriptor(p, k)?.value;
+    // where that can be had without running a getter, and then those that p inherits. All
+    // of a Proxy's are in the board's order.
+    const given = [];
+    for (const k of new Set([...keysOf(p), ...read.keys()])) {
+      const v = Object.hasOwn(reads, k) ? read.get(k) : Object.getOwnPropertyDescriptor(p, k)?.value;
       if (v !== undefined && v !== null) given.push([k, v]);
     }
     return given;
@@ -601,7 +629,6 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
 
   // `given` is what readProps() returns, or null for a widget that was given no props.
   function makeWidget(tag, parent, given) {
-    if (parent?.dead) die();
     if (tag !== "tab" && MADE_OF_PARTS.includes(parent?.tag))   // a tab is LVGL's own
       throw new TypeError(`an lv.${parent.tag} cannot have other widgets inside it`);
     const w = {
@@ -609,7 +636,7 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
       tag,
       parent,
       kids: [],
-      props: {},
+      props: { __proto__: null },   // so that an app's `__proto__` is a name like any other
       handlers: {},   // event -> [fn]
       dead: false,
       rect: null,     // setBounds()
@@ -620,7 +647,7 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
       flow: MADE_FLEX[tag] ?? null,   // null is no flex, for one that was not told "none"
     };
 
-    widgets.add(w);
+    handles.add(w);
 
     const live = () => { if (w.dead) die(); return w; };
 
@@ -631,8 +658,9 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
         if (k === "hidden" && !w.parent) continue;   // the screen, which is always there
         if (k === "align" && !ALIGNS.includes(v)) continue;
         if (THEME_COLORS.includes(k) && !["string", "number"].includes(typeof v)) continue;
-        if (WORDS[k] && !WORDS[k].includes(v)) continue;
+        if (Object.hasOwn(WORDS, k) && !WORDS[k].includes(v)) continue;
         if (k === "opacity" && v !== "theme" && Number.isNaN(+v)) continue;
+        if (k === "font" && !FONTS.includes(v | 0)) continue;
         w.props[k] = v;
         if (k === "text" && (tag === "button" || tag === "row")) ensureLabel(w, v);
         if (k === "flexAlign") w.flow ??= "row";
@@ -667,7 +695,7 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
       live();
       const given = readProps(tag, p);
       live();
-      patches.push({ tag: w.tag, keys: Object.keys(p).sort() });
+      patches.push({ tag: w.tag, keys: [...new Set([...keysOf(p), ...given.map(([k]) => k)])].sort() });
       apply(given);
       closeListOutOfSight();
       return w;
@@ -675,10 +703,11 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
 
     w.on = (event, fn) => {
       if (typeof fn !== "function") throw new TypeError("on(event, fn) needs a function");
-      if (!Object.hasOwn(RAISES, event)) throw new TypeError(UNKNOWN_EVENT);
+      const name = cString(event);
+      if (!Object.hasOwn(RAISES, name)) throw new TypeError(UNKNOWN_EVENT);
       live();
       stats.handlers++;
-      (w.handlers[event] ??= []).push(fn);
+      (w.handlers[name] ??= []).push(fn);
       return w;
     };
 
@@ -697,25 +726,26 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
     };
 
     w.add = (...args) => {
-      const text = args.length ? `${args[0]}` : null;
+      const text = args.length ? cString(args[0]) : null;
       live();
       if (tag !== "list") throw new TypeError("add() only works on lv.list widgets");
       return makeWidget("row", w, text === null ? [] : [["text", text]]);
     };
 
-    w.addTab = name => {
+    w.addTab = (...args) => {
+      const name = args.length ? cString(args[0]) : null;
       live();
       if (tag !== "tabview") throw new TypeError("addTab() only works on lv.tabview widgets");
-      const page = makeWidget("tab", w, name === undefined || name === null ? [] : [["name", name]]);
+      if (name === null) throw new TypeError("addTab(name) needs a name");
+      const page = makeWidget("tab", w, [["name", name]]);
       if (w.waiting !== null) selectTab(w, w.waiting);
       return page;
     };
 
-    w.push = n => {
+    w.push = (...args) => {
+      const n = args.length ? +args[0] : 0;
       live();
       if (tag !== "chart") throw new TypeError("push() only works on lv.chart widgets");
-      n = +(n ?? 0);
-      live();
       // The largest number in 32 bits is LVGL's mark for a point with no value.
       w.pushed.push(n > 2 ** 31 - 1 ? 2 ** 31 - 2 : nearest32(n));
       return w;
@@ -727,9 +757,7 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
       if (args.length < 1) throw new TypeError(needs);
       const [ta] = args;
       if (ta === null) return w;
-      if (!widgets.has(ta)) throw new TypeError("LvWidget object expected");
-      if (ta.dead) die();
-      if (ta.tag !== "textarea") throw new TypeError(needs);
+      if (argWidget(ta).tag !== "textarea") throw new TypeError(needs);
       return w;
     };
     const dropdownOnly = method => {
@@ -1003,24 +1031,41 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
   }
 
   const lv = {
+    // A method of a handle returns that handle, and its on() gives it to the handler.
     screen: () => {
-      const handle = new Proxy(screen, {});
-      widgets.add(handle);
+      const handle = new Proxy(screen, { get: (w, k) => {
+        const method = w[k];
+        if (typeof method !== "function") return method;
+        return (...args) => {
+          const fn = args[1];
+          if (k === "on" && typeof fn === "function") args[1] = (_, ...at) => fn(handle, ...at);
+          const returned = method(...args);
+          return returned === w ? handle : returned;
+        };
+      } });
+      handles.add(handle);
       return handle;
     },
     size: () => ({ w: size.w, h: size.h }),
     textWidth: (...args) => {
       if (!args.length) throw new TypeError("textWidth(text, props) needs a text");
-      const text = `${args[0]}`, props = args[1] === undefined ? {} : args[1];
-      if (Object(props) !== props) throw new TypeError("textWidth(text, props) needs an object, as in { font: 28 }");
-      const font = +(props.font ?? 14);
-      return Math.max(...text.split(/[\r\n]/).map(line => [...line].length)) * Math.round(0.6 * (FONTS.includes(font) ? font : 14));
+      const text = cString(args[0]), props = args[1];
+      let font;
+      if (props !== undefined) {
+        if (Object(props) !== props) throw new TypeError("textWidth(text, props) needs an object, as in { font: 28 }");
+        font = props.font;
+        if (font !== undefined && font !== null) font |= 0;
+        props.fixedDigits;   // which the board reads too, and can run a getter
+      }
+      const px = [font, screen.props.font | 0].find(n => FONTS.includes(n)) ?? 14;
+      return Math.max(...text.split(/[\r\n]/).map(line => [...line].length)) * Math.round(0.6 * px);
     },
-    timer: (ms, fn, options = {}) => {
+    timer: (ms, fn, options) => {
       if (typeof fn !== "function") throw new TypeError("timer(ms, fn) needs a function");
-      if (Object(options) !== options) throw new TypeError("timer(ms, fn, options) needs an object, as in { once: true }");
-      const t = { ms: Math.max(10, Math.min(MAX_TIMER_MS, Math.trunc(ms) || 0)), fn,
-                  once: !!options.once, calling: false, again: false, last: now };
+      const period = Math.max(10, Math.min(MAX_TIMER_MS, Math.trunc(ms) || 0));
+      if (options !== undefined && Object(options) !== options)
+        throw new TypeError("timer(ms, fn, options) needs an object, as in { once: true }");
+      const t = { ms: period, fn, once: options !== undefined && !!options.once, calling: false, again: false, last: now };
       t.stop = () => { if (t.calling) t.again = false; else endTimer(t); };
       t.restart = () => {
         t.last = now;
@@ -1036,7 +1081,12 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
   for (const tag of ["obj", "button", "label", "slider", "switch", "arc", "list",
                      "chart", "tabview", "textarea", "keyboard", "bar", "checkbox",
                      "roller", "dropdown", "spinner", "led", "box"]) {
-    lv[tag] = (parent, props) => makeWidget(tag, parent, props && readProps(tag, props, MAKER_READS[tag]));
+    lv[tag] = (...args) => {
+      if (!args.length) throw new TypeError("widget(parent, props?) needs a parent");
+      const [parent, props] = args;
+      const given = props && readProps(tag, props, MAKER_READS[tag]);
+      return makeWidget(tag, argWidget(parent), given);
+    };
   }
 
   return {

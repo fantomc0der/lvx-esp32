@@ -526,13 +526,14 @@ const stepsOf = who => READ.filter(([kinds]) => !kinds || kinds === who || kinds
 
 let log, act, length, calls = 0, wrong;
 const step = name => { log.push(name); act(log.length); };
-// Something that can be read and converted as any prop: each entry is another, and it is 1.
-const spy = (name, target = {}) => new Proxy(target, { get(_, k) {
+// Something that can be read and converted as any prop: each entry is another, and it is 1. A
+// question other than what a prop is, such as which there are, is a step that READ has not.
+const spy = (name, target = {}) => new Proxy(target, new Proxy({ get(_, k) {
   if (k === Symbol.toPrimitive) return () => { step(name + "()"); return 1; };
   const entry = name ? name + "." + k : k;
   step(entry);
   return k === "length" && !length ? undefined : spy(entry);
-} });
+} }, { get(traps, trap) { if (trap !== "get") step(trap); return traps[trap]; } }));
 // An object with the props themselves, written from the last that is read to the first.
 const written = steps => {
   const props = { get notAProp() { step("notAProp"); } };
@@ -580,6 +581,263 @@ console.log("got=" + (calls > 2000) + " " + (wrong ?? "all as it says"));
 
 void props_are_read_in_one_order() {
   expect_output("the props are read once each, in the order that the table has", kReadOrder, "got=true all as it says");
+}
+
+// What each function of `lv` and each method of a widget converts and in which order, what it
+// refuses and with which message, and what it returns. tools/test-lv-mock.mjs runs this on the
+// fake lv too. It says whether it made a good many calls, and the first that did not go as
+// its row has it.
+const char *kArguments = R"JS(
+const s = lv.screen(), OWN = new Error("thrown by a step"), hear = () => {};
+let log = [], act = () => {}, calls = 0, wrong;
+const tried = new Set();   // the calls, as they are written
+const step = name => { log.push(name); act(log.length); };
+// An argument that says when it is converted, and comes to v.
+const arg = (name, v = 1) => ({ [Symbol.toPrimitive]() { step(name); return v; } });
+// An object that says when one of these is read, and holds what the function returns.
+const reads = props => {
+  const out = {};
+  for (const k of Object.keys(props)) Object.defineProperty(out, k, { enumerable: true, get() { step(k); return props[k](); } });
+  return out;
+};
+const text = () => reads({ text: () => arg("text()", "t") });
+
+const KINDS = Object.keys(lv).filter(name => !["screen", "size", "textWidth", "timer", "symbol"].includes(name));
+const make = kind => kind === "screen" ? s : kind === "row" ? lv.list(s).add("a") : kind === "tab" ? lv.tabview(s).addTab("a") : lv[kind](s);
+
+// What comes of a call on w: what it returns, or what it throws. The engine words its own errors.
+function outcome(call, w, other) {
+  let r;
+  try { r = call(w, other); } catch (e) {
+    return e === OWN ? "own" : /symbol/i.test(e.message) ? "no Symbol" : /bigint/i.test(e.message) ? "no BigInt" : e.name + ": " + e.message;
+  }
+  if (r === undefined) return "undefined";
+  if (r === w) return "itself";
+  if (Object(r) !== r) return typeof r === "number" ? "a number" : "" + r;
+  if (r.set) return "a widget";
+  if (r.stop) return "a timer" + r.restart() + r.stop();
+  return Object.keys(r).join();
+}
+
+function check(what, want, call, kind, does = () => {}) {
+  tried.add("" + call);
+  s.clean();
+  const w = kind && make(kind), other = lv.obj(s);
+  [log, act] = [[], n => does(n, w || other)];
+  const end = outcome(call, w, other);
+  act = () => {};
+  const got = (log.join(" ") + " | " + end).trim();
+  calls++;
+  if (got !== want) wrong ??= what + ": " + got + ", not " + want;
+}
+
+const DELETED = "TypeError: widget has been deleted", NO_WIDGET = "TypeError: LvWidget object expected";
+// What `want` has before its "|", which are the steps, and what comes after them.
+const split = want => { const at = want.indexOf("|"); return [want.slice(0, at).trim().split(" ").filter(Boolean), want.slice(at + 2)]; };
+const joined = (steps, end) => (steps.join(" ") + " | " + end).trim();
+
+// A row, and with it every step that throws. In `first` is what the call looks up before it
+// converts anything ("widget"), or refuses before it looks the widget up ("name"). The rest
+// converts first, so that a widget which goes meanwhile is found gone. `kind` is "" for a
+// function of lv, where that is the parent if the row says so ("parent").
+function row(what, kind, want, call, first = "") {
+  const [steps, end] = split(want);
+  check(what, want, call, kind);
+  steps.forEach((_, i) => check(what + " throws at " + steps[i], joined(steps.slice(0, i + 1), "own"), call, kind, n => { if (n > i) throw OWN; }));
+  if (!kind && first !== "parent") return;
+  const gone = first === "name" ? end : DELETED;
+  steps.forEach((_, i) => check(what + " deletes at " + steps[i], joined(steps, gone), call, kind, (n, w) => { if (n === i + 1) w.delete(); }));
+  if (kind) check(what + " on a deleted one", joined(first === "widget" ? [] : steps, gone), w => { w.delete(); return call(w); }, kind);
+}
+
+// ---- .set(), and the props of a maker
+const NOT_PROPS = { null: null, undefined, 5: 5, '"text"': "text", true: true, "a Symbol": Symbol("s"), "a BigInt": 5n };
+const OBJECTS = { "a function": hear, "an array": [1], "an object": {} };
+row("set()", "label", "| itself", w => w.set(), "widget");
+row("set(props)", "label", "text text() | itself", w => w.set(text()), "widget");
+row("set(props, more)", "label", "| itself", w => w.set({}, text()), "widget");
+// Every object inherits this, and a number too, if it is asked.
+Object.defineProperty(Object.prototype, "borderColor", { configurable: true, get() { log.push("borderColor"); } });
+for (const [what, props] of Object.entries({ ...NOT_PROPS, ...OBJECTS })) {
+  const read = what in OBJECTS ? "borderColor " : "";
+  check("set(" + what + ")", read + "| itself", w => w.set(props), "obj");
+  check("lv.obj(s, " + what + ")", read + "| a widget", () => lv.obj(s, props));
+}
+delete Object.prototype.borderColor;
+const PARTS = ["roller", "tabview", "textarea"];
+for (const kind of KINDS) {
+  const maker = "lv." + kind, made = (...args) => lv[kind](...args);
+  row(maker + "()", "", "| TypeError: widget(parent, props?) needs a parent", () => made());
+  row(maker + "(parent)", "", "| a widget", (_, parent) => made(parent));
+  row(maker + "(parent, props)", "", "text text() | a widget", (_, parent) => made(parent, text()), "parent");
+  for (const none of [undefined, null, 5, "s", {}, s.set, lv.timer(1000, hear, { once: true })])
+    row(maker + "(no widget, props)", "", "text text() | " + NO_WIDGET, () => made(none, text()));
+  check(maker + "(deleted, props)", "text text() | " + DELETED, (_, parent) => { parent.delete(); return made(parent, text()); });
+  for (const parts of PARTS)
+    row(maker + "(" + parts + ", props)", "", "text text() | TypeError: an lv." + parts + " cannot have other widgets inside it",
+        () => made(lv[parts](s), text()));
+}
+
+// ---- names that every object inherits
+const NAMES = Object.getOwnPropertyNames(Object.prototype);
+for (const name of NAMES) {
+  const props = Object.defineProperty({}, name, { enumerable: true, value: 1 });
+  for (const kind of KINDS) {
+    check(kind + " with a prop " + name, "| a widget", () => lv[kind](s, props));
+    check(kind + " set with a prop " + name, "| itself", w => w.set(props), kind);
+  }
+  for (const key of ["align", "flex", "textAlign", "longMode", "flexAlign", "bg", "color", "font", "gap", "opacity", "w", "value", "options"])
+    for (const kind of ["label", "roller"]) check(kind + " with a " + key + " of " + name, "| itself", w => w.set({ [key]: name }), kind);
+  row("on(" + name + ", fn)", "label", "| " + UNKNOWN(), w => w.on(name, hear), "name");
+}
+
+// ---- .on()
+function UNKNOWN() { return "TypeError: unknown event (click/change/press/pressing/longpress/release/ready/cancel)"; }
+row("on(event, fn)", "label", "name | itself", w => w.on(arg("name", "click"), hear));
+row("on(unknown event, fn)", "label", "name | " + UNKNOWN(), w => w.on(arg("name", "tap"), hear), "name");
+for (const name of [undefined, null, 1, "", "Click"]) row("on(" + name + ", fn)", "label", "| " + UNKNOWN(), w => w.on(name, hear), "name");
+check("on(Symbol, fn)", "| no Symbol", w => w.on(Symbol("click"), hear), "label");
+const needsFn = "| TypeError: on(event, fn) needs a function";
+row("on()", "label", needsFn, w => w.on(), "name");
+row("on(event)", "label", needsFn, w => w.on(arg("name", "click")), "name");
+for (const fn of [undefined, null, "f", {}]) row("on(event, " + fn + ")", "label", needsFn, w => w.on(arg("name", "click"), fn), "name");
+
+// ---- .value()
+const VALUES = { slider: "a number", bar: "a number", arc: "a number", roller: "a number", dropdown: "a number", tabview: "a number", textarea: "",
+                 switch: "false", checkbox: "false", led: "true" };
+for (const kind of [...KINDS, "screen", "row", "tab"]) {
+  const converts = ["a number", ""].includes(VALUES[kind]);
+  const first = kind === "screen" ? null : "widget";
+  const each = kind === "screen" ? (what, k, want, call) => check(what, want, call, k) : row;
+  each(kind + ".value()", kind, ("| " + (VALUES[kind] ?? "undefined")).trim(), w => w.value(), first);
+  each(kind + ".value(v)", kind, (converts ? "v " : "") + "| itself", w => w.value(arg("v")), first);
+  check(kind + ".value(undefined)", "| itself", w => w.value(undefined), kind);
+  check(kind + ".value(Symbol)", converts ? "| no Symbol" : "| itself", w => w.value(Symbol("s")), kind);
+}
+
+// ---- the methods of one kind: what each converts, and what it returns
+for (const [name, its, steps, returns, call] of [
+  ["add", "list", "v", "a widget", w => w.add(arg("v"))],
+  ["add", "list", "", "a widget", w => w.add()],
+  ["add", "list", "", "a widget", w => w.add(undefined, arg("more"))],
+  ["addTab", "tabview", "v", "a widget", w => w.addTab(arg("v"))],
+  ["addTab", "tabview", "", "a widget", w => w.addTab(undefined)],
+  ["addTab", "tabview", "", "a widget", w => w.addTab(null)],
+  ["addTab", "tabview", "", "TypeError: addTab(name) needs a name", w => w.addTab()],
+  ["push", "chart", "v", "itself", w => w.push(arg("v"))],
+  ["push", "chart", "", "itself", w => w.push()],
+  ["push", "chart", "", "itself", w => w.push(null)],
+  ["push", "chart", "", "itself", w => w.push(undefined)],
+  ["target", "keyboard", "", "itself", w => w.target(null)],
+  ["target", "keyboard", "", "TypeError: target() needs an lv.textarea, or null to detach", w => w.target()],
+  ["target", "keyboard", "", NO_WIDGET, w => w.target(undefined)],
+  ["target", "keyboard", "", NO_WIDGET, w => w.target(arg("v"))],
+  ["open", "dropdown", "", "itself", w => w.open(arg("v"))],
+  ["isOpen", "dropdown", "", "false", w => w.isOpen(arg("v"))],
+  ["close", "dropdown", "", "itself", w => w.close(arg("v"))],
+]) {
+  row(its + "." + name, its, steps + (steps && " ") + "| " + returns, call);
+  for (const kind of [...KINDS, "row", "tab"]) if (kind !== its)
+    row(kind + "." + name, kind, steps + (steps && " ") + "| TypeError: " + name + "() only works on lv." + its + " widgets", call);
+}
+for (const [name, its] of [["add", "list"], ["addTab", "tabview"], ["push", "chart"]])
+  check(its + "." + name + "(Symbol)", "| no Symbol", w => w[name](Symbol("s")), its);
+check("target(textarea)", "| itself", w => w.target(lv.textarea(s)), "keyboard");
+check("target(label)", "| TypeError: target() needs an lv.textarea, or null to detach", w => w.target(lv.label(s)), "keyboard");
+check("target(deleted)", "| " + DELETED, w => { const t = lv.textarea(s); t.delete(); return w.target(t); }, "keyboard");
+
+// ---- the methods of every kind
+for (const kind of [...KINDS, "row", "tab"]) {
+  row(kind + ".index()", kind, "| a number", w => w.index());
+  row(kind + ".index(n)", kind, "n | itself", w => w.index(arg("n", 0)));
+  row(kind + ".index(undefined)", kind, "| itself", w => w.index(undefined));
+  row(kind + ".bounds()", kind, "| x,y,w,h", w => w.bounds(arg("v")));
+  row(kind + ".clean()", kind, PARTS.includes(kind) ? "| TypeError: clean() would delete the parts this widget is made of" : "| itself",
+      w => w.clean(arg("v")));
+  row(kind + ".delete()", kind, "| undefined", w => w.delete(arg("v")));
+}
+for (const [what, call, want] of [["index(Symbol)", w => w.index(Symbol("s")), "no Symbol"], ["index(5n)", w => w.index(5n), "no BigInt"],
+                                  ["set({ x: 5n })", w => w.set({ x: 5n }), "no BigInt"], ["set({ pad: 5n })", w => w.set({ pad: 5n }), "no BigInt"]])
+  check(what, "| " + want, call, "obj");
+check("push(5n)", "| no BigInt", w => w.push(5n), "chart");
+
+// ---- the screen, whose handle is another on each call
+check("screen.delete()", "| TypeError: the screen cannot be deleted (use .clean())", w => w.delete(), "screen");
+for (const [what, call] of Object.entries({ set: w => w.set({}), on: w => w.on("click", hear), index: w => w.index(0), clean: w => w.clean() }))
+  check("screen." + what + "()", "| itself", call, "screen");
+check("screen.index()", "| a number", w => w.index(), "screen");
+
+// ---- lv.timer(), lv.textWidth() and the rest
+const needsTimerFn = "| TypeError: timer(ms, fn) needs a function", timerOptions = "| TypeError: timer(ms, fn, options) needs an object, as in { once: true }";
+row("timer()", "", needsTimerFn, () => lv.timer());
+row("timer(ms)", "", needsTimerFn, () => lv.timer(arg("ms")));
+row("timer(ms, text)", "", needsTimerFn, () => lv.timer(arg("ms"), "f"));
+row("timer(ms, fn)", "", "ms | a timerundefinedundefined", () => lv.timer(arg("ms"), hear));
+row("timer(ms, fn, undefined)", "", "ms | a timerundefinedundefined", () => lv.timer(arg("ms"), hear, undefined));
+row("timer(ms, fn, options)", "", "ms once | a timerundefinedundefined", () => lv.timer(arg("ms"), hear, reads({ once: () => arg("once()") })));
+row("timer(ms, fn, function)", "", "ms | a timerundefinedundefined", () => lv.timer(arg("ms"), hear, hear));
+row("timer(Symbol, fn, 5)", "", "| no Symbol", () => lv.timer(Symbol("s"), hear, 5));
+const needsProps = "| TypeError: textWidth(text, props) needs an object, as in { font: 28 }";
+row("textWidth()", "", "| TypeError: textWidth(text, props) needs a text", () => lv.textWidth());
+row("textWidth(text)", "", "text | a number", () => lv.textWidth(arg("text")));
+row("textWidth(text, undefined)", "", "text | a number", () => lv.textWidth(arg("text"), undefined));
+row("textWidth(text, props)", "", "text font font() fixedDigits | a number",
+    () => lv.textWidth(arg("text"), reads({ fixedDigits: () => arg("fixedDigits()"), font: () => arg("font()", 28), pad: () => 1 })));
+row("textWidth(text, null props)", "", "text font fixedDigits | a number", () => lv.textWidth(arg("text"), reads({ fixedDigits: () => null, font: () => null })));
+row("textWidth(text, function)", "", "text | a number", () => lv.textWidth(arg("text"), hear));
+check("textWidth(text, Symbol font)", "| no Symbol", () => lv.textWidth("a", { font: Symbol("s"), get fixedDigits() { step("fixedDigits"); } }));
+check("textWidth(Symbol, 5)", "| no Symbol", () => lv.textWidth(Symbol("s"), 5));
+for (const props of Object.values(NOT_PROPS)) if (props !== undefined) {
+  row("timer(ms, fn, " + typeof props + ")", "", "ms " + timerOptions, () => lv.timer(arg("ms"), hear, props));
+  row("textWidth(text, " + typeof props + ")", "", "text " + needsProps, () => lv.textWidth(arg("text"), props));
+}
+check("size()", "| w,h", () => lv.size());
+check("screen()", "| a widget", () => lv.screen());
+
+// ---- what some of them come to
+const wide = (...args) => lv.textWidth("a wide text", ...args);
+const same = {
+  "a font is a whole number": () => wide({ font: 28.9 }) === wide({ font: 28 }) && wide({ font: 28 }) !== wide({ font: 14 }),
+  "in 32 bits": () => wide({ font: 2 ** 32 + 40 }) === wide({ font: 40 }) && wide({ font: "40" }) === wide({ font: 40 }),
+  "the screen's font": () => {
+    s.set({ font: 28 }).set({ font: 99 });
+    const is = [wide(), wide({}), wide({ font: 99 }), wide({ font: "toString" }), wide({ font: null })].every(n => n === wide({ font: 28 }));
+    s.set({ font: 14 });
+    return is && wide() === wide({ font: 14 });
+  },
+  "a NUL ends a text": () => lv.textWidth("ab\0cd") === lv.textWidth("ab") && lv.textarea(s, { value: "ab\0cd" }).value() === "ab" &&
+    lv.textarea(s).value("\0cd").value() === "",
+  "and the name of an event": () => { const b = lv.button(s); return b.on("click\0x", hear) === b; },
+  "a list of options in one text too": () => lv.roller(s, { options: "a\nb\0\nc", value: 2 }).value() === 1,
+  "and each of several": () => lv.roller(s, { options: ["b", "a\0x"], value: 1 }).set({ options: ["a", "b"] }).value() === 0,
+  "add() and addTab() take the last place": () => {
+    const list = lv.list(s), tabs = lv.tabview(s);
+    return [list.add(), list.add("b"), tabs.addTab(null), tabs.addTab(5)].map(w => w.index()).join() === "0,1,0,1";
+  },
+};
+for (const [what, is] of Object.entries(same)) {
+  s.clean();
+  try { if (!is()) wrong ??= what + ": it does not"; } catch (e) { wrong ??= what + ": " + e.message; }
+}
+// The board has the methods in a prototype, and the fake on each widget.
+for (const name of [...Object.getOwnPropertyNames(Object.getPrototypeOf(lv.obj(s))), ...Object.keys(lv.obj(s))])
+  if (!Object.prototype[name] && typeof s[name] === "function" && ![...tried].some(call => call.includes("." + name + "("))) wrong ??= "no row calls " + name + "()";
+s.clean();
+console.log("arguments=" + (calls > 2000) + " " + (wrong ?? "all as it says"));
+)JS";
+
+void arguments_are_taken_as_the_rows_say() {
+  expect_output("what a call converts, refuses and returns is what its row has", kArguments, "arguments=true all as it says");
+
+  // A name that is there is a name, whatever it is. No script can read it back.
+  check("addTab: pages are made", run_script("const t = lv.tabview(lv.screen()); for (const n of [undefined, null, 5, '', 'a\\0b']) t.addTab(n);"));
+  std::string names;
+  lv_obj_t *tabs = on_screen(0);
+  for (uint32_t i = 0; i < lv_tabview_get_tab_count(tabs); i++)
+    names += std::string(lv_label_get_text(lv_obj_get_child(lv_tabview_get_tab_button(tabs, i), 0))) + "|";
+  check_text("addTab: what each is called", names.c_str(), "undefined|null|5||a|");
+  jsvm_stop();
+  host_settle();
 }
 
 // The binding surface is curated, so a script naming something that does not
@@ -4059,6 +4317,7 @@ int main() {
   a_value_past_32_bits_is_the_nearest_in_them();
   a_value_that_is_not_given_is_0_or_the_nearest_to_it();
   props_are_read_in_one_order();
+  arguments_are_taken_as_the_rows_say();
   unknown_props_are_ignored();
   alignment_names_are_accepted();
   an_led_keeps_value_and_brightness_apart();
