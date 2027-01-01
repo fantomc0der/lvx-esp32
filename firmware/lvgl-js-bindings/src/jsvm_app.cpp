@@ -362,6 +362,9 @@ static bool isFirmwares(const char *path) {
   return true;
 }
 
+// What a line on serial has in front of a path, to say which filesystem it is on.
+static const char *prefixOf(const fs::FS *fs) { return fs == g_cfg.flash ? "flash:" : ""; }
+
 static bool writeScript(const char *path, const String &text) {
   const char *p;
   fs::FS *dest = resolveFs(path, &p);
@@ -384,12 +387,12 @@ static bool writeScript(const char *path, const String &text) {
     if (!dest->mkdir(dir.c_str())) {
       // Say which level failed. Otherwise this lands as the same undifferentiated
       // "write FAILED" the walk exists to eliminate.
-      Serial.printf("[fs] mkdir %s FAILED\n", dir.c_str());
+      Serial.printf("[fs] mkdir %s%s FAILED\n", prefixOf(dest), dir.c_str());
       return false;
     }
   }
 
-  return jsvm_replace_file(*dest, p, text.c_str(), text.length(), dest == g_cfg.flash ? "flash:" : "");
+  return jsvm_replace_file(*dest, p, text.c_str(), text.length(), prefixOf(dest));
 }
 
 // An upload that was cut off as it was written may have left the launcher or an app under
@@ -402,8 +405,9 @@ static void finishUploads() {
     resolveFs(script, &p);
     String dir(p);
     dir.remove(std::max(dir.lastIndexOf('/'), 1));  // the root keeps its slash
-    if (g_cfg.sd) jsvm_finish_files(*g_cfg.sd, dir.c_str());
-    if (g_cfg.flash) jsvm_finish_files(*g_cfg.flash, dir.c_str());
+    for (fs::FS *f : {g_cfg.sd, g_cfg.flash}) {
+      if (f) jsvm_finish_files(*f, dir.c_str(), prefixOf(f));
+    }
   }
 }
 

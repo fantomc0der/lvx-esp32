@@ -1091,6 +1091,11 @@ check("fs calls give back what the docs say", () => {
   is("append to a directory", fs.append(d, "x"), false);
   is("read of a directory", fs.read(d), null);
   is("exists of a directory", fs.exists(d), true);
+  is("exists of a file", fs.exists(d + "/f"), true);
+  is("exists of nothing", fs.exists(d + "/no"), false);
+  is("exists under a file", fs.exists(d + "/f/no"), false);
+  is("exists of the root", fs.exists("/"), true);
+  is("exists of a name that no file can have", fs.exists(d + "/a*b") || fs.exists(d + "/" + "x".repeat(300)), false);
   is("isDir of a file", fs.isDir(d + "/f"), false);
   is("isDir of nothing", fs.isDir(d + "/no"), false);
   is("list of a file", fs.list(d + "/f"), null);

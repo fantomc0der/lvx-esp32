@@ -12,6 +12,7 @@
 
 #include "host_test.h"
 
+#include <cerrno>
 #include <cmath>
 
 #include "stubs/FS.h"
@@ -680,6 +681,38 @@ void fs_read_that_comes_up_short() {
   g_sd.host_clear();
 }
 
+// What an app that finds no text has to know before it writes one of its own.
+void fs_exists_of_a_file_that_cannot_be_opened() {
+  g_sd.host_clear();
+  g_flash.host_clear();
+  jsvm_set_filesystem(&g_sd, &g_flash);
+  const char kAsk[] = "console.log('there=' + ['/f', '/d', '/', '/none', '/none/f'].map(p => fs.exists(p)));";
+  expect_output("fs: a file and a folder", "fs.mkdir('/d'); console.log('made=' + fs.write('/f', 'x'));", "made=true");
+  expect_output("fs: exists() is true for both, and for the root", kAsk, "there=true,true,true,false,false");
+  g_sd.host_refuse_open();
+  expect_output("fs: a file that cannot be opened gives no text and no size, and takes none",
+                "console.log('shut=' + [fs.read('/f'), fs.size('/f'), fs.write('/f', 'y'), fs.append('/f', 'y'), fs.rename('/f', '/g')].map(String));",
+                "shut=null,null,false,false,false");
+  expect_output("fs: and exists() says the same as ever", kAsk, "there=true,true,true,false,false");
+  g_sd.host_refuse_open(false);
+  expect_output("fs: nothing came of it", "console.log('kept=' + fs.read('/f'));", "kept=x");
+
+  const struct { int error; const char *what, *want; } kErrors[] = {
+      {EIO, "an error of the card", "error=true"},
+      {ENODEV, "a card that is not ready", "error=true"},
+      {EINVAL, "a name that no file can have", "error=false"},
+      {ENOENT, "a name that is not there", "error=false"},
+  };
+  for (const auto &row : kErrors) {
+    g_sd.host_fail_lookup(row.error);
+    expect_output((std::string("fs: exists() after ") + row.what).c_str(), "console.log('error=' + fs.exists('/none'));", row.want);
+  }
+  g_sd.host_unmount();
+  expect_output("fs: exists() cannot say no for a filesystem that is not mounted any more",
+                "console.log('unmounted=' + fs.exists('/none'));", "unmounted=true");
+  g_sd.host_clear();
+}
+
 void fs_size_and_rename() {
   g_sd.host_clear();
   g_flash.host_clear();
@@ -741,14 +774,14 @@ void fs_size_and_rename() {
                 R"JS(
                   const calls = [() => fs.rename("/g" + "x".repeat(999), "h"), () => fs.rename("/no" + "x".repeat(999), "/h" + "x".repeat(999)),
                     () => fs.write("/" + "x".repeat(999) + ".upload-new", ""), () => fs.rename("/g", "/" + "x".repeat(999) + ".upload-new"),
-                    () => fs.size("/no" + "x".repeat(999))];
+                    () => fs.size("/no" + "x".repeat(999)), () => fs.exists("/no" + "x".repeat(999))];
                   const grew = calls.map(f => {
                     const some = n => { while (n--) try { f(); } catch (e) {} return sys.gc().blocks; };
                     return -some(50) + some(50);
                   });
                   console.log('grew=' + grew);
                 )JS",
-                "grew=0,0,0,0,0");
+                "grew=0,0,0,0,0,0");
 }
 
 // ---- the clock --------------------------------------------------------------
@@ -1029,6 +1062,7 @@ int main() {
   fs_write_says_when_a_text_is_not_stored();
   fs_write_over_a_file();
   fs_read_that_comes_up_short();
+  fs_exists_of_a_file_that_cannot_be_opened();
   fs_size_and_rename();
 
   const int rc = report("test_modules");

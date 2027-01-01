@@ -176,7 +176,7 @@ static JSValue js_fs_exists(JSContext *ctx, JSValueConst, int argc, JSValueConst
   if (argc < 1) return JS_ThrowTypeError(ctx, "exists(path) needs a path");
   fs::FS *fs_ptr; const char *path; const char *raw;
   if (!arg_path(ctx, argv[0], &fs_ptr, &path, &raw)) return JS_EXCEPTION;
-  const bool ok = fs_ptr->exists(path);
+  const bool ok = jsvm_may_exist(*fs_ptr, path);
   JS_FreeCString(ctx, raw);
   return JS_NewBool(ctx, ok);
 }

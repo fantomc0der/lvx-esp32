@@ -5761,6 +5761,12 @@ it("the built tasks app saves nothing over a store that it could not read", asyn
   const mend = fs.fail("read");
   eq(await use(files, fs), { rows: 5, started: stored, tapped: stored, said: [LEFT] }, "a read that fails");
   mend();
+  const open = fs.fail("open");
+  eq(await use(files, fs), { rows: 5, started: stored, tapped: stored, said: [LEFT] }, "one that cannot be opened");
+  open();
+  const shut = [fs.fail("read"), fs.fail("size")];
+  eq(await use(files, fs), { rows: 5, started: stored, tapped: stored, said: [LEFT] }, "one that can be opened again when the app would save");
+  for (const undo of shut) undo();
   const again = await use(files, fs);
   eq([again.rows, again.started, again.said], [1, stored, []], "the next start reads it");
   eq(JSON.parse(again.tapped), [{ id: 9, text: "From storage", done: true }], "and saves");
@@ -5774,6 +5780,47 @@ it("the built tasks app saves nothing over a store that it could not read", asyn
     eq([JSON.parse(started).length, JSON.parse(tapped).filter(t => t.done).length], [5, 3], name);
     eq([said.length, said.includes(LEFT)], [lines, false], `${name}: what is said`);
   }
+});
+
+it("the built tasks app says each time that the list could not be written", async () => {
+  const LOST = "tasks: could not write /tasks.json, so the list is not saved";
+  const stored = JSON.stringify([{ id: 9, text: "From storage", done: false }]);
+  const files = { "/tasks.json": stored }, fs = makeFs(files), said = [];
+  const mend = fs.fail("write");
+  const { screen, fire } = runBuiltApp("app/apps/tasks.js", files, { fs, console: { log: s => said.push(s) } });
+  const row = () => screen.kids.find(w => w.tag === "list").kids[0];
+  await settle();
+  eq(said, [LOST], "when it starts");
+  fire(row(), "click");
+  await settle();
+  eq([said, files["/tasks.json"]], [[LOST, LOST], stored], "after a change");
+  mend();
+  fire(row(), "click");
+  await settle();
+  eq([said.length, files["/tasks.json"]], [2, stored], "nothing more once it can be written");
+  fire(row(), "click");
+  await settle();
+  eq([said.length, JSON.parse(files["/tasks.json"])[0].done], [2, true], "and the next change is saved");
+});
+
+it("the built weather app says why it shows the default place", async () => {
+  const CONFIG = "/config/weather.json";
+  const config = JSON.stringify({ name: "Testville", lat: 1.5, lon: -2.5 });
+  const use = async (files, fail) => {
+    const env = makeLv(), fs = makeFs(files), said = [];
+    if (fail) fs.fail(fail, { path: CONFIG });
+    const wifi = { status: () => ({ connected: false }) };
+    new Function("lv", "fs", "sys", "wifi", "console", readFileSync("app/apps/weather.js", "utf8"))(
+      env.lv, fs, makeSys(), wifi, { log: (...a) => said.push(a.join(" ")) });
+    await settle();
+    return { place: ["Testville", "Philadelphia, PA"].filter(name => env.dump().includes(name)).join(), said, left: files[CONFIG] };
+  };
+  const UNREAD = "weather: could not read /config/weather.json, using default";
+  const DEFAULT = "weather: Philadelphia, PA (39.95, -75.17)";
+  for (const fail of ["read", "open"])
+    eq(await use({ [CONFIG]: config }, fail), { place: "Philadelphia, PA", said: [UNREAD, DEFAULT], left: config }, fail + " fails");
+  eq(await use({ [CONFIG]: config }), { place: "Testville", said: ["weather: Testville (1.5, -2.5)"], left: config }, "one that is read");
+  eq(await use({}), { place: "Philadelphia, PA", said: [DEFAULT], left: undefined }, "no file is no error");
 });
 
 // ---------------------------------------------------------------- run
