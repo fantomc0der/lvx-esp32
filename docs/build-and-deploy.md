@@ -97,7 +97,7 @@ A push that was killed, or whose cable was pulled while the board has other powe
 | U+2028, U+2029 | QuickJS takes one that ends a `//` comment as part of the comment, so no semicolon goes in there: `return // c`, a U+2028 and then `7` returns 7, where Node returns `undefined` |
 | NUL | Mostly what Node makes of it, in a string, a template, a regular expression or a comment. But QuickJS looks past some comments for the next word, and that look ends at a NUL: `async /* NUL */ function f() {}` is a syntax error. And firmware built before the board passed on the length of a script ends it at the first NUL. In a string that is a syntax error, and in a comment the rest of the file is left out with no error at all |
 
-In a string, write the escape instead (`\u2028`). Other control characters reach the script as they are. Nothing looks at a file that is copied onto the card by hand. A line that is exactly `app-end` or `app-begin`, or starts with `app-begin` and a space, is refused as well, because the board takes it as a command even inside a comment or a template literal. Indenting it is enough.
+In a string, write the escape instead (`\u2028`). Other control characters reach the script as they are. Nothing looks at a file that is copied onto the card by hand. A line that is exactly `app-end` or `app-begin`, or starts with `app-begin` and a space, is refused as well, because the board takes it as a command even inside a comment or a template literal. Indenting it is enough. A `-Dest` with a control character in it is refused before the port is opened as well.
 
 | Option | What it does |
 |---|---|
@@ -160,10 +160,10 @@ What this cannot help with is a power cut in the middle of one of these steps. F
 .\push.ps1 app\selftest.js -Dest /app.js -Until 'SELFTEST \d+ passed'
 ```
 
-It takes about 27 seconds on the board, after a little over a minute to send it. It exercises the binding surface and prints a `PASS`/`FAIL` line per check, or `SKIP` and why for one that the board's state rules out, ending with a count:
+It takes about 32 seconds on the board, after a little over a minute to send it. It exercises the binding surface and prints a `PASS`/`FAIL` line per check, or `SKIP` and why for one that the board's state rules out, ending with a count:
 
 ```
-SELFTEST 246 passed, 0 failed, 1 skipped
+SELFTEST 251 passed, 0 failed, 1 skipped
 ```
 
 Anything other than `0 failed` means the bindings regressed. Two checks need Wi-Fi to be connected, one of them with a time server in reach, and one needs it not to be, so at least one is always skipped; run it connected after a change to `fetch()`. It covers widget construction, props, values, chaining, misuse rejection, `sys.*`, `fs.*`, timers, promise resolution, and the `.delete()`/`.index()` pair the component runtime is built on, plus regression checks for two use-after-free bugs that were found on hardware (a timer callback stopping its own timer, and a widget handle used after its container was cleaned). The last checks are what one app leaves the next, and what its [exit handlers](binding-api.md#when-the-app-is-left) did, so the script finishes by launching a second one it writes to `/selftest-next.js`, which makes those checks and has already deleted its own file. That one then hangs on purpose, for [the firmware to end it](binding-api.md#a-call-has-5-seconds) and go back to `/app.js`, which is the selftest again. This time it finds what the second one noted, checks how long that took and prints the `SELFTEST` line. So a red bar at the top of the screen near the end belongs to the test, and so do the `[js] ERROR` lines: it rejects promises, throws and hangs on purpose. Deployed under another path the script skips that part. Touch-driven behaviour is not covered, since no script can make a tap. [The driven check](#checking-what-a-finger-does) does that from the PC. Of what a network answers only the time is covered. Run it after any change to the binding library, then re-deploy `app.js`.
@@ -239,7 +239,7 @@ While the firmware runs, the serial port accepts one line at a time:
 |---|---|
 | `home` | open the launcher (same as the on-screen home button, or a BOOT long-press) |
 | `reload` | restart the current app from storage |
-| `pin [path]` | boot straight into this app from now on and stop drawing over it. With no path it pins whatever is running. Replaces any existing pin, and refuses to pin the launcher, or a path that does not begin with `/` or `flash:/` |
+| `pin [path]` | boot straight into this app from now on and stop drawing over it. With no path it pins whatever is running. Replaces any existing pin, and refuses to pin the launcher, a path that does not begin with `/` or `flash:/`, or one with a control character in it |
 | `unpin` | back to booting the launcher |
 | `ls [dir]` | list a directory, default `/` |
 | `rm <path>` | delete a file |
@@ -248,7 +248,7 @@ While the firmware runs, the serial port accepts one line at a time:
 | `app-begin [path]` … `app-end` | receive a script and write it, then run it. With no path it replaces whatever is running, which is the usual edit loop; give a path to add a new app, e.g. `app-begin /apps/clock.js`. The whole transfer is capped at 256 KB, and is held in PSRAM until `app-end`. Going over that, running out of memory, a line over the 4 KB cap, or input arriving faster than it is read aborts the upload rather than writing a truncated script, and the board then ignores input until the sender pauses for 50 ms after `app-end`, or for 2 seconds without one, so the rest of the file does not run in the REPL. Anything sent straight after that `app-end` with no pause is ignored too. An upload that hears nothing for 30 seconds ends by itself and writes nothing, so what is sent after that is a command again. `app-begin` inside an upload starts over, with the path it gives |
 | anything else | evaluated as JavaScript in the running app; result or exception prints back. The result of a call to an `async` function is `[repl] [object Promise]`, and if that is rejected, [the line about it](binding-api.md#an-error-that-nothing-catches) comes behind |
 
-Paths are on the SD card, or on the flash partition with a `flash:` prefix.
+Paths are on the SD card, or on the flash partition with a `flash:` prefix. `ls`, `rm` and `app-begin` refuse [one that the filesystem would take for another](binding-api.md#which-names-a-path-can-have), with a control character in it or too long, and say so: `rm` would delete a file that nobody named. An upload can have a path of 1012 bytes, 12 fewer than `fs` takes, for the longer name that it has until it is whole. That is said at `app-end`, like everything else that keeps an upload from being written.
 
 A line can be up to 4 KB (4096 bytes, newline excluded) and can arrive in a single write. A longer one is refused with a message and never evaluated or stored. The receive buffer holds one such line plus 256 bytes; if a burst fills it, the board says so and discards input until the sender has paused for 50 ms (an upload is aborted instead, as above), because the bytes the USB driver dropped may have included a newline. Leave a gap between long lines, as `push.ps1` does, and that never comes up. Firmware built before this buffer was enlarged silently corrupts any line of 256 bytes or more.
 

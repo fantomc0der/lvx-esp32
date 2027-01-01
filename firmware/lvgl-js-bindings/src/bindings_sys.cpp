@@ -25,6 +25,7 @@ extern "C" {
 #endif
 
 #include "time_zone.h"
+#include "write_file.h"
 
 // What the ESP32 has left, whoever took the rest: the script, LVGL, Wi-Fi or a task.
 static JSValue js_sys_heap(JSContext *ctx, JSValueConst, int, JSValueConst *) {
@@ -143,8 +144,13 @@ static JSValue js_sys_info(JSContext *ctx, JSValueConst, int, JSValueConst *) {
 static JSValue js_sys_launch(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
   if (argc < 1) return JS_ThrowTypeError(ctx, "launch(name) needs a script path");
   if (!jsvm_in_time(ctx)) return JS_EXCEPTION;
-  const char *s = JS_ToCString(ctx, argv[0]);
+  size_t len;
+  const char *s = JS_ToCStringLen(ctx, &len, argv[0]);
   if (!s) return JS_EXCEPTION;
+  if (jsvm_has_control_char(s, len)) {
+    JS_FreeCString(ctx, s);
+    return JS_ThrowTypeError(ctx, "%s", kJsvmControlCharInPath);
+  }
   const bool ok = jsvm_request_launch(s);
   JS_FreeCString(ctx, s);
   // A path too long to record would otherwise be truncated and then reported
@@ -208,13 +214,18 @@ bool jsvm_set_pinned_app(const char *path) {
 static JSValue js_sys_pin(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
   if (!jsvm_in_time(ctx)) return JS_EXCEPTION;
   if (argc < 1) return JS_ThrowTypeError(ctx, "pin(path) needs a script path");
-  const char *s = JS_ToCString(ctx, argv[0]);
+  size_t len;
+  const char *s = JS_ToCStringLen(ctx, &len, argv[0]);
   if (!s) return JS_EXCEPTION;
   // Same rule the loader and the fs bindings follow, so a pin that succeeds is
   // a path the host can actually load.
   if (*s != '/' && strncmp(s, "flash:/", 7) != 0) {
     JS_FreeCString(ctx, s);
     return JS_ThrowTypeError(ctx, "path must be absolute, e.g. \"/apps/clock.js\"");
+  }
+  if (jsvm_has_control_char(s, len)) {
+    JS_FreeCString(ctx, s);
+    return JS_ThrowTypeError(ctx, "%s", kJsvmControlCharInPath);
   }
   const bool ok = jsvm_set_pinned_app(s);
   JS_FreeCString(ctx, s);

@@ -123,6 +123,12 @@ const FS_CALLS = {
   isDir: ["isDir(path) needs a path", "path"],
 };
 
+// kJsvmMaxPath in write_file.h, in bytes.
+const MAX_PATH = 1024;
+// jsvm_has_control_char() in write_file.cpp, and what is said of a path that has one.
+const hasControlChar = text => /[\0-\x1f]/.test(text);
+const CONTROL_CHAR_IN_PATH = "path has a control character in it, and the filesystem would end it there";
+
 const NOT_ABSOLUTE = 'path must be absolute, e.g. "/apps/clock.js"';
 
 // A memory-backed `fs`, enough for an app that keeps a little state. Same
@@ -138,7 +144,10 @@ const NOT_ABSOLUTE = 'path must be absolute, e.g. "/apps/clock.js"';
 //
 // Names are FAT's: upper and lower case are the same, a name keeps the case it was made
 // with, a `\` is a `/`, several of them are one, and a dot or a space at the end of a name
-// is no part of it. So /D//F. is /d/f. There is no "." and no "..".
+// is no part of it. So /D//F. is /d/f. There is no "." and no "..". A name has at most 255
+// units of UTF-16, those dots included. What the board does and this does not: it lists a name
+// of more than 255 bytes under a short one, such as "EEEEEE~2", and it finds a file by its
+// short name too, which has no accents, so /café.txt is /cafe.txt there.
 //
 // Two methods are the test's, not the board's:
 //
@@ -176,17 +185,26 @@ export function makeFs(files = {}, dirs = {}) {
     if (d in dirs) dirs[d] = dirs[d].filter(n => n !== nameOf(p));
   }
 
+  // In upper case as FatFs has it, where a letter stays one unit and none becomes ASCII. Node
+  // knows a few pairs that FatFs's older table lacks.
+  const upper = text => text.replace(/[^]/g, c => {
+    const up = c.toUpperCase();
+    return up.length > 1 || (up < "\x80" && c >= "\x80") ? c : up;
+  });
+
   // The path that `files` and `dirs` have for one, or would have if there is nothing at it
   // yet, and "" for a name that no file can have.
   function place(path) {
     const [, root = "", rest] = /^(flash:)?([^]*)$/.exec(path);
-    const names = rest.split(/[/\\]+/).filter(name => name !== "").map(name => name.replace(/[. ]+$/, ""));
-    if (names.some(name => !name || name.length > 255 || /["*:<>?|\x7f]/.test(name) || !name.isWellFormed())) return "";
+    const names = rest.split(/[/\\]+/).filter(name => name !== "");
+    const tooLong = names.some(name => name.length > 255);
+    names.forEach((name, i) => { names[i] = name.replace(/[. ]+$/, ""); });
+    if (tooLong || names.some(name => !name || /["*:<>?|\x7f]/.test(name) || !name.isWellFormed())) return "";
     const there = [...Object.keys(files), ...Object.keys(dirs)];
     if (!names.length) return `${root}/`;
     return names.reduce((at, name) => {
       const p = `${at}/${name}`;
-      return there.find(q => q.toLowerCase() === p.toLowerCase()) ?? p;
+      return there.find(q => upper(q) === upper(p)) ?? p;
     }, root);
   }
 
@@ -196,9 +214,11 @@ export function makeFs(files = {}, dirs = {}) {
 
   // arg_path() in the C, which looks at storage before it looks at the path.
   function argPath(v) {
-    const p = cString(v);
+    const p = `${v}`;
     if (!mounted) throw new TypeError("no filesystem mounted for that path");
     if (!/^(flash:)?\//.test(p)) throw new TypeError(NOT_ABSOLUTE);
+    if (hasControlChar(p)) throw new TypeError(CONTROL_CHAR_IN_PATH);
+    if (Buffer.byteLength(p.replace(/^flash:/, "")) > MAX_PATH) throw new TypeError("path is too long, and the filesystem would cut it");
     return p;
   }
 
@@ -209,7 +229,6 @@ export function makeFs(files = {}, dirs = {}) {
     return p;
   }
 
-  // A text keeps what comes after a NUL, which a path does not.
   const TAKES = { path: argPath, target: v => notAnUpload(argPath(v)), text: v => `${v}` };
 
   function put(p, text) {
@@ -431,8 +450,9 @@ export function makeSys(over = {}) {
     launch: () => {},
     pin: (...args) => {
       if (!args.length) throw new TypeError("pin(path) needs a script path");
-      const path = cString(args[0]);
+      const path = `${args[0]}`;
       if (!/^(flash:)?\//.test(path)) throw new TypeError(NOT_ABSOLUTE);
+      if (hasControlChar(path)) throw new TypeError(CONTROL_CHAR_IN_PATH);
       if (Buffer.byteLength(path) > MAX_APP_PATH) return false;
       pin = path;
       return true;
@@ -446,7 +466,8 @@ export function makeSys(over = {}) {
   const { launch } = sys;
   sys.launch = (...args) => {
     if (!args.length) throw new TypeError("launch(name) needs a script path");
-    const path = cString(args[0]);
+    const path = `${args[0]}`;
+    if (hasControlChar(path)) throw new TypeError(CONTROL_CHAR_IN_PATH);
     if (Buffer.byteLength(path) > MAX_APP_PATH) throw new RangeError("script path is too long");
     if (!leaving) launch(path);
   };
@@ -504,7 +525,8 @@ export function makeFetch(answer, wifi = makeWifi()) {
   const refuse = why => { throw Object.assign(new Error(why), { name: "InternalError" }); };   // the engine's, which Node has not
   return (...args) => {
     if (!args.length) throw new TypeError("fetch(url) needs a url");
-    const url = cString(args[0]), bytes = Buffer.byteLength(url);
+    const url = `${args[0]}`, bytes = Buffer.byteLength(url);
+    if (hasControlChar(url)) throw new TypeError("fetch(url) takes no url with a control character in it");
     if (bytes > MAX_URL) throw new TypeError(`fetch(url) takes a url of at most ${MAX_URL} bytes, and this one has ${bytes}`);
     if (busy) refuse("a fetch is already in flight");
     if (!wifi.status().connected) refuse("not connected to wifi");

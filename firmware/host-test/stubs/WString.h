@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include <string>
+#include <utility>
 
 class String {
  public:
@@ -20,7 +21,7 @@ class String {
     return s_.size() >= end.s_.size() && s_.compare(s_.size() - end.s_.size(), end.s_.size(), end.s_) == 0;
   }
   int lastIndexOf(char c) const { return static_cast<int>(s_.rfind(c)); }
-  String substring(unsigned int from) const { return from < s_.size() ? String(s_.c_str() + from) : String(); }
+  String substring(unsigned int from) const { return from < s_.size() ? String(s_.substr(from)) : String(); }
   void remove(unsigned int from) { if (from < s_.size()) s_.erase(from); }
   bool operator==(const char *other) const { return s_ == other; }
 
@@ -28,6 +29,7 @@ class String {
   static inline size_t host_longest = SIZE_MAX;
 
  private:
+  explicit String(std::string s) : s_(std::move(s)) {}
   bool grow(const std::string &more) {
     if (s_.size() + more.size() > host_longest) return false;
     s_ += more;

@@ -488,6 +488,7 @@ const NEEDS = { "fs.read()": "read(path) needs a path", "fs.size()": "size(path)
                 "fs.rename()": "rename(from, to) needs two paths", "fs.rename(arg('from', '/d/f'))": "rename(from, to) needs two paths" };
 for (const code in NEEDS) row(code, "", "TypeError: " + NEEDS[code]);
 const NOT_ABSOLUTE = 'TypeError: path must be absolute, e.g. "/apps/clock.js"', NO_STORAGE = "TypeError: no filesystem mounted for that path";
+const CUT = "TypeError: path has a control character in it, and the filesystem would end it there", LONG = "TypeError: path is too long, and the filesystem would cut it";
 const UPLOAD = "TypeError: names ending in .upload-new and .upload-over are the firmware's, which removes such files when it starts";
 // With P for the path: what it gives when nothing is there, the step before P and the one after
 // it, and whether something is to be put at P.
@@ -503,20 +504,28 @@ for (const [call, nothing, before, after, puts] of [
     for (const path of ["'/n'", "Symbol('/n')", "arg('path', '/n')"]) row(at(path), before, NO_STORAGE);
     continue;
   }
-  for (const path of ["undefined", "null", "5", "5n", "true", "({})", "''", "'d/f'", "' /d/f'", "'flash:'", "'flash:d/f'", "'FLASH:/f'", "'\\\\d'"])
+  for (const path of ["undefined", "null", "5", "5n", "true", "({})", "''", "'d/f'", "' /d/f'", "'flash:'", "'flash:d/f'", "'FLASH:/f'", "'\\\\d'", "'d\\tf'", "'\\0/d/f'"])
     row(at(path), before, refused);
   row(at("arg('path', 'd/f')"), steps(before, "path"), refused);
   row(at("Symbol('/d/f')"), before, "no Symbol");
   if (!storage) {
     row(at("arg('path', '/d/f')"), "path", NO_STORAGE);
-    row(at("'flash:/x.upload-new'"), "", NO_STORAGE);
+    for (const path of ["'flash:/x.upload-new'", "'/d/f\\tx'", "'/' + 'x/'.repeat(512)"]) row(at(path), "", NO_STORAGE);
     continue;
   }
   for (const path of ["'/none/f'", "'/d/f/x'", "'/d/f/'  + 'x'", "'/a*b'", "'/a:b'", "'/a?b'", "'/a\"b'", "'/a<b'", "'/a>b'", "'/a|b'", "'/a\\x7fb'",
-                      "'/d/.'", "'/d/../n'", "'/...'", "'/' + 'x'.repeat(256)"])
+                      "'/\\x7fb'", "'/d/\\x7f'", "'/a\\ud800b'", "'/d/.'", "'/d/../n'", "'/...'",
+                      // A name has at most 255 units of UTF-16, and a dot at its end is one of them.
+                      "'/' + 'x'.repeat(256)", "'/' + 'x'.repeat(255) + '.'", "'/' + '\\u00e9'.repeat(256)", "'/' + '\\u{1f600}'.repeat(128)",
+                      // And a path at most 1024 bytes.
+                      "'/' + 'x/'.repeat(511) + 'x'", "'flash:/' + 'x/'.repeat(511) + 'x'"])
     row(at(path), steps(before, after), nothing);
   for (const path of ["'/x.upload-new'", "'/x.UPLOAD-over/. '", "'flash:/x.upload-new'"])
     row(at(path), puts ? before : steps(before, after), puts ? UPLOAD : nothing);
+  for (const path of ["'/d/f\\tx'", "'/d/f\\n'", "'/d/f\\x01x'", "'/d/f\\x1fx'", "'/d/f\\0x'", "'/d/f\\0'", "'/\\tx'", "'/\\0'", "'/d/\\t'", "'/d\\t/f'", "'flash:/f\\tx'", "'/x\\t.upload-new'"])
+    row(at(path), before, CUT);
+  row(at("arg('path', '/d/f\\tx')"), steps(before, "path"), CUT);
+  for (const path of ["'/' + 'x/'.repeat(512)", "'flash:/' + 'x/'.repeat(512)", "'/' + '\\u00e9/'.repeat(341) + 'x'"]) row(at(path), before, LONG);
   if (!puts) for (const path of ["'/none'", "'/toString'", "'flash:/d'"]) row(at(path), steps(before, after), nothing);
 }
 row("fs.available(arg('more'))", "", "" + storage);
@@ -527,7 +536,6 @@ if (storage) {
     ["fs.read(arg('path', '/d/f'))", "path", '"text"'],
     ["fs.read('/d/f', arg('more'))", "", '"text"'],
     ["fs.read(['/d/f'])", "", '"text"'],
-    ["fs.read('/d/f\\0x')", "", '"text"'],
     ["fs.read('/d/empty')", "", '""'],
     ["fs.read('/d')", "", "null"],
     ["fs.read('/')", "", "null"],
@@ -565,7 +573,7 @@ if (storage) {
     ["fs.write('/n', 5n)", "", "true", "+/n=5"],
     ["fs.write('/n', {})", "", "true", "+/n=[object Object]"],
     ["fs.write('/n', [1, [2]])", "", "true", "+/n=1,2"],
-    ["fs.write('/n\\0x', 'a\\0b')", "", "true", "+/n=a\0b"],
+    ["fs.write('/n', 'a\\0b')", "", "true", "+/n=a\0b"],
     ["fs.write('/n', 'a\\ud800b')", "", "true", "+/n=a\ud800b"],
     ["fs.write(arg('path', '/n'), Symbol('t'))", "path", "no Symbol"],
     ["fs.append(arg('path', '/d/f'), arg('text', '+'))", "path text", "true", "-/d/f=text +/d/f=text+"],
@@ -596,6 +604,17 @@ if (storage) {
     ["fs.write('/D/F', 't')", "", "true", "-/d/f=text +/d/f=t"],
     ["fs.write('/D\\\\N', 't')", "", "true", "+/d/N=t"],
     ["fs.write('/' + 'x'.repeat(255), 't')", "", "true", "+/" + "x".repeat(255) + "=t"],
+    // A card lists these three under a short name, "EEEEEE~2", because of their more than 255 bytes.
+    ["fs.write('/' + '\\u00e9'.repeat(128), 't')", "", "true", "+/" + "\u00e9".repeat(128) + "=t"],
+    ["fs.write('/' + '\\u00e9'.repeat(255), 't')", "", "true", "+/" + "\u00e9".repeat(255) + "=t"],
+    ["fs.mkdir('/' + '\\u{1f600}'.repeat(127) + 'x')", "", "true", "+/" + "\u{1f600}".repeat(127) + "x/"],
+    ["(fs.write('/\\u00e9', 't'), fs.read('/\\u00c9'))", "", '"t"', "+/\u00e9=t"],
+    ["(fs.write('/\\u0436', 't'), fs.append('/\\u0416.', 't'))", "", "true", "+/\u0436=tt"],
+    ["(fs.write('/\\u00ff', 't'), fs.exists('/\\u0178'))", "", "true", "+/\u00ff=t"],
+    ["(fs.write('/\\u00df', 't'), fs.exists('/\\u1e9e'))", "", "false", "+/\u00df=t"],
+    ["(fs.write('/\\u0149', 't'), fs.exists('/\\u02bcn'))", "", "false", "+/\u0149=t"],
+    ["(fs.write('/k', 't'), fs.exists('/\\u212a'))", "", "false", "+/k=t"],
+    ["(fs.write('/s', 't'), fs.exists('/\\u017f'))", "", "false", "+/s=t"],
     ["fs.append('/d//f.', 't')", "", "true", "-/d/f=text +/d/f=textt"],
     ["fs.rename('/D/F', '/E/N.')", "", "true", "-/d/f=text +/e/N=text"],
     ["fs.rename('/d/f', '/D/F')", "", "true", "-/d/f=text +/d/F=text"],
@@ -656,16 +675,19 @@ if (storage) {
     row("sys.utcOffset('CET-1'" + ms + ")", "", "TypeError: utcOffset(tz, ms) needs a time in milliseconds since 1970");
   row("sys.launch()", "", "TypeError: launch(name) needs a script path");
   row("sys.launch(Symbol('/a'))", "", "no Symbol");
-  for (const path of ["'a'", "undefined", "'x'.repeat(127)", "'/a\\0' + 'x'.repeat(128)"]) row("sys.launch(" + path + ")", "", "undefined");
+  for (const path of ["'a'", "undefined", "'x'.repeat(127)", "'/a\\x7f'"]) row("sys.launch(" + path + ")", "", "undefined");
+  for (const path of ["'/a\\tb'", "'a\\n'", "'/a\\x1f'", "'/a\\0' + 'x'.repeat(128)"]) row("sys.launch(" + path + ")", "", CUT);
+  row("sys.launch(arg('path', '/a\\tb'))", "path", CUT);
   for (const path of ["'x'.repeat(128)", "'\\u00e9'.repeat(64)"]) row("sys.launch(" + path + ")", "", "RangeError: script path is too long");
   row("sys.launch(arg('path', '/last.js'), arg('more'))", "path", "undefined");
   row("sys.pin()", "", "TypeError: pin(path) needs a script path");
   row("sys.pin(Symbol('/a'))", "", "no Symbol");
   row("sys.pin(arg('path', '/a'), arg('more'))", "path", "true", "-pin=null +pin=/a");
   row("sys.pin(arg('path', 'a'))", "path", NOT_ABSOLUTE);
-  for (const path of ["undefined", "''", "'flash:'", "'flash:a'", "'FLASH:/a'", "'x'.repeat(128)"]) row("sys.pin(" + path + ")", "", NOT_ABSOLUTE);
+  for (const path of ["undefined", "''", "'flash:'", "'flash:a'", "'FLASH:/a'", "'x'.repeat(128)", "'a\\t'", "'\\0/a'"]) row("sys.pin(" + path + ")", "", NOT_ABSOLUTE);
   for (const path of ["flash:/a", "/a.upload-new", "/" + "x".repeat(126)]) row("sys.pin('" + path + "')", "", "true", "-pin=null +pin=" + path);
-  row("sys.pin('/a\\0' + 'x'.repeat(128))", "", "true", "-pin=null +pin=/a");
+  for (const path of ["'/a\\tb'", "'/a\\n'", "'flash:/a\\x1f'", "'/a\\0' + 'x'.repeat(128)"]) row("sys.pin(" + path + ")", "", CUT);
+  once("(sys.pin('/a'), sys.pin(arg('path', '/b\\0')))", "path", CUT, "-pin=null +pin=/a");
   for (const path of ["'x'.repeat(127)", "'\\u00e9'.repeat(64)"]) row("(sys.pin('/a'), sys.pin('/' + " + path + "))", "", "false", "-pin=null +pin=/a");
   row("sys.pinned(arg('more'))", "", "null");
   row("sys.unpin(arg('more'))", "", "true");
@@ -694,6 +716,10 @@ if (storage) {
   once("fetch(arg('url', 'http://a/', raise))", "url", "own");
   once("(wifi.forget(), fetch(arg('url', 'http://a/', raise)))", "url", "own", OFFLINE);
   once("(wifi.forget(), fetch(arg('url', 'http://a/')))", "url", "InternalError: not connected to wifi", OFFLINE);
+  for (const url of ["'http://a/\\tb'", "'http://a/\\r\\nHost: b'", "'http://a/\\n'", "'http://a\\x01/'", "'http://a/\\x1f'", "'http://a/\\0b'", "'http://a/\\0' + 'x'.repeat(600)", "'\\0'"]) {
+    once("fetch(arg('url', " + url + "))", "url", "TypeError: fetch(url) takes no url with a control character in it");
+    once("(wifi.forget(), fetch(" + url + "))", "", "TypeError: fetch(url) takes no url with a control character in it", OFFLINE);
+  }
   // The length is in bytes, and comes before the network.
   for (const [url, bytes] of [["'x'.repeat(512)", 512], ["'x'.repeat(510) + '\u00e9'", 512], ["'x'.repeat(1e6)", 1e6]]) {
     once("fetch(arg('url', " + url + "))", "url", "TypeError: fetch(url) takes a url of at most 511 bytes, and this one has " + bytes);
@@ -724,16 +750,22 @@ const LATER = {
     return [first, second, none, third, heard, Object.keys(found[0]), typeof ssid, rssi < 0, typeof open].join();
   }, "true,false,TypeError: scan(fn) needs a function,true,0,ssid,rssi,open,string,true,boolean"],
   "a fetch": [async () => {
-    const p = fetch(arg("url", "http://a/\0b"), arg("more")), again = outcome(() => fetch(arg("second", "http://b/", () => wifi.forget())));
+    const p = fetch(arg("url", "http://a/b"), arg("more")), again = outcome(() => fetch(arg("second", "http://b/", () => wifi.forget())));
     const { status, ok, body, ...more } = await p;
     return [log, p instanceof Promise, again, status, ok, body, Object.keys(more)].join();
-  }, "url,second,true,InternalError: a fetch is already in flight,200,true,http://a/,"],
+  }, "url,second,true,InternalError: a fetch is already in flight,200,true,http://a/b,"],
   "its url, which starts another": [async () => {
     let inner;
     const outer = outcome(() => fetch(arg("url", "http://outer/", () => { inner = fetch("http://inner/"); })));
     return outer + " " + (await inner).body;
   }, "InternalError: a fetch is already in flight http://inner/"],
   "a fetch after a fetch": [async () => (await fetch("http://a/").then(() => fetch("http://b/"))).body, "http://b/"],
+  "a url with a delete in it": [async () => (await fetch("http://a/\x7f")).body, "http://a/\x7f"],
+  // The statuses on both sides of what is ok, and of what is no answer.
+  ...Object.fromEntries([[199, false], [200, true], [299, true], [300, false], [1, false]].map(([status, ok]) =>
+    ["an answer of " + status, [() => fetch("http://status/" + status).then(r => [r.status, r.ok, r.body].join(), e => e.message), status + "," + ok + ",http://status/" + status]])),
+  ...Object.fromEntries([0, -1, -11].map(status =>
+    ["an answer of " + status, [() => why("http://status/" + status), "true,Error,message,request failed,status," + status]])),
   "a fetch of what is no url": [() => why("ftp://a/"), "true,Error,message,bad url,status,-1000"],
   "a fetch of a large answer": [() => why("http://large/"), "true,Error,message,response too large,status,-1001"],
   "a url that just fits, and one that does not before it and while it is fetched": [async () => {

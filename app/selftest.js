@@ -1184,6 +1184,91 @@ check("fs calls give back what the docs say", () => {
 
 await pause();
 
+// FatFs ends a path at a control character and cuts one that is too long, so each of these
+// calls would be about the file whose path is left. "Which names a path can have" in
+// docs/binding-api.md.
+check("a path that the filesystem would cut is refused, and the file it would be cut to is left alone", () => {
+  const wrong = [];
+  for (const root of ["/", "flash:/"]) {
+    const d = root + "selftest-cut";
+    try { fs.exists(root); } catch (e) { continue; }
+    const why = call => { try { return "gave " + call(); } catch (e) { return e instanceof TypeError ? e.message : String(e); } };
+    const refused = (path, want) => {
+      for (const [name, call] of Object.entries({
+        read: () => fs.read(path), size: () => fs.size(path), exists: () => fs.exists(path), isDir: () => fs.isDir(path),
+        list: () => fs.list(path), write: () => fs.write(path, "new"), append: () => fs.append(path, "new"), mkdir: () => fs.mkdir(path),
+        "rename to": () => fs.rename(d + "/g", path), "rename from": () => fs.rename(path, d + "/h"), remove: () => fs.remove(path),
+      })) {
+        const said = why(call);
+        if (!said.includes(want)) wrong.push(`${name} ${JSON.stringify(path.slice(-12))}: ${said}`);
+      }
+    };
+    fs.mkdir(d);
+    fs.write(d + "/f", "old");
+    fs.write(d + "/g", "g");
+    for (const tail of ["/f\tx", "/f\n", "/f\x01x", "/f\x1fx", "/f\0x", "/\tx", "/f\t/x"]) refused(d + tail, "control character");
+    refused("/" + "x/".repeat(512), "too long");
+    const left = fs.list(d).sort().join() + " " + fs.read(d + "/f") + fs.read(d + "/g");
+    if (left !== "f,g oldg") wrong.push("what is left: " + left);
+    for (const name of ["/f", "/g", "/h", ""]) fs.remove(d + name);
+  }
+  return wrong.length === 0 || wrong.join("; ");
+});
+
+await pause();
+
+check("a name has 255 units and a path 1024 bytes, and case does not count", () => {
+  if (!fs.available()) return new Skip("no storage");
+  const d = "/selftest-names", wrong = [];
+  const is = (what, got, want) => { if (got !== want) wrong.push(`${what}: ${got}`); };
+  const there = name => { const ok = fs.write(d + "/" + name, "n") && fs.read(d + "/" + name) === "n"; fs.remove(d + "/" + name); return ok; };
+  fs.mkdir(d);
+  is("255 letters", there("x".repeat(255)), true);
+  is("256 letters", there("x".repeat(256)), false);
+  is("254 letters and a dot", there("x".repeat(254) + "."), true);
+  is("255 letters and a dot", there("x".repeat(255) + "."), false);
+  is("255 letters of two bytes", there("\u00e9".repeat(255)), true);  // check-js-api: undrawable character on purpose
+  is("256 letters of two bytes", there("\u00e9".repeat(256)), false);  // check-js-api: undrawable character on purpose
+  is("255 units in pairs", there("\u{1f600}".repeat(127) + "x"), true);  // check-js-api: undrawable character on purpose
+  is("256 units in pairs", there("\u{1f600}".repeat(128)), false);  // check-js-api: undrawable character on purpose
+  is("a delete", there("a\x7fb"), false);  // check-js-api: undrawable character on purpose
+  for (const [a, b, same] of [["f", "F", true], ["\u00e9", "\u00c9", true], ["\u00ff", "\u0178", true], ["\u0436", "\u0416", true], ["\u00df", "\u1e9e", false], ["\u0149", "\u02bcn", false], ["k", "\u212a", false], ["s", "\u017f", false]]) {  // check-js-api: undrawable character on purpose
+    fs.write(d + "/" + a, "n");
+    is(`${escape(a)} as ${escape(b)}`, fs.exists(d + "/" + b), same);
+    fs.remove(d + "/" + a);
+  }
+  const folders = [d];
+  while (folders.length < 6) folders.push(folders.at(-1) + "/" + "y".repeat(190));
+  is("folders", folders.slice(1).every(path => fs.mkdir(path)), true);
+  const longest = folders.at(-1) + "/" + "x".repeat(1023 - folders.at(-1).length);
+  is("a path of 1024 bytes", fs.write(longest, "old") && fs.read(longest), "old");
+  // The same path is cut the same way for a write and for a read, so the name that is there says it.
+  is("under its whole name", fs.list(folders.at(-1)).join(), "x".repeat(1023 - folders.at(-1).length));
+  is("one of 1025", threw(() => fs.write(longest + "x", "new")), true);
+  is("the other after that", fs.read(longest), "old");
+  fs.remove(longest);
+  is("nothing is left", folders.reverse().every(path => fs.remove(path)), true);
+  return wrong.length === 0 || wrong.join("; ");
+});
+
+await pause();
+
+// FatFs compares the short names as well, and those have no accents. tools/lv-mock.mjs does not.
+check("a short name with an accent is the one without", () => {
+  if (!fs.available()) return new Skip("no storage");
+  const d = "/selftest-names", said = [];
+  fs.mkdir(d);
+  for (const [a, b] of [["cafe.txt", "caf\u00e9.txt"], ["\u00fcber.js", "uber.js"], ["i", "\u0131"], ["cafebabe1", "caf\u00e9babe1"]]) {  // check-js-api: undrawable character on purpose
+    fs.write(d + "/" + a, "old");
+    fs.write(d + "/" + b, "new");
+    said.push(fs.read(d + "/" + a));
+    fs.remove(d + "/" + a);
+    fs.remove(d + "/" + b);
+  }
+  if (said.join() !== "new,new,new,old") return said.join();
+  return fs.remove(d) || "the folder is not empty";
+});
+
 // Three things go through the filesystem in parts: a text, what is added to it, and the read.
 check("fs.write and fs.append store a long text whole", () => {
   if (!fs.available()) return new Skip("no storage");
@@ -1334,6 +1419,12 @@ check("fetch refuses a url that is too long, before anything else", () => {
   return said === "fetch(url) takes a url of at most 511 bytes, and this one has 512" && why(511) === "other" || said;
 });
 
+check("fetch refuses a url with a control character in it", () => {
+  const why = url => { try { fetch(url).catch(() => {}); return "started"; } catch (e) { return e instanceof TypeError ? e.message : "other"; } };
+  const wrong = ["http://127.0.0.1/\tx", "http://127.0.0.1/\r\nx: y", "http://127.0.0.1/\0x"].map(why).filter(said => !said.includes("control character"));
+  return wrong.length === 0 || wrong.join("; ");
+});
+
 // wifi.save() with a password whose conversion throws has no check here. Firmware
 // that gets it wrong stores what it was given with an empty password, and nothing a
 // script can do first makes that safe for the network the board has saved. Nor could
@@ -1342,7 +1433,8 @@ check("fetch refuses a url that is too long, before anything else", () => {
 
 // ---------------------------------------------------------------- app switching
 check("sys.launch exists and defers", () => {
-  // Calling it would switch apps out from under the test, so only check the
+  // Calling it would switch apps out from under the test, and so would a path that firmware
+  // takes which should refuse it (test_wifi in the host build has those), so only check the
   // shape. The switch itself is exercised by the launcher.
   return typeof sys.launch === "function";
 });
@@ -1372,6 +1464,8 @@ check("pin/pinned/unpin round-trip", () => {
 });
 
 check("pin() rejects a relative path", () => threw(() => sys.pin("apps/x.js")));
+check("pin() rejects a path that the filesystem would end early", () =>
+  ["/apps/x.js\tx", "/apps/x.js\0x", "flash:/apps/x.js\n"].every(path => threw(() => sys.pin(path))));
 check("pin() rejects a missing argument", () => threw(() => sys.pin()));
 
 if (pinnedBefore) sys.pin(pinnedBefore);
