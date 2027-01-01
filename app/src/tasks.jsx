@@ -33,19 +33,49 @@ const SEED = [
 // list would take the place of one that nobody has seen. The next start tries again.
 let unread = false;
 
+// What is in the store, as far as this app knows, so that a save with no change writes nothing.
+let stored = null;
+
+// These two are the example under "A file that is replaced as a whole" in docs/binding-api.md.
+
+// The text of a file that replaceFile() writes, or null.
+function readWhole(path) {
+  const beside = path + ".new";
+  if (!fs.exists(path)) fs.rename(beside, path);   // a save that got as far as that
+  const text = fs.read(path);
+  if (text !== null) fs.remove(beside);            // one that did not
+  return text;
+}
+
+// Puts the text beside the file first, and then in place of it. False leaves the old text, or
+// the new one beside it for readWhole() to find.
+function replaceFile(path, text) {
+  const beside = path + ".new";
+  // With no file at the path, the one beside it is the only copy there is.
+  if (!fs.exists(path) && fs.exists(beside) && !fs.rename(beside, path)) return false;
+  if (!fs.write(beside, text)) {
+    fs.remove(beside);
+    return false;
+  }
+  fs.remove(path);                                 // rename() replaces nothing
+  return fs.rename(beside, path);
+}
+
 function load() {
   if (!fs.available()) return SEED;
   let raw = null;
   try {
-    raw = fs.read(STORE);
+    raw = readWhole(STORE);
   } catch (e) {
     console.log("tasks: " + e.message);  // too large, or no memory for it
   }
-  // null is also what a file that is not there gives, and exists() is false only for that.
-  if (raw === null && fs.exists(STORE)) {
+  // null is also what a file that is not there gives, and exists() is false only for that. A
+  // list that is still beside the store could not be put in its place.
+  if (raw === null && (fs.exists(STORE) || fs.exists(STORE + ".new"))) {
     unread = true;
     console.log("tasks: could not read " + STORE + ", so it is left as it is and no change is saved");
   }
+  stored = raw;
   if (!raw) return SEED;
   // A text that is no list can go: it was read, and there is no list in it to lose.
   try {
@@ -59,7 +89,10 @@ function load() {
 
 function save(items) {
   if (unread || !fs.available()) return;
-  if (!fs.write(STORE, JSON.stringify(items))) console.log("tasks: could not write " + STORE + ", so the list is not saved");
+  const text = JSON.stringify(items);
+  if (text === stored) return;
+  stored = replaceFile(STORE, text) ? text : null;
+  if (stored === null) console.log("tasks: could not write " + STORE + ", so the list is not saved");
 }
 
 const S = lv.size();

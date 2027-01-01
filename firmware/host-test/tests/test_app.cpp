@@ -601,6 +601,84 @@ void a_folder_that_has_such_a_name() {
   check_eq("folder: with no card it is said to be in flash", times(mark, "[fs] flash:/apps is a folder, and in the way of the upload\n"), 1);
 }
 
+// Nobody can say what is in such a file, so nothing takes its place and nothing is removed for
+// it, but the upload names it.
+void an_upload_that_meets_a_file_it_cannot_open() {
+  const std::string path = "/apps/it.js", over = path + ".upload-over", temp = path + ".upload-new";
+  const std::string old = "console.log('up=old');", left = "console.log('up=left');", fresh = "console.log('up=new');";
+  for (fs::FS *f : {&g_sd, &g_flash}) {
+    const std::string at = f == &g_sd ? "" : "flash:", where = "shut, " + std::string(f == &g_sd ? "card: " : "flash: ");
+    const auto in_the_way = [&](const std::string &p) { return "[fs] " + at + p + " cannot be opened, and is in the way of the upload\n"; };
+    const std::string failed = "[app] write to " + at + path + " FAILED\n";
+    const auto lay = [&](bool there, bool stale) {
+      boot(kLauncher, nullptr);
+      f->mkdir("/apps");
+      if (there) put(path, old, *f);
+      if (stale) put(over, left, *f);
+    };
+    const auto send_it = [&] {
+      const size_t mark = host_serial_mark();
+      send(upload(at + path, fresh));
+      return mark;
+    };
+
+    struct Case { const char *what; bool there, stale; std::string shut; };
+    for (const Case &c : {Case{"the old file", true, false, path}, Case{"the old file, beside one that was left", true, true, path},
+                          Case{"one that was left, beside the old file", true, true, over}}) {
+      const std::string name = where + c.what;
+      lay(c.there, c.stale);
+      const std::string before = names("/apps", *f);
+      f->host_refuse_path(c.shut);
+      f->host_cut_after(100);
+      size_t mark = send_it();
+      check_eq((name + ": nothing is changed").c_str(), static_cast<int>(f->host_cut_after(SIZE_MAX)), 100);
+      check_eq((name + ": it is named").c_str(), times(mark, in_the_way(c.shut)), 1);
+      check_eq((name + ": and the upload has failed").c_str(), times(mark, failed), 1);
+      f->host_refuse_open(false);
+      check_text(name + ": it is all there", names("/apps", *f), before);
+      check_text(name + ": the old file as it was", read(path.c_str(), *f), old);
+      mark = send_it();
+      check_eq((name + ": once it can be opened the upload is stored").c_str(), times(mark, "up=new\n"), 1);
+      check_text(name + ": and alone", names("/apps", *f), "it.js ");
+    }
+
+    // With no file at the path there is nothing to lose, and what was left stays for the start.
+    lay(false, true);
+    f->host_refuse_path(over);
+    size_t mark = send_it();
+    check_eq((where + "one that was left, and no old file: the upload is stored").c_str(), times(mark, "up=new\n"), 1);
+    f->host_refuse_open(false);
+    check_text(where + "and what was left is not removed for it", names("/apps", *f), "it.js it.js.upload-over ");
+    check_text(where + "the new file has the name", read(path.c_str(), *f), fresh + "\n");
+
+    // The card does not say whether there is a file.
+    lay(false, false);
+    f->host_fail_lookup(EIO);
+    mark = send_it();
+    check_eq((where + "a path that cannot be looked up is named").c_str(), times(mark, in_the_way(path)), 1);
+    check_text(where + "and nothing is written", names("/apps", *f), "");
+    lay(true, false);
+    f->host_fail_lookup(EIO);
+    mark = send_it();
+    check_eq((where + "a file that can be opened is replaced whatever the lookup says").c_str(), times(mark, "up=new\n"), 1);
+    check_text(where + "and is alone", names("/apps", *f), "it.js ");
+
+    // The start of the board, with an upload that was cut off before the old file was removed.
+    lay(true, true);
+    f->host_refuse_path(path);
+    mark = start();
+    check_eq((where + "a start cannot put the new file in place of one that cannot be opened").c_str(),
+             times(mark, "[app] an upload to " + at + path + " was cut off, putting the new file in place FAILED\n"), 1);
+    f->host_refuse_open(false);
+    check_text(where + "and keeps both", read(path.c_str(), *f) + read(over.c_str(), *f), old + left);
+    lay(false, true);
+    f->host_fail_lookup(EIO);
+    start();
+    f->host_fail_lookup(0);
+    check_text(where + "a start that cannot look the old file up still finds that it is gone", read(path.c_str(), *f), left);
+  }
+}
+
 // A part of a script can be a script as well.
 void a_script_that_is_read_short() {
   const char kWhole[] = "console.log('up=half');\nconsole.log('up=whole');";
@@ -810,6 +888,7 @@ int main() {
   what_a_start_finishes();
   a_name_that_is_the_firmwares();
   a_folder_that_has_such_a_name();
+  an_upload_that_meets_a_file_it_cannot_open();
   a_script_that_is_read_short();
   what_pin_takes();
   a_script_with_a_nul_in_it();

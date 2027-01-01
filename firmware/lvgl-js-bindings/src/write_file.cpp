@@ -131,10 +131,17 @@ bool jsvm_replace_file(fs::FS &fs, const char *path, const char *data, size_t le
     Serial.printf("[fs] %s%s is a folder, and in the way of the upload\n", prefix, place);
     return false;
   }
-  const bool there = fs.exists(path);
+  const bool there = jsvm_may_exist(fs, path);
   // One that an error left is in the way of the next. While the file itself is there nobody
-  // needs it, and otherwise it stays until that is.
+  // needs it, and otherwise it stays until that is. One that cannot be opened is not removed.
   const bool stale = fs.exists(over.c_str());
+  // Nor is a file replaced that cannot be opened, or if that cannot be told.
+  const char *shut = !there ? nullptr : !fs.exists(path) ? path
+                   : !stale && jsvm_may_exist(fs, over.c_str()) ? over.c_str() : nullptr;
+  if (shut) {
+    Serial.printf("[fs] %s%s cannot be opened, and is in the way of the upload\n", prefix, shut);
+    return false;
+  }
   if (there && stale) fs.remove(over.c_str());
   if (!jsvm_write_file(fs, temp.c_str(), data, len, false, kJsvmCardSector) || !fs.rename(temp.c_str(), there ? over.c_str() : path)) {
     fs.remove(temp.c_str());
@@ -165,6 +172,9 @@ void jsvm_finish_files(fs::FS &fs, const char *dir, const char *prefix) {
     const bool over = temp.endsWith(kOver);
     String path(temp);
     path.remove(path.length() - strlen(over ? kOver : kNew));
+    // Not with jsvm_may_exist(): an old file that is there and cannot be opened must not cost
+    // the new one, which may be the only one that can be read. rename() replaces nothing, so
+    // both stay then, and the next start tries again.
     const bool whole = over && !fs.exists(path.c_str());
     const bool ok = whole ? fs.rename(temp.c_str(), path.c_str()) : fs.remove(temp.c_str());
     Serial.printf("[app] an upload to %s%s was cut off, %s%s\n", prefix, path.c_str(),

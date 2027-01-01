@@ -1022,6 +1022,52 @@ function load() {
 }
 ```
 
+Use that for a text that [stays in the first sector](#what-a-write-promises), as settings do. A longer one is emptied first, so on a full filesystem one save can spoil the second copy and the next one the first.
+
+### A file that is replaced as a whole
+
+An `fs.write()` of more than a sector, or over more than a sector, empties the file before it fills it. So when the card is full, or gives an error, it can say `false` with the old text gone. A file that must not be lost that way is written beside the old one first, and then put in its place:
+
+```js
+// The text of a file that replaceFile() writes, or null.
+function readWhole(path) {
+  const beside = path + ".new";
+  if (!fs.exists(path)) fs.rename(beside, path);   // a save that got as far as that
+  const text = fs.read(path);
+  if (text !== null) fs.remove(beside);            // one that did not
+  return text;
+}
+
+// Puts the text beside the file first, and then in place of it. False leaves the old text, or
+// the new one beside it for readWhole() to find.
+function replaceFile(path, text) {
+  const beside = path + ".new";
+  // With no file at the path, the one beside it is the only copy there is.
+  if (!fs.exists(path) && fs.exists(beside) && !fs.rename(beside, path)) return false;
+  if (!fs.write(beside, text)) {
+    fs.remove(beside);
+    return false;
+  }
+  fs.remove(path);                                 // rename() replaces nothing
+  return fs.rename(beside, path);
+}
+```
+
+Read with `readWhole()` and save with `replaceFile()`, and after either has done its work there is one file. [`tasks.jsx`](../app/src/tasks.jsx) keeps its list like that. What an interruption leaves:
+
+| What goes wrong | What is there then | What `readWhole()` gives at the next start |
+|---|---|---|
+| The new text cannot be written | the old file | the old text |
+| The power goes while it is written | the old file, and a part of the new one beside it | the old text, and the part is removed |
+| The old file cannot be removed, or the power goes before it is | the old file, and the whole new one beside it | the old text, and the new one is removed |
+| The rename fails, or the power goes before it | only the whole new file, beside the path | the new text, which gets its name |
+| The power goes while the first text of all is written | only a part of it, beside the path | that part |
+
+- **For the last row the text has to show whether it is whole**, as JSON does when it is an object or an array: a part of one does not parse.
+- **A `null` from `readWhole()` can mean that there is a text and it could not be read**, or not be given its name. So look with `fs.exists()` [before you save anything over it](#a-read-that-comes-up-short), for the path and for the one beside it.
+- **The filesystem needs room for both texts at once.**
+- **It costs more than a plain write**, since a file is made and another removed each time. For 100 bytes that is about 0.4 seconds in flash in place of 80 ms, and 30 to 60 ms on a card in place of 6 to 9. For 5,000 bytes, which a plain write empties the file for as well, it is 390 to 470 ms in flash in place of 330 to 360, and about 35 on a card in place of 22. That is also why the app keeps the text it saved last, and does not save the same one again.
+
 ### A log that stays small
 
 A file that only ever grows with `fs.append()` ends badly: from 256 KB on `fs.read()` throws, and long before that reading it at the start is what the app spends its time on. Two files keep it bounded. Lines go to one until it is full. Then it becomes the old one, in place of the one before, and a new one is begun:
