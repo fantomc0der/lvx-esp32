@@ -3,12 +3,12 @@
 # What this compiles: LVGL 9.5.0 (fetched, pinned to the version the board is
 # verified against), the vendored quickjs-ng, and firmware/lvgl-js-bindings/src,
 # against the Arduino stubs in stubs/. What it produces: one test binary per
-# suite under tests/, all built with -fsanitize=address,undefined.
+# suite under tests/, all but test_depth_levels built with -fsanitize=address,undefined.
 #
 # Scope: the suites run with JSVM_WITH_WIFI=0 except test_wifi, which links a second
 # build of the layer with the module in it, test_lvgl_memory links a third that uses
-# LVGL's own heap, and test_memory_arenas a fourth with an engine that ASan does not see
-# into. WiFi.h, HTTPClient.h and
+# LVGL's own heap, test_memory_arenas a fourth with an engine that ASan does not see
+# into, and test_depth_levels a fifth without any sanitizer. WiFi.h, HTTPClient.h and
 # NetworkClientSecure.h are stubbed only as far as fetch() and wifi.save() need to be
 # called, since nothing about a network can be tested here. sys and fs are compiled
 # in, because their stubs are small and real. So is wifi_retry.h, the module's retry
