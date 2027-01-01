@@ -674,11 +674,11 @@ eq(kinds("trackColor"), "arc spinner", "a key read for two kinds");
 eq(kinds("textColor"), "absent", "a key nothing reads");
 
 // A new prop, read by `read` and applied by `apply`, with nothing else touched.
-const PAD = '  in.number("pad", &p->pad);\n';
-const APPLY_PAD = "  if (p.pad.given) lv_obj_set_style_pad_all(obj, p.pad.v, 0);\n";
+const RADIUS = '  in.held_number("radius", &p->radius);\n';
+const APPLY_RADIUS = "  if (p.radius.given) lv_obj_set_style_radius(obj, LV_MAX(0, p.radius.v), 0);\n";
 const READ = 'in.number("opa", &p->opa);';
 const withSource = (read, apply) =>
-  cSource.replace(PAD, () => `  ${read}\n${PAD}`).replace(APPLY_PAD, () => `  ${apply}\n${APPLY_PAD}`);
+  cSource.replace(RADIUS, () => `  ${read}\n${RADIUS}`).replace(APPLY_RADIUS, () => `  ${apply}\n${APPLY_RADIUS}`);
 const withProp = (apply, read = READ) => derivePropModel(withSource(read, apply), model);
 eq(kinds("opa", withProp("if (p.opa.given) lv_obj_set_style_opa(obj, 1, 0);")), "any", "a new prop is picked up");
 eq(kinds("opa", withProp("if (lv_obj_check_type(obj, &lv_bar_class)) { if (p.opa.given) f(obj); }")),
