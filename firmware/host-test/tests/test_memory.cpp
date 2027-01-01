@@ -244,25 +244,32 @@ void a_full_memory_can_be_said() {
   }()).c_str());
 }
 
-// What the props of a call are read into is memory too. Without it nothing is made and nothing
-// changes.
-void a_widget_without_memory_for_its_props() {
-  expect_output("full: no widget is made or changed", R"JS(
-    const screen = lv.screen(), label = lv.label(screen, { text: "a", x: 3 }), props = { x: 40 };
-    label.set(props).set({ x: 3 });
+// The props of a call that is made while another reads its own are kept in memory. Without it
+// nothing is made and nothing changes, and the outer call goes on. That one takes no memory,
+// or its getter would not be reached, also after calls that threw.
+void a_call_inside_another_without_memory_for_its_props() {
+  expect_output("full: a call inside another changes nothing", R"JS(
+    const screen = lv.screen(), label = lv.label(screen, { text: "a", x: 3 }), props = { w: 40 };
     const tried = [];
+    const attempt = (what, f) => { try { f(); tried.push(what); } catch (e) { tried.push("threw"); } };
+    const sets = { get w() { attempt("set", () => label.set(props)); return 50; } };
+    const makes = { get w() { attempt("made", () => lv.label(screen, props)); return 60; } };
+    const throws = { get w() { throw 1; } };
+    attempt("a throw", () => label.set(throws));
+    attempt("a throw", () => lv.label(screen, throws));
     let kept = null;
     for (let size = 1 << 20; size >= 1; size >>= 1) {
       try { while (true) { const o = { kept, size: new ArrayBuffer(size) }; kept = o; } } catch (e) {}
     }
-    try { label.set(props); tried.push("set"); } catch (e) { tried.push("threw"); }
-    try { lv.label(screen, props); tried.push("made"); } catch (e) { tried.push("threw"); }
+    try { label.set(sets); } catch (e) {}
+    try { lv.label(screen, makes); } catch (e) {}
     kept = null;
     sys.gc();
-    label.index(0);
-    const second = lv.label(screen, props);
-    console.log("got=" + tried.join(", ") + ", " + [label.bounds().x - second.bounds().x, second.index()]);
-  )JS", "got=threw, threw, -37,1");
+    const before = label.bounds().w;
+    label.set(sets);
+    label.set(props);
+    console.log("got=" + tried.join(", ") + ", " + [before, label.bounds().w, lv.label(screen).index()]);
+  )JS", "got=threw, threw, threw, threw, set, 50,40,2");
 }
 
 // The example under "Looking for a leak", on the engine and the timers it is written for.
@@ -312,7 +319,7 @@ int main() {
   large_garbage_is_collected_in_time();
   running_out_is_said();
   a_full_memory_can_be_said();
-  a_widget_without_memory_for_its_props();
+  a_call_inside_another_without_memory_for_its_props();
   the_recipe_in_the_docs();
 
   const int rc = report("test_memory");

@@ -484,19 +484,28 @@ struct Props {
 
 // The Props of one call. Not on the stack, because script runs on top of them while they are
 // read, at the bottom of a deep component tree in particular, and every new prop makes them
-// larger. One for each call, because that script can make the same call again.
+// larger. That script can make such a call again, which ends before the one it was made from
+// goes on. So the outermost call has the one place that is always there, and only a call
+// inside it takes its own from the engine's heap.
+alignas(Props) static uint8_t g_props_place[sizeof(Props)];
+static bool g_props_taken = false;
+
 class HeldProps {
  public:
   explicit HeldProps(JSContext *ctx) : ctx_(ctx) {
     static_assert(alignof(Props) <= 8, "js_malloc() gives no more");
-    if (void *room = js_malloc(ctx, sizeof(Props))) p_ = new (room) Props;
+    void *const place = g_props_taken ? js_malloc(ctx, sizeof(Props)) : g_props_place;
+    if (!place) return;
+    g_props_taken = true;
+    p_ = new (place) Props;
   }
   HeldProps(const HeldProps &) = delete;
   HeldProps &operator=(const HeldProps &) = delete;
   ~HeldProps() {
     if (!p_) return;
     p_->~Props();
-    js_free(ctx_, p_);
+    if (static_cast<void *>(p_) == g_props_place) g_props_taken = false;
+    else js_free(ctx_, p_);
   }
 
   Props *get() const { return p_; }  // null with an exception pending if there is no memory
