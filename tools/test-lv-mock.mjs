@@ -1112,15 +1112,27 @@ it("a range is held to the width the board allows, from its first end", () => {
 // A table of test_props.cpp, which the host build tries on the board's code: a row for each of
 // its own, with the strings as they are and the rest as numbers.
 const HOST_TEST = readFileSync("firmware/host-test/tests/test_props.cpp", "utf8");
-function hostTable(name) {
-  const found = [...HOST_TEST.matchAll(new RegExp(`\\b${name}\\[\\] = \\{\\n([\\s\\S]*?)\\};\\n`, "g"))];
-  if (found.length > 1) throw new Error(`test_props.cpp has ${found.length} tables called ${name}[]`);
-  const body = found[0]?.[1].replace(/\/\/.*/g, "");
+function hostTable(name, source = HOST_TEST) {
+  const { length } = [...source.matchAll(new RegExp(`\\b${name}\\s*\\[[^\\]]*\\]\\s*=?\\s*\\{`, "g"))];
+  if (length > 1) throw new Error(`test_props.cpp has ${length} tables called ${name}[]`);
+  const body = source.match(new RegExp(`\\b${name}\\[\\] = \\{\\n([\\s\\S]*?)\\};\\n`))?.[1].replace(/\/\/.*/g, "");
   const rows = [...(body ?? "").matchAll(/\{((?:"[^"]*"|[^"{}])*)\}/g)]
     .map(([, row]) => row.match(/"[^"]*"|-?\d+/g).map(cell => JSON.parse(cell)));
   if (!rows.length || rows.length !== body.split('{"').length - 1) throw new Error(`could not read ${name}[] in test_props.cpp`);
   return rows;
 }
+
+it("a table of the host test is read only if it is the one of its name", () => {
+  const long = "const Row kOne[] = {\n    {\"a\", 1}, {\"b\", 2},  // two\n};\n";
+  eq(hostTable("kOne", long), [["a", 1], ["b", 2]]);
+  eq(hostTable("kOne", `${long}for (auto &r : kOne) use(kOne[0]);\nconst Row kOneMore[] = {{"c", 3}};\n`), [["a", 1], ["b", 2]], "other names");
+  for (const again of ["const Row kOne[] = {{1, 2}, {3, 4}};", "const Row kOne[2] = {{1, 2}, {3, 4}};", "const Row kOne[]{{1, 2}};",
+                       "const Row kOne[] =\n    {{1, 2}};", long])
+    for (const source of [long + again, `${again}\n${long}`])
+      throws(() => hostTable("kOne", source), Error, "test_props.cpp has 2 tables called kOne[]");
+  throws(() => hostTable("kOne", "const Row kOne[] = {{1, 2}};\n"), Error, "could not read kOne[]");
+});
+
 const js = (text, lv) => new Function("lv", "s", `return ${text};`)(lv, lv?.screen());
 
 it("a range and the value in it are converted as the board does", () => {
@@ -1202,6 +1214,17 @@ it("a gap and an opacity are held to what the board draws, and go back to the th
   eq(Object.keys(lv.box(lv.screen()).props).filter(k => ["gap", "opacity"].includes(k)), [], "one that is not given");
 });
 
+it("a border, a padding and a radius are held to what the board can draw", () => {
+  const { lv } = makeLv();
+  for (const [table, key] of [["kBorders", "border"], ["kPads", "pad"], ["kRadii", "radius"]])
+    for (const [given, held] of hostTable(table)) {
+      const v = js(given);
+      eq(lv.box(lv.screen(), { [key]: v }).props[key], held, `${key}: ${given}`);
+      eq(lv.box(lv.screen(), { [key]: 4 }).set({ [key]: v }).props[key], held, `${key}: ${given}, later`);
+    }
+  eq(Object.keys(lv.box(lv.screen()).props).filter(k => ["border", "pad", "radius"].includes(k)), [], "one that is not given");
+});
+
 it("a word that is none of a prop's is ignored", () => {
   const { lv } = makeLv();
   for (const [key, words] of Object.entries(WORDS)) {
@@ -1269,7 +1292,7 @@ it("fire() raises only what this kind of widget raises on the board", () => {
 it("the limits are the ones in the C", () => {
   const c = readFileSync("firmware/lvgl-js-bindings/src/bindings_lv.cpp", "utf8"), mock = readFileSync("tools/lv-mock.mjs", "utf8");
   for (const [inC, here] of [["kMaxChartPoints", "MAX_CHART_POINTS"], ["kMaxRangeSpan", "MAX_RANGE_SPAN"],
-                              ["kMaxArcWidth", "MAX_ARC_WIDTH"], ["kMaxGap", "MAX_GAP"]]) {
+                              ["kMaxArcWidth", "MAX_ARC_WIDTH"], ["kMaxGap", "MAX_GAP"], ["kMaxEdge", "MAX_EDGE"]]) {
     const limit = c.match(new RegExp(`constexpr int32_t ${inC} = (\\d+);`))?.[1];
     if (!limit) throw new Error(`could not find ${inC} in bindings_lv.cpp`);
     eq(mock.match(new RegExp(`const ${here} = (\\d+);`))?.[1], limit, here);

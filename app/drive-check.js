@@ -48,6 +48,7 @@ for (let i = 1; i <= 20; i++) listen(list.add("Row " + i), "row" + i, "click", "
 const third = tabs.addTab("Turn").set({ pad: 0, scroll: false });
 listen(lv.roller(third, { x: 10, y: 4, w: 90, h: 100, options: ["one", "two", "three", "four", "five"] }), "roller", "change");
 listen(lv.arc(third, { x: 130, y: 4, w: 110, h: 110, range: [0, 100], value: 0 }), "arc", "change");
+listen(lv.arc(third, { x: 248, y: 4, w: 66, h: 66, range: [-32768, -32668], value: -32768 }), "low", "change");
 
 // Where a finger goes past the end of something. The list of the first dropdown has room for
 // both its rows, and the second has a row that is wider than the screen.

@@ -1200,6 +1200,21 @@ const Held kGaps[] = {
     {"0", 0}, {"1", 1}, {"20", 20}, {"999", 999}, {"1000", 1000}, {"1001", 1000}, {"-1", 0}, {"-2147483648", 0},
     {"3e9", 1000}, {"2 ** 32", 1000}, {"Infinity", 1000}, {"NaN", 0}, {"7.9", 7}, {"'8'", 8}, {"false", 0},
 };
+const Held kBorders[] = {
+    {"0", 0}, {"1", 1}, {"20", 20}, {"999", 999}, {"1000", 1000}, {"1001", 1000}, {"-1", 0}, {"-50", 0},
+    {"2 ** 28", 1000}, {"2 ** 30", 1000}, {"2147483647", 1000}, {"-2147483648", 0}, {"3e9", 1000}, {"2 ** 32", 1000},
+    {"-3e9", 0}, {"Infinity", 1000}, {"NaN", 0}, {"7.9", 7}, {"'8'", 8}, {"false", 0},
+};
+const Held kPads[] = {
+    {"0", 0}, {"1", 1}, {"20", 20}, {"999", 999}, {"1000", 1000}, {"1001", 1000}, {"-1", -1}, {"-20", -20},
+    {"-1000", -1000}, {"-1001", -1000}, {"2 ** 30", 1000}, {"2147483647", 1000}, {"-2147483648", -1000}, {"3e9", 1000},
+    {"2 ** 32", 1000}, {"-3e9", -1000}, {"-Infinity", -1000}, {"NaN", 0}, {"7.9", 7}, {"'8'", 8}, {"false", 0},
+};
+// The other end is held where LVGL draws, and not at the prop.
+const Held kRadii[] = {
+    {"0", 0}, {"1", 1}, {"921", 921}, {"922", 922}, {"32767", 32767}, {"2147483647", 2147483647}, {"3e9", 2147483647},
+    {"2 ** 32", 2147483647}, {"-1", 0}, {"-2147483648", 0}, {"-3e9", 0}, {"NaN", 0}, {"7.9", 7}, {"'8'", 8}, {"false", 0},
+};
 const Held kOpacities[] = {
     {"0", 0}, {"1", 255}, {"0.5", 128}, {"0.2", 51}, {"-0.1", 0}, {"-Infinity", 0}, {"1.01", 255}, {"128", 255},
     {"Infinity", 255}, {"'0.5'", 128}, {"true", 255}, {"false", 0}, {"''", 0}, {"({ valueOf: () => 0.2 })", 51},
@@ -1231,6 +1246,45 @@ void gap_and_opacity_are_held_to_what_can_be_drawn() {
     each("opacity", c.given, [&](const std::string &name, lv_obj_t *w, bool had) {
       check_eq(name.c_str(), own(w, LV_STYLE_OPA), c.held < 0 && had ? 102 : c.held);
     });
+}
+
+// For every kind, since LVGL adds them up in the same way for each. A roller's height is made of
+// its border too, in 32 bits, where a size in percent or less than nothing could come out.
+void edges_and_corners_are_held_to_what_can_be_drawn() {
+  struct Side { const char *name; lv_style_prop_t prop; };
+  const Side border[] = {{"width", LV_STYLE_BORDER_WIDTH}};
+  const Side radius[] = {{"corners", LV_STYLE_RADIUS}};
+  const Side pad[] = {{"top", LV_STYLE_PAD_TOP}, {"bottom", LV_STYLE_PAD_BOTTOM}, {"left", LV_STYLE_PAD_LEFT}, {"right", LV_STYLE_PAD_RIGHT}};
+  const auto each = [](const char *key, const Held &c, const Side *sides, size_t count) {
+    for (const char *make : {"lv.box(lv.screen(), P)", "lv.box(lv.screen(), { K: 4 }).set(P)", "lv.textarea(lv.screen(), P)", "lv.roller(lv.screen(), P)"}) {
+      std::string script = make;
+      script.replace(script.find("P)"), 1, std::string("{ ") + key + ": " + c.given + " }");
+      if (const size_t at = script.find("K:"); at != std::string::npos) script.replace(at, 1, key);
+      check(("edges: evaluates: " + script).c_str(), run_script(script.c_str()));
+      for (size_t i = 0; i < count; i++)
+        check_eq(("edges: " + script + ", " + sides[i].name).c_str(), lv_obj_get_style_prop(on_screen(0), LV_PART_MAIN, sides[i].prop).num, c.held);
+      jsvm_stop();
+      host_settle();
+    }
+  };
+  for (auto &c : kBorders) each("border", c, border, std::size(border));
+  for (auto &c : kPads) each("pad", c, pad, std::size(pad));
+  for (auto &c : kRadii) each("radius", c, radius, std::size(radius));
+
+  for (auto &c : kBorders) {
+    for (const char *how : {"lv.roller(lv.screen(), { border: P, visibleRows: 2 })", "lv.roller(lv.screen(), { font: 40 }).set({ visibleRows: 2, border: P })"}) {
+      std::string script = how;
+      script.replace(script.find("P"), 1, c.given);
+      run_script(script.c_str());
+      lv_obj_t *r = on_screen(0);
+      lv_obj_update_layout(r);
+      const int32_t row = lv_font_get_line_height(lv_obj_get_style_text_font(r, LV_PART_MAIN)) +
+                          lv_obj_get_style_text_line_space(r, LV_PART_MAIN);
+      check_eq(("edges: " + script + ", its height").c_str(), lv_obj_get_height(r), 2 * row + 2 * c.held);
+      jsvm_stop();
+      host_settle();
+    }
+  }
 }
 
 // Children of a flex layout stand that far apart, along it and from one line to the next.
@@ -3142,8 +3196,8 @@ void a_dropdowns_list_opens_where_there_is_room() {
 
 // The selected row is at the top, or as near to it as the end of the list lets it be.
 void a_dropdowns_list_shows_the_selected_row_and_scrolls() {
-  static const struct { int32_t selected, scroll; } kRows[] = {{0, 0}, {1, 32}, {20, 640}, {29, 838}};
-  for (const auto &r : kRows) {
+  static const struct { int32_t selected, scroll; } kScrolled[] = {{0, 0}, {1, 32}, {20, 640}, {29, 838}};
+  for (const auto &r : kScrolled) {
     start_dropdown("lv.dropdown(s, { options: O(30), value: " + std::to_string(r.selected) + " })");
     tap(dropdown());
     check_eq(("list: opened with row " + std::to_string(r.selected) + ", scrolled by").c_str(),
@@ -3585,6 +3639,7 @@ int main() {
   a_part_given_back_to_the_theme_has_no_style_left();
   an_arcs_width_is_held_to_what_can_be_drawn();
   gap_and_opacity_are_held_to_what_can_be_drawn();
+  edges_and_corners_are_held_to_what_can_be_drawn();
   a_gap_is_between_children();
   an_opacity_goes_for_what_is_inside();
   text_is_aligned_inside_a_label();
