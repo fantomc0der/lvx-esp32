@@ -1766,15 +1766,14 @@ function finish(left) {
   summarize(pass, fail, skips);
 }
 
-function switchApps() {
-  // LVGL lays nothing out on a screen that is hidden. This never asks for `hidden: false`,
-  // which restarts the board if LVGL has one.
-  check("the screen cannot be hidden", () => {
-    scr.set({ hidden: true });
-    const box = lv.box(scr, { w: 40, h: 20 }), { w } = box.bounds();
-    box.delete();
-    return w === 40 || w;
-  });
+async function switchApps() {
+  // LVGL draws nothing on a screen that is hidden, and the frames are counted once a second.
+  // This never asks for `hidden: false`, which restarts the board if LVGL has one.
+  const turning = lv.spinner(scr.set({ hidden: true }), { w: 30, h: 30 });
+  await pause(2100);
+  check("the screen cannot be hidden", () => sys.fps() > 0);
+  turning.delete();
+
   const hung = new Error().stack.includes("/app.js:") ? HUNG : null;
   const args = [NEXT_APP, EXIT_LOG, hung, levelAtStart, screenAtStart, pass, fail, skips].map(a => JSON.stringify(a));
   const source = `${summarize}\n${screenLooks}\n${nextApp}\nnextApp(${args});\n// \0\nglobalThis.behindNul = true;\n`;
