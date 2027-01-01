@@ -914,13 +914,13 @@ Everything but `list`, `read` and `size` returns a boolean, and `false` comes wi
 | Call | When it works | Nothing at that path | The directory it would be in is missing | When it does not |
 |---|---|---|---|---|
 | `fs.read(path)` | the text, `""` for an empty file | `null` | `null` | `null` for a directory, or if [not all of the file could be read](#a-read-that-comes-up-short). A `RangeError` for a file over 256 KB |
-| `fs.size(path)` | the bytes in the file | `null` | `null` | `null` for a directory |
+| `fs.size(path)` | the bytes in the file | `null` | `null` | `null` for a directory, or for a file that cannot be opened |
 | `fs.write(path, text)` | `true`. Replaces what was there | makes the file | `false` | `false` if the path is a directory, or if [not all of it was stored](#what-a-write-promises) |
 | `fs.append(path, text)` | `true` | makes the file | `false` | `false` if the path is a directory, or if [not all of it was stored](#what-a-write-promises) |
 | `fs.rename(from, to)` | `true`. The file has the new name, in another directory if that says so | `false` | `false`, for either path | `false` if there is something at `to` already, if `from` is a directory, or if one path is on the card and the other in flash |
 | `fs.remove(path)` | `true`, for a file or an empty directory | `false` | `false` | `false` for a directory with something in it |
 | `fs.mkdir(path)` | `true`, also if the directory is there already | makes the directory | `false`: it makes one level and not the ones above | `false` if the path is a file |
-| `fs.exists(path)` | `true` for a file or a directory | `false` | `false` | |
+| `fs.exists(path)` | `true` for a file or a directory | `false` | `false` | `true` for a file that [cannot be opened](#a-read-that-comes-up-short), and if an error keeps the card from telling |
 | `fs.isDir(path)` | `true` | `false` | `false` | `false` for a file |
 | `fs.list(dir)` | an array of bare names, directories included, in no particular order | `null` | `null` | `null` for a file |
 
@@ -933,7 +933,11 @@ Everything but `list`, `read` and `size` returns a boolean, and `false` comes wi
 
 ### A read that comes up short
 
-A card with an error can give the first part of a file and then no more. `fs.read()` returns `null` then, as it does for a file that cannot be opened, and never that part: half of a list is a list too, and an app would go on with it, and save it, as if it were all. `fs.size(path)` tells the two reasons for `null` apart, since it is `null` for a file that is not there and a number for one that could not be read. An app that writes defaults when it finds no file should ask that first, and save nothing over a file that it could not read, as [`tasks.jsx`](../app/src/tasks.jsx) does.
+A card with an error can give the first part of a file and then no more. `fs.read()` returns `null` then, as it does for a file that cannot be opened, and never that part: half of a list is a list too, and an app would go on with it, and save it, as if it were all. `fs.size()` is no help there, since it is `null` too for a file that cannot be opened.
+
+**`fs.exists(path)` is how to ask whether there is a file, readable or not.** It looks the name up without opening anything, and is `false` only if the filesystem says that there is nothing. If it cannot say, because the card gives an error while it is asked, the answer is `true`. So an app that writes defaults when it finds no file should ask that first, and save nothing when the read gave `null` and `exists()` is `true`, as [`tasks.jsx`](../app/src/tasks.jsx) does. A folder of that name is `true` as well, and nothing can be saved there either.
+
+What no call can show is damage that the card does not report. If the folder itself reads as something else, without an error, the file is not in it, and `fs.exists()` is `false`.
 
 ### What a write promises
 

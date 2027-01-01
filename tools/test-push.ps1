@@ -46,7 +46,7 @@ $Says = @{
     eval      = '[js] %s: eval %s in %lu ms'
     repl      = '[repl] %s'
     noVm      = '[repl] no VM running'
-    noFolder  = '[fs] mkdir %s FAILED'
+    noFolder  = '[fs] mkdir %s%s FAILED'
 }
 foreach ($name in @($Says.Keys)) {
     # One literal that is a whole line: it ends in \n, or println() ends it.
@@ -307,7 +307,7 @@ try {
 
     # ---- a file that does not arrive
     Test-Push 'a failed write' @{ write = { param($b) Say unwritten $b.Dest }; start = $Silent; eval = $Silent } 5 'could not write' 'app-begin app-end'
-    Test-Push 'and one for want of a folder' @{ write = { param($b) (Say noFolder /apps), (Say unwritten $b.Dest) }; start = $Silent; eval = $Silent } 5 'could not write /apps/x.js: [fs] mkdir /apps FAILED' 'app-begin app-end'
+    Test-Push 'and one for want of a folder' @{ write = { param($b) (Say noFolder '' /apps), (Say unwritten $b.Dest) }; start = $Silent; eval = $Silent } 5 'could not write /apps/x.js: [fs] mkdir /apps FAILED' 'app-begin app-end'
     Test-Push 'an upload the board gave up on' @{ write = { Say aborted why }; start = $Silent; eval = $Silent } 5 'gave up on the upload' 'app-begin app-end'
     Test-Push 'what the script before did to the same path does not count' @{ upload = { param($b) (Say running $b.Dest), (Say eval $b.Dest ok 1), (Say fallback) }; write = { param($b) Say unwritten $b.Dest }; start = $Silent; eval = $Silent } 5 'could not write' 'app-begin app-end'
     Test-Push 'a damaged file' @{ write = $Damage } 2 'eval ok', 'MISMATCH', 'length   local 36  board 35' $Whole @{} 'verified'

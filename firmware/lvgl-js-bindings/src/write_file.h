@@ -21,6 +21,11 @@ constexpr size_t kJsvmFlashSector = 512;
 // left with the front of the new text and the end of the old one.
 bool jsvm_write_file(fs::FS &fs, const char *path, const char *data, size_t len, bool append, size_t sector);
 
+// False only if the filesystem says that there is nothing at this path. So it is true for a
+// file that cannot be opened, for a folder, and when an error keeps the filesystem from
+// telling. The path is as for jsvm_write_file().
+bool jsvm_may_exist(fs::FS &fs, const char *path);
+
 // Writes a file so that its path never leads to a part of it: under another name beside
 // it, which takes its place once it is whole. That needs room for both. Whatever stops it,
 // the old file is still there or the new one is, after jsvm_finish_files() at the latest.
@@ -36,5 +41,6 @@ bool jsvm_is_upload_name(const char *path);
 
 // For each jsvm_replace_file() in this directory that the power or an error cut off: puts
 // the new file in its place if the old one is gone, and removes it otherwise. Says so on
-// Serial. For a time when nothing is being written, which is the start of the board.
-void jsvm_finish_files(fs::FS &fs, const char *dir);
+// Serial, with the prefix in front of the path as above. For a time when nothing is being
+// written, which is the start of the board.
+void jsvm_finish_files(fs::FS &fs, const char *dir, const char *prefix);

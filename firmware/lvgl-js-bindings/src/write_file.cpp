@@ -8,6 +8,7 @@
 #include "write_file.h"
 
 #include <Arduino.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,6 +17,32 @@
 
 #include <algorithm>
 #include <vector>
+
+// The path as open() and stat() take it, for the caller to free. Null if the filesystem is
+// not mounted, or without memory: a script decides how long the path is.
+static char *full_path(fs::FS &fs, const char *path) {
+  const char *mount = fs.mountpoint();
+  if (!mount) return nullptr;
+  const size_t mount_len = strlen(mount);
+  char *full = static_cast<char *>(malloc(mount_len + strlen(path) + 1));
+  if (!full) return nullptr;
+  memcpy(full, mount, mount_len);
+  strcpy(full + mount_len, path);
+  return full;
+}
+
+// Not with the core's exists(), which opens the file, and so takes one that cannot be opened
+// for one that is not there. stat() only looks the name up, and says why it found none. FatFs
+// has ENOENT for a name or a folder that is not there, and EINVAL for a name that no file can
+// have. Anything else is an error on the way there.
+bool jsvm_may_exist(fs::FS &fs, const char *path) {
+  char *full = full_path(fs, path);
+  if (!full) return true;
+  struct stat st;
+  const bool gone = stat(full, &st) != 0 && (errno == ENOENT || errno == EINVAL);
+  free(full);
+  return !gone;
+}
 
 // Puts a text in the place of an old one, where both fit into the first sector of the file.
 // Emptying the file first and filling it again is seven sectors for FatFs: the directory
@@ -54,14 +81,8 @@ static bool write_in_place(const char *full, const char *data, size_t len, size_
 }
 
 bool jsvm_write_file(fs::FS &fs, const char *path, const char *data, size_t len, bool append, size_t sector) {
-  const char *mount = fs.mountpoint();
-  if (!mount) return false;
-  const size_t mount_len = strlen(mount);
-  // A script decides how long the path is, so this may not fit.
-  char *full = static_cast<char *>(malloc(mount_len + strlen(path) + 1));
+  char *full = full_path(fs, path);
   if (!full) return false;
-  memcpy(full, mount, mount_len);
-  strcpy(full + mount_len, path);
   bool ok = false;
   if (!append && len && write_in_place(full, data, len, sector, &ok)) {
     free(full);
@@ -130,7 +151,7 @@ bool jsvm_replace_file(fs::FS &fs, const char *path, const char *data, size_t le
   return fs.rename(over.c_str(), path);
 }
 
-void jsvm_finish_files(fs::FS &fs, const char *dir) {
+void jsvm_finish_files(fs::FS &fs, const char *dir, const char *prefix) {
   File d = fs.open(dir);
   // All of them first, since FAT gives no promise about a directory that changes while it
   // is read. By name alone, because opening each file would take long in a full directory.
@@ -146,7 +167,7 @@ void jsvm_finish_files(fs::FS &fs, const char *dir) {
     path.remove(path.length() - strlen(over ? kOver : kNew));
     const bool whole = over && !fs.exists(path.c_str());
     const bool ok = whole ? fs.rename(temp.c_str(), path.c_str()) : fs.remove(temp.c_str());
-    Serial.printf("[app] an upload to %s was cut off, %s%s\n", path.c_str(),
+    Serial.printf("[app] an upload to %s%s was cut off, %s%s\n", prefix, path.c_str(),
                   whole ? "putting the new file in place" : "removing what came of it", ok ? "" : " FAILED");
   }
 }
