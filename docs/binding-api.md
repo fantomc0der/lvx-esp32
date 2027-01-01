@@ -993,6 +993,7 @@ And what it takes in its own way:
 - **Upper and lower case are the same**, `É` and `é` or `Ж` and `ж` too, and a name keeps the case it was first written with. `ẞ` and `ß` are two names.
 - **A `\` is a `/`**, several of them are one, and dots and spaces at the end of a name are dropped. So `/D//F.` is `/d/f`.
 - **`fs.list()` gives a short name for one of more than 255 bytes**, such as `EEEEEE~2` for 128 times `é`. The file can be reached by either.
+- **An accent does not count in a short name.** With up to 8 characters, a dot and up to 3 more, `café.txt` and `cafe.txt` are one file, and so are `über.js` and `uber.js`: writing one writes over the other, and nothing is said. In a longer name, such as `café-list.txt`, it does count. An app that makes a name out of what a person typed is on the safe side with a name that always has more than 8 characters in front of the dot.
 
 `sys.launch()` and `sys.pin()` refuse a control character in the same way.
 

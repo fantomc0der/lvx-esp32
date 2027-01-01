@@ -614,7 +614,7 @@ if (storage) {
     ["(fs.write('/\\u00df', 't'), fs.exists('/\\u1e9e'))", "", "false", "+/\u00df=t"],
     ["(fs.write('/\\u0149', 't'), fs.exists('/\\u02bcn'))", "", "false", "+/\u0149=t"],
     ["(fs.write('/k', 't'), fs.exists('/\\u212a'))", "", "false", "+/k=t"],
-    ["(fs.write('/i', 't'), fs.exists('/\\u0131'))", "", "false", "+/i=t"],
+    ["(fs.write('/s', 't'), fs.exists('/\\u017f'))", "", "false", "+/s=t"],
     ["fs.append('/d//f.', 't')", "", "true", "-/d/f=text +/d/f=textt"],
     ["fs.rename('/D/F', '/E/N.')", "", "true", "-/d/f=text +/e/N=text"],
     ["fs.rename('/d/f', '/D/F')", "", "true", "-/d/f=text +/d/F=text"],

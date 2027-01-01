@@ -619,6 +619,9 @@ void a_path_that_would_be_cut() {
     boot(kLauncher, nullptr);
     put(file, old, *f);
     check_text("cut off: the filesystem here ends a path as the board's does", read("/apps/it.js\tx", *f) + read("/apps/it.js\x1f/x", *f) + names("/apps\n/x", *f) + names("/\x01x", *f).substr(0, 4), old + old + "it.js " + (f == &g_sd ? "app." : "apps"));
+    f->rename("/apps/it.js", "/apps/IT.js\tx");
+    check_text("cut off: and a new name too", names("/apps", *f), "IT.js ");
+    f->rename("/apps/IT.js", "/apps/it.js");
     for (const std::string &tail : {"\t"s, "\tx"s, "\x01x"s, "\x1f"s, "\0"s, "\0x"s}) {
       // A line on serial shows a path as far as C reads it.
       const std::string path = at + file + tail, shown = path.c_str();
@@ -634,6 +637,7 @@ void a_path_that_would_be_cut() {
     put(longest, old, *f);
     refused("rm of one that is a byte too long", "rm " + at + longest + "x\n", too_long, "x FAILED\n");
     check_text("cut off: a path of 1024 bytes is whole", read(longest.c_str(), *f), old);
+    check_text("cut off: and not the one of 1023", read(longest.substr(0, 1023).c_str(), *f), "");
     check_text("cut off: and the filesystem here cuts one that is longer", read((longest + "x").c_str(), *f), old);
     const size_t mark = host_serial_mark();
     send("rm " + at + longest + "\n");

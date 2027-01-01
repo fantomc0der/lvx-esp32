@@ -146,7 +146,8 @@ const NOT_ABSOLUTE = 'path must be absolute, e.g. "/apps/clock.js"';
 // with, a `\` is a `/`, several of them are one, and a dot or a space at the end of a name
 // is no part of it. So /D//F. is /d/f. There is no "." and no "..". A name has at most 255
 // units of UTF-16, those dots included. What the board does and this does not: it lists a name
-// of more than 255 bytes under a short one, such as "EEEEEE~2".
+// of more than 255 bytes under a short one, such as "EEEEEE~2", and it finds a file by its
+// short name too, which has no accents, so /café.txt is /cafe.txt there.
 //
 // Two methods are the test's, not the board's:
 //

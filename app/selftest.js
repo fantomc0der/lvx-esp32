@@ -1232,7 +1232,7 @@ check("a name has 255 units and a path 1024 bytes, and case does not count", () 
   is("255 units in pairs", there("\u{1f600}".repeat(127) + "x"), true);  // check-js-api: undrawable character on purpose
   is("256 units in pairs", there("\u{1f600}".repeat(128)), false);  // check-js-api: undrawable character on purpose
   is("a delete", there("a\x7fb"), false);  // check-js-api: undrawable character on purpose
-  for (const [a, b, same] of [["f", "F", true], ["\u00e9", "\u00c9", true], ["\u00ff", "\u0178", true], ["\u0436", "\u0416", true], ["\u00df", "\u1e9e", false], ["\u0149", "\u02bcn", false], ["k", "\u212a", false], ["i", "\u0131", false]]) {  // check-js-api: undrawable character on purpose
+  for (const [a, b, same] of [["f", "F", true], ["\u00e9", "\u00c9", true], ["\u00ff", "\u0178", true], ["\u0436", "\u0416", true], ["\u00df", "\u1e9e", false], ["\u0149", "\u02bcn", false], ["k", "\u212a", false], ["s", "\u017f", false]]) {  // check-js-api: undrawable character on purpose
     fs.write(d + "/" + a, "n");
     is(`${escape(a)} as ${escape(b)}`, fs.exists(d + "/" + b), same);
     fs.remove(d + "/" + a);
@@ -1250,6 +1250,21 @@ check("a name has 255 units and a path 1024 bytes, and case does not count", () 
 });
 
 await pause();
+
+// FatFs compares the short names as well, and those have no accents. tools/lv-mock.mjs does not.
+check("a short name with an accent is the one without", () => {
+  if (!fs.available()) return new Skip("no storage");
+  const d = "/selftest-names", said = [];
+  fs.mkdir(d);
+  for (const [a, b] of [["cafe.txt", "caf\u00e9.txt"], ["\u00fcber.js", "uber.js"], ["i", "\u0131"], ["cafebabe1", "caf\u00e9babe1"]]) {  // check-js-api: undrawable character on purpose
+    fs.write(d + "/" + a, "old");
+    fs.write(d + "/" + b, "new");
+    said.push(fs.read(d + "/" + a));
+    fs.remove(d + "/" + a);
+    fs.remove(d + "/" + b);
+  }
+  return said.join() === "new,new,new,old" && fs.remove(d) || said.join();
+});
 
 // Three things go through the filesystem in parts: a text, what is added to it, and the read.
 check("fs.write and fs.append store a long text whole", () => {

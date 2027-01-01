@@ -106,7 +106,8 @@ static std::u16string in_upper_case(const std::string &text) {
 }
 
 // The board's card and its flash were asked what becomes of each of these. What they do and
-// this does not: a name of more than 255 bytes is listed there under a short one, "EEEEEE~2".
+// this does not: a name of more than 255 bytes is listed there under a short one, "EEEEEE~2",
+// and a file is found by its short name too, which has no accents: /café.txt is /cafe.txt.
 std::string FS::place(const char *raw, bool anew) const {
   const std::string path(raw, strnlen(raw, kMaxPath));
   raw = path.c_str();
