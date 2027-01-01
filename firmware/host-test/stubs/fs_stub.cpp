@@ -119,13 +119,13 @@ File FS::open(const char *path, const char *mode) {
   if (!writing) {
     if (is_directory(p)) return File(this, p, true, nullptr, false);
     auto it = files_.find(p);
-    if (it == files_.end() || refuse_open_) return File();
+    if (it == files_.end() || refuses(p)) return File();
     return File(this, p, false, &it->second, false);
   }
 
   // Writing to a directory path fails, as it does on a real filesystem, and so does writing
   // under one that is not there.
-  if (is_directory(p) || !has_directory(p) || refuse_open_) return File();
+  if (is_directory(p) || !has_directory(p) || refuses(p)) return File();
   if (mode[0] == 'w') files_[p].clear();
   return File(this, p, false, &files_[p], append);
 }
@@ -171,7 +171,7 @@ void FS::host_clear() {
   fail_close_ = false;
   fail_remove_ = false;
   fail_stat_ = false;
-  refuse_open_ = false;
+  host_refuse_open(false);
   fail_lookup_ = 0;
   fail_rename_ = 0;
   read_limit_ = SIZE_MAX;
@@ -197,7 +197,7 @@ const char *FS::mountpoint() {
 
 int FS::host_open(const std::string &path, int flags) {
   const std::string p = normalize(path.c_str());
-  if (refuse_open_) return -1;
+  if (refuses(p)) return -1;
   if (is_directory(p) || (!files_.count(p) && !((flags & O_CREAT) && has_directory(p)))) return -1;
   if (((flags & O_TRUNC) || !files_.count(p)) && !may_change()) return -1;
   if (flags & O_TRUNC) files_[p].clear();

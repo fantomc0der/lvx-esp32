@@ -14,6 +14,8 @@
 
 #include <cerrno>
 #include <cmath>
+#include <fstream>
+#include <sstream>
 
 #include "stubs/FS.h"
 #include "stubs/Preferences.h"
@@ -668,6 +670,82 @@ void fs_write_over_a_file() {
   check_eq("fs: a sector of flash whose size is not known is taken for the smallest", static_cast<int>(kJsvmFlashSector), 512);
 }
 
+// The example under "A file that is replaced as a whole" in the docs, on what fs.write() does
+// with more than a sector: each way that a save can fail, and what the next start reads then.
+void the_file_in_the_docs_that_is_replaced_as_a_whole() {
+  std::ifstream file(BINDING_API_PATH);
+  std::stringstream doc;
+  doc << file.rdbuf();
+  const std::string text = doc.str();
+  const size_t heading = text.find("\n### A file that is replaced as a whole\n");
+  const size_t from = heading == std::string::npos ? heading : text.find("```js\n", heading);
+  const size_t to = from == std::string::npos ? from : text.find("\n```", from);
+  if (to == std::string::npos) return bad("whole: it is in the docs", "no js block under the heading");
+  const std::string code = text.substr(from + 6, to - from - 6) +
+                           "\nconst old = 'o'.repeat(600), next = 'n'.repeat(700);"
+                           "const name = t => t === null ? 'none' : t === old ? 'old' : t === next ? 'new' : t === '' ? 'empty' : 'part';"
+                           "const all = () => name(fs.read('/f')) + '/' + name(fs.read('/f.new'));";
+  jsvm_set_filesystem(&g_sd, &g_flash);
+  const auto run = [&](const std::string &js) {
+    const size_t mark = host_serial_mark();
+    if (!run_script((code + js).c_str())) bad("whole: it evaluates", js);
+    jsvm_stop();
+    host_settle();
+    const std::string got = host_serial_since(mark);
+    const size_t at = got.find("is=");
+    return at == std::string::npos ? got : got.substr(at + 3, got.find('\n', at) - at - 3);
+  };
+  const auto lay = [&](bool there) {
+    g_sd.host_clear();
+    if (there) run("fs.write('/f', old);");
+  };
+  const std::string save = "console.log('is=' + replaceFile('/f', next) + ' ' + all());";
+  const std::string plain = "console.log('is=' + fs.write('/f', next) + ' ' + all());";
+  const std::string begin = "console.log('is=' + name(readWhole('/f')) + ' ' + all());";
+
+  // The power goes after every number of changes.
+  const char *const kLeft[] = {"old/none", "old/empty", "old/new", "none/new", "new/none", "new/none"};
+  const char *const kRead[] = {"old old/none", "old old/none", "old old/none", "new new/none", "new new/none", "new new/none"};
+  for (size_t changes = 0; changes < 6; changes++) {
+    const std::string name = "whole: the power goes after " + std::to_string(changes) + " changes, ";
+    lay(true);
+    g_sd.host_cut_after(changes);
+    check_left(name + "the save", run(save), std::string(changes >= 4 ? "true " : "false ") + kLeft[changes]);
+    g_sd.host_cut_after(SIZE_MAX);
+    check_left(name + "the next start", run(begin), kRead[changes]);
+  }
+
+  // A card with room for a part of the new text beside the old one, and what a plain
+  // fs.write() makes of one without room for more.
+  lay(true);
+  g_sd.host_set_capacity(1000);
+  check_left("whole: a full card", run(save), "false old/none");
+  check_left("whole: a full card, the next start", run(begin), "old old/none");
+  g_sd.host_set_capacity(650);
+  check_left("whole: a plain write on a full card", run(plain), "false part/none");
+  lay(true);
+  g_sd.host_cut_after(1);
+  check_left("whole: a plain write that gets no further than emptying the file", run(plain), "false empty/none");
+  lay(true);
+  g_sd.host_refuse_open();
+  check("whole: a plain write that cannot open the file says so", run(plain).rfind("false", 0) == 0);
+  g_sd.host_refuse_open(false);
+  check_left("whole: and leaves it", run("console.log('is=' + all());"), "old/none");
+  lay(true);
+  g_sd.host_fail_close();
+  check_left("whole: a save that cannot close it", run(save), "false old/none");
+  lay(true);
+  g_sd.host_fail_remove();
+  check_left("whole: an old file that does not go", run(save), "false old/new");
+  lay(true);
+  g_sd.host_fail_rename();
+  check_left("whole: a rename that fails", run(save), "false none/new");
+  check_left("whole: and the save after it", run(save), "true new/none");
+  lay(false);
+  check_left("whole: the first save", run(save), "true new/none");
+  g_sd.host_clear();
+}
+
 // Half of a text is a text too, and an app would go on with it as if it were all.
 void fs_read_that_comes_up_short() {
   g_sd.host_clear();
@@ -1061,6 +1139,7 @@ int main() {
   fs_without_a_filesystem_throws();
   fs_write_says_when_a_text_is_not_stored();
   fs_write_over_a_file();
+  the_file_in_the_docs_that_is_replaced_as_a_whole();
   fs_read_that_comes_up_short();
   fs_exists_of_a_file_that_cannot_be_opened();
   fs_size_and_rename();

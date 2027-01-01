@@ -1854,6 +1854,64 @@ it("a failure can be one path's, can throw, and the latest wins", () => {
   throws(() => fs.fail("wirte"), Error, 'no fs call named "wirte"');
 });
 
+it("a write that fails can have stored a part of the text", () => {
+  const fs = makeFs({ "/a": "old", "/b": "old" });
+  const undo = [fs.fail("write", { part: 2 }), fs.fail("append", { part: 1 })];
+  eq([fs.write("/a", "text"), fs.read("/a"), fs.append("/b", "+-"), fs.read("/b")], [false, "te", false, "old+"]);
+  eq([fs.write("/new", "text"), fs.list("/").sort(), fs.write("/d/a", "text"), fs.exists("/d/a")], [false, ["a", "b", "new"], false, false], "a new file, and one that cannot be made");
+  for (const f of undo) f();
+  const mend = fs.fail("write", { part: 0, error: new Error("power cut") });
+  throws(() => fs.write("/a", "text"), Error, "power cut");
+  eq(fs.read("/a"), "", "emptied, and the power gone");
+  mend();
+  eq([fs.write("/a", "text"), fs.read("/a")], [true, "text"], "once undone");
+  throws(() => fs.fail("rename", { part: 1 }), Error, "rename() stores no part of a text");
+});
+
+it("the file in the binding reference that is replaced as a whole always leaves one text to read", () => {
+  const code = docExample("### A file that is replaced as a whole");
+  eq(readFileSync("app/src/tasks.jsx", "utf8").includes("\n" + code), true, "the tasks app has the same two functions");
+  const P = "/s.txt", BESIDE = P + ".new", cut = new Error("power cut");
+  const start = files => {
+    const fs = makeFs(files);
+    return { fs, files, ...new Function("fs", code + "\nreturn { readWhole, replaceFile };")(fs) };
+  };
+  // Saves "new" over what is there with one call failing. Returns the answer, what is there
+  // then, what the next start reads, and what is there after that.
+  const use = (files, ...failure) => {
+    const { fs, replaceFile } = start(files);
+    if (failure.length) fs.fail(...failure);
+    let said;
+    try { said = replaceFile(P, "new"); } catch (e) { if (e !== cut) throw e; said = "cut"; }
+    const then = { ...files };
+    return [said, then, start(files).readWhole(P), files];
+  };
+  const old = () => ({ [P]: "old" }), whole = { [P]: "new" };
+  eq(use(old()), [true, whole, "new", whole], "a save that works leaves one file");
+  eq(use({}), [true, whole, "new", whole], "the first one");
+  for (const part of [undefined, 0, 2]) {
+    eq(use(old(), "write", { part }), [false, old(), "old", old()], `a write that fails after ${part}`);
+    eq(use({}, "write", { part }), [false, {}, null, {}], `the first one that fails after ${part}`);
+  }
+  eq(use(old(), "remove", { path: P }), [false, { [P]: "old", [BESIDE]: "new" }, "old", old()], "an old file that does not go");
+  eq(use(old(), "rename"), [false, { [BESIDE]: "new" }, "new", whole], "a rename that fails");
+  eq(use(old(), "write", { part: 2, error: cut }), ["cut", { [P]: "old", [BESIDE]: "ne" }, "old", old()], "the power goes in the write");
+  eq(use(old(), "remove", { error: cut }), ["cut", { [P]: "old", [BESIDE]: "new" }, "old", old()], "before the old file goes");
+  eq(use(old(), "rename", { error: cut }), ["cut", { [BESIDE]: "new" }, "new", whole], "before the new one has its name");
+
+  // The one beside the path is the only copy, and stays that until it has its name.
+  const only = () => ({ [BESIDE]: "only" });
+  eq(use(only()), [true, whole, "new", whole], "a save after a rename that failed");
+  eq(use(only(), "write", { part: 2 }), [false, { [P]: "only" }, "only", { [P]: "only" }], "and one that fails as well");
+  eq(use(only(), "rename"), [false, only(), "only", { [P]: "only" }], "and one that cannot give it its name");
+  const { fs, files, readWhole } = start(only());
+  fs.fail("rename");
+  eq([readWhole(P), files], [null, only()], "nor does a start that cannot lose it");
+  const shut = start({ [P]: "old", [BESIDE]: "new" });
+  shut.fs.fail("read");
+  eq([shut.readWhole(P), shut.files], [null, { [P]: "old", [BESIDE]: "new" }], "a file that cannot be read costs nothing");
+});
+
 it("a read over the firmware's cap throws, counted in bytes", () => {
   const src = readFileSync("firmware/lvgl-js-bindings/src/bindings_fs.cpp", "utf8");
   const cap = Number(src.match(/kMaxRead = (\d+) \* 1024;/)[1]) * 1024;

@@ -101,12 +101,15 @@ const MAX_READ = 256 * 1024;   // kMaxRead in bindings_fs.cpp
 //
 // Two methods are the test's, not the board's:
 //
-//   fail(method, { path, error })   makes that call fail, for one path or, with
+//   fail(method, { path, error, part })   makes that call fail, for one path or, with
 //     none given, for all of them. It returns what the board returns for a
 //     refusal (REFUSED above) and does nothing, or throws `error` if there is
 //     one. The latest matching fail() wins. Returns a function that undoes it.
 //     fail("open") is a file that is there and cannot be opened: every call that opens
 //     it fails, and exists() still says that it is there.
+//     With `part`, a write() or append() that fails has stored so many characters of the
+//     text first, as on a full card: write() has emptied the file by then. With `error` too
+//     that is the power going in the middle of it.
 //   unmount()   no card and no flash: available() is false and the rest throw.
 export function makeFs(files = {}, dirs = {}) {
   let mounted = true;
@@ -201,9 +204,10 @@ export function makeFs(files = {}, dirs = {}) {
     dirs,
     available: () => mounted,
     unmount: () => { mounted = false; },
-    fail: (method, { path, error } = {}) => {
+    fail: (method, { path, error, part } = {}) => {
       if (!(method in REFUSED) && method !== "open") throw new Error(`fs.fail: no fs call named "${method}"`);
-      const f = { method, path, error };
+      if (part !== undefined && method !== "write" && method !== "append") throw new Error(`fs.fail: ${method}() stores no part of a text`);
+      const f = { method, path, error, part };
       failures.push(f);
       return () => {
         const at = failures.indexOf(f);
@@ -217,6 +221,7 @@ export function makeFs(files = {}, dirs = {}) {
       const fails = f => f.method === method || (f.method === "open" && OPENS.includes(method) && p in files);
       const f = failures.findLast(f => fails(f) && (f.path === undefined || f.path === p));
       if (!f) return calls[method](p, ...rest);
+      if (f.part !== undefined) calls[method](p, String(rest[0]).slice(0, f.part));
       if (f.error) throw f.error;
       return REFUSED[method];
     };

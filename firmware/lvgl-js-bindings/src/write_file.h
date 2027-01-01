@@ -29,8 +29,10 @@ bool jsvm_may_exist(fs::FS &fs, const char *path);
 // Writes a file so that its path never leads to a part of it: under another name beside
 // it, which takes its place once it is whole. That needs room for both. Whatever stops it,
 // the old file is still there or the new one is, after jsvm_finish_files() at the latest.
-// Changes nothing if a folder has the path or one of the other names, and says so on Serial,
-// with the prefix in front of the path of that folder: "flash:", or "" for the card.
+// Changes nothing if a folder has the path or one of the other names, or if there is a file
+// at the path and it, or what an earlier one left to replace it, cannot be opened. Says so on
+// Serial, with the prefix in front of the path of what is in the way: "flash:", or "" for
+// the card.
 bool jsvm_replace_file(fs::FS &fs, const char *path, const char *data, size_t len, const char *prefix);
 
 // Whether this is a name that jsvm_replace_file() gives a file for as long as it is not done.
