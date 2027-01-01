@@ -684,6 +684,8 @@ void a_path_that_leads_to_another() {
     refused("an upload to the other folder", upload(at + dir + "/new.js", "1;"), failed(dir + "/new.js"), taken);
     refused("an upload to a folder below it", upload(at + dir + "/more/new.js", "1;"), failed(dir + "/more/new.js"), taken);
     refused("an upload with a slash", upload(at + there + "/", "1;"), failed(there + "/"), slash);
+    refused("a new upload with a slash", upload(at + "/apps/new.js/", "1;"), failed("/apps/new.js/"), slash);
+    refused("an upload to a folder with a slash", upload(at + "/apps/", "1;"), failed("/apps/"), slash);
     refused("rm", "rm " + at + other + "\n", "[fs] rm " + at + other + " FAILED\n");
     refused("rm in the other folder", "rm " + at + dir + "/" + there.substr(6) + "\n", "[fs] rm " + at + dir + "/" + there.substr(6) + " FAILED\n");
     refused("rm with a slash", "rm " + at + there + "/\n", "[fs] rm " + at + there + "/ FAILED\n");
