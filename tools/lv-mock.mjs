@@ -768,7 +768,6 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
       parent.waiting = null;
       parent.kids.splice(at, 1);
       destroy(w);
-      closeListOutOfSight();
       return undefined;
     };
 
@@ -903,7 +902,6 @@ export function makeLv({ size = { w: 320, h: 172 }, bounds = () => null } = {}) 
   function destroy(w) {
     w.dead = true;
     if (pressed === w) pressed = null;
-    if (listOf === w) listOf = null;
     stats.deleted++;
     for (const k of w.kids) destroy(k);
     w.kids = [];

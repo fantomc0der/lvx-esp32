@@ -2232,7 +2232,6 @@ static void tab_delete(lv_obj_t *tabview, lv_obj_t *page) {
   lv_obj_delete(page);
   lv_tabview_set_active(tabview, active, LV_ANIM_OFF);
   lv_obj_set_user_data(tabview, nullptr);
-  close_list_out_of_sight();
 }
 
 // widget.delete() — delete this one widget and its subtree, and for a tab page its
