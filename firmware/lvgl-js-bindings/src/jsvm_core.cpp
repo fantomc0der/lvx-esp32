@@ -260,8 +260,10 @@ static void report_error(JSValue error, bool rejected) {
   // Putting an error into words can call functions of the script's, which takes stack. The
   // time that is left for it, if any, is that of the call that threw.
   JS_SetMaxStackSize(g_rt, g_script_stack);
+  // A call that threw can be past its time and is still put into words. A rejection has the
+  // time of the call that says it, so a reason whose text goes on for ever is ended.
   const bool was_reporting = g_reporting;
-  g_reporting = true;
+  if (!rejected) g_reporting = true;
   const char *msg = JS_ToCString(jsvm_ctx, error);
   Serial.printf(rejected ? "[js] ERROR: a promise was rejected and nothing handled it: %s\n" : "[js] ERROR: %s\n",
                 msg ? msg : "(unprintable)");
