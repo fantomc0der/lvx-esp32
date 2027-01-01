@@ -3,12 +3,12 @@
 # What this compiles: LVGL 9.5.0 (fetched, pinned to the version the board is
 # verified against), the vendored quickjs-ng, and firmware/lvgl-js-bindings/src,
 # against the Arduino stubs in stubs/. What it produces: one test binary per
-# suite under tests/, all built with -fsanitize=address,undefined.
+# suite under tests/, all but test_depth_levels built with -fsanitize=address,undefined.
 #
 # Scope: the suites run with JSVM_WITH_WIFI=0 except test_wifi, which links a second
 # build of the layer with the module in it, test_lvgl_memory links a third that uses
-# LVGL's own heap, and test_memory_arenas a fourth with an engine that ASan does not see
-# into. WiFi.h, HTTPClient.h and
+# LVGL's own heap, test_memory_arenas a fourth with an engine that ASan does not see
+# into, and test_depth_levels a fifth without any sanitizer. WiFi.h, HTTPClient.h and
 # NetworkClientSecure.h are stubbed only as far as fetch() and wifi.save() need to be
 # called, since nothing about a network can be tested here. sys and fs are compiled
 # in, because their stubs are small and real. So is wifi_retry.h, the module's retry
@@ -98,7 +98,9 @@ set_source_files_properties(${lvgl_SOURCE_DIR}/src/widgets/roller/lv_roller.c
 # Under ASan the engine takes every block from the allocator by itself. host_quickjs_arenas
 # is without ASan, so that it takes the small ones from pages of its own, as on the board:
 # the allocator hooks then see the large ones only.
-foreach(lib host_quickjs host_quickjs_arenas)
+#
+# host_quickjs_bare has no sanitizer at all, for test_depth_levels, which measures the stack.
+foreach(lib host_quickjs host_quickjs_arenas host_quickjs_bare)
   add_library(${lib} STATIC
     ${QUICKJS_DIR}/quickjs.c
     ${QUICKJS_DIR}/libregexp.c
@@ -114,6 +116,7 @@ endforeach()
 # every source there; here only QuickJS needs it). See engine-notes.md, Trap 5.
 target_compile_options(host_quickjs PRIVATE -w -fno-strict-aliasing)
 target_compile_options(host_quickjs_arenas PRIVATE -w -fno-strict-aliasing -fno-sanitize=address)
+target_compile_options(host_quickjs_bare PRIVATE -w -fno-strict-aliasing -fno-sanitize=all)
 
 # ---- the binding layer + stubs ---------------------------------------------
 # jsvm_app.cpp, the supervisor, is in test_app, in test_remote for the serial commands that
@@ -138,9 +141,11 @@ add_library(host_bindings STATIC ${HOST_BINDINGS_SOURCES})
 add_library(host_bindings_wifi STATIC ${HOST_BINDINGS_SOURCES} ${BINDINGS_DIR}/bindings_wifi.cpp)
 add_library(host_bindings_heap STATIC ${HOST_BINDINGS_SOURCES})
 add_library(host_bindings_arenas STATIC ${HOST_BINDINGS_SOURCES})
+add_library(host_bindings_bare STATIC ${HOST_BINDINGS_SOURCES})
 target_compile_definitions(host_bindings PUBLIC JSVM_WITH_WIFI=0)
 target_compile_definitions(host_bindings_heap PUBLIC JSVM_WITH_WIFI=0)
 target_compile_definitions(host_bindings_arenas PUBLIC JSVM_WITH_WIFI=0)
+target_compile_definitions(host_bindings_bare PUBLIC JSVM_WITH_WIFI=0)
 target_compile_definitions(host_bindings_wifi PUBLIC JSVM_WITH_WIFI=1)
 # -Wall -Wextra, so "third-party built quietly, ours not" is actually true rather
 # than everything being built with Ubuntu's bare defaults.
@@ -153,14 +158,18 @@ target_compile_definitions(host_bindings_wifi PUBLIC JSVM_WITH_WIFI=1)
 #
 # Not -Werror either: the binding layer targets a 32-bit machine, so a host warning
 # about width is information rather than grounds to fail a build.
-foreach(lib host_bindings host_bindings_wifi host_bindings_heap host_bindings_arenas)
+foreach(lib host_bindings host_bindings_wifi host_bindings_heap host_bindings_arenas host_bindings_bare)
   target_compile_options(${lib} PRIVATE -Wall -Wextra -Wno-unused-parameter)
   # The C library here advises against readdir_r(), which is the better one in ESP-IDF's.
   set_source_files_properties(${BINDINGS_DIR}/fat_path.cpp PROPERTIES COMPILE_OPTIONS -Wno-deprecated-declarations)
   # Not part of -fsanitize=undefined, and scripts hand the layer doubles: a NaN or an
   # out-of-range number cast to an int without a check gives whatever the CPU does,
   # which is not the same here as on the ESP32.
-  target_compile_options(${lib} PRIVATE -fsanitize=float-cast-overflow)
+  if(lib STREQUAL host_bindings_bare)
+    target_compile_options(${lib} PRIVATE -fno-sanitize=all)
+  else()
+    target_compile_options(${lib} PRIVATE -fsanitize=float-cast-overflow)
+  endif()
   target_include_directories(${lib} PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/stubs
@@ -170,6 +179,8 @@ foreach(lib host_bindings host_bindings_wifi host_bindings_heap host_bindings_ar
     target_link_libraries(${lib} PUBLIC host_quickjs lvgl_heap)
   elseif(lib STREQUAL host_bindings_arenas)
     target_link_libraries(${lib} PUBLIC host_quickjs_arenas lvgl)
+  elseif(lib STREQUAL host_bindings_bare)
+    target_link_libraries(${lib} PUBLIC host_quickjs_bare lvgl)
   else()
     target_link_libraries(${lib} PUBLIC host_quickjs lvgl)
   endif()
@@ -198,13 +209,20 @@ enable_testing()
 # test_runaway_arenas is test_runaway once more, with the engine that has its own pages.
 # Under ASan every small allocation goes through a hook that looks at the time, which would
 # hide a native function that does not ask for it.
+#
+# test_depth_levels is test_depth with nothing of it, the engine or the layer under a sanitizer,
+# so that a C frame is as large beside one of JavaScript as it is on the board.
 foreach(suite test_ownership test_props test_reentrancy test_reuse test_reload test_exit test_runaway
         test_runaway_arenas test_timers test_app test_remote
-        test_modules test_wifi test_wifi_retry test_depth test_degenerate test_lvgl_memory
+        test_modules test_wifi test_wifi_retry test_depth test_depth_levels test_degenerate test_lvgl_memory
         test_memory test_memory_arenas test_screen test_rejections)
   if(suite STREQUAL test_runaway_arenas)
     add_executable(${suite} tests/test_runaway.cpp)
     target_compile_definitions(${suite} PRIVATE SUITE="test_runaway_arenas")
+  elseif(suite STREQUAL test_depth_levels)
+    add_executable(${suite} tests/test_depth.cpp)
+    target_compile_options(${suite} PRIVATE -fno-sanitize=all)
+    target_compile_definitions(${suite} PRIVATE DEPTH_LEVELS=1)
   else()
     add_executable(${suite} tests/${suite}.cpp)
   endif()
@@ -217,6 +235,8 @@ foreach(suite test_ownership test_props test_reentrancy test_reuse test_reload t
     target_link_libraries(${suite} PRIVATE host_bindings_heap)
   elseif(suite MATCHES "_arenas$")
     target_link_libraries(${suite} PRIVATE host_bindings_arenas)
+  elseif(suite STREQUAL test_depth_levels)
+    target_link_libraries(${suite} PRIVATE host_bindings_bare)
   else()
     target_link_libraries(${suite} PRIVATE host_bindings)
   endif()

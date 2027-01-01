@@ -49,7 +49,7 @@ What you can delete, and which CI check reads each file:
 | `app/apps/{vitals,weather}.js` and their `src/*.jsx` | Demos | No. | `test-parity.mjs` (`vitals`, `weather`, `weather/offline`, `weather/failed`) |
 | `app/apps/tasks.js` and `src/tasks.jsx` | Demo | No. | `test-ui.mjs` (its end-to-end cases) |
 | `app/ui-selftest.js` and `src/ui-selftest.jsx` | On-board test of the JSX runtime | Only if you change the runtime. | `build-app.mjs --check`, if only one of the pair goes |
-| `app/depth-probe.js` and `src/depth-probe.jsx` | Measures how deep a component tree can nest | Only if you change the runtime or the firmware. | `test_depth` in the host build |
+| `app/depth-probe.js` and `src/depth-probe.jsx` | Measures how deep a component tree can nest | Only if you change the runtime or the firmware. | `test_depth_levels` in the host build |
 | `app/selftest.js`, `app/engine-probe.js` | On-board tests of the bindings and the engine | Only if you change the firmware. | Nothing beyond the syntax and binding checks every script gets |
 | `app/drive-check.js` | The widgets that [`tools/drive-check.ps1`](docs/build-and-deploy.md#checking-what-a-finger-does) touches on a board | Only if you change the firmware. | The same |
 

@@ -241,3 +241,9 @@ jobs:
       # trace is the whole value of the job when something breaks.
       - name: Run the suites under ASan
         run: ctest --test-dir firmware/host-test/.build --output-on-failure
+
+      # ctest says nothing of a suite that passes, and this is to be seen shrinking.
+      # docs/host-test.md says what to do about it, under test_depth_levels.
+      - name: How much stack is left
+        if: success() || failure()
+        run: grep -hE "^(PASS|FAIL) STACK" firmware/host-test/.build/Testing/Temporary/LastTest.log
