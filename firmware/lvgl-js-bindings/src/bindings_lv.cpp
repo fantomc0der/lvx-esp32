@@ -1872,6 +1872,8 @@ static JSValue js_widget_set(JSContext *ctx, JSValueConst this_val, int argc, JS
     if (!read_props(ctx, argv[0], cls, &p)) return JS_EXCEPTION;
     lv_obj_t *obj = jsvm_arg_widget(ctx, this_val, cls);
     if (!obj || !jsvm_lvgl_room(ctx, JsvmLvglUse::kChange, bytes_for(p, cls, obj))) return JS_EXCEPTION;
+    // To show a widget again LVGL writes to what the widget is in, and the screen is in nothing.
+    if (obj == lv_screen_active()) p.hidden.given = false;
     apply_props(obj, p);
   }
   return JS_DupValue(ctx, this_val);

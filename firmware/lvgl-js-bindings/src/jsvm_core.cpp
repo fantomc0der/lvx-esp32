@@ -1139,7 +1139,6 @@ void jsvm_stop() {
   lv_obj_remove_style_all(screen);
   lv_theme_apply(screen);
   lv_obj_add_flag(screen, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE));
-  lv_obj_remove_flag(screen, LV_OBJ_FLAG_HIDDEN);
 
   // Whatever remains was bound to the screen object itself, which
   // lv_obj_clean() does not delete. Detach and release it explicitly.
@@ -1156,6 +1155,8 @@ void jsvm_stop() {
     // One that has lifted may have thrown the screen object, which LVGL goes on scrolling.
     if (lv_obj_t *thrown = lv_indev_get_scroll_obj(in)) lv_indev_reset(in, thrown);
   }
+  // LVGL leaves the screen object focused and hovered after a touch.
+  lv_obj_remove_state(screen, LV_STATE_ANY);
 
   JS_FreeContext(jsvm_ctx);
   JS_FreeRuntime(g_rt);

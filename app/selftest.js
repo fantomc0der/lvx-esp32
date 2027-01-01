@@ -67,6 +67,7 @@ if (cameBack) return finish(cameBack);
 let levelAtStart = null;
 try { levelAtStart = sys.backlight(); } catch (e) {}
 
+const screenAtStart = screenLooks();
 const scr = lv.screen().set({ bg: "#101418" });
 lv.label(scr, { align: "top-mid", y: 4, font: 16, text: "selftest running" });
 
@@ -1689,14 +1690,23 @@ function summarize(pass, fail, skips) {
   });
 }
 
+// Where the screen is and where it puts what is on it, which its place, padding, border, font
+// and layout all change. Nothing can read its colors or its flags.
+function screenLooks() {
+  const screen = lv.screen(), on = [lv.label(screen, { text: "a" }), lv.box(screen, { w: "50%", h: "50%" })];
+  const looks = JSON.stringify([screen, ...on].map(w => w.bounds()));
+  on.forEach(w => w.delete());
+  return looks;
+}
+
 // The last checks are about what one app leaves the next, so the next one has to
 // make them: a script written here from the source of the function below, which is
-// why that uses nothing from outside itself but summarize(). It removes its own
+// why that uses nothing from outside itself but summarize() and screenLooks(). It removes its own
 // file, so a reload after it finds nothing and falls back to the launcher.
 //
 // Then that one hangs, which the firmware has to end. The launcher comes up in its place,
 // and if this script is that, it finds HUNG and makes the checks that are left.
-function nextApp(path, log, hung, wanted, pass, fail, skips) {
+function nextApp(path, log, hung, wanted, looked, pass, fail, skips) {
   const is = (name, got, want) => {
     if (got === want) { pass++; console.log("PASS " + name); }
     else { fail++; console.log(`FAIL ${name}: got ${got}, wanted ${want}`); }
@@ -1709,6 +1719,7 @@ function nextApp(path, log, hung, wanted, pass, fail, skips) {
   const started = sys.uptime();
   fs.remove(path);
   reads("an app starts at the board's backlight level, not the last app's", wanted);
+  is("and with a screen that has nothing of the last app's", screenLooks(), looked);
   sys.backlight(55);
   const t = lv.timer(50, () => {
     t.stop();
@@ -1756,9 +1767,17 @@ function finish(left) {
 }
 
 function switchApps() {
+  // LVGL lays nothing out on a screen that is hidden. This never asks for `hidden: false`,
+  // which restarts the board if LVGL has one.
+  check("the screen cannot be hidden", () => {
+    scr.set({ hidden: true });
+    const box = lv.box(scr, { w: 40, h: 20 }), { w } = box.bounds();
+    box.delete();
+    return w === 40 || w;
+  });
   const hung = new Error().stack.includes("/app.js:") ? HUNG : null;
-  const args = [NEXT_APP, EXIT_LOG, hung, levelAtStart, pass, fail, skips].map(a => JSON.stringify(a));
-  const source = `${summarize}\n${nextApp}\nnextApp(${args});\n// \0\nglobalThis.behindNul = true;\n`;
+  const args = [NEXT_APP, EXIT_LOG, hung, levelAtStart, screenAtStart, pass, fail, skips].map(a => JSON.stringify(a));
+  const source = `${summarize}\n${screenLooks}\n${nextApp}\nnextApp(${args});\n// \0\nglobalThis.behindNul = true;\n`;
   if (!fs.available() || !fs.write(NEXT_APP, source) || fs.read(NEXT_APP) !== source) {
     check("what one app leaves the next", () => new Skip("no storage to put a second app on"));
     summarize(pass, fail, skips);
@@ -1784,6 +1803,7 @@ function switchApps() {
     lv.label(lv.screen(), { text: "late" });
     say("first");
   });
+  scr.set({ x: 9, y: 7, pad: 12, border: 3, font: 28, flex: "column", hidden: true });
   sys.launch(NEXT_APP);
 }
 

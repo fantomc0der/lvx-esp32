@@ -131,6 +131,20 @@ it("index(n) counts back from the end and ignores what is out of range", () => {
   throws(() => l.index({ valueOf() { l.delete(); return 0; } }), TypeError, "widget has been deleted");
 });
 
+it("the screen cannot be hidden, and what is on it can", () => {
+  const { lv, screen, fire } = makeLv(), heard = [];
+  const b = lv.button(screen, {}).on("press", () => heard.push("press")).on("release", () => heard.push("release"));
+  fire(b, "press");
+  eq(lv.screen().set({ hidden: true, bg: "#101418" }).index(), -1, "it is taken");
+  eq(Object.keys(screen.props), ["bg"], "and ignored, but for what came with it");
+  fire(b, "release");
+  eq(heard, ["press", "release"], "a finger on it goes on");
+  lv.screen().set({ hidden: false });
+  eq(Object.keys(screen.props), ["bg"], "false is ignored too");
+  b.set({ hidden: true });
+  throws(() => fire(b, "click"), Error, "a finger cannot reach this button");
+});
+
 const shown = ({ dump, shownTab }, tv) =>
   dump().split("\n").slice(1, -1).map(s => s.match(/name="(.*)"/)[1]).join("") + " " + (shownTab(tv)?.id ?? null);
 
@@ -1509,7 +1523,7 @@ it("a finger reaches what is clickable and shown, and nothing else", () => {
     fire(button, event);
     no(() => fire(button.set({ clickable: false }), event), "button");
     button.set({ clickable: true });
-    for (const w of [button, box, lv.screen()]) {
+    for (const w of [button, box]) {
       w.set({ hidden: true });
       no(() => fire(button, event), "button");
       w.set({ hidden: false });
