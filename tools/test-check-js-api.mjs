@@ -1182,6 +1182,40 @@ try {
   rmSync(dir, { recursive: true, force: true });
 }
 
+// ---------------------------------------------------------------- the line counts in the docs
+
+// As `wc -l` counts, over what git would see: flash.ps1 writes build_stamp.h for as long as
+// it compiles.
+const linesIn = path => readFileSync(path, "utf8").split("\n").length - 1;
+const PORTABILITY = readFileSync("docs/portability.md", "utf8");
+const BOARD = "firmware/boards/waveshare-s3-touch-147";
+const SKETCH = linesIn(join(BOARD, "waveshare-s3-touch-147.ino"));
+const LIBRARY = readdirSync(SRC).filter(f => f !== "build_stamp.h").reduce((n, f) => n + linesIn(join(SRC, f)), 0);
+// What the second column of a row says, whichever table it is in.
+const rowSays = first => PORTABILITY.split("\n").filter(l => l.startsWith(`| ${first} | `)).map(l => l.split(" | ")[1]).join();
+for (const [first, n] of [
+  ["`lvgl-js-bindings/src/`", LIBRARY],
+  ["`boards/<name>/<name>.ino`", SKETCH],
+  ["`board_pins.h`", linesIn(join(BOARD, "board_pins.h"))],
+  ["`jd9853_panel.h`", linesIn(join(BOARD, "jd9853_panel.h"))],
+  ["`axs5106l_touch.{h,cpp}`", linesIn(join(BOARD, "axs5106l_touch.h")) + linesIn(join(BOARD, "axs5106l_touch.cpp"))],
+  ["`lv_conf.h`", linesIn(join(BOARD, "lv_conf.h"))],
+]) eq(rowSays(first), String(n), `docs/portability.md has the lines of ${first}`);
+
+// The same numbers in a sentence, each where it stands.
+const linesSaid = (file, pattern) => [...readFileSync(file, "utf8").matchAll(pattern)].map(m => Number(m[1]));
+eq(linesSaid("docs/portability.md", /`jsvm_app\.cpp`, (\d+) lines/g), [linesIn(join(SRC, "jsvm_app.cpp"))], "docs/portability.md has the lines of the supervisor");
+for (const [file, pattern] of [
+  ["docs/portability.md", /This board's is (\d+) lines/g],
+  ["docs/runtime-architecture.md", /That is (\d+) lines/g],
+  [`${BOARD}/README.md`, /this sketch is (\d+) lines/g],
+]) eq(linesSaid(file, pattern), [SKETCH], `${file} has the lines of the sketch`);
+
+// And the one list of files that a port has to touch.
+const inPsram = readdirSync(SRC).filter(f => readFileSync(join(SRC, f), "utf8").includes("MALLOC_CAP_SPIRAM")).sort();
+const listed = /`MALLOC_CAP_SPIRAM` is hardcoded in (\d+) files \(([^)]*)\)/.exec(PORTABILITY);
+eq([listed?.[1], listed?.[2].match(/\w+\.\w+/g).sort()], [String(inPsram.length), inPsram], "docs/portability.md names the files with MALLOC_CAP_SPIRAM");
+
 // ---------------------------------------------------------------- report
 
 if (failures.length) {

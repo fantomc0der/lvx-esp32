@@ -5782,25 +5782,83 @@ it("the built tasks app saves nothing over a store that it could not read", asyn
   }
 });
 
-it("the built tasks app says each time that the list could not be written", async () => {
+it("the built tasks app keeps the old list when a save fails, and says so each time", async () => {
   const LOST = "tasks: could not write /tasks.json, so the list is not saved";
-  const stored = JSON.stringify([{ id: 9, text: "From storage", done: false }]);
-  const files = { "/tasks.json": stored }, fs = makeFs(files), said = [];
-  const mend = fs.fail("write");
-  const { screen, fire } = runBuiltApp("app/apps/tasks.js", files, { fs, console: { log: s => said.push(s) } });
-  const row = () => screen.kids.find(w => w.tag === "list").kids[0];
+  const STORE = "/tasks.json", BESIDE = "/tasks.json.new";
+  const list = done => JSON.stringify([{ id: 9, text: "From storage", done }]);
+  const open = (files, fs = makeFs(files)) => {
+    const said = [];
+    const { screen, fire } = runBuiltApp("app/apps/tasks.js", files, { fs, console: { log: s => said.push(s), error: s => said.push(s) } });
+    const row = () => screen.kids.find(w => w.tag === "list").kids[0];
+    return { said, files, fs, text: () => row().props.text, tap: async () => { fire(row(), "click"); await settle(); } };
+  };
+
+  // What a save that fails leaves, and what the next start shows and leaves.
+  for (const [name, failure, left, next] of [
+    ["a write", ["write", { part: 4 }], { [STORE]: list(false) }, false],
+    ["the old file's removal", ["remove", { path: STORE }], { [STORE]: list(false), [BESIDE]: list(true) }, false],
+    ["the rename", ["rename"], { [BESIDE]: list(true) }, true],
+  ]) {
+    const app = open({ [STORE]: list(false) });
+    await settle();
+    const mend = app.fs.fail(...failure);
+    await app.tap();
+    eq([app.said, app.files], [[LOST], left], `${name} fails`);
+    const later = open({ ...app.files });
+    await settle();
+    eq([later.text(), later.files, later.said], [(next ? OK : BULLET) + "  From storage", { [STORE]: list(next) }, []], `${name} failed: the next start`);
+    await app.tap();
+    eq(app.said, [LOST, LOST], `${name} fails again`);
+    mend();
+    await app.tap();
+    eq([app.said.length, app.files], [2, { [STORE]: list(true) }], `${name} works again: the next change is saved, in one file`);
+  }
+
+  const files = {}, full = makeFs(files);
+  full.fail("write", { part: 4 });
+  const first = open(files, full);
   await settle();
-  eq(said, [LOST], "when it starts");
-  fire(row(), "click");
-  await settle();
-  eq([said, files["/tasks.json"]], [[LOST, LOST], stored], "after a change");
+  eq([first.said, first.files], [[LOST], {}], "the first list cannot be written");
+});
+
+it("the built tasks app finds the right list after a save that was cut off, and writes no more than it must", async () => {
+  const STORE = "/tasks.json", BESIDE = "/tasks.json.new";
+  const list = text => JSON.stringify([{ id: 9, text, done: false }]);
+  const start = async (files, fs = makeFs(files)) => {
+    const wrote = [], said = [], say = (...a) => said.push(a.join(" ")), write = fs.write;
+    fs.write = (path, text) => { wrote.push(path); return write(path, text); };
+    const { screen, fire } = runBuiltApp("app/apps/tasks.js", files, { fs, console: { log: say, error: say } });
+    await settle();
+    const rows = screen.kids.find(w => w.tag === "list").kids;
+    const out = { rows: rows.map(r => r.props.text.slice(3)), files: { ...files }, wrote: [...wrote], said };
+    fire(rows[0], "click");
+    await settle();
+    return { ...out, later: wrote.slice(out.wrote.length), tapped: files };
+  };
+  const one = { [STORE]: list("old") }, fresh = { [STORE]: list("new") };
+  for (const [name, files, want] of [
+    ["nothing was cut off", { ...one }, one],
+    ["in the write", { ...one, [BESIDE]: list("new").slice(0, 9) }, one],
+    ["before the old file went", { ...one, [BESIDE]: list("new") }, one],
+    ["before the new one had its name", { [BESIDE]: list("new") }, fresh],
+  ]) {
+    const { rows, files: left, wrote, said, later, tapped } = await start(files);
+    eq([rows, left, wrote, said], [[JSON.parse(want[STORE])[0].text], want, [], []], name);
+    eq([later, Object.keys(tapped), JSON.parse(tapped[STORE])[0].done], [[BESIDE], [STORE], true], `${name}: the next change`);
+  }
+
+  // A list that cannot be given its name again is left where it is, and nothing is saved over it.
+  const files = { [BESIDE]: list("new") }, fs = makeFs(files);
+  const mend = fs.fail("rename");
+  const stuck = await start(files, fs);
+  eq([stuck.rows.length, stuck.wrote, stuck.later, stuck.tapped], [5, [], [], { [BESIDE]: list("new") }], "a start that cannot rename");
+  eq(stuck.said, ["tasks: could not read /tasks.json, so it is left as it is and no change is saved"], "which is said");
   mend();
-  fire(row(), "click");
-  await settle();
-  eq([said.length, files["/tasks.json"]], [2, stored], "nothing more once it can be written");
-  fire(row(), "click");
-  await settle();
-  eq([said.length, JSON.parse(files["/tasks.json"])[0].done], [2, true], "and the next change is saved");
+  eq((await start(files)).rows, ["new"], "the next start has it");
+
+  // The first list of all, cut off in the middle: there is none to lose.
+  const cut = await start({ [BESIDE]: '[{"id":9,' });
+  eq([cut.rows.length, cut.wrote, Object.keys(cut.files), JSON.parse(cut.files[STORE]).length], [5, [BESIDE], [STORE], 5], "a part of a first list");
 });
 
 it("the built weather app says why it shows the default place", async () => {
