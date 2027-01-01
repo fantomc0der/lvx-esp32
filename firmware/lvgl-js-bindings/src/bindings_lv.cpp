@@ -1548,6 +1548,10 @@ static bool dropdown_in_sight(lv_obj_t *obj) {
 static void dropdown_open(lv_obj_t *obj) {
   if (obj == g_open || lv_obj_has_state(obj, LV_STATE_DISABLED) || !dropdown_in_sight(obj)) return;
   dropdown_let_go(obj);
+  // After a "press" LVGL takes the focus from what that finger was on last, and a dropdown that
+  // loses it closes its list. jsvm_follow_open_list() gives it to this one when the pass is over.
+  for (lv_indev_t *in = lv_indev_get_next(nullptr); in; in = lv_indev_get_next(in))
+    if (in->type == LV_INDEV_TYPE_POINTER && in->pointer.last_pressed == obj) in->pointer.last_pressed = nullptr;
   g_muted = obj;
   lv_dropdown_open(obj);
   g_muted = nullptr;

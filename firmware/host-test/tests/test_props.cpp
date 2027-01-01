@@ -3906,6 +3906,30 @@ void a_list_is_opened_and_closed_under_a_finger() {
     end_dropdown();
   }
 
+  // The same from a button, on a dropdown that was the last thing the finger was on: LVGL takes
+  // the focus from that after a "press", which would close the list that the handler has opened.
+  for (const bool by_script : {false, true}) {
+    for (const char *event : {"press", "longpress", "release", "click"}) {
+      start(std::string("once(b, '") + event + "', () => d.open())");
+      if (by_script) jsvm_repl_line("d.open()");
+      else tap(dropdown());
+      host_tick(50);
+      tap(60, middle_of_row(dropdown(), 4));
+      const std::string name = std::string("opened by a button's ") + event + " after a pick from a list that " + (by_script ? "a script" : "a person") + " opened";
+      check_says(name + ", which was one", "[d.value(), d.isOpen()]", "4,false");
+      jsvm_repl_line("heard = []");
+      put_down(230, 150);
+      host_tick(600);
+      lift();
+      check_heard(name, "");
+      check(("list: " + name + ", then open").c_str(), lv_dropdown_is_open(dropdown()));
+      host_tick(500);
+      tap(300, 100);
+      check_heard(name + ", and a touch beside it closes it", "cancel4");
+      end_dropdown();
+    }
+  }
+
   // A finger on a row.
   for (const char *js : {"d.close()", "d.close().open()", "e.open()", "d.set({ hidden: true })"}) {
     start("d.open()");
