@@ -112,8 +112,8 @@ const MAX_READ = 256 * 1024;   // kMaxRead in bindings_fs.cpp
 // something is to be put at, or a text. They are converted in this order.
 const FS_CALLS = {
   read: ["read(path) needs a path", "path"],
-  write: ["needs (path, text)", "target", "text"],
-  append: ["needs (path, text)", "target", "text"],
+  write: ["write(path, text) needs a path and a text", "target", "text"],
+  append: ["append(path, text) needs a path and a text", "target", "text"],
   size: ["size(path) needs a path", "path"],
   rename: ["rename(from, to) needs two paths", "path", "target"],
   exists: ["exists(path) needs a path", "path"],
@@ -492,7 +492,7 @@ export function makeWifi(nets = [{ ssid: "home", rssi: -52, open: false },
   };
 }
 
-// What fetch() keeps of a url, and what it takes of an answer, in bytes.
+// The longest url that fetch() takes, and the longest answer, in bytes.
 const MAX_URL = 511, MAX_BODY = 128 * 1024;
 
 // A `fetch` over a `wifi` of makeWifi(). answer(url) is the server: it returns the
@@ -504,7 +504,8 @@ export function makeFetch(answer, wifi = makeWifi()) {
   const refuse = why => { throw Object.assign(new Error(why), { name: "InternalError" }); };   // the engine's, which Node has not
   return (...args) => {
     if (!args.length) throw new TypeError("fetch(url) needs a url");
-    const url = Buffer.from(cString(args[0])).subarray(0, MAX_URL).toString();
+    const url = cString(args[0]), bytes = Buffer.byteLength(url);
+    if (bytes > MAX_URL) throw new TypeError(`fetch(url) takes a url of at most ${MAX_URL} bytes, and this one has ${bytes}`);
     if (busy) refuse("a fetch is already in flight");
     if (!wifi.status().connected) refuse("not connected to wifi");
     busy = true;
@@ -521,18 +522,14 @@ export function makeFetch(answer, wifi = makeWifi()) {
 }
 
 // A `console` that gives print() each line as the board writes it: every argument as a text,
-// so undefined is "undefined", and nothing at all for one that cannot be converted. What it
+// so undefined is "undefined", and "(unprintable)" for one that cannot be converted. What it
 // throws is not passed on.
 export function makeConsole(print) {
-  const log = (...args) => {
-    let line = "";
-    args.forEach((v, i) => {
-      let text;
-      try { text = cString(v); } catch { return; }
-      line += (i ? " " : "") + text;
-    });
-    print(line);
+  const words = v => {
+    if (typeof v === "symbol") return `Symbol(${cString(v.description ?? "")})`;
+    try { return cString(v); } catch { return "(unprintable)"; }
   };
+  const log = (...args) => { print(args.map(words).join(" ")); };
   return { log, error: log };
 }
 

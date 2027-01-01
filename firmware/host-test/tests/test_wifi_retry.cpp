@@ -55,6 +55,10 @@ void the_backoff_widens_to_a_minute() {
   r.start();
   check_eq("retry: so does connecting afresh", r.attempts(), 0);
   check_waits("retry: which waits its 2 s again", r, 2000);
+
+  r.attempt();
+  r.stop();
+  check_eq("retry: and so does giving up", r.attempts(), 0);
 }
 
 void the_count_stops_at_the_top() {

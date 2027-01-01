@@ -1086,6 +1086,12 @@ check("fs write/read/remove round-trip", () => {
   return wrote && back === "abc" && gone;
 });
 
+check("fs.write and fs.append name themselves when something is missing", () => {
+  const why = fn => { try { fn(); return "nothing"; } catch (e) { return e instanceof TypeError ? e.message : "other"; } };
+  const said = why(() => fs.write("/x")) + ", " + why(() => fs.append());
+  return said === "write(path, text) needs a path and a text, append(path, text) needs a path and a text" || said;
+});
+
 check("fs.append extends a file", () => {
   const p = "/selftest-tmp2.txt";
   if (!fs.available()) return true;
@@ -1318,6 +1324,16 @@ check("fetch from the url of another is the one that runs", () => {
   return said === "a fetch is already in flight" || said;
 });
 
+// A request in flight, or no network, is what a url that fits is refused for here.
+check("fetch refuses a url that is too long, before anything else", () => {
+  const why = n => {
+    try { fetch("http://127.0.0.1/".padEnd(n, "x")).catch(() => {}); return "started"; }
+    catch (e) { return e instanceof TypeError ? e.message : "other"; }
+  };
+  const said = why(512);
+  return said === "fetch(url) takes a url of at most 511 bytes, and this one has 512" && why(511) === "other" || said;
+});
+
 // wifi.save() with a password whose conversion throws has no check here. Firmware
 // that gets it wrong stores what it was given with an empty password, and nothing a
 // script can do first makes that safe for the network the board has saved. Nor could
@@ -1458,6 +1474,18 @@ check("sys.backlight still accepts 0 deliberately", () => {
   return true;
 });
 check("console.log accepts many args", () => { console.log("  (console ok)", 1, true); return true; });
+// What it prints is for the eye: "Symbol(x) (unprintable) (unprintable) end". A script sees only
+// that nothing is thrown, as on firmware that leaves those out. test_wifi in the host build
+// reads the line, and test_runaway has the one whose time runs out.
+check("console.log prints what has no text, and throws for none", () => {
+  console.log("  (console:", Symbol("x"), Object.create(null), { toString() { throw new Error("no"); } }, "end)");
+  return true;
+});
+check("what a setter on Object.prototype throws comes out of the call that filled an object", () => {
+  Object.defineProperty(Object.prototype, "psram", { configurable: true, set() { throw new Error("no"); } });
+  try { sys.heap(); return "it returned"; } catch (e) { return e.message === "no" || e.message; }
+  finally { delete Object.prototype.psram; }
+});
 
 await pause();
 

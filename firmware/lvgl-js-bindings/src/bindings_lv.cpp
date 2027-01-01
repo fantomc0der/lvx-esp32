@@ -2291,7 +2291,7 @@ static JSValue js_widget_bounds(JSContext *ctx, JSValueConst this_val, int, JSVa
   JS_SetPropertyStr(ctx, o, "y", JS_NewInt32(ctx, a.y1));
   JS_SetPropertyStr(ctx, o, "w", JS_NewInt32(ctx, lv_area_get_width(&a)));
   JS_SetPropertyStr(ctx, o, "h", JS_NewInt32(ctx, lv_area_get_height(&a)));
-  return o;
+  return jsvm_filled(ctx, o);
 }
 
 // ---------------------------------------------------------------- constructors
@@ -2423,7 +2423,7 @@ static JSValue js_lv_size(JSContext *ctx, JSValueConst, int, JSValueConst *) {
   JSValue o = JS_NewObject(ctx);
   JS_SetPropertyStr(ctx, o, "w", JS_NewInt32(ctx, d ? lv_display_get_horizontal_resolution(d) : 0));
   JS_SetPropertyStr(ctx, o, "h", JS_NewInt32(ctx, d ? lv_display_get_vertical_resolution(d) : 0));
-  return o;
+  return jsvm_filled(ctx, o);
 }
 
 // lv.textWidth(text, props?) -> how many pixels wide a label is that has this text and these
