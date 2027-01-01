@@ -990,7 +990,7 @@ Use that for a text that [stays in the first sector](#what-a-write-promises), as
 
 ### A file that is replaced as a whole
 
-A `fs.write()` of more than a sector, or over more than a sector, empties the file before it fills it. So when the card is full, or gives an error, it says `false` and the old text is gone. A file that must not be lost that way is written beside the old one first, and then put in its place:
+An `fs.write()` of more than a sector, or over more than a sector, empties the file before it fills it. So when the card is full, or gives an error, it can say `false` with the old text gone. A file that must not be lost that way is written beside the old one first, and then put in its place:
 
 ```js
 // The text of a file that replaceFile() writes, or null.
@@ -1030,7 +1030,7 @@ Read with `readWhole()` and save with `replaceFile()`, and after either has done
 - **For the last row the text has to show whether it is whole**, as JSON does when it is an object or an array: a part of one does not parse.
 - **A `null` from `readWhole()` can mean that there is a text and it could not be read**, or not be given its name. So look with `fs.exists()` [before you save anything over it](#a-read-that-comes-up-short), for the path and for the one beside it.
 - **The filesystem needs room for both texts at once.**
-- **It costs more than a plain write**, since a file is made and another removed each time: @@COST@@ That is also why the app keeps the text it saved last, and does not save the same one again.
+- **It costs more than a plain write**, since a file is made and another removed each time. For 100 bytes that is about 0.4 seconds in flash in place of 80 ms, and 30 to 60 ms on a card in place of 6 to 9. For 5,000 bytes, which a plain write empties the file for as well, it is 390 to 470 ms in flash in place of 330 to 360, and about 35 on a card in place of 22. That is also why the app keeps the text it saved last, and does not save the same one again.
 
 ### A log that stays small
 
