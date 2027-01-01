@@ -12,6 +12,7 @@
 #include "jsvm_internal.h"
 
 #include <forward_list>
+#include <new>
 
 #include <lvgl_private.h>  // whether a layout pass is running, and what a finger is on
 
@@ -479,6 +480,30 @@ struct Props {
   Prop<JsvmText> placeholder;  // textarea
   Prop<bool> password, one_line;
   Prop<int32_t> max_length;
+};
+
+// The Props of one call. Not on the stack, because script runs on top of them while they are
+// read, at the bottom of a deep component tree in particular, and every new prop makes them
+// larger. One for each call, because that script can make the same call again.
+class HeldProps {
+ public:
+  explicit HeldProps(JSContext *ctx) : ctx_(ctx) {
+    static_assert(alignof(Props) <= 8, "js_malloc() gives no more");
+    if (void *room = js_malloc(ctx, sizeof(Props))) p_ = new (room) Props;
+  }
+  HeldProps(const HeldProps &) = delete;
+  HeldProps &operator=(const HeldProps &) = delete;
+  ~HeldProps() {
+    if (!p_) return;
+    p_->~Props();
+    js_free(ctx_, p_);
+  }
+
+  Props *get() const { return p_; }  // null with an exception pending if there is no memory
+
+ private:
+  JSContext *ctx_;
+  Props *p_ = nullptr;
 };
 
 // Reads everything a widget of class cls takes. Returns false with an exception
@@ -1946,8 +1971,9 @@ static JSValue js_widget_set(JSContext *ctx, JSValueConst this_val, int argc, JS
   const lv_obj_class_t *cls = jsvm_arg_class(ctx, this_val);
   if (!cls) return JS_EXCEPTION;
   if (argc >= 1) {
-    Props p;
-    if (!read_props(ctx, argv[0], cls, &p)) return JS_EXCEPTION;
+    const HeldProps held(ctx);
+    if (!held.get() || !read_props(ctx, argv[0], cls, held.get())) return JS_EXCEPTION;
+    Props &p = *held.get();
     lv_obj_t *obj = jsvm_arg_widget(ctx, this_val, cls);
     if (!obj || !jsvm_lvgl_room(ctx, JsvmLvglUse::kChange, bytes_for(p, cls, obj))) return JS_EXCEPTION;
     // To show a widget again LVGL writes to what the widget is in, and the screen is in nothing.
@@ -2328,7 +2354,9 @@ static JSValue js_lv_make(JSContext *ctx, JSValueConst, int argc, JSValueConst *
 
   // Read in full before the parent is looked up, as any method does. So a throw
   // from the props leaves no widget behind.
-  Props p;
+  const HeldProps held(ctx);
+  if (!held.get()) return JS_EXCEPTION;
+  Props &p = *held.get();
   Prop<lv_color_t> series_color;
   if (argc >= 2) {
     if (!read_props(ctx, argv[1], cls, &p)) return JS_EXCEPTION;

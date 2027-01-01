@@ -244,6 +244,27 @@ void a_full_memory_can_be_said() {
   }()).c_str());
 }
 
+// What the props of a call are read into is memory too. Without it nothing is made and nothing
+// changes.
+void a_widget_without_memory_for_its_props() {
+  expect_output("full: no widget is made or changed", R"JS(
+    const screen = lv.screen(), label = lv.label(screen, { text: "a", x: 3 }), props = { x: 40 };
+    label.set(props).set({ x: 3 });
+    const tried = [];
+    let kept = null;
+    for (let size = 1 << 20; size >= 1; size >>= 1) {
+      try { while (true) { const o = { kept, size: new ArrayBuffer(size) }; kept = o; } } catch (e) {}
+    }
+    try { label.set(props); tried.push("set"); } catch (e) { tried.push("threw"); }
+    try { lv.label(screen, props); tried.push("made"); } catch (e) { tried.push("threw"); }
+    kept = null;
+    sys.gc();
+    label.index(0);
+    const second = lv.label(screen, props);
+    console.log("got=" + tried.join(", ") + ", " + [label.bounds().x - second.bounds().x, second.index()]);
+  )JS", "got=threw, threw, -37,1");
+}
+
 // The example under "Looking for a leak", on the engine and the timers it is written for.
 void the_recipe_in_the_docs() {
   std::ifstream file(BINDING_API_PATH);
@@ -291,6 +312,7 @@ int main() {
   large_garbage_is_collected_in_time();
   running_out_is_said();
   a_full_memory_can_be_said();
+  a_widget_without_memory_for_its_props();
   the_recipe_in_the_docs();
 
   const int rc = report("test_memory");
