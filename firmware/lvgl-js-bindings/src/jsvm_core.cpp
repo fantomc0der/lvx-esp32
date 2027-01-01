@@ -255,15 +255,16 @@ JsvmScriptCall::~JsvmScriptCall() {
 
 // ---------------------------------------------------------------- diagnostics
 
-void jsvm_report_exception() {
+// Frees `error`. `rejected` is for one that a promise has, and not a call that threw.
+static void report_error(JSValue error, bool rejected) {
   // Putting an error into words can call functions of the script's, which takes stack. The
   // time that is left for it, if any, is that of the call that threw.
   JS_SetMaxStackSize(g_rt, g_script_stack);
   const bool was_reporting = g_reporting;
   g_reporting = true;
-  JSValue exc = JS_GetException(jsvm_ctx);
-  const char *msg = JS_ToCString(jsvm_ctx, exc);
-  Serial.printf("[js] ERROR: %s\n", msg ? msg : "(unprintable)");
+  const char *msg = JS_ToCString(jsvm_ctx, error);
+  Serial.printf(rejected ? "[js] ERROR: a promise was rejected and nothing handled it: %s\n" : "[js] ERROR: %s\n",
+                msg ? msg : "(unprintable)");
   // Any other error is not what says that the memory ran out.
   if (msg && strstr(msg, "out of memory")) g_alloc_failed = false;
   JS_FreeCString(jsvm_ctx, msg);
@@ -273,13 +274,13 @@ void jsvm_report_exception() {
   // with no argument, but it is also how a failure deep enough that the engine
   // could not allocate the Error object to describe it comes out. The heap
   // reading is what tells those apart.
-  if (JS_IsNull(exc) || JS_IsUndefined(exc)) {
+  if (JS_IsNull(error) || JS_IsUndefined(error)) {
     Serial.printf("[js]   (no Error object — a bare throw, or an allocation failure; %u bytes free, largest block %u)\n",
                   heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
                   heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
   }
-  if (JS_IsObject(exc)) {
-    JSValue stack = JS_GetPropertyStr(jsvm_ctx, exc, "stack");
+  if (JS_IsObject(error)) {
+    JSValue stack = JS_GetPropertyStr(jsvm_ctx, error, "stack");
     if (JS_IsString(stack)) {
       const char *s = JS_ToCString(jsvm_ctx, stack);
       if (s && *s) Serial.printf("%s", s);
@@ -287,10 +288,12 @@ void jsvm_report_exception() {
     }
     JS_FreeValue(jsvm_ctx, stack);
   }
-  JS_FreeValue(jsvm_ctx, exc);
+  JS_FreeValue(jsvm_ctx, error);
   g_reporting = was_reporting;
   if (g_overdue) JS_SetMaxStackSize(g_rt, 1);
 }
+
+void jsvm_report_exception() { report_error(JS_GetException(jsvm_ctx), false); }
 
 void jsvm_call_reporting(JSValue fn, int argc, JSValueConst *argv) {
   JsvmScriptCall call;
@@ -298,6 +301,81 @@ void jsvm_call_reporting(JSValue fn, int argc, JSValueConst *argv) {
   JSValue r = JS_Call(jsvm_ctx, fn, JS_UNDEFINED, argc, argv);
   if (JS_IsException(r)) jsvm_report_exception();
   JS_FreeValue(jsvm_ctx, r);
+}
+
+// ---------------------------------------------------------------- rejected promises
+
+// A throw in an async function goes into its promise, and if nothing handles that promise,
+// nobody hears of it. The engine tells its host when a promise is rejected with no handler,
+// and once more if one comes after all, which is often only a few jobs later. So these are
+// kept until the jobs of the pass are through, and said then. A handler that comes in a
+// later pass is too late, and the line is not taken back.
+//
+// The promise is what is kept, since its handler is what one is known by. Only so many are:
+// a script can reject thousands in one call, and each can hold an error and its stack.
+static const int kRejectionsKept = 32;
+static JSValue g_rejected[kRejectionsKept];  // duped, the oldest first
+static int g_rejected_count = 0;
+static int g_rejected_due = 0;        // how many of them, from the front, are being said now
+static uint32_t g_rejected_more = 0;  // how many there was no room for
+
+// How many are said with their reason, each time.
+static const int kRejectionsSaid = 5;
+
+// The promise is the caller's to free.
+static JSValue rejection_take(int i) {
+  const JSValue promise = g_rejected[i];
+  g_rejected_count--;
+  if (i < g_rejected_due) g_rejected_due--;
+  memmove(&g_rejected[i], &g_rejected[i + 1], (g_rejected_count - i) * sizeof(g_rejected[0]));
+  return promise;
+}
+
+// The engine is in the middle of settling the promise or of adding its handler, so nothing
+// here runs script.
+static void note_rejection(JSContext *ctx, JSValueConst promise, JSValueConst, bool is_handled, void *) {
+  if (!is_handled) {
+    if (g_rejected_count < kRejectionsKept) g_rejected[g_rejected_count++] = JS_DupValue(ctx, promise);
+    else g_rejected_more++;
+    return;
+  }
+  for (int i = 0; i < g_rejected_count; i++) {
+    if (JS_VALUE_GET_PTR(g_rejected[i]) != JS_VALUE_GET_PTR(promise)) continue;
+    JS_FreeValue(ctx, rejection_take(i));
+    return;
+  }
+  // One that there was no room for, or one of an earlier pass. Which of the two cannot be
+  // told, so beside one of those the count can come out too low.
+  if (g_rejected_more > 0) g_rejected_more--;
+}
+
+// Inside a JsvmScriptCall, or what stands for one. What the text of one rejects is left for
+// the next time, when its jobs have run.
+static void say_rejections() {
+  uint32_t unlisted = g_rejected_more;
+  g_rejected_more = 0;
+  g_rejected_due = g_rejected_count;
+  for (int said = 0; g_rejected_due > 0 && said < kRejectionsSaid && !g_overdue; said++) {
+    JSValue promise = rejection_take(0);
+    report_error(JS_PromiseResult(jsvm_ctx, promise), true);
+    JS_FreeValue(jsvm_ctx, promise);
+  }
+  for (; g_rejected_due > 0; unlisted++) JS_FreeValue(jsvm_ctx, rejection_take(0));
+  if (unlisted) {
+    Serial.printf("[js] rejected promises that nothing handled and that are not listed: %u\n", (unsigned)unlisted);
+  }
+}
+
+// Those of a script that was ended wait for run_exit_handlers(), which has time of its own.
+static void report_rejections() {
+  if (g_rejected_count == 0 && g_rejected_more == 0) return;
+  JsvmScriptCall call;
+  if (call.allowed()) say_rejections();
+}
+
+static void drop_rejections() {
+  while (g_rejected_count > 0) JS_FreeValue(jsvm_ctx, rejection_take(0));
+  g_rejected_more = 0;
 }
 
 // ---------------------------------------------------------------- LVGL's memory
@@ -923,6 +1001,9 @@ JSValue jsvm_on_exit(JSContext *ctx, JSValueConst fn) {
 
 // Each is off the list before it is called, so that none runs twice. One that a handler
 // adds is the newest and runs next, in what is left of the time.
+//
+// No job of this script will run after them, so a promise that is rejected by then stays as
+// it is, and is said here, with the last of the time.
 static void run_exit_handlers() {
   g_leaving = true;
   g_call_depth++;
@@ -936,12 +1017,16 @@ static void run_exit_handlers() {
     JS_FreeValue(jsvm_ctx, r);
     JS_FreeValue(jsvm_ctx, fn);
   }
+  const bool cut_short = g_exits || g_overdue;
+  say_rejections();
   g_call_depth--;
-  if (g_exits || g_overdue) {
+  if (cut_short) {
     Serial.printf("[js] the exit handlers had %u ms and were not done: something may not be saved\n",
                   (unsigned)kExitBudgetMs);
-    drop_exit_handlers();
   }
+  // The text of a rejection can have added more of both.
+  drop_exit_handlers();
+  drop_rejections();
   g_leaving = false;
 }
 
@@ -1011,6 +1096,7 @@ bool jsvm_start(const char *src, size_t len, const char *filename) {
     return false;
   }
   JS_SetInterruptHandler(g_rt, is_overdue, nullptr);
+  JS_SetHostPromiseRejectionTracker(g_rt, note_rejection, nullptr);
   jsvm_ctx = JS_NewContext(g_rt);
   if (!jsvm_ctx) {
     Serial.printf("[js] context creation failed (%u bytes free at start, %u now, largest block %u)\n",
@@ -1106,6 +1192,7 @@ void jsvm_pump() {
   if (!g_rt) return;
   follow_heard_press();
   run_jobs();
+  report_rejections();
   jsvm_follow_open_list();  // after the last of the script that could have hidden it
   end_timer_pass();
 }

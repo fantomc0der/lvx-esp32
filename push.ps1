@@ -363,6 +363,7 @@ try {
     }
     if ($answer -eq 'started') {
         $running = $true
+        $lastError = ''
         $answer = Wait-Board @{
             ok       = "^\[js\] ${to}: eval ok in \d+ ms$"
             threw    = "\[js\] ${to}: eval FAILED in \d+ ms$"
@@ -393,8 +394,10 @@ try {
         }
         if ($answer -eq 'restarted') { Stop-Push 8 "RESTARTED - the board evaluated $Dest and restarted before a line matched '$Until'." }
         if ($answer -eq 'timeout') {
+            $why = ''
+            if ($lastError) { $why = " The last error that the board reported meanwhile: $lastError" }
             Stop-Push 7 ("NO MATCH - the board evaluated $Dest, and no line matched '$Until' in $TimeoutSec s. " +
-                         'The file may still be fine: it has not been read back.')
+                         "The file may still be fine: it has not been read back.$why")
         }
     }
 
