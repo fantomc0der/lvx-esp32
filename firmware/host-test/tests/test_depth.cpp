@@ -26,11 +26,21 @@ using namespace host_test;
 
 namespace {
 
-#ifdef __SANITIZE_ADDRESS__
-constexpr bool kLevels = false;
-#else
+// Which of the two suites this is comes from the build, because each compiler has its own way
+// to say whether ASan is on, and the wrong half would pass with numbers that mean nothing.
+#ifdef DEPTH_LEVELS
 constexpr bool kLevels = true;
+#else
+constexpr bool kLevels = false;
 #endif
+#if defined(__SANITIZE_ADDRESS__)
+constexpr bool kSanitized = true;
+#elif defined(__has_feature)
+constexpr bool kSanitized = __has_feature(address_sanitizer);
+#else
+constexpr bool kSanitized = false;
+#endif
+static_assert(kLevels != kSanitized, "test_depth_levels is the one without a sanitizer, and test_depth the one with ASan");
 
 constexpr size_t kReserve = 10 * 1024;  // jsvm_core.cpp's kStackReserve
 constexpr size_t kPlenty = 4 * 1024 * 1024;

@@ -222,6 +222,7 @@ foreach(suite test_ownership test_props test_reentrancy test_reuse test_reload t
   elseif(suite STREQUAL test_depth_levels)
     add_executable(${suite} tests/test_depth.cpp)
     target_compile_options(${suite} PRIVATE -fno-sanitize=all)
+    target_compile_definitions(${suite} PRIVATE DEPTH_LEVELS=1)
   else()
     add_executable(${suite} tests/${suite}.cpp)
   endif()
