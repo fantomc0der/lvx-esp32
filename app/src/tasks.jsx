@@ -29,12 +29,18 @@ const SEED = [
   { id: 5, text: "Read docs/ui-runtime.md", done: false },
 ];
 
-// Set when there is a store that could not be read. Nothing is saved then, or the demo
-// list would take the place of one that nobody has seen. The next start tries again.
+// Set when there is a store that could not be read, or no storage at all. Nothing is saved
+// then, or the demo list would take the place of one that nobody has seen. The next start
+// tries again.
 let unread = false;
 
 // What is in the store, as far as this app knows, so that a save with no change writes nothing.
 let stored = null;
+
+// How long after the last change the list is saved. In flash a save holds the screen for about
+// 0.4 s, in which a tap can be missed, so it waits for a pause longer than the one between two taps
+// of somebody going down the list. A power cut loses the changes since the last such pause.
+const SAVE_AFTER = 1000;
 
 // These two are the example under "A file that is replaced as a whole" in docs/binding-api.md.
 
@@ -62,7 +68,10 @@ function replaceFile(path, text) {
 }
 
 function load() {
-  if (!fs.available()) return SEED;
+  if (!fs.available()) {
+    unread = true;
+    return SEED;
+  }
   let raw = null;
   try {
     raw = readWhole(STORE);
@@ -87,12 +96,15 @@ function load() {
   }
 }
 
+// False if the list is not in the store.
 function save(items) {
-  if (unread || !fs.available()) return;
+  if (unread) return false;
   const text = JSON.stringify(items);
-  if (text === stored) return;
+  if (text === stored) return true;
   stored = replaceFile(STORE, text) ? text : null;
-  if (stored === null) console.log("tasks: could not write " + STORE + ", so the list is not saved");
+  // "May", because a list that is whole beside the store is there at the next start.
+  if (stored === null) console.log("tasks: could not write " + STORE + ", so the list may not be saved");
+  return stored !== null;
 }
 
 const S = lv.size();
@@ -100,10 +112,12 @@ const S = lv.size();
 const CORNER = 40;
 const HEADER = 34;
 const FOOTER = 38;
+const NOTE = 20;
 
 const INK = "#F0F4F8";
 const DIM = "#64798C";
 const CARD = "#101E2C";
+const WARN = "#FFB74D";
 
 function Header({ done, total }) {
   return (
@@ -144,6 +158,7 @@ function Confirm({ count, onYes, onNo }) {
 function App() {
   const [items, setItems] = useState(load);
   const [asking, setAsking] = useState(false);
+  const [lost, setLost] = useState(unread);   // load() has run by now
 
   // Undone first, and stable within each group, so a toggle moves exactly one
   // row. The list this returns is what the reconciler diffs against the last
@@ -155,8 +170,15 @@ function App() {
   const done = items.filter(t => t.done).length;
 
   // Writing to storage is a side effect of the list changing, not of the tap
-  // that changed it — so it happens once per change however the change arrived.
-  useEffect(() => { save(items); }, [items]);
+  // that changed it, so it happens however the change arrived. Each change puts it
+  // off. One that is still waiting when the app is left is saved by the exit handler and not
+  // by the cleanup, which also runs when another change comes.
+  useEffect(() => {
+    const keep = () => setLost(!save(items));
+    const off = sys.onExit(keep);
+    const soon = lv.timer(SAVE_AFTER, keep, { once: true });
+    return () => { soon.stop(); off(); };
+  }, [items]);
 
   const toggle = id =>
     setItems(items.map(t => (t.id === id ? { ...t, done: !t.done } : t)));
@@ -165,10 +187,15 @@ function App() {
     <>
       <Header done={done} total={items.length} />
 
-      <list w={S.w - 12} h={S.h - HEADER - FOOTER} align="top-mid" y={HEADER}
+      <list w={S.w - 12} h={S.h - HEADER - FOOTER - (lost ? NOTE : 0)} align="top-mid" y={HEADER}
             bg={CARD} border={0} radius={8}>
         {ordered.map(task => <TaskRow key={task.id} task={task} onToggle={toggle} />)}
       </list>
+
+      {lost && (
+        <label align="bottom-mid" y={-FOOTER} font={14} color={WARN}
+               text={unread ? "Changes are not saved" : "The last save failed"} />
+      )}
 
       {!asking && done > 0 && (
         <button w={92} h={30} align="bottom-left" x={8} y={-4} bg="#22303E" color={INK}
