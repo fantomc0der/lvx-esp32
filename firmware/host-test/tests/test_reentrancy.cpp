@@ -367,6 +367,15 @@ void a_set_inside_a_set() {
     s.set({ get pad() { s.set({ value: 10 }); inner = s.value(); return 0; }, value: 20 });
     console.log("got=" + inner + " " + s.value());
   )JS", "got=10 20");
+  // The first inner call ends before the second begins, and the outer one has read a part by then.
+  expect_output("reentrancy: several calls inside one, and inside those", R"JS(
+    const a = lv.label(lv.screen()), b = lv.label(lv.screen());
+    const bounds = w => [w.bounds().x, w.bounds().y, w.bounds().w, w.bounds().h].join();
+    let made;
+    const inner = { w: 11, get h() { b.set({ x: 1, y: 2 }); made = lv.label(lv.screen(), { w: 5, h: 6, x: 7, y: 8 }); return 12; } };
+    a.set({ w: 21, get h() { b.set(inner); return 22; }, get x() { b.set({ h: 13 }); return 23; }, y: 24 });
+    console.log("got=" + [bounds(a), bounds(b), bounds(made)].join(" "));
+  )JS", "got=23,24,21,22 1,2,11,13 7,8,5,6");
   expect_output("reentrancy: .set() that never stops recursing throws", R"JS(
     const o = lv.obj(lv.screen(), { w: 50, h: 50 });
     const props = { h: 60, get pad() { o.set(props); return 0; } };

@@ -504,7 +504,7 @@ The bound is the C stack, which the JavaScript engine recurses on, and mounting 
 
 Part of the gain is the runtime using fewer calls per level, which on the old stack took the shallowest of these from 10 to 14, and the rest is the stack. A render that a state write causes always starts from the promise queue, whatever handler or timer wrote the state, so it has the figures above. A `render()` or `.update()` that you call yourself starts as deep as you call it from. From an event handler that includes the LVGL frames that raised the event, which has not been measured, and each call of your own on the way costs a third to a half of a level.
 
-[`app/depth-probe.js`](../app/depth-probe.js) does the measuring, and fails if any of the trees no longer gets to 30 ([how to run it](build-and-deploy.md#checking-the-component-runtime)). [`test_depth`](host-test.md#what-is-covered) checks the same trees in CI, against the board's figure for plain calls. A board whose sketch gives the task another stack gets another depth, so run the probe on it.
+[`app/depth-probe.js`](../app/depth-probe.js) does the measuring, and fails if any of the trees no longer gets to 30 ([how to run it](build-and-deploy.md#checking-the-component-runtime)). [`test_depth_levels`](host-test.md#what-is-covered) checks the same trees in CI, against the board's figure for plain calls, and prints how many of them are left. A board whose sketch gives the task another stack gets another depth, so run the probe on it.
 
 Widgets alone have [a limit of their own](binding-api.md#how-many-widgets-fit), 49 inside one another, which a tree of this depth stays under.
 

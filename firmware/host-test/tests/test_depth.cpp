@@ -1,11 +1,16 @@
 // test_depth.cpp — the JavaScript stack: how it is measured out, how deep a component
 // tree gets on it, and what is left when it runs out.
 //
-// The host's frames are not the board's. They are 64-bit and AddressSanitizer pads
-// them, by an amount that depends on the compiler. So nothing here is in bytes: a
-// stack is measured in plain calls, the number of times `f = () => f() + 1` can call
-// itself on it, which comes out within 3 % between GCC 13 and 15. What ties that to the
-// board is kBoardCalls and kBoardFactor below, both measured there.
+// The host's frames are not the board's. They are 64-bit, and their size depends on the
+// compiler. So nothing here is in bytes: a stack is measured in calls, the number of times
+// that a function can call itself on it. What ties that to the board are the numbers above
+// fits() below, which were measured there.
+//
+// It is two suites. test_depth is built with AddressSanitizer as the others are, and looks
+// at what happens where the stack ends. test_depth_levels is the same file with an engine
+// and a layer without any sanitizer, and looks at how deep a tree gets. ASan gives every
+// local of every function inlined into a C function room of its own with a gap around it,
+// which made a frame of 300 bytes one of 3.8 KB, and then C looks as deep as it is not.
 
 #include <lvgl.h>
 #include <quickjs.h>
@@ -20,6 +25,22 @@
 using namespace host_test;
 
 namespace {
+
+// Which of the two suites this is comes from the build, because each compiler has its own way
+// to say whether ASan is on, and the wrong half would pass with numbers that mean nothing.
+#ifdef DEPTH_LEVELS
+constexpr bool kLevels = true;
+#else
+constexpr bool kLevels = false;
+#endif
+#if defined(__SANITIZE_ADDRESS__)
+constexpr bool kSanitized = true;
+#elif defined(__has_feature)
+constexpr bool kSanitized = __has_feature(address_sanitizer);
+#else
+constexpr bool kSanitized = false;
+#endif
+static_assert(kLevels != kSanitized, "test_depth_levels is the one without a sanitizer, and test_depth the one with ASan");
 
 constexpr size_t kReserve = 10 * 1024;  // jsvm_core.cpp's kStackReserve
 constexpr size_t kPlenty = 4 * 1024 * 1024;
@@ -67,13 +88,15 @@ __attribute__((always_inline)) inline void limit(size_t bytes) {
   JS_SetMaxStackSize(rt(), bytes);
 }
 
-const char *const kPlainCalls = "(() => { let n = 0; const f = () => { n++; return f() + 1; }; try { f(); } catch {} return n; })()";
-
-size_t bytes_per_call() {
-  limit(100 * 1024);
-  const int few = eval(kPlainCalls);
-  limit(200 * 1024);
-  return 100 * 1024 / (eval(kPlainCalls) - few);
+// How many bytes a call takes of a function that only calls itself, and has these variables.
+size_t bytes_per_call(const std::string &variables = "") {
+  const std::string calls = "(() => { let n = 0; const f = () => { " + variables +
+                            " n++; return f() + 1; }; try { f(); } catch {} return n; })()";
+  constexpr size_t kBytes = 1024 * 1024;
+  limit(kBytes);
+  const int few = eval(calls);
+  limit(2 * kBytes);
+  return kBytes / (eval(calls) - few);
 }
 
 // ---------------------------------------------------------------- the limit
@@ -160,15 +183,48 @@ void a_task_with_too_little_stack_is_refused() {
 
 // ---------------------------------------------------------------- how deep
 
-// Plain calls that a script gets on the board, with kJsvmTaskStackBytes: what
-// app/depth-probe.js prints as "plain calls while the file is evaluated".
+// Plain calls, those of `f = () => f() + 1`, that a script gets on the board with
+// kJsvmTaskStackBytes: what app/depth-probe.js prints as "plain calls while the file is
+// evaluated".
 constexpr double kBoardCalls = 93;
 
-// How many of them a tree takes there for each one it takes here. An interpreter frame
-// is a smaller part C and a larger part variables on the board, and the runtime's
-// functions have more variables than `f` does. Measured where the board's probe finds
-// its deepest tree, 32 elements in those 93 calls, which take 84 here, and rounded up.
-constexpr double kBoardFactor = 1.15;
+// A frame of JavaScript is part C and part variables. The variables are twice as large here as
+// on the board, and the C part is whatever the compiler makes of it: with GCC 15 twice as
+// large too, with GCC 13 one and a half times. So a tree is measured in calls of a function
+// that is made up as the runtime's are, which have about twelve variables more than `f`. What
+// comes out for a tree differs by less than 2 % between the two, and by 8 % in plain calls. On the board a plain call is 384 bytes and a variable
+// 8 of them, so that one of these is 1.25 plain calls, and it gets 76 of them where it gets
+// 95 of the others.
+const char *const kVariables = "var a, b, c, d, e, g, h, i, j, k, l, m;";
+constexpr double kBoardCallBytes = 384, kBoardPlainCalls = (kBoardCallBytes + 12 * 8) / kBoardCallBytes;
+
+// What a tree takes on the board for each call it takes here. It was measured there, with more
+// and more plain calls under a mount and under the runtime's flush() until the tree of 30
+// levels no longer fitted, which is accurate to about 0.1. In plain calls, with the layer that
+// had its Props on the stack, and without this factor here:
+//
+//                                 board    GCC 15   GCC 13
+//   components, label, update     89.36    89.44    89.71
+//   components, label, fill       88.17    88.18    88.51
+//   components, roller, mount     88.05    88.57    88.71
+//   components, label, mount      87.45    87.94    87.51
+//   mixed, label, mount           86.82    87.70    87.21
+//   widgets, label, mount         86.20    87.38    86.81
+//   mixed, label, update          85.92    86.35    85.81
+//   widgets, label, update        82.41    83.33    82.00
+//
+// So it is between 1.4 % less than here and 0.5 % more, which is the factor.
+constexpr double kBoardFactor = 1.005;
+
+// What has to be left for the tightest tree, in plain calls on the board, so that it is this
+// that fails, and not the promise. 2 is a variable more in three functions that are on the
+// stack once for each of the 30 levels, or two calls more at the bottom.
+constexpr double kMargin = 2;
+
+// The most that the layer's own functions may have on the stack while script runs for a prop
+// that they convert, in the same calls: see what_the_layer_has_under_a_conversion(). It is 1.0
+// with GCC 15 and 1.15 with GCC 13, and 1.65 and 1.85 with a Props on the stack.
+constexpr double kMostOfTheLayer = 1.4;
 
 // Mounts one of the probe's trees, with only `bytes` of stack for the operation asked
 // about. Returns whether it fitted.
@@ -196,15 +252,17 @@ void every_tree_fits_at_the_promised_depth() {
   limit(kPlenty);
   eval("globalThis.depthProbeOnly = true; 0");
   eval(read_file(DEPTH_PROBE_PATH) + "; 0");
-  const double call = bytes_per_call();
+  const double call = bytes_per_call(kVariables) / kBoardPlainCalls;  // a plain one on the board
   limit(kPlenty);
   const int promised = eval("depthProbe.promised"), trees = eval("depthProbe.shapes.length * depthProbe.bottoms.length");
   check("the probe is there", promised > 0 && trees > 0);
 
+  struct { const char *op; double most; std::string tree; } tightest[] = {{"mount", 0, ""}, {"update", 0, ""}, {"fill", 0, ""}};
   for (int i = 0; i < trees; i++) {
     const std::string at = std::to_string(i);
     const std::string tree = "depthProbe.shapes[" + at + " / depthProbe.bottoms.length | 0], depthProbe.bottoms[" + at + " % depthProbe.bottoms.length]";
-    for (const char *op : {"mount", "update", "fill"}) {
+    for (auto &t : tightest) {
+      const char *op = t.op;
       size_t lo = 0, hi = kPlenty;
       while (hi - lo > 64) {
         const size_t mid = (lo + hi) / 2;
@@ -214,12 +272,70 @@ void every_tree_fits_at_the_promised_depth() {
       eval("console.log([" + tree + "].join(' ')); 0");
       std::string name = host_serial_since(mark);
       name.pop_back();
+      const double takes = hi / call * kBoardFactor;
+      if (takes > t.most) t.most = takes, t.tree = name;
       char why[96];
-      snprintf(why, sizeof(why), "%.1f plain calls on the board, of %.0f", hi / call * kBoardFactor, kBoardCalls);
+      snprintf(why, sizeof(why), "%.2f plain calls on the board, of %.0f", takes, kBoardCalls);
       name += std::string(", ") + op + ", " + std::to_string(promised) + " deep: " + why;
-      check(name.c_str(), hi / call * kBoardFactor <= kBoardCalls);
+      check(name.c_str(), takes <= kBoardCalls);
     }
   }
+  for (const auto &t : tightest) {
+    char name[160];
+    snprintf(name, sizeof(name), "STACK LEFT %s: %.2f of %.0f plain calls, with %s, and no less than %.1f",
+             t.op, kBoardCalls - t.most, kBoardCalls, t.tree.c_str(), kMargin);
+    check(name, t.most > 0 && kBoardCalls - t.most >= kMargin);
+  }
+  jsvm_stop();
+}
+
+// How far down the stack script got when it was called from a conversion, in any maker and any
+// .set(), beyond where the engine's own String() calls it for the same value: what the layer
+// itself has there. The value is what guard() of the runtime sends, a proxy whose entries are
+// proxies. A new prop should not show here, and a Props on the stack would.
+void what_the_layer_has_under_a_conversion() {
+  run_script("");
+  const double call = bytes_per_call(kVariables) / kBoardPlainCalls;
+  limit(kPlenty);
+  JSValue global = JS_GetGlobalObject(jsvm_ctx);
+  JS_SetPropertyStr(jsvm_ctx, global, "deep", JS_NewCFunction(jsvm_ctx, js_deep, "deep", 0));
+  JS_FreeValue(jsvm_ctx, global);
+  const int makers = eval(R"JS(
+    globalThis.sent = new Proxy({}, { get: (_, k) => {
+      deep();
+      return k === Symbol.toPrimitive ? () => { deep(); return 1; } : k === "length" ? 1 : sent;
+    } });
+    globalThis.makers = Object.keys(lv).filter(name => {
+      try { return name !== "screen" && typeof lv[name](lv.screen(), {}).set === "function"; } catch { return false; }
+    });
+    makers.length)JS");
+  int threw = 0;
+  const auto reach = [&](const std::string &what) {
+    g_deepest = static_cast<uint8_t *>(__builtin_frame_address(0));
+    if (eval("(() => { const w = lv.obj(lv.screen()); " + what + "; w.delete(); return 0; })()") != 0) threw++;
+    return g_deepest;
+  };
+  const uint8_t *const engine = reach("String(sent)");
+  ptrdiff_t most = 0;
+  std::string where;
+  for (int i = 0; i < makers; i++) {
+    const std::string maker = "lv[makers[" + std::to_string(i) + "]](lv.screen()";
+    for (const char *const ending : {", sent)", ").set(sent)"}) {
+      const ptrdiff_t here = engine - reach(maker + ending);
+      if (here <= most) continue;
+      most = here;
+      const size_t mark = host_serial_mark();
+      eval("console.log(makers[" + std::to_string(i) + "]); 0");
+      where = host_serial_since(mark);
+      where.back() = '(';
+      where += ending;
+    }
+  }
+  check("a conversion: every maker was tried", makers >= 18 && threw == 0);
+  char name[160];
+  snprintf(name, sizeof(name), "STACK OF THE LAYER: %.2f plain calls under a conversion, %d bytes here, in %s, and no more than %.1f",
+           most / call, (int)most, where.c_str(), kMostOfTheLayer);
+  check(name, most > 0 && most / call <= kMostOfTheLayer);
   jsvm_stop();
 }
 
@@ -446,10 +562,14 @@ void a_render_that_runs_out_of_stack_leaves_a_tree_to_go_on_from() {
 
 int main() {
   host_lvgl_begin();
-  a_script_gets_the_task_s_stack_less_the_reserve();
-  a_task_with_too_little_stack_is_refused();
-  every_tree_fits_at_the_promised_depth();
-  a_render_that_runs_out_of_stack_leaves_a_tree_to_go_on_from();
+  if (kLevels) {
+    every_tree_fits_at_the_promised_depth();
+    what_the_layer_has_under_a_conversion();
+  } else {
+    a_script_gets_the_task_s_stack_less_the_reserve();
+    a_task_with_too_little_stack_is_refused();
+    a_render_that_runs_out_of_stack_leaves_a_tree_to_go_on_from();
+  }
   host_lvgl_end();
-  return report("test_depth");
+  return report(kLevels ? "test_depth_levels" : "test_depth");
 }
