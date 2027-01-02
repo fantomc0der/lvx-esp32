@@ -1942,6 +1942,64 @@ void any_handler_may_delete_its_own_widget() {
   }
 }
 
+// What tools/box-props.mjs goes by when it says that a handler is never called: a kind that is
+// made without `clickable` raises nothing, whatever a finger does on it, on what is in it or
+// from the screen onto it. That it would with `clickable` shows that the finger got there.
+void a_kind_made_without_clickable_hears_nothing() {
+  std::string deaf;
+  for (const auto &k : kHandled) {
+    std::string make = k.make;
+    const std::string given = ", clickable: true";
+    if (const size_t at = make.find(given); at != std::string::npos) make.erase(at, given.size());
+    const Handled bare = {k.tag, make.c_str(), ""};
+    lv_obj_t *w = make_handled(bare, false, "");
+    const bool takes_touches = !w || lv_obj_has_flag(w, LV_OBJ_FLAG_CLICKABLE);
+    end_gesture_case(std::string("not clickable: ") + k.tag);
+    if (takes_touches) continue;
+    deaf += k.tag + std::string(" ");
+
+    for (const Gesture &g : kGestures) {
+      const std::string raised = events_raised(bare, g);
+      for (const char *event : kEventNames)
+        check((std::string("not clickable: ") + k.tag + " by " + g.name + " raises no " + event).c_str(),
+              raised.find(std::string(" ") + event + " ") == std::string::npos);
+    }
+
+    for (const bool clickable : {false, true}) {
+      const std::string name = std::string(clickable ? "clickable: " : "not clickable: ") + k.tag;
+      std::string names;
+      for (const char *event : kEventNames) names += std::string("'") + event + "',";
+      check((name + ", script evaluates").c_str(), run_script((std::string(R"JS(
+        const s = lv.screen();
+        s.set({ scroll: false });
+        globalThis.w = lv.)JS") + k.tag + "(s, { x: 100, w: 100, h: 100, clickable: " + (clickable ? "true" : "false") + R"JS( });
+        globalThis.heard = {};
+        globalThis.take = () => { const was = Object.keys(heard).sort().join(" "); heard = {}; return was; };
+        for (const e of [)JS" + names + R"JS(]) w.on(e, () => { heard[e] = 1; });
+        globalThis.taps = 0;
+        lv.button(w, { align: "bottom-mid", w: 30, h: 30 }).on("click", () => { taps++; });
+      )JS").c_str()));
+      Finger finger;
+      lv_obj_t *w = nth_child({0});
+      draw_a_frame();
+      Finger::at = {20, 20};
+      Finger::down = true;
+      host_tick(50);
+      for (int x = 30; x <= 150; x += 10) { Finger::at.x = x; host_tick(20); }
+      host_tick(600);
+      Finger::down = false;
+      host_tick(50);
+      // A spinner that can be touched is dragged like an arc.
+      const std::string reached = std::string(strcmp(k.tag, "spinner") == 0 ? "change " : "") + "longpress pressing";
+      check_js((name + ", a finger from the screen onto it").c_str(), "take()", clickable ? reached.c_str() : "");
+      finger.tap_middle(lv_obj_get_child(w, -1), 50);
+      check_js((name + ", a tap on a button in it").c_str(), "taps + take()", "1");
+      end_gesture_case(name);
+    }
+  }
+  check(("not clickable: label, spinner and box, as in MADE_WITHOUT, and here " + deaf).c_str(), deaf == "label spinner box ");
+}
+
 // The layer raises these events itself, so a script must hear what LVGL raised: each
 // once, in the same order, with the value already set and the finger's position.
 void raised_again_events_are_heard_as_lvgl_raised_them() {
@@ -4256,6 +4314,7 @@ int main() {
   a_rollers_options_may_change_while_it_moves();
   what_a_widget_shows_may_be_replaced();
   any_handler_may_delete_its_own_widget();
+  a_kind_made_without_clickable_hears_nothing();
   raised_again_events_are_heard_as_lvgl_raised_them();
   a_dropdown_raises_cancel_only_when_its_list_closes();
   nothing_a_script_does_raises_change();

@@ -1,6 +1,7 @@
-// box-props.mjs — two ways to write a box that does not do what it looks like.
+// box-props.mjs — two ways to write a box that does not do what it looks like, and a handler
+// that is never called.
 //
-// Neither is a mistake to the board, so both are warnings. A box with `scroll: true` and no
+// None is a mistake to the board, so all three are warnings. A box with `scroll: true` and no
 // `clickable: true` is scrolled by a drag on a button in it, and not by one on a label or on
 // the box itself: LVGL looks for what to scroll from the widget under the finger upwards, and
 // a box that takes no touches is never that widget. And a size in percent adds nothing to a
@@ -11,13 +12,21 @@
 // and that neither is given another size somewhere else. Whatever could change that (a
 // spread, a variable, a ref, a component, an event's handler, which is given the widget, or a
 // widget that is handed on) leaves it unsaid.
+//
+// The third is a handler on a kind that is made without `clickable`, a label say, and is not
+// given it: no finger reaches the widget, and nothing else raises an event.
+// a_kind_made_without_clickable_hears_nothing() in test_ownership.cpp holds that on LVGL.
+// What could make the widget clickable leaves it unsaid, and a handler could not, since none
+// on such a widget ever runs.
 
-import { tokenize, isPunc, isName, matchGroup, splitOn, walkWidgetCalls } from "./widget-methods.mjs";
+import { tokenize, isPunc, isName, isAccess, matchGroup, splitOn, walkWidgetCalls, CHAINS } from "./widget-methods.mjs";
 import { splitLines, transformJsx } from "./jsx.mjs";
+import { MADE_WITHOUT, RAISES } from "./lv-mock.mjs";
 
 const SKIP = {
   scroll: /(?:\/\/|\/\*).*\bcheck-js-api:\s*scroll without clickable on purpose\b/,
   size: /(?:\/\/|\/\*).*\bcheck-js-api:\s*percentage of nothing on purpose\b/,
+  handler: /(?:\/\/|\/\*).*\bcheck-js-api:\s*handler without clickable on purpose\b/,
 };
 
 // ---------------------------------------------------------------- what a file says of a prop
@@ -46,6 +55,7 @@ function literalProps(tokens, from, to) {
     if (at === end) continue;   // after the last comma
     const key = tokens[at], name = key.str ?? key.v;
     if (!isName(key) && (key.str === undefined || name.includes("\\"))) return UNSEEN;
+    if (name === "__proto__") return UNSEEN;   // the board reads inherited props too
     // A name alone is a variable. Anything else, an accessor say, has its name elsewhere.
     if (at + 1 !== end && !isPunc(tokens[at + 1], ":")) return UNSEEN;
     props.set(name, { value: valueOf(tokens, at + 2, end), line: key.line });
@@ -56,7 +66,7 @@ function literalProps(tokens, from, to) {
 const given = (places, key) => places.map(p => p.props.get(key)).filter(Boolean);
 const isOff = value => value === false || value === null;
 
-// ---------------------------------------------------------------- the two forms
+// ---------------------------------------------------------------- the three forms
 
 // The `scroll` of a box that a finger on it does not scroll, or undefined. `made` is what the
 // box is made with, and `places` everywhere that it is given props.
@@ -93,6 +103,14 @@ function* nothingIn(tag, places, kids) {
   }
 }
 
+// Whether `event` is never raised on a `tag` that is given these props, and would be if it
+// were clickable.
+function neverRaised(tag, event, places) {
+  const raised = Object.hasOwn(RAISES, event) && (RAISES[event] === null || RAISES[event].includes(tag));
+  return raised && MADE_WITHOUT.clickable.includes(tag) && places.every(p => p.whole) &&
+    given(places, "clickable").every(({ value }) => value === false);
+}
+
 const isParent = tag => tag === "box" || tag === "obj";
 
 function unmarked(problems, written) {
@@ -110,6 +128,7 @@ export function findBoxProps(src, model, written = src) {
   const later = new Map();   // name -> the props that .set() gives it
   const calls = new Map();   // name -> how many makers are declared by it
   const heard = new Set();   // the widgets and names whose events have a handler
+  const handlers = [];       // { on, event, line }, `on` being such a widget or name
 
   walkWidgetCalls(tokens, model.classOfTag, {
     onMaker(tag, open, parent, { name, within }) {
@@ -122,37 +141,56 @@ export function findBoxProps(src, model, written = src) {
     onMethod(tag, receiver, method, open) {
       // A chain on a maker's call is walked right after that call.
       const made = receiver.startsWith("lv.") ? widgets.at(-1) : null;
-      if (method.v === "on") heard.add(made ?? receiver);
+      const close = matchGroup(tokens, open);
+      if (method.v === "on") {
+        heard.add(made ?? receiver);
+        handlers.push({ on: made ?? receiver, event: valueOf(tokens, ...splitOn(tokens, open + 1, close, ",")[0]), line: method.line });
+      }
       if (method.v !== "set") return;
-      const props = literalProps(tokens, open + 1, matchGroup(tokens, open));
+      const props = literalProps(tokens, open + 1, close);
       if (made) made.places.push(props);
       else later.set(receiver, [...(later.get(receiver) ?? []), props]);
     },
   });
 
   // Whether the token at k starts a statement, so that what it comes to goes nowhere.
-  const startsStatement = k => [";", "{", "}", ")"].some(v => isPunc(tokens[k - 1], v));
+  const startsStatement = k => k === 0 || [";", "{", "}", ")"].some(v => isPunc(tokens[k - 1], v));
+  // Whether the calls on the widget that ends before `at` are all seen: most methods hand it
+  // back, and a chain is followed through CHAINS alone.
+  const chainInSight = at => {
+    while (isAccess(tokens[at]) && isPunc(tokens[at + 2], "(")) {
+      const followed = CHAINS.has(tokens[at + 1].v);
+      at = matchGroup(tokens, at + 2) + 1;
+      if (!followed) break;
+    }
+    return !isAccess(tokens[at]) && !isPunc(tokens[at], "[");
+  };
   const isParentOfMaker = k =>
     isPunc(tokens[k - 1], "(") && model.classOfTag.has(tokens[k - 2]?.v) && isPunc(tokens[k - 3], ".") &&
     tokens[k - 4]?.v === "lv" && (isPunc(tokens[k + 1], ",") || isPunc(tokens[k + 1], ")"));
   // Whether everything that is done to the widget is in sight: it is declared once by that
   // name, and only has things made in it and its methods called.
   const inSight = w => {
-    if (heard.has(w) || heard.has(w.name)) return false;
+    if (!chainInSight(matchGroup(tokens, w.at + 3) + 1)) return false;
     if (!w.name) return startsStatement(w.at);
     return calls.get(w.name) === 1 && tokens.every((t, k) =>
       !isName(t) || t.dotted || t.v !== w.name || /^(const|let|var)$/.test(tokens[k - 1]?.v) || isParentOfMaker(k) ||
-      (isPunc(tokens[k + 1], ".") && (startsStatement(k) || tokens[k + 2].v === "bounds")));
+      (isPunc(tokens[k + 1], ".") && (startsStatement(k) ? chainInSight(k + 1) : tokens[k + 2].v === "bounds")));
   };
+  // The same for its size, which a handler can change, since it is given the widget.
+  const sizeInSight = w => !heard.has(w) && !heard.has(w.name) && inSight(w);
 
   for (const w of widgets) w.places.push(...(later.get(w.name) ?? []));
   const problems = [];
   for (const w of widgets) {
     const scroll = w.tag === "box" && scrollAlone(w.made, w.places);
     if (scroll) problems.push({ line: scroll.line, form: "scroll", parent: w.tag });
-    if (!isParent(w.tag) || !w.name || !inSight(w)) continue;
+    for (const { event, line } of handlers.filter(({ on }) => on === w || on === w.name)) {
+      if (neverRaised(w.tag, event, w.places) && inSight(w)) problems.push({ line, form: "handler", key: event, parent: w.tag });
+    }
+    if (!isParent(w.tag) || !w.name || !sizeInSight(w)) continue;
     const kids = widgets.filter(kid => kid.within === w.name);
-    if (kids.every(inSight)) problems.push(...nothingIn(w.tag, w.places, kids));
+    if (kids.every(sizeInSight)) problems.push(...nothingIn(w.tag, w.places, kids));
   }
   return unmarked(problems.map(p => ({ ...p, jsx: false })), written);
 }
@@ -174,13 +212,19 @@ export function findJsxBoxProps(src, model, file) {
       return [name, { value: valueOf(tokens, 0, tokens.length), line }];
     }));
     elements.push({ tag, element, within, places: [{ props, whole: !spread }],
-                    handedOn: attrs.some(({ name }) => /^(ref|children|on[A-Z].*)$/.test(name)) });
+                    handedOn: attrs.some(({ name }) => /^(ref|children|on[A-Z].*)$/.test(name)),
+                    hasRef: props.has("ref") });
   }, ({ within }) => mixed.add(within));
 
   const problems = [];
-  for (const { tag, element, places, handedOn } of elements) {
+  for (const { tag, element, places, handedOn, hasRef } of elements) {
     const scroll = tag === "box" && scrollAlone(places[0], places);
     if (scroll) problems.push({ line: scroll.line, form: "scroll", parent: tag });
+    for (const [prop, { value, line }] of places[0].props) {
+      // An attribute that is no function, a null say, binds nothing.
+      if (!/^on[A-Z]/.test(prop) || value !== OTHER || hasRef) continue;
+      if (neverRaised(tag, prop.slice(2).toLowerCase(), places)) problems.push({ line, form: "handler", key: prop, parent: tag });
+    }
     const kids = elements.filter(kid => kid.within === element);
     if (isParent(tag) && !mixed.has(element) && !handedOn && !kids.some(kid => kid.handedOn))
       problems.push(...nothingIn(tag, places, kids));
@@ -190,6 +234,8 @@ export function findJsxBoxProps(src, model, file) {
 
 export function describeBoxProp({ form, key, as, child, parent, jsx }) {
   const name = tag => jsx ? `<${tag}>` : `lv.${tag}()`;
+  if (form === "handler")
+    return `warning: ${jsx ? key : `.on("${key}")`} on ${name(parent)} without "clickable" is never called, because no finger reaches the widget`;
   return form === "scroll"
     ? `warning: ${name(parent)} has "scroll" without "clickable", so a drag on a label in it or on itself goes to what is behind it`
     : `warning: "${key}" in percent on ${name(child)} comes to nothing: the ${name(parent)} it is in is as ${as} as what is in it, which is all in percent`;
