@@ -4809,7 +4809,7 @@ it("an Object.keys() or a String() that the app has replaced is not given what a
     for (const [name, a] of seen) for (const v of name === "keys" ? Object.values(a) : [a]) got.push(+v);
     return null;
   }));
-  eq([got.length > 3, got.filter(n => n !== 7), errors], [true, [], []]);
+  eq([got.length, got.filter(n => n !== 7), errors], [3, [], []]);
 }));
 
 // One that is enumerable is reached by every for...in of the runtime as well, which reads it.
@@ -4826,7 +4826,7 @@ for (const mounts of [true, false]) for (const how of ["update", "unmount"]) it(
     reached++;
     eq([screen.kids.map(w => w.props.pad), errors], [how === "update" ? [3] : [], []], "read " + at);
   }
-  ok(reached >= 2, "it was read");
+  ok(reached >= (mounts ? 1 : 2), "it was read");
 }));
 
 it("a <tab> whose name is a Symbol has what String() makes of it", () => {
@@ -4852,7 +4852,7 @@ for (const then of ["update", "unmount"]) it(`the text of a button whose convers
     reached++;
     eq([screen.kids.map(w => w.kids.map(k => k.props.text)), errors], [then === "update" ? [["last"]] : [], []], "conversion " + at);
   }
-  ok(reached >= 3, "the one that puts the text back was reached");
+  ok(reached >= 2, "the one that puts the text back was reached");
 }));
 
 for (const [then, left] of [["update", 3], ["unmount", null]]) it(`an input that is put back to a value whose conversion calls .${then}() is not written after it`, () => reporting(async errors => {
@@ -5055,6 +5055,248 @@ it("a parent that takes no widgets, or is gone, is refused, and nothing is held 
     ok(/made of|deleted/.test(threw), threw);
   }
   ok(dump().includes('"up"'), dump());
+});
+
+// ---------------------------------------------------------------- what a render goes over
+
+// An element whose props tell `log` of each time they are gone over ("keys") and of each one
+// that is read.
+function watchedEl(el, log) {
+  return { ...el, props: new Proxy(el.props, {
+    ownKeys(to) { log.push("keys"); return Reflect.ownKeys(to); },
+    get(to, k) { log.push(k); return to[k]; },
+  }) };
+}
+
+// The second update is the one to count: the first after a mount goes over the last props too.
+it("an update goes over the props of a widget once, and over the last ones only if some are missing", () => {
+  for (const [what, next, newKeys, oldKeys] of [
+    ["nothing changes", { x: 1, hidden: true, text: "a" }, 1, 0],
+    ["one prop changes", { x: 2, hidden: true, text: "a" }, 1, 0],
+    ["a prop is new", { x: 1, hidden: true, text: "a", y: 3 }, 1, 0],
+    ["a prop goes", { x: 1, text: "a" }, 1, 1],
+    ["a prop becomes null", { x: 1, hidden: null, text: "a" }, 1, 1],
+  ]) {
+    const { ui } = fresh(), { h, render } = ui;
+    const old = [], now = [], props = { x: 1, hidden: true, text: "a" };
+    const tree = render(h("label", props));
+    tree.update(watchedEl(h("label", props), old));
+    old.length = 0;
+    tree.update(watchedEl(h("label", next), now));
+    eq([now, old].map(log => log.filter(k => k === "keys").length), [newKeys, oldKeys], what);
+    eq(now.filter(k => /^on[A-Z]/.test(k)), [], what + ": handlers asked for on a widget that has none");
+    if (what === "nothing changes") eq(now.filter(k => k === "x" || k === "hidden"), ["x", "hidden"], "each is read once");
+  }
+});
+
+it("a handler that stays the same is read once by an update, and no other is asked for", () => {
+  const { h, render } = fresh().ui;
+  const onClick = () => {}, onChange = () => {}, log = [];
+  for (const [tag, props] of [["button", { onClick }], ["slider", { value: 3, onChange }], ["slider", { value: 3 }]]) {
+    const tree = render(h(tag, props));
+    for (const fn of [onClick, () => {}]) {   // one that differs is bound already, and then it is the one that stays
+      const next = "onClick" in props ? { onClick: fn } : props;
+      tree.update(h(tag, next));
+      log.length = 0;
+      tree.update(watchedEl(h(tag, next), log));
+      eq(log.filter(k => /^on[A-Z]/.test(k)), Object.keys(props).filter(k => k !== "value"), tag);
+    }
+  }
+});
+
+it("children that stay as they are cost no Map", () => {
+  const { lv } = makeLv();
+  let maps = 0;
+  const counting = class extends Map { constructor() { super(); maps++; } };
+  const { h, render } = new Function("lv", "Map", readFileSync("app/lib/ui.js", "utf8") + "\n;return UI;")(lv, counting);
+  const list = n => h("list", null, Array.from({ length: n }, (_, i) => h("row", { key: i }, "r" + i)), "text");
+  const tree = render(list(5));
+  tree.update(list(5));
+  maps = 0;
+  tree.update(list(5));
+  eq(maps, 0, "the same children");
+  tree.update(list(6));
+  ok(maps > 0, "one more is looked up");
+});
+
+it("a prop goes back when another takes its place, and when as many come as go", () => {
+  const { update, patches } = mountTag("obj", { hidden: true });
+  update({ hidden: true });
+  update({ x: 5 });
+  eq(patches, [{ tag: "obj", keys: ["hidden", "x"] }], "one for one");
+  update({ hidden: true, y: 1 });
+  eq(patches, [{ tag: "obj", keys: ["hidden", "x", "y"] }], "one for two");
+  update({ x: 2, y: undefined, gap: null });
+  eq(patches, [{ tag: "obj", keys: ["hidden", "x", "y"] }], "and some that are none");
+});
+
+// Reading a prop that was not given comes to what every object has under that name.
+it("a name that every object has does not hide a prop that goes", () => {
+  Object.defineProperty(Object.prototype, "inherited", { configurable: true, writable: true, value: 7 });
+  try {
+    for (const [what, more] of Object.entries({
+      "toString": { toString: 1 }, "the same value": { inherited: 7 }, "another value": { inherited: 8 },
+      "both": { toString: Object.prototype.toString, inherited: 7 },
+    })) for (const [from, to] of [[{}, more], [more, {}]]) for (const first of [false, true]) {
+      const { update, patches } = mountTag("obj", { hidden: true, ...from });
+      if (!first) update({ hidden: true, ...from });
+      update(to);
+      eq(patches.map(p => p.keys.includes("hidden")), [true], `${what}, ${to === more ? "new" : "old"}${first ? ", in the first update" : ""}`);
+    }
+  } finally {
+    delete Object.prototype.inherited;
+  }
+});
+
+// A function that an app gives every object is a prop of every element, with the value that
+// every object has. The first update after a mount has no count of the last props to go by.
+it("a function that every object has hides neither a prop nor a handler that goes, in any update", () => {
+  Object.prototype.helper = function () {};
+  try {
+    for (const first of [true, false]) {
+      const { ui, screen, fire, patches } = fresh(), { h, render } = ui;
+      const seen = [], at = first ? "the first update" : "a later update";
+      const tree = render([h("button", { onClick: () => seen.push("click") }), h("obj", { hidden: true })]);
+      if (!first) tree.update([h("button", { onClick: () => seen.push("click") }), h("obj", { hidden: true })]);
+      patches.length = 0;
+      tree.update([h("button", {}), h("obj", {})]);
+      fire(screen.kids[0], "click");
+      eq([seen, patches.map(p => p.keys)], [[], [["hidden"]]], at);
+    }
+  } finally {
+    delete Object.prototype.helper;
+  }
+});
+
+it("h() takes the props that an object inherits and one called __proto__, and leaves the object alone", () => {
+  const { ui, dump } = fresh();
+  const { h, render } = ui;
+  const base = { text: "inherited" }, own = JSON.parse('{ "w": 5, "__proto__": { "text": "under proto" } }');
+  render([h("label", Object.create(base)), h("label", own), h("label", new (class { text = "of a class"; })()), h("label", null), h("label")]);
+  eq(dump(), 'label "inherited"\nlabel "under proto"\nlabel "of a class"\nlabel ""\nlabel ""\n');
+  const props = { w: 5 }, el = h("obj", props, "kid");
+  props.w = 6;
+  eq([props, el.props.w], [{ w: 6 }, 5], "the app's object and the element's");
+  let reads = 0;
+  eq([h("obj", { get w() { return ++reads; } }).props.w, reads], [1, 1], "a getter is read once");
+});
+
+// Each render gives the element the app holds, which it writes to in between.
+it("a handler that the app puts into an element it has given already is the one that is called", () => {
+  const { ui, screen, fire } = fresh();
+  const { h, render } = ui;
+  const seen = [], on = name => () => seen.push(name), click = () => fire(screen.kids[0], "click");
+  const el = h("button", { onClick: on("a") }), tree = render(el);
+  tree.update(el);
+  el.props.onClick = on("b");
+  tree.update(el);
+  click();
+  delete el.props.onClick;
+  tree.update(el);
+  click();
+  eq(seen, ["b"], "in the same element");
+  const c = on("c");
+  tree.update(h("button", { onClick: on("x") }));
+  const last = h("button", { onClick: on("y") });
+  tree.update(last);
+  last.props.onClick = c;
+  tree.update(h("button", { onClick: c }));
+  click();
+  eq(seen, ["b", "c"], "in the one before");
+});
+
+it("a handler that the board would not take is given to it again by the next render", () => reporting(async errors => {
+  for (const [tag, props] of [["button", { onClick: () => {} }], ["slider", { value: 3 }]]) {
+    const { ui, screen } = fresh();
+    const { h, render } = ui;
+    const tree = render(h(tag, {})), w = screen.kids[0], real = w.on;
+    tree.update(h(tag, {}));
+    w.on = () => { throw new RangeError("no room"); };
+    for (let i = 0; i < 2; i++) {
+      let said = null;
+      try { tree.update(h(tag, props)); } catch (e) { said = e.message; }
+      eq(said, "no room", `${tag}, render ${i}`);
+    }
+    w.on = real;
+    tree.update(h(tag, props));
+    eq(Object.values(w.handlers).map(l => l.length), [1], tag);
+  }
+  eq(errors, []);
+}));
+
+it("the last props of a widget are those of the .update() that had the last word", () => {
+  const { ui, screen, fire } = fresh();
+  const { h, render } = ui;
+  const seen = [], inner = { current: null }, outer = { current: null };
+  const tree = render(h("obj", { w: 1, pad: 1 }));
+  tree.update(h("obj", { w: 1, pad: 1 }));
+  const pad = { valueOf() { tree.update(h("obj", { w: 9, pad: 1, ref: inner, onClick: () => seen.push("inner") })); return 2; } };
+  tree.update(h("obj", { w: 5, pad, ref: outer, onClick: () => seen.push("outer") }));
+  fire(screen.kids[0], "click");
+  eq([screen.kids[0].props.w, seen], [9, ["inner"]], "what that one gave");
+  eq([inner.current === screen.kids[0], outer.current], [true, null], "and the refs");
+  tree.update(h("obj", { w: 5, pad: 1 }));
+  eq([screen.kids[0].props.w, screen.kids[0].props.pad], [5, 1], "and what comes after it");
+});
+
+it("a string becomes a label of its own where an element was, and the other way round", () => {
+  const { ui, screen } = fresh();
+  const { h, render } = ui;
+  const tree = render(h("obj", null, "a", h("label", { text: "b" }))), box = screen.kids[0], was = [...box.kids];
+  tree.update(h("obj", null, "c", h("label", { text: "d" })));
+  eq(box.kids.map((w, i) => [w === was[i], w.props.text]), [[true, "c"], [true, "d"]], "each in its place");
+  tree.update(h("obj", null, h("label", { text: "e" }), "f"));
+  eq(box.kids.map(w => [was.includes(w), w.props.text]), [[false, "e"], [false, "f"]], "changed over");
+  for (const next of [h("label", { text: "g" }), "h"]) {
+    tree.update(h("obj", null, next));
+    const [w] = box.kids;
+    tree.update(h("obj", null, next === "h" ? h("label", { text: "i" }) : "i"));
+    eq([box.kids[0] === w, box.kids[0].props.text], [false, "i"], "an only child");
+  }
+});
+
+it("keys that two siblings share are reported by each render after a first render() had them", () => reporting(async errors => {
+  const { h, render } = fresh().ui;
+  const two = () => [h("led", { key: "k" }), h("led", { key: "k" })];
+  const tree = render(two());
+  eq(errors.splice(0), [twice("the root", "<led>", "k")], "render()");
+  for (let i = 0; i < 2; i++) {
+    tree.update(two());
+    eq(errors.splice(0), [twice("the root", "<led>", "k")], "update " + i);
+  }
+  tree.update([h("led", { key: "k" }), h("led", { key: "l" })]);
+  eq(errors, [], "and not once they differ");
+}));
+
+// What the C layer is given, by every way there is, since it asks that for keys the app did not give.
+it("what holds the props of a maker or a .set() inherits nothing, and has an object in none of its places", () => {
+  const { ui, lv } = fresh();
+  const { h, render } = ui;
+  const sent = [], look = p => { sent.push(p); return p; };
+  const spied = w => {
+    const { set, add, addTab } = w;
+    w.set = p => set(look(p));
+    w.add = (...a) => spied(add(...a));
+    w.addTab = (...a) => spied(addTab(...a));
+    return w;
+  };
+  for (const tag of ["list", "tabview", "obj", "bar"]) {
+    const make = lv[tag];
+    lv[tag] = (on, p) => spied(make(on, look(p)));
+  }
+  const range = [null, 9], n = { valueOf: () => 4 }, f = Object.assign(() => {}, { valueOf: () => 4 });
+  const at = (pad, w) => [h("list", null, h("row", { pad, w, text: "a" })), h("tabview", null, h("tab", { name: "t", pad, w })), h("obj", { pad, w }), h("bar", { range, pad, w })];
+  const tree = render(at(n, f));
+  const made = sent.splice(0);
+  tree.update(at(5, 6));
+  const plain = sent.splice(0);
+  tree.update(at(n, f));
+  eq([made.length, plain.length, sent.length], [6, 4, 4], "how many were sent");
+  for (const p of [...made, ...plain, ...sent]) {
+    eq(Object.getPrototypeOf(p), null, "what it inherits from");
+    for (const k of Object.keys(p)) ok(![range, n, f].includes(p[k]), `${k} is the app's own object`);
+  }
+  eq([made.find(p => p.range).range[0], sent.map(p => +p.pad), sent.map(p => +p.w)], [null, [4, 4, 4, 4], [4, 4, 4, 4]], "what is read from them");
 });
 
 // ---------------------------------------------------------------- controlled inputs

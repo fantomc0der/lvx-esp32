@@ -55,7 +55,7 @@ Twenty-two suites, one binary each so that a crash under ASan still lets the oth
   A frame here is larger than one on the board, by an amount that depends on the compiler, so depth is not compared in bytes. The unit is one call of a function that only calls itself and has twelve variables, which makes it up of C and variables as the runtime's functions are. A tree takes the same number of those within 2% with GCC 13, GCC 15 and the board's compiler. The board gets 93 plain calls, those of a function without variables, and the suite prints everything in these. It ends with a line for each operation and one for the layer, which CI shows in a step of its own, "How much stack is left":
 
   ```
-  PASS STACK LEFT update: 3.11 of 93 plain calls, with components label, and no less than 2.0
+  PASS STACK LEFT update: 4.38 of 93 plain calls, with components keyed, and no less than 2.0
   PASS STACK OF THE LAYER: 1.09 plain calls under a conversion, 880 bytes here, in roller(, sent), and no more than 1.4
   ```
 
