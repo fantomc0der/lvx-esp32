@@ -400,6 +400,45 @@ static void layers_inside_one_another_are_left_out() {
   }
 }
 
+// Each shape with one free block of every size up to what it can take, and small ones for
+// LVGL's lists. It has to be drawn or left out, and never to be begun without the memory.
+static void a_shape_is_drawn_whole_or_not_at_all() {
+  static const char *const kShapes[] = {
+      "lv.led(scr, { w: 150, h: 150 })",  // a shadow
+      "lv.arc(scr, { w: 300, h: 300, arcWidth: 100, value: 50, knob: false })",
+      "lv.box(scr, { w: 1842, h: 1842, radius: 921, bg: '#204060' })",
+      "lv.box(scr, { w: 1842, h: 1842, radius: 921, border: 3 })",
+      "lv.bar(scr, { w: 320, h: 172, value: 30 })",  // a layer, and the mask that rounds it
+  };
+  constexpr size_t kStep = 512, kMost = 80 * 1024;
+  for (const char *shape : kShapes) {
+    int drawn = 0, left = 0;
+    for (size_t room = 0; room <= kMost; room += kStep) {
+      const size_t mark = host_serial_mark();
+      start(shape, std::string("const scr = lv.screen();\n") + shape + ";");
+      lv_obj_update_layout(lv_screen_active());
+      void *block = lv_malloc(room + 1);
+      std::vector<void *> small, rest;
+      for (int i = 0; i < 100; i++) {
+        small.push_back(lv_malloc(500));
+        rest.push_back(lv_malloc(8));
+      }
+      for (size_t size = 64 * 1024; size >= 8; size /= 2) {
+        while (void *p = lv_malloc(size)) rest.push_back(p);
+      }
+      for (void *p : small) lv_free(p);
+      lv_free(block);
+      draw();
+      (left_out(mark) ? left : drawn)++;
+      for (void *p : rest) lv_free(p);
+      stop();
+    }
+    const std::string name = std::string("with one block of any size, ") + shape;
+    check((name + " is left out where that is too small").c_str(), left > 0);
+    check((name + " and drawn where it is not").c_str(), drawn > 0);
+  }
+}
+
 static size_t deepest(lv_obj_t *obj) {
   size_t most = 0;
   for (uint32_t i = 0; i < lv_obj_get_child_count(obj); i++) {
@@ -507,6 +546,7 @@ int main() {
   an_opacity_is_drawn_in_what_is_left();
   a_huge_widget_is_drawn_in_what_is_left();
   layers_inside_one_another_are_left_out();
+  a_shape_is_drawn_whole_or_not_at_all();
   too_deep_throws();
   a_failure_restarts_the_board();
   const int status = report("test_lvgl_memory");
