@@ -2711,22 +2711,23 @@ void a_box_that_scrolls_is_dragged_when_it_is_clickable() {
   host_settle();
 }
 
-// How far obj is ever scrolled from where it was, while a finger drags on it and after. A
-// field goes back to its cursor when it is let go of.
-int32_t scrolled_by(lv_obj_t *obj, int32_t dy) {
+// How far obj is ever scrolled from where it was, either way, while a finger drags on it and
+// after. A field goes back to its cursor when it is let go of.
+int32_t scrolled_by(lv_obj_t *obj, int32_t dy, int32_t dx = 0) {
   lv_obj_update_layout(obj);
-  const int32_t from = lv_obj_get_scroll_y(obj);
+  const lv_point_t from = {lv_obj_get_scroll_x(obj), lv_obj_get_scroll_y(obj)};
   int32_t most = 0;
   const auto wait = [&](int ms) {
     for (; ms > 0; ms -= 10) {
       host_tick(10);
-      most = LV_MAX(most, LV_ABS(lv_obj_get_scroll_y(obj) - from));
+      most = LV_MAX(most, LV_ABS(lv_obj_get_scroll_x(obj) - from.x));
+      most = LV_MAX(most, LV_ABS(lv_obj_get_scroll_y(obj) - from.y));
     }
   };
-  Finger::at = {(obj->coords.x1 + obj->coords.x2) / 2, (obj->coords.y1 + obj->coords.y2) / 2 - 3 * dy};
+  Finger::at = {(obj->coords.x1 + obj->coords.x2) / 2 - 3 * dx, (obj->coords.y1 + obj->coords.y2) / 2 - 3 * dy};
   Finger::down = true;
   wait(40);
-  for (int i = 0; i < 6; i++) { Finger::at.y += dy; wait(20); }
+  for (int i = 0; i < 6; i++) { Finger::at.x += dx; Finger::at.y += dy; wait(20); }
   Finger::down = false;
   wait(600);
   return most;
@@ -2788,6 +2789,23 @@ void a_disabled_widget_is_not_scrolled() {
       jsvm_stop();
       host_settle();
     }
+
+  // Nor sideways, which is the way that a field of one line scrolls.
+  for (const char *props : {"", "disabled: true"}) {
+    const std::string name = std::string("disabled, scrolled sideways: { ") + props + " }";
+    check((name + ", script evaluates").c_str(), run_script((std::string(R"JS(
+      lv.textarea(lv.screen(), { w: 120, oneLine: true, value: "a text that is far too long for a field of this width", )JS") + props + " });").c_str()));
+    Finger finger;
+    draw_a_frame();
+    lv_obj_t *field = on_screen(&lv_textarea_class);
+    host_tick(800);
+    check((name + ", the field is at its end").c_str(), lv_obj_get_scroll_x(field) > 0);
+    const int32_t by = scrolled_by(field, 0, 8);
+    if (*props) check_eq((name + ", a drag does not move it").c_str(), by, 0);
+    else check((name + ", a drag scrolls it").c_str(), by > 20);
+    jsvm_stop();
+    host_settle();
+  }
 
   // What it is in still scrolls.
   check("disabled, scrolled: the page, script evaluates", run_script(R"JS(
