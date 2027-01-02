@@ -1368,6 +1368,38 @@ check("fs.write and fs.append store a long text whole", () => {
 
 await pause();
 
+// The layer writes in pieces of 64 KB, and what is appended here begins in the middle of a
+// sector. The text is the same nowhere, so a piece that is missing, doubled or in the wrong
+// place shows. On the card only: in flash this is 65 sectors each time.
+check("fs.write and fs.append store a text of more than one piece whole", () => {
+  if (!fs.available()) return new Skip("no storage");
+  const p = "/selftest-pieces.txt", wrong = [];
+  const text = Array.from({ length: 24000 }, (_, i) => i).join().slice(0, 130000);
+  const is = (what, want) => {
+    const got = fs.read(p);
+    if (got === want) return;
+    let at = 0;
+    while (got !== null && at < got.length && got[at] === want[at]) at++;
+    wrong.push(`${what}: ${got === null ? "nothing read" : `${got.length} characters, wrong from ${at} on`}`);
+  };
+  try {
+    if (!fs.write(p, "x")) return "nothing can be written";
+    let flash = false;
+    try { flash = fs.exists("flash:" + p); } catch (e) {}
+    if (flash) return new Skip("no card");
+    if (!fs.write(p, text)) wrong.push("the write failed");
+    is("written", text);
+    if (!fs.append(p, text)) wrong.push("the append failed");
+    is("appended", text + text);
+  } finally {
+    fs.remove(p);
+  }
+  if (fs.exists(p)) wrong.push("the file is still there");
+  return wrong.length === 0 || wrong.join("; ");
+});
+
+await pause();
+
 // Over a file that is there, a text goes into its first sector in place if both fit. Seen by
 // what it costs in flash: a file that is removed and made again is eight sectors, one that is
 // emptied and filled seven, and one written in place two. Up to two more can come from wear
