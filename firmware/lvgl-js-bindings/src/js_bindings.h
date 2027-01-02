@@ -114,15 +114,18 @@ void jsvm_pump();
 
 // What a board's lv_conf.h gives LV_ASSERT_HANDLER, in place of LVGL's endless loop. Says
 // so on Serial and restarts the board. A script that makes too many widgets gets a
-// RangeError long before this. What is left for it is what takes too much to draw:
-// a widget far larger than the screen, or many full-size lists inside one another.
+// RangeError long before this, and what there is no memory to draw is left out.
 extern "C" void jsvm_lvgl_failed(void);
 
-// The script that ran when jsvm_lvgl_failed() last restarted the board, if that is what
-// started it this time, or null. Starting it again would most likely end the same way.
-// The supervisor asks this. It has an answer from boot on. A crash under a script is not
-// such a restart, and gives null.
-const char *jsvm_failed_script();
+// The script that ran when the board went down, if that is why it started this time, or
+// null. Starting it again would most likely end the same way. It went down if
+// jsvm_lvgl_failed() restarted it, or by a panic or a watchdog. The RESET button, the USB
+// port, a flash, ESP.restart(), the power and a brownout are no failure of a script.
+// *how is then what happened, for a message.
+//
+// It is known from boot on until the first call of this or the first script, whichever
+// comes first. The supervisor makes that call.
+const char *jsvm_failed_script(const char **how);
 
 // ---- storage ---------------------------------------------------------------
 

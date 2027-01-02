@@ -491,29 +491,63 @@ bool jsvm_nesting_ok(JSContext *ctx, lv_obj_t *parent, size_t levels) {
   return false;
 }
 
-// What ran when LVGL failed, for the supervisor to read after the restart. It keeps its
-// value over one, and holds anything at all after the power was off.
-static const uint32_t kFailedMark = 0x4C56474C;
-RTC_NOINIT_ATTR static struct { uint32_t mark; char script[128]; } g_failed;
+// What runs, kept in memory that a restart leaves alone, so that the board can tell after a
+// crash whose it was. That memory holds anything at all after the power was off, and what
+// another build put there after a flash, so a record counts only if its sum is right.
+enum : uint32_t { kNothingRuns = 0, kRuns = 0x4A535231, kLvglFailed = 0x4A534C31 };
+struct RunRecord {
+  uint32_t state;
+  char script[128];
+  uint32_t sum;
+};
+RTC_NOINIT_ATTR static RunRecord g_record;
 
-static char g_script_name[sizeof(g_failed.script)];
+static char g_script_name[sizeof(g_record.script)];
+
+static uint32_t sum_of(const RunRecord &r) {
+  uint32_t h = 2166136261u;  // FNV-1a
+  for (const char *p = reinterpret_cast<const char *>(&r); p != reinterpret_cast<const char *>(&r.sum); p++) {
+    h = (h ^ static_cast<uint8_t>(*p)) * 16777619u;
+  }
+  return h;
+}
+
+static void record(uint32_t state) {
+  g_record.state = state;
+  memcpy(g_record.script, g_script_name, sizeof(g_record.script));
+  g_record.sum = sum_of(g_record);
+}
 
 extern "C" void jsvm_lvgl_failed(void) {
   // Nothing in LVGL can be used from here on: it may be in the middle of anything.
+  record(kLvglFailed);
   Serial.printf("\n[js] LVGL failed while %s ran, most often for want of memory. Restarting\n",
                 g_script_name[0] ? g_script_name : "no script");
   Serial.flush();
-  memcpy(g_failed.script, g_script_name, sizeof(g_failed.script));
-  g_failed.mark = kFailedMark;
   esp_restart();
 }
 
-const char *jsvm_failed_script() {
-  static char script[sizeof(g_failed.script)];
-  if (g_failed.mark == kFailedMark && esp_reset_reason() == ESP_RST_SW)
-    memcpy(script, g_failed.script, sizeof(script));
-  g_failed.mark = 0;
-  return script[0] ? script : nullptr;
+// A drop of the supply is not among them: a weak battery causes that under any script.
+static const char *crash_of(esp_reset_reason_t reason) {
+  switch (reason) {
+    case ESP_RST_PANIC: return "the board crashed (panic)";
+    case ESP_RST_INT_WDT: return "the board crashed (interrupt watchdog)";
+    case ESP_RST_TASK_WDT: return "the board crashed (task watchdog)";
+    case ESP_RST_WDT: return "the board crashed (watchdog)";
+    case ESP_RST_CPU_LOCKUP: return "the board crashed (CPU lockup)";
+    default: return nullptr;
+  }
+}
+
+const char *jsvm_failed_script(const char **how) {
+  static char script[sizeof(g_record.script)];
+  const esp_reset_reason_t reason = esp_reset_reason();
+  const bool whole = g_record.sum == sum_of(g_record) && g_record.state != kNothingRuns;
+  const bool lvgl = g_record.state == kLvglFailed && reason == ESP_RST_SW;
+  *how = !whole ? nullptr : lvgl ? "LVGL failed" : crash_of(reason);
+  memcpy(script, g_record.script, sizeof(script));
+  record(kNothingRuns);  // the boot itself can crash
+  return *how && script[0] ? script : nullptr;
 }
 
 // For a layer that it has no memory for, LVGL raises no assert: it tries again for ever.
@@ -1143,6 +1177,7 @@ bool jsvm_start(const char *src, size_t len, const char *filename) {
   grow_lvgl_heap();
   watch_draw_buffers();
   strncpy(g_script_name, filename, sizeof(g_script_name) - 1);
+  record(kRuns);
 
   // Report the pool the VM draws from, since that is what decides whether
   // startup can succeed at all. A bare "failed" here is very hard to act on.
@@ -1321,4 +1356,6 @@ void jsvm_stop() {
   jsvm_widget_class = 0;
   g_timer_class = 0;
   g_script_ended = false;
+  g_script_name[0] = '\0';
+  record(kNothingRuns);
 }

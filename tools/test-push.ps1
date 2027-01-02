@@ -64,6 +64,10 @@ foreach ($name in @($Says.Keys)) {
 if ($Firmware -cnotmatch 'kHung\[\] = "(?<text>[^"]+)"') { throw 'The firmware has no kHung' }
 $Hung = $Matches['text']
 
+# And what it says, as it starts, of a script that took the board down.
+if ($Firmware -cnotmatch 'return "(?<text>the board crashed \(panic\))"') { throw 'The firmware does not say that the board crashed' }
+$Crashed = $Matches['text']
+
 function Say([string]$Name) {
     $text = $Says[$Name]
     foreach ($a in $args) { $text = ([regex]'%l?[su]').Replace($text, ([string]$a).Replace('$', '$$'), 1) }
@@ -436,6 +440,12 @@ try {
     Test-Push 'a restart during the upload' @{ upload = $Boot; write = $Silent; start = $Silent; eval = $Silent } 8 'before it said that it wrote' 'app-begin'
     Test-Push 'a restart during the evaluation' @{ eval = $Boot } 8 'before it finished evaluating' 'app-begin app-end'
     Test-Push 'a restart while listening' @{ after = $Boot } 8 'before a line matched' 'app-begin app-end' @{ Until = 'TEST' }
+    foreach ($how in $Crashed, 'LVGL failed') {
+        $left = { param($b) (Say instead $how $b.Dest 'opening the launcher'), (Say running /app.js), (Say eval /app.js ok 70) }.GetNewClosure()
+        Test-Push "a board that has just left the same script out is sent it again ($how)" @{ begin = { param($b) (-join (& $left $b)), (Say receiving $b.Dest) }.GetNewClosure() } 0 "$how while /apps/x.js ran", 'verified: ' $Whole
+        Test-Push "and -Until is not about that time ($how)" @{ begin = { param($b) (-join (& $left $b)), (Say receiving $b.Dest) }.GetNewClosure(); after = { "TEST 2 passed`n" } } 0 'verified: ' $Whole @{ Until = 'TEST' } 'ENDED - '
+        Test-Push "a restart is one, whatever the board then says of it ($how)" @{ after = { param($b) (& $Boot), (-join (& $left $b)) }.GetNewClosure() } 8 'before a line matched' 'app-begin app-end' @{ Until = 'TEST' } 'ENDED - '
+    }
     Test-Push 'a restart before the checksum' @{ sum = $Boot } 8 'before it read /apps/x.js back' $Whole
 } finally {
     Remove-Item $app

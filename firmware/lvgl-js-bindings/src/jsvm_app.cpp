@@ -19,9 +19,10 @@
 // There is no way to end up staring at a dead panel. A missing or throwing app
 // falls back to the launcher, and a broken launcher falls back to a screen built
 // into the firmware. An app that hangs is ended by the core and counts as broken
-// from then on, whether that was while it started or an hour later. None of this
-// goes back to a script that failed, or touches a pin: the next boot tries it once
-// more, and that is over in kJsvmCallBudgetMs.
+// from then on, whether that was while it started or an hour later. One that takes the
+// whole board down is left out by the boot that follows. None of this goes back to a
+// script that failed, or touches a pin: the next boot tries it once more, and that is
+// over in kJsvmCallBudgetMs or with one more crash.
 
 #include <Arduino.h>
 #include <FS.h>
@@ -293,6 +294,10 @@ static void runApp(const char *path);
 
 static const char kHung[] = "a call did not return";
 
+static void sayFailure(const char *failure, const char *path, const char *next) {
+  Serial.printf("[app] %s while %s ran, %s\n", failure, path[0] ? path : "the built-in screen", next);
+}
+
 // What comes after a script that failed: the launcher, or the built-in screen if that
 // is what failed. `failure` says how, or is null if it did not start for a reason that
 // serial has already. The same rule after a restart as without one, and it never leads
@@ -302,10 +307,7 @@ static void runInsteadOf(const char *path, const char *failure) {
   // comes anyway, or is what failed.
   g_next_app[0] = '\0';
   const bool to_launcher = strcmp(path, g_cfg.launcher) != 0;
-  if (failure) {
-    Serial.printf("[app] %s while %s ran, %s\n", failure, path[0] ? path : "the built-in screen",
-                  to_launcher ? "opening the launcher" : "using the built-in screen");
-  }
+  if (failure) sayFailure(failure, path, to_launcher ? "opening the launcher" : "using the built-in screen");
   if (to_launcher) {
     if (!failure) Serial.println("[app] falling back to the launcher");
     runApp(g_cfg.launcher);
@@ -688,6 +690,10 @@ void jsvm_app_begin(const JsvmAppConfig &cfg) {
   g_cfg = cfg;
   if (!g_cfg.launcher) g_cfg.launcher = "/app.js";
 
+  // Before anything else here, so that what goes wrong from here on is not held against it.
+  const char *how;
+  const char *failed = jsvm_failed_script(&how);
+
   jsvm_print_build();
 
   jsvm_set_filesystem(g_cfg.sd, g_cfg.flash);
@@ -721,14 +727,15 @@ void jsvm_app_begin(const JsvmAppConfig &cfg) {
   const char *pinned = pinnedApp();
   if (pinned) Serial.printf("[app] %s is pinned — skipping the launcher\n", pinned);
 
-  // Not the one that LVGL failed under, or the board would restart for ever. After the
+  // Not the one that the board went down under, or it would restart for ever. After the
   // launcher not the pinned app either, since those two could take turns.
-  const char *failed = jsvm_failed_script();
-  if (failed) showNotice(failed, "took the display down, and the board restarted");
-  if (failed && (strcmp(failed, g_cfg.launcher) == 0 || (pinned && strcmp(failed, pinned) == 0)))
-    runInsteadOf(failed, "LVGL failed");
-  else
+  if (failed) showNotice(failed, "took the board down, which restarted");
+  if (failed && (strcmp(failed, g_cfg.launcher) == 0 || (pinned && strcmp(failed, pinned) == 0))) {
+    runInsteadOf(failed, how);
+  } else {
+    if (failed) sayFailure(how, failed, "starting as usual");
     runApp(pinned ? pinned : g_cfg.launcher);
+  }
 
   Serial.println("[app] ready — serial is a JS REPL; 'reload' restarts the app, 'home' opens the launcher");
 }

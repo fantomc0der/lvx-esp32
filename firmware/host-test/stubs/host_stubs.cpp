@@ -119,6 +119,11 @@ static esp_reset_reason_t g_reset_reason = ESP_RST_POWERON;
 esp_reset_reason_t esp_reset_reason(void) { return g_reset_reason; }
 void host_set_reset_reason(esp_reset_reason_t reason) { g_reset_reason = reason; }
 
+extern "C" unsigned char __start_rtc_noinit[], __stop_rtc_noinit[];
+HostRtcMemory host_rtc_memory() {
+  return {__start_rtc_noinit, static_cast<size_t>(__stop_rtc_noinit - __start_rtc_noinit)};
+}
+
 extern "C" void esp_restart(void) {
   if (!host_restart.armed) {
     fprintf(stderr, "\n[host] the board would restart here, and no test expects it\n");
