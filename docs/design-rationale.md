@@ -32,7 +32,7 @@ That list used to begin "no JSX, no React component model", and it no longer doe
 
 Everything that made lvgljs unportable is *where* its component model lives: in C, on top of txiki.js and libuv, reaching the screen through a Linux framebuffer, with `react-reconciler` from npm compiled in. The idea it implements — describe the screen as a function of state, diff, mutate the minimum — has no such requirements. It is an algorithm over a widget tree, and it runs fine in the JavaScript that is already here.
 
-So [`app/lib/ui.js`](../app/lib/ui.js) is that algorithm and nothing else: about 800 lines of plain JavaScript (not counting comments) in the app layer, bundled into the apps that want it by a build step with no dependencies. The firmware gained two widget methods (`.delete()`, `.index()`, about thirty-five lines) that imperative scripts wanted anyway, and nothing else. Flash cost is zero, resting cost is zero, and an app that ignores it pays nothing.
+So [`app/lib/ui.js`](../app/lib/ui.js) is that algorithm and nothing else: about 900 lines of plain JavaScript (not counting comments) in the app layer, bundled into the apps that want it by a build step with no dependencies. The firmware gained two widget methods (`.delete()`, `.index()`, about thirty-five lines) that imperative scripts wanted anyway, and nothing else. Flash cost is zero, resting cost is zero, and an app that ignores it pays nothing.
 
 The claim the firmware makes is therefore narrower than it was, and still exactly true: **there is no JSX, no React and no virtual DOM in the firmware.** The full picture is in [`ui-runtime.md`](ui-runtime.md).
 

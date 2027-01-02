@@ -43,6 +43,9 @@ const PARENT_MADE = { row: "list", tab: "tabview" };
 // whole tabview again. See onlyAppends().
 const FIXED_ORDER = { tabview: true };
 
+// The tags for which compatible() has more to ask than whether it is the same one.
+const ASKED = { tabview: true, tab: true };
+
 // Tags where text children set the `text` prop instead of becoming a widget.
 const TEXT_PROP = { label: true, button: true, row: true, checkbox: true };
 
@@ -109,15 +112,32 @@ const NOT_A_PROP = { key: true, ref: true, children: true, defaultValue: true };
 // cleared by a value that is noText().
 const AS_TEXT = { text: true, placeholder: true };
 
+// What createProps() leaves out, in one table because it asks for every prop of a widget. An
+// event has its name here, and everything else has true.
+const NOT_IN_CREATE = { ...NOT_A_PROP, ...EVENTS, ...AS_TEXT };
+
+// The names in EVENTS, in its order. Going over a list costs a fraction of a for...in.
+const EVENT_PROPS = [];
+for (const prop in EVENTS) EVENT_PROPS.push(prop);
+
+// What an object literal inherits from.
+const PLAIN = {}.__proto__;
+
+// An object literal, which is what JSX makes, is copied in one go, for a third of what the loop
+// takes. Any other can inherit props, or have one called __proto__, and only the loop has those.
 function h(type, props, ...kids) {
-  const p = {};
-  for (const k in props) p[k] = props[k];
+  let p;
+  if (props && props.__proto__ === PLAIN) p = { ...props };
+  else {
+    p = {};
+    for (const k in props) p[k] = props[k];
+  }
   if (kids.length) p.children = kids.length === 1 ? kids[0] : kids;
   return {
     type,
     key: p.key === undefined || p.key === null ? null : String(p.key),
     props: p,
-    kids: flatten(p.children),
+    kids: p.children === undefined ? [] : flatten(p.children),
   };
 }
 
@@ -129,11 +149,16 @@ function Fragment(props) { return props.children; }
 function flatten(kids, out) {
   out = out || [];
   if (kids === undefined || kids === null || kids === false || kids === true) return out;
-  if (Array.isArray(kids)) {
-    for (const k of kids) flatten(k, out);
+  if (!Array.isArray(kids)) {
+    out.push(kids);
     return out;
   }
-  out.push(kids);
+  for (let i = 0; i < kids.length; i++) {
+    const k = kids[i];
+    if (k === undefined || k === null || k === false || k === true) continue;
+    if (Array.isArray(k)) flatten(k, out);
+    else out.push(k);
+  }
   return out;
 }
 
@@ -522,8 +547,8 @@ function mount(vnode, box, owner) {
   }
   if (typeof vnode.type === "function") {
     const inst = { kind: "comp", vnode, fn: vnode.type, key: vnode.key, hooks: [],
-                   pending: [], asked: 0, kids: [], box, owner, dirty: false, mounted: false,
-                   gone: false, round: -1 };
+                   pending: [], asked: 0, kids: [], repeats: false, box, owner, dirty: false,
+                   mounted: false, gone: false, round: -1 };
     making[making.length] = inst;
     try {
       renderComponent(inst);
@@ -541,13 +566,20 @@ function mount(vnode, box, owner) {
 // What the maker is given. A function of its own to keep its variables out of
 // mountHost()'s stack frame, of which there is one for every level of nesting.
 // Converting `options` is left to mountHost(), where it runs one call less deep.
-function createProps(tag, props, text) {
-  const create = {};
+function createProps(inst, props, text) {
+  const create = { __proto__: null }, tag = inst.tag;
   for (const k in props) {
-    if (NOT_A_PROP[k] || EVENTS[k] || AS_TEXT[k] || !has(props, k)) continue;
-    create[k] = props[k];
+    const out = NOT_IN_CREATE[k];
+    if (out) {
+      if (out !== true) inst.unbound = true;
+      continue;
+    }
+    if (has(props, k)) create[k] = props[k];
   }
-  if (INPUT[tag] && create.value == null) create.value = props.defaultValue;
+  if (INPUT[tag]) {
+    inst.unbound = true;   // it may be controlled
+    if (create.value == null) create.value = props.defaultValue;
+  }
   if (text !== null) create.text = text;
   else if (PLACEHOLDER[tag]) create.text = "";
   if (!noText(props.placeholder)) create.placeholder = String(props.placeholder);
@@ -557,23 +589,23 @@ function createProps(tag, props, text) {
 function mountHost(vnode, box, owner) {
   const props = vnode.props;
   const inst = { kind: "host", vnode, key: vnode.key, tag: vnode.type, box, owner,
-                 kids: [], handlers: {}, bound: {}, ref: null, autoLabel: false,
-                 gone: true, touched: false };   // until it has a widget
+                 kids: [], repeats: false, handlers: {}, bound: {}, unbound: false, given: -1,
+                 ref: null, autoLabel: false, touched: false, gone: true };   // until it has a widget
 
   making[making.length] = inst;
   try {
     const text = textOf(vnode);
-    const create = createProps(inst.tag, props, text);
+    const create = createProps(inst, props, text);
     if (create.options) create.options = rowsOf(create.options);
     make(inst, create);
     if (!working.over) {
-      bindEvents(inst, props);
-      moveRef(inst, props.ref);
+      if (inst.unbound) bindEvents(inst, props);
+      if (props.ref) moveRef(inst, props.ref);
     }
 
     // A widget with text has no child widgets: see textOf().
     if (text === null) {
-      checkKeys(vnode.kids, inst);
+      inst.repeats = checkKeys(vnode.kids, inst);
       for (const k of vnode.kids) if (!working.over) inst.kids.push(mount(k, inst.w, inst));
     }
   } catch (e) {
@@ -608,7 +640,8 @@ function make(inst, create) {
       delete create.name;
     }
     inst.gone = false;
-    if (Object.keys(create).length) inst.w.set(guard(create));
+    // A copy, since an app can have replaced Object.keys() and kept what that was given.
+    if (Object.keys(create).length) inst.w.set(guard({ __proto__: null, ...create }));
   });
 }
 
@@ -624,18 +657,23 @@ function make(inst, create) {
 // so is one that the app has put on Array.prototype. The C layer asks the props for every key
 // it knows, so what holds them has no prototype, where it could come to such a getter as well.
 // Nor may a builtin have it, which an app can replace, and to QuickJS a template literal is a
-// call of String.prototype.concat(). guard() itself runs nothing of the app's, not even a
-// getter on Object.prototype that for...in would come to, because untilOver() has looked.
+// call of String.prototype.concat().
+//
+// guard() takes an object that the runtime has made for this one call, without a prototype,
+// and puts what is sent in the place of each object in it. So it copies nothing, and runs
+// nothing of the app's, not even a getter on Object.prototype that for...in would come to.
 const OVER = {};
 
 function guard(props) {
-  const all = { __proto__: null, ...props };
-  for (const k in all) all[k] = guarded(all[k]);
-  return all;
+  for (const k in props) {
+    const v = props[k];
+    if (typeof v === "object" || typeof v === "function") props[k] = guarded(v);
+  }
+  return props;
 }
 
 function guarded(v) {
-  if (Object(v) !== v) return v;
+  if (v === null || (typeof v !== "object" && typeof v !== "function")) return v;
   const sent = to => {
     if (working && working.over) throw OVER;   // the fake lv keeps some that the board drops
     return to;
@@ -679,7 +717,7 @@ function renderComponent(inst) {
     } else if (inst.mounted) {
       diffKids(inst, kids);
     } else {
-      checkKeys(kids, inst);
+      inst.repeats = checkKeys(kids, inst);
       for (const k of kids) if (!working.over) inst.kids.push(mount(k, inst.box, inst.owner));
       inst.mounted = true;
     }
@@ -802,9 +840,12 @@ function clearRef(ref, w) {
 // .off() binding: the C layer goes on holding the same closure for the widget's
 // life, and releases it with the widget. A controlled input has one for "change"
 // without a handler too, because it has to be put back all the same.
+//
+// inst.unbound says that there is something to do here, and does so until all of it is done:
+// .on() can throw, and then the next render has to try again even with the same handlers.
 function bindEvents(inst, props) {
-  for (const prop in EVENTS) {
-    const name = EVENTS[prop];
+  for (let i = 0; i < EVENT_PROPS.length; i++) {
+    const prop = EVENT_PROPS[i], name = EVENTS[prop];
     if (typeof props[prop] === "function") inst.handlers[prop] = props[prop];
     else if (name !== "change" || !controlled(inst)) continue;
     if (inst.bound[prop]) continue;
@@ -814,6 +855,7 @@ function bindEvents(inst, props) {
     });
     inst.bound[prop] = true;
   }
+  inst.unbound = false;
 }
 
 // A person changed the widget. If the handler asked for no render, a controlled one
@@ -867,12 +909,18 @@ function shows(w, v) {
 function like(at, v) { return typeof at === "number" ? +v : typeof at === "boolean" ? !!v : `${v}`; }
 function same(at, v) { return at === (typeof at === "number" ? v | 0 : v); }
 
+// For a handler that is only a new function, which is the usual case, this is all.
 function updateEvents(inst, props) {
-  for (const prop in EVENTS) {
-    const fn = props[prop];
-    inst.handlers[prop] = typeof fn === "function" ? fn : null;
+  let bound = !controlled(inst) || inst.bound.onChange;
+  for (let i = 0; i < EVENT_PROPS.length; i++) {
+    const prop = EVENT_PROPS[i], fn = props[prop];
+    if (typeof fn === "function") {
+      inst.handlers[prop] = fn;
+      if (!inst.bound[prop]) bound = false;
+    } else inst.handlers[prop] = null;
   }
-  bindEvents(inst, props);
+  if (bound) inst.unbound = false;
+  else bindEvents(inst, props);
 }
 
 // ---------------------------------------------------------------- diffing
@@ -884,7 +932,9 @@ function updateEvents(inst, props) {
 // with nothing in it has an empty text, which keeps it as high as a line.
 function textOf(vnode) {
   if (!TEXT_PROP[vnode.type]) return null;
-  if (!noText(vnode.props.text)) return String(vnode.props.text);
+  const given = vnode.props.text;
+  if (typeof given === "string") return given;
+  if (!noText(given)) return String(given);
   if (!vnode.kids.length) return vnode.type === "row" ? "" : null;
   if (!vnode.kids.every(isText)) return null;
   return vnode.kids.join("");
@@ -901,26 +951,53 @@ function madeWith(k, tag, props) {
 // Only props that actually changed reach .set(). This is the difference between
 // a re-render and a rebuild: a label whose colour and size are written on every
 // render still costs one lv_label_set_text and nothing else.
-function diffProps(inst, oldVnode, newVnode) {
-  const oldProps = oldVnode.props, newProps = newVnode.props;
-  const patchProps = {};
-  let any = false;
+//
+// Most props of most widgets are the same as in the last render, so the first loop asks
+// that before anything else. A function is not taken for the same by that: a handler is
+// compared with the one the widget has, and updateEvents() only runs for one that differs.
+//
+// The second loop is for what the last render gave and this one does not. inst.given is how
+// many props that one gave, and the first loop finds how many of those there still are, so
+// the second only runs if some are missing. A prop counts unless its value is what any object
+// has under that name, because that is what reading one that was not given comes to.
+//
+// `text` is that of the new vnode. Once the widget has the props, the new vnode is the one
+// that the instance shows. A .set() that throws is sent again by the next render that way,
+// instead of being taken for done.
+function diffProps(inst, newVnode, text) {
+  const oldVnode = inst.vnode, oldProps = oldVnode.props, newProps = newVnode.props;
+  const patchProps = { __proto__: null };
+  let any = false, given = 0, added = 0, lost = false;
 
+  if (oldProps === newProps) inst.unbound = true;   // the app may have put another handler in it
   for (const k in newProps) {
-    if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k] || AS_TEXT[k]) continue;
-    if (!has(newProps, k) || eq(newProps[k], oldProps[k])) continue;
+    const v = newProps[k], was = oldProps[k];
+    if (v !== PLAIN[k]) given++;
+    if (v === was && typeof v !== "function") continue;
+    if (was === PLAIN[k] && v !== was) added++;
+    if (EVENTS[k]) {
+      if (inst.handlers[k] !== v) inst.unbound = true;
+      continue;
+    }
+    if (NOT_A_PROP[k] || CREATE_ONLY[k] || AS_TEXT[k]) continue;
+    if (!has(newProps, k)) { lost = true; continue; }
+    if (eq(v, was)) continue;
     if (k === "value" && INPUT[inst.tag]) {
       inst.touched = false;
-      if (shows(inst.w, newProps.value)) continue;   // the usual case: a person put it there
+      if (!inst.bound.onChange) inst.unbound = true;   // it may not have been controlled
+      if (shows(inst.w, v)) continue;   // the usual case: a person put it there
     }
-    patchProps[k] = newProps[k];
+    patchProps[k] = v;
     any = true;
   }
-  for (const k in oldProps) {
-    if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k]) continue;
-    if (has(newProps, k) || !has(oldProps, k) || !(k in RESET)) continue;
-    patchProps[k] = madeWith(k, inst.tag, newProps);
-    any = true;
+  if (lost || given - added !== inst.given) {
+    for (const k in oldProps) {
+      if (EVENTS[k]) inst.unbound = true;
+      if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k]) continue;
+      if (has(newProps, k) || !has(oldProps, k) || !(k in RESET)) continue;
+      patchProps[k] = madeWith(k, inst.tag, newProps);
+      any = true;
+    }
   }
   if (working.over) return;   // the widget may be gone
   // It does not turn flex on for a widget that was told "none", as the loop above may have,
@@ -939,14 +1016,21 @@ function diffProps(inst, oldVnode, newVnode) {
   if ((patchProps.maxLength != null || patchProps.oneLine != null) && newProps.value != null && !shows(inst.w, newProps.value))
     patchProps.value = newProps.value;
 
-  const oldText = textOf(oldVnode), newText = textOf(newVnode);
+  const fromApp = any;   // what is added from here on are strings that the runtime has made
+  const oldText = textOf(oldVnode);
   // The label of a row that had a text would take the room its children are to have.
-  const bare = inst.tag === "row" && newText === null && oldText !== null;
-  if (newText !== oldText) { patchProps.text = newText || ""; any = true; }
-  if (hintOf(newProps) !== hintOf(oldProps)) { patchProps.placeholder = hintOf(newProps) || ""; any = true; }
+  const bare = inst.tag === "row" && text === null && oldText !== null;
+  if (text !== oldText) { patchProps.text = text || ""; any = true; }
+  if (newProps.placeholder !== oldProps.placeholder && hintOf(newProps) !== hintOf(oldProps)) {
+    patchProps.placeholder = hintOf(newProps) || "";
+    any = true;
+  }
 
-  if (any) untilOver(() => inst.w.set(guard(patchProps)));
+  if (any) untilOver(() => inst.w.set(fromApp ? guard(patchProps) : patchProps));
   if (bare) untilOver(() => inst.w.clean());
+  if (working.over) return;   // by the conversion of a prop
+  inst.vnode = newVnode;
+  inst.given = given;
 }
 
 // Shallow, with one level for arrays: range={[0, 100]} and divs={[3, 5]} are a
@@ -992,17 +1076,14 @@ function patch(inst, vnode) {
   // button's text into the first label it finds inside. The other way round the
   // text is cleared first, for the same reason.
   const text = textOf(vnode);
-  if (text !== null) diffKids(inst, []);
+  if (text !== null && inst.kids.length) diffKids(inst, []);
   if (working.over) return;   // by a cleanup in there
 
-  // Recorded once the widget has the props, so that a .set() that throws is sent
-  // again by the next render instead of being taken for done.
-  diffProps(inst, inst.vnode, vnode);
-  if (working.over) return;   // by the conversion of a prop
-  inst.vnode = vnode;
-  updateEvents(inst, vnode.props);
-  moveRef(inst, vnode.props.ref);
-  if (text === null && !working.over) diffKids(inst, vnode.kids);
+  diffProps(inst, vnode, text);
+  if (working.over) return;
+  if (inst.unbound) updateEvents(inst, vnode.props);
+  if (inst.ref || vnode.props.ref) moveRef(inst, vnode.props.ref);
+  if (text === null && (vnode.kids.length || inst.kids.length) && !working.over) diffKids(inst, vnode.kids);
 }
 
 // The children diff. Two modes, chosen by whether anything carries a key:
@@ -1021,23 +1102,24 @@ function patch(inst, vnode) {
 // It ends as soon as the render is over. The owner may be gone by then, or have other
 // children, and unmount() would not find what was mounted from there on.
 function diffKids(ownerInst, newKids) {
-  checkKeys(newKids, ownerInst);
+  // The list itself if nothing in it changes, which is how the rest here knows that.
+  let next = sameKids(ownerInst, newKids) ? ownerInst.kids : null;
+  const repeats = !next && checkKeys(newKids, ownerInst);
   if (working.over) return;
-  const old = ownerInst.kids;
   const box = ownerInst.kind === "host" ? ownerInst.w : ownerInst.box;
   const owner = ownerInst.kind === "host" ? ownerInst : ownerInst.owner;
-  const next = matchKids(old, newKids);
+  if (!next) next = matchKids(ownerInst.kids, newKids);
   if (working.over) return;   // by the name of a <tab>
 
   // Whatever is created, removed or moved lands somewhere other than where the
   // tree says it belongs, so the widgets need putting back into declaration
   // order. Filling a slot counts, be it a vacancy or that of a child that is gone.
   // Losing children off the end does not: the rest are already in order.
-  const structural = next.some((k, i) => k.gone || k !== old[i]);
+  const structural = next !== ownerInst.kids && next.some((k, i) => k.gone || k !== ownerInst.kids[i]);
 
   room();
   try {
-    for (const o of old) {
+    if (next !== ownerInst.kids) for (const o of ownerInst.kids) {
       if (next.indexOf(o) < 0) unmount(o);
       if (working.over) return;
     }
@@ -1046,6 +1128,7 @@ function diffKids(ownerInst, newKids) {
     // component patched below may reorder this owner's widgets from its own diff,
     // and a throw below ends the diff wherever it has got to.
     ownerInst.kids = next;
+    ownerInst.repeats = repeats;
     for (let i = 0; i < next.length && !working.over; i++) {
       const inst = next[i];
       if (inst.gone) {
@@ -1061,6 +1144,27 @@ function diffKids(ownerInst, newKids) {
   } finally {
     if ((structural || working.over) && owner && !owner.gone) putInOrder(owner);
   }
+}
+
+// Whether each new child goes on in the instance that is in its place, which is the usual case
+// and spares matchKids(). They have the types and the keys that the last ones had, so if no two
+// of those shared a key, none of these do, and checkKeys() has nothing to find. What a <tab> or
+// a <tabview> goes on in takes more than that, and can run code of the app's: see compatible().
+function sameKids(ownerInst, newKids) {
+  const old = ownerInst.kids;
+  if (ownerInst.repeats || old.length !== newKids.length) return false;
+  for (let i = 0; i < newKids.length; i++) {
+    const o = old[i], v = newKids[i];
+    if (o.gone) return false;
+    if (o.autoLabel) {
+      if (!isText(v)) return false;
+    } else if (o.key !== v.key) {
+      return false;
+    } else if (o.kind === "comp" ? o.fn !== v.type : o.tag !== v.type || ASKED[o.tag]) {
+      return false;
+    }
+  }
+  return true;
 }
 
 // The instance that each new child is to go on in, or a vacancy where it needs one of
@@ -1114,9 +1218,10 @@ function matchKids(old, newKids) {
 
 // Reports each key that siblings of one type share, once for each parent and render. What
 // becomes of them is in matchKids(). A console.error of the app's own can call .update(),
-// so it is one of the calls after which `over` counts.
+// so it is one of the calls after which `over` counts. Returns whether there was one, which
+// sameKids() goes by once these are the children.
 function checkKeys(kids, inst) {
-  let seen = null;
+  let seen = null, repeats = false;
   for (const v of kids) {
     if (v.key == null) continue;   // text has none either
     if (!seen) seen = new Map();
@@ -1124,9 +1229,11 @@ function checkKeys(kids, inst) {
     if (!keys) seen.set(v.type, keys = new Map());
     const before = keys.get(v.key) || 0;
     keys.set(v.key, before + 1);
+    if (before) repeats = true;
     if (before === 1)
       console.error("[ui] " + nameOf(tagOf(inst)) + " has more than one " + nameOf(v.type) + " with the key \"" + v.key + "\"");
   }
+  return repeats;
 }
 
 // A slot with nothing mounted in it, either because its child is still to be
@@ -1263,7 +1370,7 @@ function doneWith(root, was) {
 // do nothing once another tree has the parent, or the tree went with its parent.
 function render(tree, parent) {
   const box = parent || lv.screen();
-  const root = { kind: "frag", key: null, vnode: null, kids: [], box, owner: null,
+  const root = { kind: "frag", key: null, vnode: null, kids: [], repeats: false, box, owner: null,
                  gone: false, round, depth: acting ? acting.depth : 0, own: 0, fed: 0, mounted: !!acting,
                  at: undefined, busy: false, over: false, from: 0, leaving: false, lost: false };
   root.owner = root;   // the root owns its own box, so reorder() has a start point
@@ -1273,7 +1380,7 @@ function render(tree, parent) {
     const kids = flatten(tree);
     // Nothing here or in the loop looks at `over`, as every other place does after a call into
     // the app: only the handle's .update() and .unmount() set it, and there is no handle yet.
-    checkKeys(kids, root);
+    root.repeats = checkKeys(kids, root);
     for (const k of kids) root.kids.push(mount(k, box, root));
     reorder(root);
   } catch (e) {
