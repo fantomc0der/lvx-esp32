@@ -2711,20 +2711,98 @@ void a_box_that_scrolls_is_dragged_when_it_is_clickable() {
   host_settle();
 }
 
-// LVGL scrolls the text of a field that is disabled, and the field hears nothing of it.
-void a_disabled_field_can_be_scrolled() {
-  check("disabled field: script evaluates", run_script(R"JS(
-    globalThis.heard = [];
-    globalThis.t = lv.textarea(lv.screen(), { w: 200, h: 80, disabled: true, value: "1\n2\n3\n4\n5\n6\n7\n8\n9\n10" });
-    for (const e of ["press", "pressing", "longpress", "release", "click", "change"]) t.on(e, () => heard.push(e));
+// How far obj is ever scrolled from where it was, while a finger drags on it and after. A
+// field goes back to its cursor when it is let go of.
+int32_t scrolled_by(lv_obj_t *obj, int32_t dy) {
+  lv_obj_update_layout(obj);
+  const int32_t from = lv_obj_get_scroll_y(obj);
+  int32_t most = 0;
+  const auto wait = [&](int ms) {
+    for (; ms > 0; ms -= 10) {
+      host_tick(10);
+      most = LV_MAX(most, LV_ABS(lv_obj_get_scroll_y(obj) - from));
+    }
+  };
+  Finger::at = {(obj->coords.x1 + obj->coords.x2) / 2, (obj->coords.y1 + obj->coords.y2) / 2 - 3 * dy};
+  Finger::down = true;
+  wait(40);
+  for (int i = 0; i < 6; i++) { Finger::at.y += dy; wait(20); }
+  Finger::down = false;
+  wait(600);
+  return most;
+}
+
+// LVGL scrolls a disabled widget like any other, so the layer keeps a finger from it. What the
+// script says with `scroll` counts again once it is enabled, whichever was given first. The
+// field and the roller have a text that does not fit, the others a label that is out of sight.
+void a_disabled_widget_is_not_scrolled() {
+  static const struct { const char *tag, *make; } kinds[] = {
+      {"textarea", "lv.textarea(page, { w: 200, h: 80, value: '1\\n2\\n3\\n4\\n5\\n6\\n7\\n8\\n9\\n10', PROPS })"},
+      {"button", "far(lv.button(page, { w: 200, h: 80, PROPS }))"},
+      {"row", "far(lv.list(page, { w: 220, h: 120, scroll: false }).add('row').set({ h: 80, flex: 'none', PROPS }))"},
+      {"switch", "far(lv.switch(page, { w: 200, h: 80, PROPS }))"},
+      {"checkbox", "far(lv.checkbox(page, { w: 200, h: 80, PROPS }))"},
+      {"dropdown", "far(lv.dropdown(page, { w: 200, h: 80, PROPS }))"},
+      {"slider", "far(lv.slider(page, { w: 200, h: 80, PROPS }))"},
+      {"arc", "far(lv.arc(page, { w: 120, h: 80, PROPS }))"},
+      {"roller", "lv.roller(page, { w: 200, h: 80, options: ['a', 'b', 'c', 'd', 'e', 'f'], PROPS })"},
+  };
+  static const struct { const char *props, *then; bool scrolls; } kOrders[] = {
+      {"scroll: true", "", true}, {"scroll: false", "", false},
+      {"scroll: true, disabled: true", "", false}, {"disabled: true, scroll: true", "", false},
+      {"scroll: true", ".set({ disabled: true })", false}, {"disabled: true", ".set({ scroll: true })", false},
+      {"", ".set({ scroll: true, disabled: true })", false},
+      {"scroll: true, disabled: true", ".set({ disabled: false })", true},
+      {"scroll: false, disabled: true", ".set({ disabled: false })", false},
+      {"disabled: true", ".set({ scroll: true }).set({ disabled: false })", true},
+      {"disabled: true", ".set({ scroll: false }).set({ disabled: false })", false},
+      {"scroll: false, disabled: true", ".set({ scroll: true, disabled: false })", true},
+      {"scroll: true, disabled: true", ".set({ disabled: true }).set({ disabled: false })", true},
+      {"scroll: true", ".set({ disabled: false })", true},
+  };
+  for (auto &k : kinds)
+    for (auto &o : kOrders) {
+      const std::string name = std::string("disabled, scrolled: ") + k.tag + " { " + o.props + " }" + o.then;
+      std::string make = k.make;
+      make.replace(make.find("PROPS"), 5, o.props);
+      check((name + ", script evaluates").c_str(), run_script((std::string(R"JS(
+        globalThis.heard = [];
+        const far = w => { lv.label(w, { y: 300, text: "far" }); return w; };
+        const page = lv.obj(lv.screen(), { w: 300, h: 160, pad: 0, scroll: false });
+        globalThis.w = )JS") + make + o.then + R"JS(;
+        for (const e of ["press", "pressing", "longpress", "release", "click", "change"]) w.on(e, () => heard.push(e));
+      )JS").c_str()));
+      Finger finger;
+      draw_a_frame();
+      lv_obj_t *w = nth_child({0, 0});
+      if (strcmp(k.tag, "row") == 0) w = lv_obj_get_child(w, 0);
+      // A field scrolls to its cursor by itself, here to the end, and by part of a line to
+      // where a finger puts that.
+      host_tick(800);
+      const int32_t by = scrolled_by(w, lv_obj_get_scroll_y(w) ? 8 : -8);
+      check_eq((name + ", a drag scrolls it").c_str(), by > 20, o.scrolls);
+      if (lv_obj_has_state(w, LV_STATE_DISABLED)) {
+        check_eq((name + ", or moves it at all").c_str(), by, 0);
+        check_js((name + ", and is not heard").c_str(), "heard.join()", "");
+      }
+      jsvm_stop();
+      host_settle();
+    }
+
+  // What it is in still scrolls.
+  check("disabled, scrolled: the page, script evaluates", run_script(R"JS(
+    const page = lv.obj(lv.screen(), { w: 300, h: 160, pad: 0 });
+    lv.textarea(page, { w: 200, h: 80, disabled: true, value: "1\n2\n3\n4\n5\n6\n7\n8\n9\n10" });
+    lv.label(page, { y: 400, text: "far" });
   )JS"));
   Finger finger;
   draw_a_frame();
-  lv_obj_t *t = on_screen(&lv_textarea_class);
-  lv_obj_scroll_to_y(t, 0, LV_ANIM_OFF);
-  drag_across(t, 0, -8);
-  check("disabled field: a drag scrolls its text", lv_obj_get_scroll_y(t) > 0);
-  check_js("disabled field: and is not heard", "heard.join()", "");
+  lv_obj_t *page = nth_child({0}), *field = nth_child({0, 0});
+  host_tick(800);
+  check("disabled, scrolled: a field is at its end", lv_obj_get_scroll_y(field) > 0);
+  lv_obj_scroll_to_y(page, 60, LV_ANIM_OFF);
+  check_eq("disabled, scrolled: a drag on a field does not scroll its text", scrolled_by(field, 8), 0);
+  check("disabled, scrolled: it scrolls the page that the field is on", lv_obj_get_scroll_y(page) < 60);
   jsvm_stop();
   host_settle();
 }
@@ -2803,7 +2881,8 @@ void a_press_ends_when_the_widget_stops_taking_them() {
   }
 }
 
-// A finger that scrolls a box by a button in it, or swipes a tabview.
+// A finger that scrolls a box by a button in it, or swipes a tabview. What can be disabled is
+// a button that stands in for the box.
 void a_scroll_ends_with_its_press() {
   const char *const kBox = R"JS(
     globalThis.heard = [];
@@ -2818,12 +2897,16 @@ void a_scroll_ends_with_its_press() {
       {"outer.set({ hidden: true }).set({ hidden: false })", true},
       {"box.set({ clickable: false })", false}, {"b.set({ scroll: false })", false},
       {"outer.set({ scroll: false, clickable: false })", false}, {"box.set({ scroll: true })", false},
+      {"box.set({ disabled: true })", true}, {"box.set({ disabled: true }).set({ disabled: false })", true},
+      {"box.set({ disabled: false })", false},
   };
   for (auto &c : cases)
     for (const char *where : {"", ", past the top", ", past the end"}) {  // the last two spring back
       const int32_t dy = strstr(where, "top") ? 6 : -6;
       const std::string name = std::string("scroll ends: ") + c.js + where;
-      check((name + ", script evaluates").c_str(), run_script(kBox));
+      std::string make = kBox;
+      if (strstr(c.js, "disabled")) make.replace(make.find("lv.obj(outer, {"), 15, "lv.button(outer, { scroll: true,");
+      check((name + ", script evaluates").c_str(), run_script(make.c_str()));
       lv_obj_t *box = nth_child({0, 0});
       lv_obj_update_layout(box);
       const int32_t end = lv_obj_get_scroll_bottom(box);
@@ -4152,7 +4235,7 @@ int main() {
   a_disabled_widget_stands_in_the_way();
   a_touch_goes_through_a_box();
   a_box_that_scrolls_is_dragged_when_it_is_clickable();
-  a_disabled_field_can_be_scrolled();
+  a_disabled_widget_is_not_scrolled();
   a_scroll_ends_with_its_press();
   a_scroll_of_the_screen_ends_with_its_script();
   only_the_press_ends();

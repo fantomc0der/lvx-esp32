@@ -405,6 +405,31 @@ check("a script goes on setting a disabled widget", () => inBox({ hidden: true }
   return got.length === 0 || got.join();
 }));
 
+// That no drag scrolls a disabled widget is for tools/drive-check.ps1 to see: how far one is
+// scrolled cannot be read back. What can be is that neither prop gets in the other's way.
+check("scroll and disabled can be given in any order", () => inBox({ hidden: true }, box => {
+  const got = [], size = JSON.stringify(lv.textarea(box, { w: 90, h: 40, value: "1\n2\n3\n4" }).bounds());
+  for (const steps of [[{ disabled: true }, { scroll: true }], [{ scroll: true }, { disabled: true }], [{ disabled: true, scroll: false }],
+                       [{ scroll: false }, { disabled: true }, { scroll: true }]]) {
+    box.clean();
+    const t = lv.textarea(box, { w: 90, h: 40, value: "1\n2\n3\n4", ...steps[0] });
+    for (const step of steps.slice(1)) t.set(step);
+    for (const disabled of [true, false])
+      if (JSON.stringify(t.set({ disabled }).bounds()) !== size || t.value() !== "1\n2\n3\n4") got.push(JSON.stringify(steps));
+  }
+  return got.length === 0 || got.join();
+}));
+check('bg "none" takes less of LVGL\'s memory than a color, having none', () => inBox({ hidden: true }, box => {
+  const takes = bg => {
+    box.clean();
+    const before = sys.info().lvglFree;
+    for (let i = 0; i < 8; i++) lv.label(box, { opacity: 0.5, textAlign: "right", bg });
+    return before - sys.info().lvglFree;
+  };
+  const none = takes("none"), color = takes("#102030");
+  return none < color || [none, color].join(" ");
+}));
+
 // ---------------------------------------------------------------- forms and status
 const forms = lv.obj(scr, { w: 120, h: 60, hidden: true, scroll: false });
 

@@ -37,12 +37,14 @@
 // scanJs() reads plain JavaScript by the same rules, for the other tools.
 
 // tools/widget-props.mjs reads props through the same parser: `onElement`, when
-// given, is called with { name, attrs: [{ name, line }], line, parent } for each
-// element. A spread is not in `attrs`, since the names it carries are not in the
-// source. `parent` is the name of the element whose children this one is written
-// among, inside braces or not and through any fragment, or null. `onText` is called
-// with { line, parent, code } for text among an element's children, where `code` is
-// null, and for each `{…}` there, where it is the expression.
+// given, is called with { name, attrs: [{ name, line, expr }], spread, line, parent,
+// within } for each element, where `expr` is the code of the attribute's value. A
+// spread is not in `attrs`, since the names it carries are not in the source, but
+// `spread` says that there is one. `within` is the element whose children this one is
+// written among, inside braces or not and through any fragment, as it was given to
+// `onElement`, or null, and `parent` its name. `onText` is called with { line, parent,
+// within, code } for text among an element's children, where `code` is null, and for
+// each `{…}` there, where it is the expression.
 
 const ID_START = /[A-Za-z_$]/;
 const ID_CHAR = /[A-Za-z0-9_$]/;
@@ -142,7 +144,7 @@ function reader(src, { file, onElement, onText, onToken }) {
                        // "end" for one that no operator can follow
   let lastWord = "";   // the word lastTok stands for, unless it names a property
   let lineBreak = false;   // whether a line has ended since lastTok
-  let holder = null;   // the element whose children are being read
+  let holder = null;   // the element whose children are being read, as onElement is given it
 
   const lineAt = at => splitLines(src.slice(0, at)).length;
 
@@ -403,7 +405,7 @@ function reader(src, { file, onElement, onText, onToken }) {
   // push.ps1 paces per line.
   const readElement = () => {
     const start = i;
-    const parent = holder;
+    const within = holder;
     holder = null;   // an element in an attribute is nobody's child
     i++;   // <
     const name = src[i] === ">" ? "" : readName();
@@ -444,24 +446,25 @@ function reader(src, { file, onElement, onText, onToken }) {
         const line = onElement && lineAt(i);
         const attr = readName();
         if (!attr) fail(`unexpected "${src[i]}" in <${name}>`);
-        named.push({ name: attr, line });
+        const told = { name: attr, line, expr: "true" };
+        named.push(told);
         skipSpaceAndComments();
         if (src[i] !== "=") { attrs.push({ name: attr, at, expr: "true", exprAt: at }); continue; }
         i++;
         skipSpaceAndComments();
         if (src[i] === '"' || src[i] === "'") {
           const exprAt = i;
-          attrs.push({ name: attr, at, expr: JSON.stringify(readString().slice(1, -1)), exprAt });
+          attrs.push({ name: attr, at, expr: told.expr = JSON.stringify(readString().slice(1, -1)), exprAt });
         } else if (src[i] === "{") {
           const exprAt = ++i;
           if (bracesAreEmpty()) fail(`attribute ${attr} has an empty {}`);
           const expr = readBraces();
           if (src[i] !== "}") fail(`unterminated {} in attribute ${attr}`);
           i++;
-          attrs.push({ name: attr, at, expr: tidy(expr), exprAt });
+          attrs.push({ name: attr, at, expr: told.expr = tidy(expr), exprAt });
         } else if (src[i] === "<") {
           const exprAt = i;
-          attrs.push({ name: attr, at, expr: readElement(), exprAt });
+          attrs.push({ name: attr, at, expr: told.expr = readElement(), exprAt });
         } else {
           fail(`attribute ${attr} needs a "string" or a {value}`);
         }
@@ -469,11 +472,12 @@ function reader(src, { file, onElement, onText, onToken }) {
     } else {
       i++;   // the > of <>
     }
-    onElement?.({ name, attrs: named, line: lineAt(start), parent });
+    const element = { name, attrs: named, spread, line: lineAt(start), parent: within?.name ?? null, within };
+    onElement?.(element);
 
-    holder = name || parent;
+    holder = name ? element : within;
     const kids = selfClosing ? [] : readChildren(name);
-    holder = parent;
+    holder = within;
 
     const type = !name ? "Fragment"
                : /^[a-z]/.test(name) && !name.includes(".") ? JSON.stringify(name)
@@ -543,7 +547,7 @@ function reader(src, { file, onElement, onText, onToken }) {
       const at = i - text.trimStart().length;
       text = "";
       if (!t) return;
-      onText?.({ line: lineAt(at), parent: holder, code: null });
+      onText?.({ line: lineAt(at), parent: holder?.name ?? null, within: holder, code: null });
       kids.push({ code: JSON.stringify(t), at });
     };
 
@@ -578,7 +582,7 @@ function reader(src, { file, onElement, onText, onToken }) {
         if (src[i] !== "}") fail("unterminated {} in children");
         i++;
         if (!empty) {
-          onText?.({ line: lineAt(at), parent: holder, code: expr });
+          onText?.({ line: lineAt(at), parent: holder?.name ?? null, within: holder, code: expr });
           kids.push({ code: tidy(expr), at });
         }
         continue;

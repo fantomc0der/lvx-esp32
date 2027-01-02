@@ -1,4 +1,4 @@
-// test-check-js-api.mjs — the widget-kind, prop, character and path checks' tests.
+// test-check-js-api.mjs — the widget-kind, prop, character, path and box checks' tests.
 //
 //   node tools/test-check-js-api.mjs
 //
@@ -15,12 +15,13 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync, spawnSync } from "node:child_process";
 import { compileFunction } from "node:vm";
-import { deriveModel, findWrongKindCalls, findWrongParents } from "./widget-methods.mjs";
+import { deriveModel, findWrongKindCalls, findWrongParents, tokenize, walkWidgetCalls } from "./widget-methods.mjs";
 import { derivePropModel, deriveJsxModel, findBadProps, findBadJsxProps, findWrongJsxParents,
          describeBadProp, describeWrongJsxParent } from "./widget-props.mjs";
 import { SYMBOLS, deriveSymbols, findUnknownSymbols, findUndrawable, describeUndrawable }
   from "./font-glyphs.mjs";
 import { findControlChars, describeControlChar } from "./path-chars.mjs";
+import { findBoxProps, findJsxBoxProps, describeBoxProp } from "./box-props.mjs";
 import { transformJsx } from "./jsx.mjs";
 import { KEYWORDS, PUNCTUATORS } from "./js-tokens.mjs";
 import { CAN_BE_DISABLED, MADE_WITHOUT, MADE_FLEX, RAISES, makeLv } from "./lv-mock.mjs";
@@ -1166,6 +1167,163 @@ controlled('fs.read("/a\\t");  // check-js-api: undrawable character on purpose'
 eq(controls('fs.read("/a\\t");', 'fs.read("/a\\t");  // check-js-api: control character on purpose'), [], "a path: the mark is looked for in the file as it was written");
 eq(describeControlChar({ call: "fs.read()", code: 9 }), "fs.read() is given a path with a control character in it, U+0009, which the board refuses", "a path: the wording");
 
+// ---------------------------------------------------------------- boxes that do nothing
+
+const boxes = (src, expected, what) =>
+  eq(findBoxProps(src, model).map(p => `${p.line} ${p.form} ${p.key ?? ""}`.trim()), expected, `box: ${what ?? src}`);
+const boxesJsx = (src, expected, what) =>
+  eq(findJsxBoxProps(src, model, "test.jsx").map(p => `${p.line} ${p.form} ${p.key ?? ""}`.trim()), expected, `box: ${what ?? src}`);
+
+// Whose variables a maker is told of: only those that are certain to hold a widget.
+const held = [];
+walkWidgetCalls(tokenize(`const a = lv.box(p), x = 1; lv.label(a); lv.label(lv.obj(a)); o.a = lv.obj(p);
+  let b = lv.box(p); b = null; lv.label(b); lv.label(q);`).tokens, model.classOfTag, {
+  onMaker: (tag, open, parent, { name, within }) => held.push([tag, parent, name, within].join()),
+  onMethod() {},
+});
+eq(held, ["box,,a,", "label,box,,a", "label,obj,,", "obj,box,,a", "obj,,,", "box,,,", "label,,,", "label,,,"], "the variables of a maker and its parent");
+
+// Scrolling without taking touches, in both spellings: the props, and whether it is said.
+for (const [props, said] of [
+  [{ scroll: "true" }, true], [{ scroll: "true", clickable: "false" }, true], [{ scroll: "true", clickable: "null" }, true],
+  [{ scroll: "true", clickable: "undefined" }, true], [{ scroll: "true", w: "w", h: "100" }, true],
+  [{ scroll: "true", clickable: "true" }, false], [{ clickable: "true", scroll: "true" }, false],
+  [{ scroll: "true", clickable: "editing" }, false], [{ scroll: "true", clickable: "!busy" }, false],
+  [{ scroll: "false" }, false], [{ scroll: "more" }, false], [{ scroll: "a && true" }, false], [{ scroll: "true && a" }, false], [{ scroll: '"yes"' }, false], [{ w: "9" }, false],
+]) {
+  const pairs = Object.entries(props);
+  const js = pairs.map(([k, v]) => `${k}: ${v}`).join(", "), attrs = pairs.map(([k, v]) => `${k}={${v}}`).join(" ");
+  boxes(`f(lv.box(p, { ${js} }))`, said ? ["1 scroll"] : []);
+  boxesJsx(`x = <box ${attrs} />;`, said ? ["1 scroll"] : []);
+}
+boxesJsx("x = <box scroll />;", ["1 scroll"]);
+boxesJsx("x = <box scroll clickable />;", []);
+boxesJsx("x = <box\n  w={9}\n  scroll ref={r} onClick={f}>{rows}</box>;", ["3 scroll"], "on the line of the attribute");
+boxesJsx("x = <box {...rest} scroll />;", [], "a spread can have clickable in it");
+boxesJsx("x = <box scroll {...rest} />;", [], "after it too");
+boxesJsx("x = <><obj scroll /><list scroll /><Panel scroll /></>;", [], "scroll on what takes touches, or is a component");
+boxes("lv.box(p, {\n  scroll: true });", ["2 scroll"], "on the line of the prop");
+boxes('lv.box(p, { "scroll": true });', ["1 scroll"], "a quoted key");
+boxes("lv.box(p, { scroll: true, });", ["1 scroll"], "a comma at the end");
+boxes('lv.box(p, { scroll: true, "click\\u0061ble": true });', [], "a key written with an escape");
+boxes("lv.box(p, { scroll: true, clickable });", [], "a variable called clickable");
+boxes("lv.box(p, { scroll: true, get clickable() { return true; } });", [], "a getter");
+boxes("lv.box(p, { scroll: true } && props);", [], "a literal that is not all of it");
+boxes("lv.box(p, { scroll: true, w: 3 } && props);", [], "a longer one that is not all of it");
+boxesJsx("x = <box scroll=<label /> />;", [], "an element for a value");
+boxes("lv.box(p, { ...rest, scroll: true }); lv.box(p, { scroll: true, [k]: 1 }); lv.box(...a, { scroll: true });", [], "what could have clickable in it");
+boxes("lv.obj(p, { scroll: true }); ui.box(p, { scroll: true }); lv.box(p); lv.box(p, props);", [], "what is no such box");
+boxes("lv.box(p, { scroll: true }).set({ clickable: true });", [], "made clickable in a chain");
+boxes("lv.box(p, { scroll: true }).on('press', f).set({ clickable: true });", [], "further along it");
+boxes("lv.box(p, { scroll: true }).set({ w: 3 }).set().on('press', f);", ["1 scroll"], "a chain that says nothing of it");
+boxes("lv.box(p, { scroll: true }).set(props);", [], "a chain that could");
+boxes("const b = lv.box(p, { scroll: true });\nf(() => b.set({ clickable: true }));", [], "made clickable later");
+boxes("const b = lv.box(p, { scroll: true });\nb.set({ gap: 1 });", ["1 scroll"], "given something else later");
+boxes("const b = lv.box(p, { scroll: true });\nconst c = lv.box(p);\nc.set({ clickable: true });", ["1 scroll"], "another is made clickable");
+
+// Sizes in percent and nothing for them to be a part of.
+for (const [key, other] of [["w", "h"], ["h", "w"]]) {
+  const box = (parent, ...kids) => [
+    `const b = lv.${parent.replace(" ", "(p, { ").replaceAll("=", ": ")}${parent.includes(" ") ? " })" : "(p)"};\n` +
+      kids.map(k => `lv.label(b, { ${k.replaceAll("=", ": ")} });`).join("\n"),
+    `x = <${parent.replace(/=(\S+)/g, "={$1}")}>\n${kids.map(k => `<label ${k.replace(/=(\S+)/g, "={$1}")} />`).join("\n")}</${parent.split(" ")[0]}>;`,
+  ];
+  for (const [said, parent, ...kids] of [
+    [true, "box", `${key}="50%"`], [true, "box", `${key}="50%"`, `${key}="25%"`], [true, `box ${key}="content"`, `${key}="100%"`],
+    [true, `box ${key}=null`, `${key}="100%"`], [true, `box ${other}=90`, `${key}="100%"`], [true, `obj ${key}="content"`, `${key}="50%"`],
+    // A size of the parent's own, which an obj has without being told.
+    [false, `box ${key}=90`, `${key}="50%"`], [false, `box ${key}="100%"`, `${key}="50%"`], [false, `box ${key}=size`, `${key}="50%"`],
+    [false, "obj", `${key}="50%"`], [false, `obj ${key}=null`, `${key}="50%"`], [false, `obj ${other}="content"`, `${key}="50%"`],
+    [false, `box ${key}="wide"`, `${key}="50%"`], [false, "button", `${key}="50%"`], [false, `button ${key}="content"`, `${key}="50%"`],
+    // Something in it that is not in percent.
+    [false, "box", `${key}="100%"`, `${other}=4`], [false, "box", `${key}=40`, `${key}="50%"`], [false, "box", `${key}=size`, `${key}="50%"`],
+    [false, "box", `${key}="50%"`, `${key}="content"`], [false, "box", `${other}=4`], [false, "box", `${key}=null`], [false, "box"],
+  ]) {
+    const [js, jsx] = box(parent, ...kids);
+    boxes(js, said ? [`2 size ${key}`] : []);
+    boxesJsx(jsx, said ? [`2 size ${key}`] : []);
+  }
+}
+boxesJsx('x = <box><label w="50%" h="50%" /></box>;', ["1 size w", "1 size h"], "both ways at once");
+boxesJsx('x = <box><><label w="50%" /></></box>;', ["1 size w"], "through a fragment");
+boxesJsx('x = <box>{/* a part */}<label w="50%" /></box>;', ["1 size w"], "beside a comment");
+boxesJsx('x = <box><box w="50%" /><box w={9}><label w="50%" /></box></box>;', [], "each box has its own");
+boxesJsx('x = <box w={9}><box><label w="50%" /></box></box>;', ["1 size w"], "one box in another");
+for (const inside of ["<Row />", "<ui.row />", "{rows}", "{wide && <label w={9} />}", "text", "{\"text\"}"])
+  boxesJsx(`x = <box><label w="50%" />${inside}</box>;`, [], `beside ${inside}, which can have a size`);
+for (const attr of ["{...rest}", "ref={r}", "children={rows}", "onClick={f}"]) {
+  boxesJsx(`x = <box ${attr}><label w="50%" /></box>;`, [], `in a box with ${attr}`);
+  boxesJsx(`x = <box><label w="50%" ${attr} /></box>;`, [], `a child with ${attr}`);
+}
+for (const [prop, said] of [["oneLine", false], ["oneLine={false}", true], ["oneLine={one}", false], ["visibleRows={3}", false], ["password", true]])
+  boxesJsx(`x = <box><textarea h="50%" ${prop} /></box>;`, said ? ["1 size h"] : [], `a height with ${prop}`);
+boxesJsx('x = <box><textarea w="50%" oneLine /></box>;', ["1 size w"], "which is no width");
+
+// What else a script does with the two, after `const b = lv.box(p);`.
+for (const [then, said, what] of [
+  ['lv.label(b, { w: "50%" }); b.bounds(); f(b.bounds().x);', true, "looked at"],
+  ['for (const t of all) lv.label(b, { w: "50%", text: t });', true, "in a loop"],
+  ['if (c) { lv.label(b, { w: "50%" }); }', true, "in a block"],
+  ['const l = lv.label(b, { w: "50%" }); l.set({ text: "x" });', true, "a child with a name"],
+  ['lv.label(b).set({ w: "50%" });', true, "a child given its size in a chain"],
+  ['const l = lv.label(b); l.set({ w: "50%" });', true, "and later"],
+  ['lv.label(b, { w: null }).set({ w: "50%" });', true, "after none"],
+  ['if (c) { f(); } lv.label(b, { w: "50%" });', true, "after a block"],
+  ['lv.label(b, { w: "50%" }); x.b = 1;', true, "a property of the same name"],
+  ['lv.label(b, { w: "50%" }); f({ b });', false, "a box in an object"],
+  ['lv.label(b, { w: "50%" }); ui.label(b);', false, "a box given to what is no maker"],
+  ['lv.label(b, { w: "50%" }); lv.textWidth(b);', false, "or to another function of lv"],
+  ['lv.label(b, { w: "50%" }); lv.label(b || c, { w: 9 });', false, "a parent that may be the box"],
+  ['lv.label(b, { w: "50%" }); b.set({ gap: 3 });', true, "a box given something else"],
+  ['lv.label(b, { w: "50%" }); b.set({ w: 90 });', false, "a box given its size later"],
+  ['lv.label(b, { w: "50%" }); b.set(props);', false, "or what nobody knows"],
+  ['lv.label(b, { w: "50%" }); f(b);', false, "a box that is handed on"],
+  ['lv.label(b, { w: "50%" }); const c = b.set({ gap: 3 });', false, "or has another name"],
+  ['lv.label(b, { w: "50%" }); b.on("click", w => w.set({ w: 90 }));', false, "or a handler"],
+  ['lv.label(b, { w: "50%" }); lv.label(f(b));', false, "or is in a call in a maker"],
+  ['lv.label(b, { w: "50%" }); lv.label(b);', false, "a child with a size of its own"],
+  ['lv.label(b, { w: "50%" }); lv.label(b, props);', false, "a child with props nobody knows"],
+  ['lv.label(b, { w: "50%" }).set({ w: 40 });', false, "a child given another size in a chain"],
+  ['const l = lv.label(b, { w: "50%" }); l.set({ w: 40 });', false, "and later"],
+  ['const l = lv.label(b, { w: "50%" }); f(l);', false, "a child that is handed on"],
+  ['kids.push(lv.label(b, { w: "50%" }));', false, "without a name too"],
+  ['lv.label(b, { w: "50%" }).on("click", f);', false, "a child with a handler"],
+  ['const l = lv.label(b, { w: "50%" }); l.on("click", f);', false, "given later"],
+  ['lv.label(c, { w: "50%" });', false, "in another box"],
+]) boxes(`const b = lv.box(p); ${then}`, said ? ["1 size w"] : [], `a part: ${what}`);
+boxes('function f() { const b = lv.box(p); lv.label(b, { w: "50%" }); }\nfunction g() { const b = lv.box(p, { w: 9 }); lv.label(b, { w: "50%" }); }',
+      [], "two boxes of one name");
+boxes('let b = lv.box(p); b = lv.box(p, { w: 9 }); lv.label(b, { w: "50%" });', [], "a name that gets another box");
+boxes('const b = lv.box(p); function f() { const l = lv.label(b, { w: "50%" }); }\nfunction g() { const l = lv.label(s); l.set({ w: 9 }); }', [], "two children of one name");
+
+boxes('lv.box(p); lv.label(q, { w: "50%" });', [], "a box without a name has nothing that is known to be in it");
+boxes('const b = lv.box(p);\nlv.box(p, { scroll: true });\nlv.label(b, { w: "50%" });\nlv.box(p, { scroll: true });', ["2 scroll", "3 size w", "4 scroll"], "in the order of the lines");
+
+// The two comments, each on the line that is reported and for its own form only.
+const FORMS = { scroll: "scroll without clickable on purpose", size: "percentage of nothing on purpose" };
+for (const form in FORMS) for (const marker in FORMS) {
+  const line = form === "scroll" ? "1 scroll" : "1 size w";
+  const js = form === "scroll" ? "lv.box(p, { scroll: true });" : 'const b = lv.box(p); lv.label(b, { w: "50%" });';
+  const jsx = form === "scroll" ? "x = <box scroll />;" : 'x = <box><label w="50%" /></box>;';
+  for (const comment of [`// check-js-api: ${FORMS[marker]}`, `/* check-js-api: ${FORMS[marker]} */`]) {
+    boxes(`${js}  ${comment}`, form === marker ? [] : [line]);
+    boxesJsx(`${jsx}  ${comment}`, form === marker ? [] : [line]);
+  }
+  boxes(`${js}\n// check-js-api: ${FORMS[marker]}`, [line], "a comment on another line");
+}
+eq(findBoxProps('const b = lv.box(p, { scroll: true }); lv.label(b, { w: "50%" });', model).map(describeBoxProp), [
+  'warning: lv.box() has "scroll" without "clickable", so a drag on a label in it or on itself goes to what is behind it',
+  'warning: "w" in percent on lv.label() comes to nothing: the lv.box() it is in is as wide as what is in it, which is all in percent',
+], "what is said of an lv call");
+eq(findJsxBoxProps('x = <obj h="content"><label h="50%" /></obj>;', model, "test.jsx").map(describeBoxProp), [
+  'warning: "h" in percent on <label> comes to nothing: the <obj> it is in is as high as what is in it, which is all in percent',
+], "and of an element");
+
+// The examples in the docs are right, so nothing is said of them.
+for (const file of ["docs/binding-api.md", "docs/ui-runtime.md"])
+  for (const [, lang, code] of readFileSync(file, "utf8").matchAll(/```(jsx?)\n([\s\S]*?)\n```/g))
+    (lang === "js" ? boxes : boxesJsx)(code, [], `an example in ${file}: ${code.slice(0, 40)}`);
+
 // ---------------------------------------------------------------- end to end
 
 // The acceptance criterion as written: a bad script fails the actual tool.
@@ -1221,6 +1379,20 @@ try {
   eq(warned.status, 0, "a string that may never be drawn does not fail");
   ok(/warn\.js:1  warning: "é"/.test(warned.stderr) && /with 1 warning/.test(warned.stdout), "but is reported");
 
+  for (const [name, text, where] of [
+    ["box.js", "let a;\nlv.box(lv.screen(), { scroll: true });\n", /box\.js:2  warning: lv\.box\(\) has "scroll"/],
+    ["box.jsx", "let a;\nrender(<box scroll />);\n", /box\.jsx:2  warning: <box> has "scroll"/],
+    ["call.jsx", "render(<label />);\nlv.box(lv.screen(), { scroll: true });\n", /call\.jsx:2  warning: lv\.box\(\) has "scroll"/],
+  ]) {
+    const r = runOn(name, text);
+    eq(r.status, 0, `a box in ${name} does not fail`);
+    ok(where.test(r.stderr) && /with 1 warning/.test(r.stdout), `but is reported in ${name}`);
+  }
+  eq(runOn("marked.jsx", "const f = () => lv.box(\n  lv.screen(), { scroll: true });  // check-js-api: scroll without clickable on purpose\n").stderr,
+     "", "a marked call in a .jsx is not");
+  eq(runOn("marked.jsx", "render(<label\n  text={f(lv.box(p, { scroll: true }))}  // check-js-api: scroll without clickable on purpose\n/>);\n").stderr,
+     "", "nor one among the attributes, where the built file has no comment");
+
   eq(runOn("marked.jsx", `render(<label\n  text="é"  // check-js-api: undrawable character on purpose\n/>);\n`).status,
      0, "a marked attribute passes");
 
@@ -1232,6 +1404,9 @@ try {
   const built = from => `// GENERATED by tools/build-app.mjs from ${from} — do not edit.\nlv.label(p, { text: "é" });\n`;
   eq(runOn("built.js", built("app/src/tasks.jsx")).status, 0, "a built file whose source is checked");
   eq(runOn("built.js", built("app/src/gone.jsx")).status, 1, "a built file on its own");
+  const builtBox = from => `// GENERATED by tools/build-app.mjs from ${from} — do not edit.\nlv.box(p, { scroll: true });\n`;
+  eq(["tasks", "gone"].map(name => /with 1 warning/.test(runOn("built.js", builtBox(`app/src/${name}.jsx`)).stdout)), [false, true],
+     "a box in a built file is left to its source as well");
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

@@ -500,10 +500,11 @@ function widgetLocals(tokens, classOfTag) {
 }
 
 // Visits every call whose widget kind this scan is certain about: onMaker(tag,
-// open, parent) for `lv.<tag>(...)`, where `parent` is the tag of the widget it is
-// made inside or null if that is not certain, and onMethod(tag, receiver, method, open) for a method
-// on such a widget. `method` is the name's token and `open` the index of the
-// call's `(`.
+// open, parent, { name, within }) for `lv.<tag>(...)`, where `parent` is the tag of the
+// widget it is made inside or null if that is not certain, `name` the variable that is
+// certain to hold this one and `within` the one that holds the parent, null if there is
+// none, and onMethod(tag, receiver, method, open) for a method on such a widget. `method`
+// is the name's token and `open` the index of the call's `(`.
 export function walkWidgetCalls(tokens, classOfTag, { onMaker, onMethod }) {
   const locals = widgetLocals(tokens, classOfTag);
 
@@ -535,7 +536,10 @@ export function walkWidgetCalls(tokens, classOfTag, { onMaker, onMethod }) {
     const tag = makerAt(tokens, k, classOfTag);
     if (tag) {
       const close = matchGroup(tokens, k + 3);
-      onMaker?.(tag, k + 3, widgetIn(...splitOn(tokens, k + 4, close, ",")[0]));
+      const [from, to] = splitOn(tokens, k + 4, close, ",")[0];
+      const declared = /^(const|let|var)$/.test(tokens[k - 3]?.v) && locals.has(tokens[k - 2].v);
+      const parent = widgetIn(from, to);
+      onMaker?.(tag, k + 3, parent, { name: declared ? tokens[k - 2].v : null, within: parent && to === from + 1 ? tokens[from].v : null });
       if (close !== -1) followChain(close + 1, tag, `lv.${tag}()`);
       continue;
     }
