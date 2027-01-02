@@ -199,6 +199,33 @@ bool jsvm_wifi_autoconnect() {
   return true;
 }
 
+// What the radio takes of each, in bytes. WiFi.begin() refuses more, and says so to nobody.
+static constexpr size_t kMaxSsid = 32;
+static constexpr size_t kMaxPassword = 64;
+
+// True if the next boot will read this text. What putString() returns does not tell, since
+// that is 0 for a failure and for an empty text.
+static bool put(Preferences &p, const char *key, const char *text) {
+  p.putString(key, text);
+  return p.getString(key, "") == text;
+}
+
+// Both or neither: a name with the password of another network would be worse than what was
+// there. So when NVS has taken the password and then not the name, it is given the old one again.
+// Only if it does not take that either is the old name left with the new password.
+static bool store_network(const char *ssid, const char *pass) {
+  Preferences p;
+  if (!p.begin(kPrefsNamespace, false)) return false;
+  const String old_pass = p.getString("pass", "");
+  bool stored = put(p, "pass", pass);
+  if (stored && !put(p, "ssid", ssid)) {
+    put(p, "pass", old_pass.c_str());
+    stored = false;
+  }
+  p.end();
+  return stored;
+}
+
 static JSValue js_wifi_save(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
   if (argc < 1) return JS_ThrowTypeError(ctx, "save(ssid, password) needs an ssid");
   JsvmText ssid, pass;
@@ -207,30 +234,39 @@ static JSValue js_wifi_save(JSContext *ctx, JSValueConst, int argc, JSValueConst
   if (has_pass && !pass.read(ctx, argv[1])) return JS_EXCEPTION;
   if (!jsvm_in_time(ctx)) return JS_EXCEPTION;
 
-  Preferences p;
-  const bool ok = p.begin(kPrefsNamespace, false);
-  if (ok) {
-    p.putString("ssid", ssid.c_str());
-    p.putString("pass", has_pass ? pass.c_str() : "");
-    p.end();
-    start_connection(ssid.c_str(), has_pass ? pass.c_str() : "");
-    Serial.printf("[wifi] saved, connecting to %s\n", ssid.c_str());
+  if (ssid.length() > kMaxSsid)
+    return JS_ThrowTypeError(ctx, "save(ssid, password) takes an ssid of at most %u bytes, and this one has %u",
+                             (unsigned)kMaxSsid, (unsigned)ssid.length());
+  const char *password = has_pass ? pass.c_str() : "";
+  if (has_pass && pass.length() > kMaxPassword)
+    return JS_ThrowTypeError(ctx, "save(ssid, password) takes a password of at most %u bytes, and this one has %u",
+                             (unsigned)kMaxPassword, (unsigned)pass.length());
+
+  if (!store_network(ssid.c_str(), password)) {
+    Serial.println("[wifi] save FAILED: NVS could not store the network");
+    return JS_FALSE;
   }
-  return JS_NewBool(ctx, ok);
+  start_connection(ssid.c_str(), password);
+  Serial.printf("[wifi] saved, connecting to %s\n", ssid.c_str());
+  return JS_TRUE;
 }
 
+// One that NVS still has would be joined again at the next boot. So if it cannot be cleared,
+// the board stays on it, where a person can see that.
 static JSValue js_wifi_forget(JSContext *ctx, JSValueConst, int, JSValueConst *) {
   if (!jsvm_in_time(ctx)) return JS_EXCEPTION;
   Preferences p;
-  if (p.begin(kPrefsNamespace, false)) {
-    p.clear();
-    p.end();
+  const bool cleared = p.begin(kPrefsNamespace, false) && p.clear();
+  p.end();
+  if (!cleared) {
+    Serial.println("[wifi] forget FAILED: NVS could not clear the network");
+    return JS_FALSE;
   }
   g_want_connection = false;
   g_retry.stop();
   WiFi.disconnect();
   Serial.println("[wifi] credentials cleared");
-  return JS_UNDEFINED;
+  return JS_TRUE;
 }
 
 static JSValue js_wifi_connect(JSContext *ctx, JSValueConst, int, JSValueConst *) {
@@ -243,19 +279,19 @@ static JSValue js_wifi_status(JSContext *ctx, JSValueConst, int, JSValueConst *)
   if (!jsvm_in_time(ctx)) return JS_EXCEPTION;
   g_network_touched = true;
   const bool up = WiFi.status() == WL_CONNECTED;
-  JSValue o = JS_NewObject(ctx);
-  JS_SetPropertyStr(ctx, o, "connected", JS_NewBool(ctx, up));
-  JS_SetPropertyStr(ctx, o, "ssid", JS_NewString(ctx, up ? WiFi.SSID().c_str() : ""));
-  JS_SetPropertyStr(ctx, o, "ip", JS_NewString(ctx, up ? WiFi.localIP().toString().c_str() : ""));
-  JS_SetPropertyStr(ctx, o, "rssi", JS_NewInt32(ctx, up ? WiFi.RSSI() : 0));
-  JS_SetPropertyStr(ctx, o, "saved", JS_NewBool(ctx, g_want_connection));
+  JsvmFill o(ctx, JS_NewObject(ctx));
+  o.set("connected", JS_NewBool(ctx, up));
+  o.set("ssid", JS_NewString(ctx, up ? WiFi.SSID().c_str() : ""));
+  o.set("ip", JS_NewString(ctx, up ? WiFi.localIP().toString().c_str() : ""));
+  o.set("rssi", JS_NewInt32(ctx, up ? WiFi.RSSI() : 0));
+  o.set("saved", JS_NewBool(ctx, g_want_connection));
   // Why it isn't connecting, so a setup UI can say something better than
   // "not connected" and the user isn't left guessing whether to wait or retype
   // the password. Empty while connected or before the first failed attempt.
-  JS_SetPropertyStr(ctx, o, "error",
-                    JS_NewString(ctx, (!up && g_retry.attempts() > 0) ? reason_name(g_last_reason) : ""));
-  JS_SetPropertyStr(ctx, o, "attempts", JS_NewInt32(ctx, g_retry.attempts()));
-  return jsvm_filled(ctx, o);
+  o.set("error",
+        JS_NewString(ctx, (!up && g_retry.attempts() > 0) ? reason_name(g_last_reason) : ""));
+  o.set("attempts", JS_NewInt32(ctx, g_retry.attempts()));
+  return o.done();
 }
 
 // ---------------------------------------------------------------- scan
@@ -280,23 +316,20 @@ static void scan_poll_timer(lv_timer_t *) {
   JsvmScriptCall call;  // a setter on Object.prototype sees the results being made
   if (!call.allowed()) return;
 
-  JSValue arg;
-  if (n < 0) {
-    arg = JS_NULL;  // scan failed
-  } else {
-    arg = JS_NewArray(jsvm_ctx);
-    for (int16_t i = 0; i < n; i++) {
-      JSValue net = JS_NewObject(jsvm_ctx);
-      JS_SetPropertyStr(jsvm_ctx, net, "ssid", JS_NewString(jsvm_ctx, WiFi.SSID(i).c_str()));
-      JS_SetPropertyStr(jsvm_ctx, net, "rssi", JS_NewInt32(jsvm_ctx, WiFi.RSSI(i)));
-      JS_SetPropertyStr(jsvm_ctx, net, "open",
-                        JS_NewBool(jsvm_ctx, WiFi.encryptionType(i) == WIFI_AUTH_OPEN));
-      JS_SetPropertyUint32(jsvm_ctx, arg, i, net);
+  JSValue arg = JS_NULL;  // what a scan that failed gives
+  if (n >= 0) {
+    JsvmFill nets(jsvm_ctx, JS_NewArray(jsvm_ctx));
+    for (int16_t i = 0; i < n && !nets.failed(); i++) {
+      JsvmFill net(jsvm_ctx, JS_NewObject(jsvm_ctx));
+      net.set("ssid", JS_NewString(jsvm_ctx, WiFi.SSID(i).c_str()));
+      net.set("rssi", JS_NewInt32(jsvm_ctx, WiFi.RSSI(i)));
+      net.set("open", JS_NewBool(jsvm_ctx, WiFi.encryptionType(i) == WIFI_AUTH_OPEN));
+      nets.set(i, net.done());
     }
     WiFi.scanDelete();
-    if (JS_HasException(jsvm_ctx)) {
+    arg = nets.done();
+    if (JS_IsException(arg)) {
       jsvm_report_exception();
-      JS_FreeValue(jsvm_ctx, arg);
       arg = JS_NULL;
     }
   }
@@ -449,36 +482,27 @@ static void fetch_poll_timer(lv_timer_t *) {
     return;
   }
 
-  JSValue fn, arg;
-  if (r->status > 0) {
-    fn = JS_DupValue(jsvm_ctx, g_fetch_resolve);
-    arg = JS_NewObject(jsvm_ctx);
-    JS_SetPropertyStr(jsvm_ctx, arg, "status", JS_NewInt32(jsvm_ctx, r->status));
-    JS_SetPropertyStr(jsvm_ctx, arg, "ok",
-                      JS_NewBool(jsvm_ctx, r->status >= 200 && r->status < 300));
-    JS_SetPropertyStr(jsvm_ctx, arg, "body",
-                      r->body ? JS_NewStringLen(jsvm_ctx, r->body, r->len)
+  const bool answered = r->status > 0;
+  JsvmFill given(jsvm_ctx, answered ? JS_NewObject(jsvm_ctx) : JS_NewError(jsvm_ctx));
+  if (answered) {
+    given.set("status", JS_NewInt32(jsvm_ctx, r->status));
+    given.set("ok", JS_NewBool(jsvm_ctx, r->status >= 200 && r->status < 300));
+    given.set("body", r->body ? JS_NewStringLen(jsvm_ctx, r->body, r->len)
                               : JS_NewString(jsvm_ctx, ""));
   } else {
-    fn = JS_DupValue(jsvm_ctx, g_fetch_reject);
     const char *why = (r->status == kErrTooLarge) ? "response too large"
                     : (r->status == kErrBadUrl)   ? "bad url"
                                                   : "request failed";
-    arg = JS_NewError(jsvm_ctx);
-    JS_SetPropertyStr(jsvm_ctx, arg, "message", JS_NewString(jsvm_ctx, why));
-    JS_SetPropertyStr(jsvm_ctx, arg, "status", JS_NewInt32(jsvm_ctx, r->status));
+    given.set("message", JS_NewString(jsvm_ctx, why));
+    given.set("status", JS_NewInt32(jsvm_ctx, r->status));
   }
-
-  if (r->body) heap_caps_free(r->body);
-  free(r);
+  free_result(r);
 
   // No memory for the answer is a failed request too.
-  if (JS_HasException(jsvm_ctx)) {
-    JS_FreeValue(jsvm_ctx, fn);
-    JS_FreeValue(jsvm_ctx, arg);
-    fn = JS_DupValue(jsvm_ctx, g_fetch_reject);
-    arg = JS_GetException(jsvm_ctx);
-  }
+  JSValue arg = given.done();
+  const bool made = !JS_IsException(arg);
+  if (!made) arg = JS_GetException(jsvm_ctx);
+  JSValue fn = JS_DupValue(jsvm_ctx, answered && made ? g_fetch_resolve : g_fetch_reject);
 
   // Release before settling: the .then() handler may start another fetch.
   fetch_release();

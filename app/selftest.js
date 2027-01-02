@@ -1548,7 +1548,9 @@ check("fetch refuses a url with a control character in it", () => {
 // that gets it wrong stores what it was given with an empty password, and nothing a
 // script can do first makes that safe for the network the board has saved. Nor could
 // this see it, since wifi.status() does not tell one saved network from another.
-// test_wifi in the host build has it, against storage it can read.
+// test_wifi in the host build has it, against storage it can read. Nor has what wifi.save()
+// refuses and what it and wifi.forget() say when storing fails: firmware that gets the first
+// wrong stores it, and a script cannot make storing fail.
 
 // ---------------------------------------------------------------- app switching
 check("sys.launch exists and defers", () => {
@@ -1588,6 +1590,11 @@ check("pin() rejects a path that the filesystem would end early", () =>
 // One that is taken would end this run, before the line that push.ps1 -Until waits for.
 check("sys.launch refuses a path with a control character in it", () =>
   ["/selftest-none.js\tx", "/selftest-none.js\0x", "flash:/selftest-none.js\n"].every(path => threw(() => sys.launch(path))));
+// Firmware that says it otherwise refuses the path too, so that nothing is launched.
+check("sys.launch names its limit for a path that is too long", () => {
+  try { sys.launch("/selftest-none.js".padEnd(128, "x")); return "it returned"; }
+  catch (e) { return (e instanceof RangeError && e.message === "launch(name) takes a path of at most 127 bytes, and this one has 128") || e.message; }
+});
 check("pin() rejects a missing argument", () => threw(() => sys.pin()));
 
 if (pinnedBefore) sys.pin(pinnedBefore);
@@ -1690,17 +1697,42 @@ check("sys.backlight still accepts 0 deliberately", () => {
   return true;
 });
 check("console.log accepts many args", () => { console.log("  (console ok)", 1, true); return true; });
-// What it prints is for the eye: "Symbol(x) (unprintable) (unprintable) end". A script sees only
-// that nothing is thrown, as on firmware that leaves those out. test_wifi in the host build
-// reads the line, and test_runaway has the one whose time runs out.
-check("console.log prints what has no text, and throws for none", () => {
-  console.log("  (console:", Symbol("x"), Object.create(null), { toString() { throw new Error("no"); } }, "end)");
-  return true;
+// What it prints is for the eye: "Symbol(x) (unprintable) (unprintable) end". A script sees that
+// nothing is thrown, and that the error of the last one is let go: an engine that is left with
+// it pending keeps it alive until something else throws. test_wifi in the host build reads the
+// line, and test_runaway has the one whose time runs out.
+check("console.log prints what has no text, and throws for none and keeps none", () => {
+  let last;
+  const bad = { toString() { const e = new Error("no"); last = new WeakRef(e); throw e; } };
+  console.log("  (console:", Symbol("x"), Object.create(null), bad, "end)");
+  return last.deref() === undefined || "the error is still there";
 });
 check("what a setter on Object.prototype throws comes out of the call that filled an object", () => {
   Object.defineProperty(Object.prototype, "psram", { configurable: true, set() { throw new Error("no"); } });
   try { sys.heap(); return "it returned"; } catch (e) { return e.message === "no" || e.message; }
   finally { delete Object.prototype.psram; }
+});
+// The setters after the one that throws catch what they can, which must not be its error.
+check("and no other setter runs after it", () => {
+  const w = lv.obj(scr), wrong = [];
+  const calls = [["sys.heap()", () => sys.heap()], ["lv.size()", () => lv.size()], [".bounds()", () => w.bounds()]];
+  if (fs.available()) calls.push(["fs.list()", () => fs.list("/")]);
+  for (const [name, call] of calls) {
+    const made = call(), on = Array.isArray(made) ? Array.prototype : Object.prototype, keys = Object.keys(made);
+    if (!keys.length) continue;
+    let ran = 0, inside = false, said = "it returned";
+    for (const key of keys) Object.defineProperty(on, key, { configurable: true, set() {
+      if (inside) return;
+      if (ran++ === 0) throw new Error("no");
+      inside = true;
+      try { lv.size(); } catch {}
+      inside = false;
+    } });
+    try { call(); } catch (e) { said = e.message; } finally { for (const key of keys) delete on[key]; }
+    if (said !== "no" || ran !== 1) wrong.push(name + ": " + said + " after " + ran);
+  }
+  w.delete();
+  return wrong.length === 0 || wrong.join("; ");
 });
 
 await pause();

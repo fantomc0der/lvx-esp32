@@ -30,14 +30,14 @@ extern "C" {
 // What the ESP32 has left, whoever took the rest: the script, LVGL, Wi-Fi or a task.
 static JSValue js_sys_heap(JSContext *ctx, JSValueConst, int, JSValueConst *) {
   if (!jsvm_in_time(ctx)) return JS_EXCEPTION;
-  JSValue o = JS_NewObject(ctx);
-  JS_SetPropertyStr(ctx, o, "internal", JS_NewUint32(ctx, heap_caps_get_free_size(MALLOC_CAP_INTERNAL)));
-  JS_SetPropertyStr(ctx, o, "psram", JS_NewUint32(ctx, heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
-  JS_SetPropertyStr(ctx, o, "internalLargest", JS_NewUint32(ctx, heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)));
-  JS_SetPropertyStr(ctx, o, "psramLargest", JS_NewUint32(ctx, heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM)));
-  JS_SetPropertyStr(ctx, o, "internalMin", JS_NewUint32(ctx, heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL)));
-  JS_SetPropertyStr(ctx, o, "psramMin", JS_NewUint32(ctx, heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM)));
-  return jsvm_filled(ctx, o);
+  JsvmFill o(ctx, JS_NewObject(ctx));
+  o.set("internal", JS_NewUint32(ctx, heap_caps_get_free_size(MALLOC_CAP_INTERNAL)));
+  o.set("psram", JS_NewUint32(ctx, heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
+  o.set("internalLargest", JS_NewUint32(ctx, heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)));
+  o.set("psramLargest", JS_NewUint32(ctx, heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM)));
+  o.set("internalMin", JS_NewUint32(ctx, heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL)));
+  o.set("psramMin", JS_NewUint32(ctx, heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM)));
+  return o.done();
 }
 
 // Collects, and says what is left of the script. The engine runs the same collection by
@@ -56,11 +56,11 @@ static JSValue js_sys_gc(JSContext *ctx, JSValueConst, int, JSValueConst *) {
   jsvm_collect();
   JSMemoryUsage use;
   JS_ComputeMemoryUsage(rt, &use);
-  JSValue o = JS_NewObject(ctx);
-  JS_SetPropertyStr(ctx, o, "bytes", JS_NewInt64(ctx, use.memory_used_size));
-  JS_SetPropertyStr(ctx, o, "objects", JS_NewInt64(ctx, use.obj_count));
-  JS_SetPropertyStr(ctx, o, "blocks", JS_NewInt64(ctx, use.malloc_count));
-  return jsvm_filled(ctx, o);
+  JsvmFill o(ctx, JS_NewObject(ctx));
+  o.set("bytes", JS_NewInt64(ctx, use.memory_used_size));
+  o.set("objects", JS_NewInt64(ctx, use.obj_count));
+  o.set("blocks", JS_NewInt64(ctx, use.malloc_count));
+  return o.done();
 }
 
 // Reading the battery is board wiring, so the host owns it. NAN means the
@@ -117,24 +117,24 @@ static JSValue js_sys_backlight(JSContext *ctx, JSValueConst, int argc, JSValueC
 
 static JSValue js_sys_info(JSContext *ctx, JSValueConst, int, JSValueConst *) {
   if (!jsvm_in_time(ctx)) return JS_EXCEPTION;
-  JSValue o = JS_NewObject(ctx);
-  JS_SetPropertyStr(ctx, o, "model", JS_NewString(ctx, ESP.getChipModel()));
-  JS_SetPropertyStr(ctx, o, "rev", JS_NewInt32(ctx, ESP.getChipRevision()));
-  JS_SetPropertyStr(ctx, o, "cores", JS_NewInt32(ctx, ESP.getChipCores()));
-  JS_SetPropertyStr(ctx, o, "mhz", JS_NewUint32(ctx, getCpuFrequencyMhz()));
-  JS_SetPropertyStr(ctx, o, "flashMB", JS_NewUint32(ctx, ESP.getFlashChipSize() / (1024 * 1024)));
-  JS_SetPropertyStr(ctx, o, "psramMB", JS_NewUint32(ctx, ESP.getPsramSize() / (1024 * 1024)));
+  JsvmFill o(ctx, JS_NewObject(ctx));
+  o.set("model", JS_NewString(ctx, ESP.getChipModel()));
+  o.set("rev", JS_NewInt32(ctx, ESP.getChipRevision()));
+  o.set("cores", JS_NewInt32(ctx, ESP.getChipCores()));
+  o.set("mhz", JS_NewUint32(ctx, getCpuFrequencyMhz()));
+  o.set("flashMB", JS_NewUint32(ctx, ESP.getFlashChipSize() / (1024 * 1024)));
+  o.set("psramMB", JS_NewUint32(ctx, ESP.getPsramSize() / (1024 * 1024)));
   char lvgl_ver[16];
   snprintf(lvgl_ver, sizeof(lvgl_ver), "%d.%d", LVGL_VERSION_MAJOR, LVGL_VERSION_MINOR);
-  JS_SetPropertyStr(ctx, o, "lvgl", JS_NewString(ctx, lvgl_ver));
-  JS_SetPropertyStr(ctx, o, "quickjs", JS_NewString(ctx, JS_GetVersion()));
+  o.set("lvgl", JS_NewString(ctx, lvgl_ver));
+  o.set("quickjs", JS_NewString(ctx, JS_GetVersion()));
   lv_mem_monitor_t mon;
   lv_mem_monitor(&mon);
-  JS_SetPropertyStr(ctx, o, "lvglFree", JS_NewUint32(ctx, mon.free_size));
+  o.set("lvglFree", JS_NewUint32(ctx, mon.free_size));
   const char *commit = jsvm_build_commit(), *built = jsvm_build_time();
-  JS_SetPropertyStr(ctx, o, "commit", commit ? JS_NewString(ctx, commit) : JS_NULL);
-  JS_SetPropertyStr(ctx, o, "built", built ? JS_NewString(ctx, built) : JS_NULL);
-  return jsvm_filled(ctx, o);
+  o.set("commit", commit ? JS_NewString(ctx, commit) : JS_NULL);
+  o.set("built", built ? JS_NewString(ctx, built) : JS_NULL);
+  return o.done();
 }
 
 // Asks the host to run a different script. Returns immediately and the
@@ -155,7 +155,9 @@ static JSValue js_sys_launch(JSContext *ctx, JSValueConst, int argc, JSValueCons
   JS_FreeCString(ctx, s);
   // A path too long to record would otherwise be truncated and then reported
   // as a missing file, which sends the author looking for the wrong problem.
-  if (!ok) return JS_ThrowRangeError(ctx, "script path is too long");
+  if (!ok)
+    return JS_ThrowRangeError(ctx, "launch(name) takes a path of at most %u bytes, and this one has %u",
+                              (unsigned)kJsvmMaxAppPath, (unsigned)len);
   return JS_UNDEFINED;
 }
 
@@ -170,7 +172,7 @@ static const char *kPrefsNamespace = "jsvm-app";
 
 // Cached so the host can ask on every loop() without touching NVS. Empty means
 // nothing is pinned; the empty string is never a valid script path.
-static char g_pinned[128];
+static char g_pinned[kJsvmMaxAppPath + 1];
 static bool g_pinned_loaded = false;
 
 static void load_pinned() {

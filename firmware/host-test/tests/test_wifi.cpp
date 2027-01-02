@@ -20,6 +20,11 @@ using namespace host_test;
 
 namespace {
 
+void check_text(const std::string &name, const std::string &got, const std::string &want) {
+  if (got == want) ok(name.c_str());
+  else bad(name.c_str(), "wanted \"" + want + "\", got \"" + got + "\"");
+}
+
 void finish() {
   jsvm_stop();
   host_settle();
@@ -721,7 +726,7 @@ if (storage) {
   for (const path of ["'a'", "undefined", "'x'.repeat(127)", "'/a\\x7f'"]) row("sys.launch(" + path + ")", "", "undefined");
   for (const path of ["'/a\\tb'", "'a\\n'", "'/a\\x1f'", "'/a\\0' + 'x'.repeat(128)"]) row("sys.launch(" + path + ")", "", CUT);
   row("sys.launch(arg('path', '/a\\tb'))", "path", CUT);
-  for (const path of ["'x'.repeat(128)", "'\\u00e9'.repeat(64)"]) row("sys.launch(" + path + ")", "", "RangeError: script path is too long");
+  for (const path of ["'x'.repeat(128)", "'\\u00e9'.repeat(64)"]) row("sys.launch(" + path + ")", "", "RangeError: launch(name) takes a path of at most 127 bytes, and this one has 128");
   row("sys.launch(arg('path', '/last.js'), arg('more'))", "path", "undefined");
   row("sys.pin()", "", "TypeError: pin(path) needs a script path");
   row("sys.pin(Symbol('/a'))", "", "no Symbol");
@@ -751,7 +756,18 @@ if (storage) {
   row("wifi.save(arg('ssid', 'a'), Symbol('b'))", "ssid", "no Symbol");
   once("wifi.save('a', arg('password', 'b', () => wifi.save('inner')))", "password", "true", NET + "true,a,true,true,true,,0");
   row("wifi.connect(arg('more'))", "", "true");
-  row("wifi.forget(arg('more'))", "", "undefined", OFFLINE);
+  // The lengths are in bytes, of each text as it was given, and the ssid's is looked at first.
+  const other = name => NET + "true," + name + ",true,true,true,,0";
+  const LONG_SSID = "TypeError: save(ssid, password) takes an ssid of at most 32 bytes, and this one has ";
+  const LONG_PASSWORD = "TypeError: save(ssid, password) takes a password of at most 64 bytes, and this one has ";
+  row("wifi.save('x'.repeat(32), 'y'.repeat(64))", "", "true", other("x".repeat(32)));
+  row("wifi.save('\u00e9'.repeat(16), '\u00e9'.repeat(32))", "", "true", other("\u00e9".repeat(16)));
+  for (const [ssid, bytes] of [["'x'.repeat(33)", 33], ["'x'.repeat(31) + '\u00e9'", 33], ["'a\\0' + 'x'.repeat(40)", 42]])
+    for (const password of ["", ", 'y'", ", 'y'.repeat(65)"]) row("wifi.save(" + ssid + password + ")", "", LONG_SSID + bytes);
+  for (const [password, bytes] of [["'y'.repeat(65)", 65], ["'y'.repeat(63) + '\u00e9'", 65], ["'b\\0' + 'y'.repeat(70)", 72]])
+    row("wifi.save('a', " + password + ")", "", LONG_PASSWORD + bytes);
+  row("wifi.save(arg('ssid', 'x'.repeat(33)), arg('password'))", "ssid password", LONG_SSID + 33);
+  row("wifi.forget(arg('more'))", "", "true", OFFLINE);
   row("(wifi.forget(), wifi.connect())", "", "false", OFFLINE);
   for (const fn of ["", "undefined", "null", "'f'", "({})", "arg('fn')"]) row("wifi.scan(" + fn + ")", "", "TypeError: scan(fn) needs a function");
   row("fetch()", "", "TypeError: fetch(url) needs a url");
@@ -882,24 +898,58 @@ void a_console_that_prints_for_a_console() {
   finish();
 }
 
-// JS_SetPropertyStr() runs a setter that a script has put on Object.prototype, and what that
-// throws has to come out of the call, or reach the one that waits for an answer.
+// Filling an object runs the setters that a script has put on Object.prototype. What the first
+// of them throws has to come out of the call, or reach the one that waits for an answer, and
+// none may run after it: with that exception pending, the calls a setter makes end with it, and
+// a try around one would take it away from the call it belongs to.
+//
+// In each script, every key in turn is the one that throws, and every setter fills an object
+// itself and catches what comes of that. `ran` is a string, because a push() would run them too.
+const char kSetters[] = R"JS(
+  let ran = "", wrong, inside = false;
+  const put = (on, keys, first) => { for (const key of keys) Object.defineProperty(on.prototype, key, { configurable: true, set() {
+    if (inside) return;
+    ran += key + " ";
+    if (key === first) throw new Error("mine");
+    inside = true;
+    try { sys.heap(); lv.size(); } catch {}
+    inside = false;
+  } }); };
+  const take = (on, keys) => { for (const key of keys) delete on.prototype[key]; };
+  const check = (first, said, want) => {
+    const got = said + " after " + ran;
+    if (got !== want) wrong ??= first + ": " + got + ", not " + want;
+    ran = "";
+  };
+  const upTo = (keys, first) => keys.slice(0, keys.indexOf(first) + 1).map(key => key + " ").join("");
+)JS";
+
 void a_setter_that_throws_where_an_object_is_filled() {
   static fs::FS sd;
-  sd.open("/f", FILE_WRITE).write(reinterpret_cast<const uint8_t *>("x"), 1);
+  for (const char *path : {"/f", "/g", "/h"}) sd.open(path, FILE_WRITE).write(reinterpret_cast<const uint8_t *>("x"), 1);
   jsvm_set_filesystem(&sd, nullptr);
-  const struct { const char *call, *on, *key; } rows[] = {
-    {"lv.size()", "Object", "w"}, {"w.bounds()", "Object", "x"}, {"sys.heap()", "Object", "psram"}, {"sys.gc()", "Object", "bytes"},
-    {"sys.info()", "Object", "model"}, {"wifi.status()", "Object", "ssid"}, {"fs.list('/')", "Array", "0"},
+  const struct { const char *call, *on; int keys; } rows[] = {
+    {"lv.size()", "Object", 2}, {"w.bounds()", "Object", 4}, {"sys.heap()", "Object", 6}, {"sys.gc()", "Object", 3},
+    {"sys.info()", "Object", 11}, {"wifi.status()", "Object", 7}, {"fs.list('/')", "Array", 3},
   };
   for (const auto &row : rows) {
     const std::string name = std::string("filling: ") + row.call;
     const size_t base = host_heap_live_bytes();
     const size_t mark = host_serial_mark();
-    run_script((std::string("const w = lv.obj(lv.screen());\nObject.defineProperty(") + row.on + ".prototype, '" + row.key +
-                "', { set() { throw new Error('mine'); } });\nlet said = 'returned'; try { " + row.call +
-                "; } catch (e) { said = e.message; } console.log('said=' + said);").c_str());
-    check_printed((name + " passes on what a setter throws").c_str(), mark, "said", "mine");
+    run_script((std::string(kSetters) + "const w = lv.obj(lv.screen()), on = " + row.on + ", call = () => " + row.call + R"JS(;
+      const keys = Object.keys(call());
+      for (const first of keys) {
+        let said = "returned";
+        put(on, keys, first);
+        try { call(); } catch (e) { said = e.message; }
+        take(on, keys);
+        check(first, said, "mine after " + upTo(keys, first));
+      }
+      console.log("keys=" + keys.length);
+      console.log("wrong=" + (wrong ?? "nothing"));
+    )JS").c_str());
+    check_printed((name + " has each key throw").c_str(), mark, "keys", std::to_string(row.keys).c_str());
+    check_printed((name + " ends with what a setter throws, and runs no other").c_str(), mark, "wrong", "nothing");
     check((name + " leaves no exception").c_str(), !JS_HasException(jsvm_ctx));
     finish();
     check_eq((name + " leaks nothing").c_str(), host_heap_live_bytes(), base);
@@ -907,21 +957,87 @@ void a_setter_that_throws_where_an_object_is_filled() {
   jsvm_set_filesystem(nullptr, nullptr);
 
   const size_t base = host_heap_live_bytes();
-  const size_t mark = host_serial_mark();
-  run_script(R"JS(
+  size_t mark = host_serial_mark();
+  WiFi.host_networks = 2;
+  run_script((std::string(kSetters) + R"JS(
     wifi.save("net", "secret");
-    for (const key of ["rssi", "status"]) Object.defineProperty(Object.prototype, key, { set() { throw new Error("mine " + key); } });
-    wifi.scan(nets => console.log("nets=" + nets));
-    fetch("http://a/").then(() => console.log("got=an answer"), e => console.log("got=" + e.message));
-  )JS");
-  deliver();
-  host_tick(300);
-  check_printed("filling: a scan has no answer then", mark, "nets", "null");
-  check("filling: and that is said", host_serial_contains_since(mark, "[js] ERROR: Error: mine rssi\n"));
-  check_printed("filling: a fetch is rejected with it", mark, "got", "mine status");
+    (async () => {
+      const net = ["ssid", "rssi", "open"];
+      for (const first of [...net, "0"]) {
+        put(Object, net, first);
+        put(Array, ["0"], first);
+        const nets = await new Promise(done => wifi.scan(done));
+        take(Object, net);
+        take(Array, ["0"]);
+        check("a scan, " + first, String(nets), "null after " + upTo([...net, "0"], first));
+      }
+      for (const [url, keys] of [["http://a/", ["status", "ok", "body"]], ["http://status/0", ["status"]]]) {
+        for (const first of keys) {
+          put(Object, keys, first);
+          const said = await fetch(url).then(() => "an answer", e => e.message);
+          take(Object, keys);
+          check(url + ", " + first, said, "mine after " + upTo(keys, first));
+        }
+      }
+      console.log("wrong=" + (wrong ?? "nothing"));
+    })();
+  )JS").c_str());
+  for (int i = 0; i < 100 && !host_serial_contains_since(mark, "wrong="); i++) deliver();
+  WiFi.host_networks = 1;
+  check_printed("filling: a scan has no answer then, a fetch is rejected with it, and no other setter runs", mark, "wrong", "nothing");
+  check("filling: and the scan says why", host_serial_contains_since(mark, "[js] ERROR: Error: mine\n"));
   check("filling: no exception is left of either", !JS_HasException(jsvm_ctx));
   finish();
   check_eq("filling: the answers leak nothing", host_heap_live_bytes(), base);
+}
+
+// The object that is to be filled is the first thing that the engine allocates in such a call.
+// For a list, each of its allocations fails in turn, those for the names and for the room they
+// take among them. For an object that is left out, because the engine cannot be relied on when it
+// has no memory for another property: it collects then, in the middle of changing the object.
+void no_memory_where_an_object_is_filled() {
+  static fs::FS sd;
+  for (const char *path : {"/f", "/g", "/h"}) sd.open(path, FILE_WRITE).write(reinterpret_cast<const uint8_t *>("x"), 1);
+  jsvm_set_filesystem(&sd, nullptr);
+  const size_t base = host_heap_live_bytes();
+  for (const char *call : {"lv.size()", "w.bounds()", "sys.heap()", "sys.gc()", "sys.info()", "wifi.status()", "fs.list('/')"}) {
+    const std::string name = std::string("filling without memory: ") + call;
+    check((name + " evaluates").c_str(), run_script((std::string("const w = lv.obj(lv.screen()); globalThis.call = () => ") + call + ";").c_str()));
+    JSValue fn;
+    {
+      JsvmScriptCall script;
+      JSValue global = JS_GetGlobalObject(jsvm_ctx);
+      fn = JS_GetPropertyStr(jsvm_ctx, global, "call");
+      JS_FreeValue(jsvm_ctx, global);
+    }
+    // What comes of the call when `count` allocations fail after the first n.
+    const auto outcome = [&](size_t n, size_t count) -> std::string {
+      JsvmScriptCall script;
+      host_heap_refuse(n, count);
+      JSValue v = JS_Call(jsvm_ctx, fn, JS_UNDEFINED, 0, nullptr);
+      host_heap_refuse(0, 0);
+      const bool threw = JS_IsException(v);
+      JS_FreeValue(jsvm_ctx, v);
+      if (threw != JS_HasException(jsvm_ctx)) return threw ? "no exception" : "a value with an exception pending";
+      if (!threw) return "a value";
+      JSValue e = JS_GetException(jsvm_ctx);
+      JsvmText text;
+      const std::string said = text.read(jsvm_ctx, e) ? text.c_str() : "no text";
+      JS_FreeValue(jsvm_ctx, e);
+      return said;
+    };
+    const size_t before = host_heap_allocations();
+    check_text(name + " gives a value with all of it", outcome(0, 0), "a value");
+    const size_t all = host_heap_allocations() - before;
+    const bool is_list = name.find("fs.list") != std::string::npos;
+    size_t failed = 0;
+    for (size_t n = 0; n < (is_list ? all : 1); n++) failed += outcome(n, 1) == "InternalError: out of memory";
+    check_eq((name + " ends with the error of what fails").c_str(), failed, is_list ? all : 1);
+    JS_FreeValue(jsvm_ctx, fn);
+    finish();
+    check_eq((name + " leaks nothing").c_str(), host_heap_live_bytes(), base);
+  }
+  jsvm_set_filesystem(nullptr, nullptr);
 }
 
 // What failed before is no news once the network is forgotten, and nothing is tried again.
@@ -968,6 +1084,59 @@ void saving_is_all_or_nothing() {
   check("wifi: with an empty password", stored("pass").isEmpty());
   jsvm_repl_line("wifi.save('open', undefined)");
   check("wifi: which undefined is too", stored("pass").isEmpty());
+  finish();
+}
+
+// NVS that is full, that cannot be opened, or that fails between the two texts. Whatever was
+// saved and joined stays, and that is what both calls and the serial port say.
+void storage_that_fails() {
+  const size_t start = host_serial_mark();
+  check("storage: script evaluates", run_script("wifi.save('home', 'right'); const now = () => { const s = wifi.status(); return [s.connected, s.ssid, s.saved]; };"));
+  check("storage: a network is saved", host_serial_contains_since(start, "[wifi] saved, connecting to home\n"));
+  const struct { const char *name; void (*fail)(); bool clears_too; } kinds[] = {
+    {"nothing can be stored", [] { Preferences::host_refuse(true); }, true},
+    {"it cannot be opened", [] { Preferences::host_refuse_open(true); }, true},
+    {"the first text fails", [] { Preferences::host_refuse_one(0); }, false},
+    {"the second text fails", [] { Preferences::host_refuse_one(1); }, false},
+  };
+  const auto works = [] { Preferences::host_refuse(false); Preferences::host_refuse_open(false); Preferences::host_refuse_one(-1); };
+  const auto is_home = [](const std::string &name) {
+    check_text(name + ": the ssid stays", stored("ssid").c_str(), "home");
+    check_text(name + ": with its password", stored("pass").c_str(), "right");
+  };
+  for (const auto &kind : kinds) {
+    const std::string name = std::string("storage: ") + kind.name;
+    kind.fail();
+    const size_t mark = host_serial_mark();
+    jsvm_repl_line("console.log('save=' + [wifi.save('other', 'secret'), now()])");
+    check_printed((name + ": save() is false, and the board stays on its network").c_str(), mark, "save", "false,true,home,true");
+    check((name + ": which is said").c_str(), host_serial_contains_since(mark, "[wifi] save FAILED: NVS could not store the network\n"));
+    check((name + ": and nothing of another").c_str(), !host_serial_contains_since(mark, "connecting to"));
+    is_home(name);
+    if (kind.clears_too) {
+      jsvm_repl_line("console.log('forget=' + [wifi.forget(), now()])");
+      check_printed((name + ": forget() is false, and the board stays there too").c_str(), mark, "forget", "false,true,home,true");
+      check((name + ": which is said as well").c_str(), host_serial_contains_since(mark, "[wifi] forget FAILED: NVS could not clear the network\n"));
+      check((name + ": and not that it is cleared").c_str(), !host_serial_contains_since(mark, "credentials cleared"));
+      is_home(name + ", forget()");
+    }
+    works();
+  }
+
+  Preferences::host_refuse(true);
+  size_t mark = host_serial_mark();
+  jsvm_repl_line("console.log('same=' + wifi.save('home', 'right'))");
+  check_printed("storage: what NVS has already needs no storing", mark, "same", "true");
+  works();
+
+  mark = host_serial_mark();
+  jsvm_repl_line("console.log('open=' + [wifi.save('open', ''), wifi.save('open'), now()])");
+  check_printed("storage: an empty password is stored", mark, "open", "true,true,true,open,true");
+  check("storage: as one", stored("pass").isEmpty());
+  jsvm_repl_line("console.log('forget=' + [wifi.forget(), now()])");
+  check_printed("storage: and it can be forgotten", mark, "forget", "true,false,,false");
+  check("storage: which is said", host_serial_contains_since(mark, "[wifi] credentials cleared\n"));
+  check_text("storage: then there is none", stored("ssid").c_str(), "(none)");
   finish();
 }
 
@@ -1085,6 +1254,7 @@ int main() {
   a_fetch_from_the_url_of_another();
   a_url_that_throws_or_disconnects();
   saving_is_all_or_nothing();
+  storage_that_fails();
   an_exit_handler_that_uses_the_radio();
   an_answer_that_nobody_collects();
   an_answer_that_was_left_behind();
@@ -1096,6 +1266,7 @@ int main() {
   every_call_is_taken_as_its_row_says();
   a_console_that_prints_for_a_console();
   a_setter_that_throws_where_an_object_is_filled();
+  no_memory_where_an_object_is_filled();
   forgetting_a_network_that_failed();
   a_sketch_that_asks_itself_is_left_alone();
   the_board_sketch_chooses_the_server();

@@ -1158,13 +1158,13 @@ it("sys.backlight() reads the level in force", () => {
 
 it("sys has what the board's has, and its readings the same fields", () => {
   const c = readFileSync("firmware/lvgl-js-bindings/src/bindings_sys.cpp", "utf8");
-  const keys = (text, on) => [...text.matchAll(new RegExp(`JS_SetPropertyStr\\(ctx, ${on}, "(\\w+)"`, "g"))].map(m => m[1]).sort();
+  const named = (text, call) => [...text.matchAll(new RegExp(`${call}"(\\w+)"`, "g"))].map(m => m[1]).sort();
   const sys = makeSys();
   const { nextApp, clockSet, ...board } = sys;   // what only a test calls
-  eq(Object.keys(board).sort(), keys(c, "sys"));
+  eq(Object.keys(board).sort(), named(c, "JS_SetPropertyStr\\(ctx, sys, "));
   for (const name of ["heap", "gc", "info"]) {
     const [, body] = c.match(new RegExp(`static JSValue js_sys_${name}\\([^]*?\\{\\n([^]*?)\\n\\}`));
-    eq(Object.keys(sys[name]()).sort(), keys(body, "o"), `sys.${name}()`);
+    eq(Object.keys(sys[name]()).sort(), named(body, "o\\.set\\("), `sys.${name}()`);
   }
 });
 
@@ -1255,7 +1255,7 @@ it("launch() is given the path as the board takes it, and a pin is there for the
   sys.onExit(() => { try { sys.launch("x".repeat(128)); } catch (e) { late = e.message; } });
   sys.pin("/a.js");
   sys.nextApp();
-  eq([late, sys.pinned()], ["script path is too long", "/a.js"], "one that is too long is refused at the exit too");
+  eq([late, sys.pinned()], ["launch(name) takes a path of at most 127 bytes, and this one has 128", "/a.js"], "one that is too long is refused at the exit too");
 });
 
 it("the dashboard's backlight slider starts at the level in force", () => {

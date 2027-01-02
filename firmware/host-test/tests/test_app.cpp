@@ -1246,6 +1246,27 @@ void what_pin_takes() {
     check((name + " is not pinned").c_str(), !jsvm_pinned_app());
     check_eq((name + ", with the reason").c_str(), times(mark, "[app] pin refused: the path has a control character in it, and the filesystem would end it there\n"), 1);
   }
+  const struct { std::string path; const char *why; } long_ones[] = {
+    {"/" + std::string(126, 'x'), nullptr},
+    {"/" + std::string(127, 'x'), "[app] pin refused: a path can have at most 127 bytes, and this one has 128\n"},
+    {"flash:/" + std::string(126, 'x'), "[app] pin refused: a path can have at most 127 bytes, and this one has 133\n"},
+  };
+  for (const auto &row : long_ones) {
+    const std::string name = "pin: one of " + std::to_string(row.path.size()) + " bytes";
+    const size_t mark = boot(kLauncher, "1;");
+    send("pin /apps/it.js\n");
+    send("pin " + row.path + "\n");
+    check_text(name, jsvm_pinned_app() ? jsvm_pinned_app() : "", row.why ? "/apps/it.js" : row.path);
+    check_eq((name + ", with the reason if it is refused").c_str(), times(mark, row.why ? row.why : "[app] pinned /x"), 1);
+    check_eq((name + ", which is not NVS").c_str(), times(mark, "NVS"), 0);
+  }
+  const size_t mark = boot(kLauncher, "1;");
+  send("pin /apps/it.js\n");
+  Preferences::host_refuse_open(true);
+  send("pin /apps/other.js\n");
+  Preferences::host_refuse_open(false);
+  check_text("pin: without NVS the one there is stays", jsvm_pinned_app() ? jsvm_pinned_app() : "", "/apps/it.js");
+  check_eq("pin: and that is the reason", times(mark, "[app] pin FAILED (NVS unavailable)\n"), 1);
   jsvm_set_pinned_app(nullptr);
 }
 

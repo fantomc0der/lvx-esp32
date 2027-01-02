@@ -53,8 +53,8 @@ console.log("[fallback] bindings alive, quickjs", sys.info().quickjs);
 )js";
 
 static JsvmAppConfig g_cfg;
-static char g_current_app[128] = "";
-static char g_next_app[128] = "";
+static char g_current_app[kJsvmMaxAppPath + 1] = "";
+static char g_next_app[kJsvmMaxAppPath + 1] = "";
 
 // ---------------------------------------------------------------- script loading
 
@@ -622,6 +622,9 @@ static void pollSerialRepl() {
         Serial.println("[app] pin refused: the path must be absolute, e.g. /apps/clock.js");
       } else if (jsvm_has_control_char(target.c_str(), target.length())) {
         Serial.printf("[app] pin refused: the %s\n", kJsvmControlCharInPath);
+      } else if (target.length() > kJsvmMaxAppPath) {
+        Serial.printf("[app] pin refused: a path can have at most %u bytes, and this one has %u\n",
+                      (unsigned)kJsvmMaxAppPath, (unsigned)target.length());
       } else if (!jsvm_set_pinned_app(target.c_str())) {
         Serial.println("[app] pin FAILED (NVS unavailable)");
       }

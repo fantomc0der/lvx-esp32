@@ -1,5 +1,5 @@
-// WiFi.h — a radio that joins whatever it is told to at once and hears one network, until
-// host_refuse() says why it cannot.
+// WiFi.h — a radio that joins whatever it is told to at once, until host_refuse() says why it
+// cannot, and hears one network.
 #pragma once
 
 #include <stdint.h>
@@ -35,8 +35,10 @@ class HostWiFi {
   int32_t RSSI(int = 0) const { return -50; }
   int encryptionType(int) const { return WIFI_AUTH_OPEN; }
   int16_t scanNetworks(bool) { return WIFI_SCAN_RUNNING; }
-  int16_t scanComplete() const { return 1; }
+  int16_t scanComplete() const { return host_networks; }
   void scanDelete() {}
+
+  int16_t host_networks = 1;  // how many a scan finds
 
   // Drops the connection for this reason, and takes no other until it is called with 0.
   void host_refuse(uint8_t reason) {

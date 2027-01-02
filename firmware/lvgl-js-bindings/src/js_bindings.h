@@ -222,6 +222,9 @@ void jsvm_print_build();
 
 // ---- app switching ---------------------------------------------------------
 
+// The longest path of a script that can be launched or pinned, in bytes.
+constexpr size_t kJsvmMaxAppPath = 127;
+
 // Returns the script a running app asked to launch via sys.launch(), or null
 // if none is pending, clearing it either way. Poll this from loop().
 //
@@ -244,7 +247,8 @@ const char *jsvm_pinned_app();
 
 // Pins a script, or clears the pin when path is null. Same store sys.pin()
 // writes to, so a host command line and a script agree on one setting.
-// Returns false if NVS could not be opened.
+// Returns false, with the pin as it was, if NVS could not be opened or the path is
+// longer than kJsvmMaxAppPath.
 bool jsvm_set_pinned_app(const char *path);
 #endif
 
@@ -333,7 +337,7 @@ void jsvm_app_service();
 // never immediate: the caller is usually inside an LVGL callback or the REPL,
 // and tearing the context down there would free the code that is running.
 // Returns false, having queued nothing and said so on Serial, for a path
-// longer than the 127 bytes the request buffer holds.
+// longer than kJsvmMaxAppPath.
 bool jsvm_app_request(const char *path);
 
 // The script currently running, or null when only the built-in fallback is up.

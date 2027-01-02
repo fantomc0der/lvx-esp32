@@ -236,7 +236,7 @@ static JSValue js_fs_list(JSContext *ctx, JSValueConst, int argc, JSValueConst *
     if (dir) dir.close();
     return JS_NULL;
   }
-  JSValue arr = JS_NewArray(ctx);
+  JsvmFill names(ctx, JS_NewArray(ctx));
   uint32_t i = 0;
   for (File e = dir.openNextFile(); e; e = dir.openNextFile()) {
     jsvm_feed_watchdog();  // each is looked up by its name, which takes longer the more there are
@@ -244,11 +244,11 @@ static JSValue js_fs_list(JSContext *ctx, JSValueConst, int argc, JSValueConst *
     // Some FS implementations return a full path, others a bare name; the
     // script wants the leaf either way.
     const char *slash = strrchr(full, '/');
-    JS_SetPropertyUint32(ctx, arr, i++, JS_NewString(ctx, slash ? slash + 1 : full));
+    names.set(i++, JS_NewString(ctx, slash ? slash + 1 : full));
     e.close();
   }
   dir.close();
-  return jsvm_filled(ctx, arr);
+  return names.done();
 }
 
 static JSValue js_fs_is_dir(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {

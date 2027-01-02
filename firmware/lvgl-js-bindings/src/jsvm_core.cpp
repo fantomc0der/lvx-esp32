@@ -635,7 +635,7 @@ static void watch_draw_buffers() {
 
 // A script cannot tear down the context it is running in, so a launch request
 // is parked here and collected by the host from outside the VM.
-static char g_pending_launch[128];
+static char g_pending_launch[kJsvmMaxAppPath + 1];
 
 // The exit handlers are running. What comes next is settled by then, and a request
 // left in g_pending_launch would be the next script's.
