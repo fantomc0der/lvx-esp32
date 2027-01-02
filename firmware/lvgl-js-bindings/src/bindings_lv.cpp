@@ -12,7 +12,9 @@
 #include "jsvm_internal.h"
 
 #include <forward_list>
+#include <iterator>
 #include <new>
+#include <string_view>
 
 #include <lvgl_private.h>  // whether a layout pass is running, and what a finger is on
 
@@ -223,6 +225,37 @@ static bool read_value(JSContext *ctx, JSValueConst v, const lv_obj_class_t *cls
   return true;
 }
 
+// Every key that a PropReader is asked for, in the order that read_props() reads them in.
+//
+// The engine looks a property up by an atom, which is its number for a name. It drops one
+// that nobody holds, as most of these are, and JS_GetPropertyStr() would have it made again
+// for every read of every call, which takes far longer than the look itself. So each of these
+// is made when it is first asked for, and held until js_teardown_lv().
+static constexpr const char *kPropNames[] = {
+    "w", "h", "align", "x", "y", "text", "bg", "color", "font", "fixedDigits", "range", "value", "pad", "radius",
+    "scroll", "hidden", "flex", "flexAlign", "border", "borderColor", "clickable", "textAlign", "gap", "opacity",
+    "longMode", "disabled", "rotation", "angles", "knob", "arcWidth", "trackColor", "indicatorColor", "knobColor",
+    "points", "divs", "bar", "options", "infinite", "visibleRows", "brightness", "duration", "sweep", "placeholder",
+    "password", "oneLine", "maxLength", "seriesColor",
+};
+static JSAtom g_prop_atoms[std::size(kPropNames)];  // JS_ATOM_NULL for one not made yet
+
+// A key as its place in those two. The compiler works it out, and stops at a key that is not
+// there, because it may not read past the end.
+struct PropName {
+  size_t at = 0;
+  consteval PropName(const char *key) {
+    while (kPropNames[at] != std::string_view(key)) at++;
+  }
+};
+
+void js_teardown_lv() {
+  for (JSAtom &atom : g_prop_atoms) {
+    JS_FreeAtom(jsvm_ctx, atom);
+    atom = JS_ATOM_NULL;
+  }
+}
+
 // Reads props off an object, one call for each: the key, and where its value goes.
 // Once one of them throws, the rest do nothing and the exception stays pending.
 class PropReader {
@@ -231,31 +264,31 @@ class PropReader {
 
   bool ok() const { return ok_; }
 
-  void number(const char *key, Prop<int32_t> *out) {
+  void number(PropName key, Prop<int32_t> *out) {
     read(key, out, [&](JSValueConst v) { return JS_ToInt32(ctx_, &out->v, v) == 0; });
   }
 
   // One that the widget holds to limits of its own.
-  void held_number(const char *key, Prop<int32_t> *out) {
+  void held_number(PropName key, Prop<int32_t> *out) {
     read(key, out, [&](JSValueConst v) { return to_nearest_int32(ctx_, v, &out->v); });
   }
 
-  void flag(const char *key, Prop<bool> *out) {
+  void flag(PropName key, Prop<bool> *out) {
     read(key, out, [&](JSValueConst v) { out->v = JS_ToBool(ctx_, v); return true; });
   }
 
-  void text(const char *key, Prop<JsvmText> *out) {
+  void text(PropName key, Prop<JsvmText> *out) {
     read(key, out, [&](JSValueConst v) { return out->v.read(ctx_, v); });
   }
 
-  void value(const char *key, const lv_obj_class_t *cls, Prop<WidgetValue> *out) {
+  void value(PropName key, const lv_obj_class_t *cls, Prop<WidgetValue> *out) {
     read(key, out, [&](JSValueConst v) { return read_value(ctx_, v, cls, &out->v); });
   }
 
   // Sizes accept a number of pixels, "50%" of the parent's content area, or
   // "content" to shrink-wrap children. Percentages are what let a script lay
   // out for any resolution instead of one panel's pixel count.
-  void size(const char *key, Prop<int32_t> *out) {
+  void size(PropName key, Prop<int32_t> *out) {
     read(key, out, [&](JSValueConst v) {
       if (!JS_IsString(v)) return JS_ToInt32(ctx_, &out->v, v) == 0;
       JsvmText s;
@@ -271,26 +304,26 @@ class PropReader {
   }
 
   // 0xff8800, "#ff8800" or "ff8800". Anything else is not a colour, and ignored.
-  void color(const char *key, Prop<lv_color_t> *out) {
+  void color(PropName key, Prop<lv_color_t> *out) {
     read(key, out, [&](JSValueConst v) { return to_color(v, &out->v, &out->given); });
   }
 
   // One of those, or "theme".
-  void theme_color(const char *key, Prop<Themed<lv_color_t>> *out) {
+  void theme_color(PropName key, Prop<Themed<lv_color_t>> *out) {
     read(key, out, [&](JSValueConst v) {
       return says(v, "theme", &out->v.theme) && (out->v.theme || to_color(v, &out->v.v, &out->given));
     });
   }
 
   // A number that the widget holds to limits of its own, or "theme".
-  void theme_number(const char *key, Prop<Themed<int32_t>> *out) {
+  void theme_number(PropName key, Prop<Themed<int32_t>> *out) {
     read(key, out, [&](JSValueConst v) {
       return says(v, "theme", &out->v.theme) && (out->v.theme || to_nearest_int32(ctx_, v, &out->v.v));
     });
   }
 
   // A color, "none" or "theme".
-  void theme_fill(const char *key, Prop<Themed<Fill>> *out) {
+  void theme_fill(PropName key, Prop<Themed<Fill>> *out) {
     read(key, out, [&](JSValueConst v) {
       return says(v, "theme", &out->v.theme) && says(v, "none", &out->v.v.none) &&
              (out->v.theme || out->v.v.none || to_color(v, &out->v.v.color, &out->given));
@@ -298,19 +331,19 @@ class PropReader {
   }
 
   // From 0 to 1, as an opacity of LVGL's, or "theme". What is no number is ignored.
-  void theme_fraction(const char *key, Prop<Themed<lv_opa_t>> *out) {
+  void theme_fraction(PropName key, Prop<Themed<lv_opa_t>> *out) {
     read(key, out, [&](JSValueConst v) {
       double n = 0;
       if (!says(v, "theme", &out->v.theme) || (!out->v.theme && JS_ToFloat64(ctx_, &n, v))) return false;
       if (isnan(n)) out->given = false;
-      else out->v.v = static_cast<lv_opa_t>(lround(LV_CLAMP(0.0, n, 1.0) * LV_OPA_COVER));
+      else out->v.v = static_cast<lv_opa_t>(lround(LV_CLAMP(0.0, n, 1.0) * static_cast<int>(LV_OPA_COVER)));
       return true;
     });
   }
 
   // One of a table's names, or "theme". Any other is ignored.
   template <typename Entry, size_t N, typename Code>
-  void theme_word(const char *key, const Entry (&table)[N], Prop<Themed<Code>> *out) {
+  void theme_word(PropName key, const Entry (&table)[N], Prop<Themed<Code>> *out) {
     read(key, out, [&](JSValueConst v) {
       JsvmText s;
       if (!s.read(ctx_, v)) return false;
@@ -324,13 +357,13 @@ class PropReader {
   }
 
   // [a, b]
-  void pair(const char *key, Prop<Pair> *out) {
+  void pair(PropName key, Prop<Pair> *out) {
     read(key, out, [&](JSValueConst v) { return item(v, 0, &out->v.a) && item(v, 1, &out->v.b); });
   }
 
   // One of a table's names. A name that is not in it leaves a null.
   template <typename Entry, size_t N, typename Code>
-  void word(const char *key, const Entry (&table)[N], Prop<const Code *> *out) {
+  void word(PropName key, const Entry (&table)[N], Prop<const Code *> *out) {
     read(key, out, [&](JSValueConst v) {
       JsvmText s;
       if (!s.read(ctx_, v)) return false;
@@ -342,7 +375,7 @@ class PropReader {
   }
 
   // "main" or ["main", "cross"]
-  void flex_align(const char *key, Prop<FlexAlign> *out) {
+  void flex_align(PropName key, Prop<FlexAlign> *out) {
     read(key, out, [&](JSValueConst v) {
       if (JS_IsString(v)) return align_word(v, &out->v.main);
       lv_flex_align_t *const places[] = {&out->v.main, &out->v.cross};
@@ -359,7 +392,7 @@ class PropReader {
   // An array of choices, or one string for the caller who already has them joined.
   // Each is converted once: script that ran for a second time could answer with a
   // longer string than the first.
-  void options(const char *key, Prop<OptionText> *out) {
+  void options(PropName key, Prop<OptionText> *out) {
     read(key, out, [&](JSValueConst v) {
       if (JS_IsString(v)) return option(v, &out->v);
       JSValue lenv = JS_GetPropertyStr(ctx_, v, "length");
@@ -385,9 +418,9 @@ class PropReader {
   // convert() returns false with an exception pending when it cannot, and may
   // clear out->given for a value that means nothing.
   template <typename T, typename Convert>
-  void read(const char *key, Prop<T> *out, Convert convert) {
+  void read(PropName key, Prop<T> *out, Convert convert) {
     if (!ok_) return;
-    JSValue v = JS_GetPropertyStr(ctx_, props_, key);
+    JSValue v = look_up(key);
     if (JS_IsException(v)) {
       ok_ = false;
     } else if (!JS_IsUndefined(v) && !JS_IsNull(v)) {
@@ -395,6 +428,15 @@ class PropReader {
       ok_ = convert(v);
     }
     JS_FreeValue(ctx_, v);
+  }
+
+  // Not inlined, since read() is there once for each way to convert, and what every key goes
+  // through is better in one place: half of a call's time is the wait for code from flash.
+  [[gnu::noinline]] JSValue look_up(PropName key) {
+    JSAtom &atom = g_prop_atoms[key.at];
+    if (atom == JS_ATOM_NULL) atom = JS_NewAtom(ctx_, kPropNames[key.at]);
+    if (atom == JS_ATOM_NULL) return JS_ThrowOutOfMemory(ctx_);
+    return JS_GetProperty(ctx_, props_, atom);
   }
 
   bool to_color(JSValueConst v, lv_color_t *out, bool *given) {

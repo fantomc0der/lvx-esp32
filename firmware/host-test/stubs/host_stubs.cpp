@@ -151,6 +151,7 @@ constexpr size_t kHeaderSize =
 
 size_t g_live_bytes = 0;
 size_t g_live_blocks = 0;
+size_t g_allocations = 0;
 
 // How much there is, which is what the board's PSRAM has. An allocation past it fails, and
 // that is all it is like: no fragments, and the engine's pointers are twice as long here.
@@ -176,6 +177,7 @@ uint32_t notional_free(size_t outstanding) {
 }
 
 void *alloc_tracked(size_t size) {
+  g_allocations++;
   // malloc(0) is allowed to return either NULL or a unique pointer; force the
   // latter so callers that only check for NULL as failure behave consistently.
   if (size == 0) size = 1;
@@ -266,6 +268,7 @@ size_t heap_caps_get_allocated_size(void *ptr) {
 
 size_t host_heap_live_bytes() { return g_live_bytes; }
 size_t host_heap_live_blocks() { return g_live_blocks; }
+size_t host_heap_allocations() { return g_allocations; }
 
 }  // extern "C"
 

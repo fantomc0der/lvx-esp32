@@ -209,6 +209,7 @@ bool jsvm_request_launch(const char *name);
 // call also provides a teardown, which the core runs after the exit handlers and
 // before any widget is deleted.
 void js_install_lv(JSContext *ctx);
+void js_teardown_lv();
 
 #if JSVM_WITH_SYS
 void js_install_sys(JSContext *ctx);

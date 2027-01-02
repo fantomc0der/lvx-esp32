@@ -674,6 +674,9 @@ eq(kinds("longMode"), "label", "a key only read for labels");
 eq(kinds("disabled"), "arc button checkbox dropdown list_button roller slider switch textarea", "the kinds that can be disabled");
 eq(kinds("trackColor"), "arc spinner", "a key read for two kinds");
 eq(kinds("textColor"), "absent", "a key nothing reads");
+// The compiler sees to a key that is missing there. This is for one that is left over.
+eq(cSource.match(/\bkPropNames\[\] = \{([^}]*)\}/)?.[1].match(/\w+/g), [...props.all.keys()],
+   "kPropNames has every key that is read, in that order, and no other");
 
 // A new prop, read by `read` and applied by `apply`, with nothing else touched.
 const RADIUS = '  in.held_number("radius", &p->radius);\n';
