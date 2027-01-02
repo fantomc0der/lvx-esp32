@@ -809,6 +809,7 @@ const saidJsx = src => inJsx(src).map(describeBadProp).join("; ");
 
 eq(saidJsx(`<label flexAling="center" />`),
    `"flexAling" on <label> is not a prop, did you mean "flexAlign"?`, "a mistyped attribute");
+badAttrs(`<label __proto__="a" text="b" />`, ["__proto__"], "what the runtime's tables inherit is no name of its own");
 eq(saidJsx(`<label points={8} />`), `"points" does nothing on <label>: only <chart> can use it`,
    "a chart attribute on a label");
 eq(saidJsx(`<label name="x" />`), `"name" does nothing on <label>: only <tab> can use it`,
