@@ -114,6 +114,8 @@ Both filesystems are mounted once by the sketch and handed to `jsvm_app_begin()`
 
 The script source is read into a PSRAM buffer, evaluated with the length that was read, and freed; QuickJS copies what it needs during compilation. A script that throws during its top-level evaluation is reported with its stack, torn down, and replaced by the launcher, or by the fallback screen if it is the launcher, so a syntax error in `app.js` cannot leave the board dark or wedged. One that [does not return](#script-that-does-not-return) is treated the same.
 
+So is one that gets no VM, because memory ran out while `jsvm_start()` made the runtime, the context, the classes or the modules. Few of those calls are looked at one by one, and the engine has allocations that fail with no error. So one that failed anywhere on the way, which the allocator hooks see, ends the start, with `[js] setting up the VM failed` and how much is free where nothing else has said so. `no_vm()` frees what there is and clears [the record](#a-script-that-crashes-the-board), since the script never ran. One case is left: when the second allocation of `JS_NewContextRaw()` fails, the engine frees the context and leaves it on a list that `JS_FreeRuntime()` goes through.
+
 ## Anatomy of a call, JavaScript into C
 
 Take `lv.button(parent, { text: "Scan", w: 84 })`.
@@ -538,12 +540,13 @@ The Arduino core starts that watchdog with 5 seconds, but it looks only at the i
 | a label with 180,000 characters in a column 30 pixels wide | 5.5 s |
 | a call into script, which ends after 5 s | 5.4 s |
 | a block of 64 KB written to flash | 0.7 s |
+| `fs.read()` of a file of 256 KB, the most it takes, from the card or from flash | 0.13 s |
 
 A call can begin one more native function just before its 5 seconds are over, and a `.bounds()` then does a layout that is due, so 15 seconds are possible, half of the limit. In the selftests no stretch was longer than the 5 seconds of a script that hangs on purpose.
 
-**It is fed between two pieces of work**, by `jsvm_feed_watchdog()`: once a pass in `jsvm_pump()`, before and after each outermost call into script and the exit handlers, and before the text of an error. What is long only by being much feeds it for each part: a block of 64 KB in `jsvm_write_file()` (a megabyte takes 9 s in flash), an entry in `fs.list()` and `ls`, a word of `console.log()` and a widget in `tree` (a write to a USB port that is open and that nobody reads waits up to 2 s), and a draw task in `sw_dispatch_cb()`. Nothing feeds it inside a layout, because [a layout that never settles](#layouts-that-never-settle) is one of the hangs it is there for. A feed belongs after a part that is done and never into a loop that waits.
+**It is fed between two pieces of work**, by `jsvm_feed_watchdog()`: once a pass in `jsvm_pump()`, before and after each outermost call into script and the exit handlers, and before the text of an error. What is long only by being much feeds it for each part: a block of 64 KB in `jsvm_write_file()` (a megabyte takes 9 s in flash), an entry in `fs.list()` and `ls`, a word of `console.log()` and a widget in `tree` (a write to a USB port that is open and that nobody reads waits up to 2 s), and a draw task in `sw_dispatch_cb()`. `fs.read()` needs no feed of its own, because it refuses a file over 256 KB. Nothing feeds it inside a layout, because [a layout that never settles](#layouts-that-never-settle) is one of the hangs it is there for. A feed belongs after a part that is done and never into a loop that waits.
 
-**What it takes for a hang and is none** is a native function of the engine's that would need more than 30 seconds, since nothing can look at the time inside one. `3n ** 600000n` is one. The script would have been ended for it anyway, as the call has only 5 seconds.
+**What it takes for a hang and is none** is a native function of the engine's that would come to an end after more than 30 seconds, since nothing can look at the time inside one or feed the watchdog there. `3n ** 600000n` is one. The script would have been ended for it anyway, as the call has only 5 seconds.
 
 The chip has one timeout for everything that its watchdog looks at, so from the first script on the idle task of core 0 gets 30 seconds too. If the timeout cannot be set or nothing can be added, serial says `[js] no task watchdog: a native function that hangs will stop the board for good`, and the script runs without.
 
