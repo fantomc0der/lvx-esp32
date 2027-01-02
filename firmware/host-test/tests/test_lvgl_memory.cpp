@@ -409,6 +409,7 @@ static void a_shape_is_drawn_whole_or_not_at_all() {
       "lv.box(scr, { w: 1842, h: 1842, radius: 921, bg: '#204060' })",
       "lv.box(scr, { w: 1842, h: 1842, radius: 921, border: 3 })",
       "lv.bar(scr, { w: 320, h: 172, value: 30 })",  // a layer, and the mask that rounds it
+      "lv.label(scr, { font: 40, text: 'W' })",      // a buffer for the letter
   };
   constexpr size_t kStep = 512, kMost = 80 * 1024;
   for (const char *shape : kShapes) {
@@ -436,6 +437,25 @@ static void a_shape_is_drawn_whole_or_not_at_all() {
     const std::string name = std::string("with one block of any size, ") + shape;
     check((name + " is left out where that is too small").c_str(), left > 0);
     check((name + " and drawn where it is not").c_str(), drawn > 0);
+  }
+}
+
+// What is asked for before a text is drawn goes by the height of a line, and what LVGL then
+// takes by the size of the letter.
+static void a_line_of_text_says_how_large_its_letters_are() {
+  static const lv_font_t *const kFonts[] = {&lv_font_montserrat_14, &lv_font_montserrat_16, &lv_font_montserrat_20,
+                                            &lv_font_montserrat_28, &lv_font_montserrat_40};
+  for (const lv_font_t *font : kFonts) {
+    const int32_t line = lv_font_get_line_height(font);
+    int letters = 0, too_large = 0;
+    for (uint32_t c = 1; c < 0x10000; c++) {
+      lv_font_glyph_dsc_t g;
+      if (!lv_font_get_glyph_dsc(font, &g, c, 0) || g.is_placeholder) continue;
+      letters++;
+      if (g.box_w * LV_ROUND_UP(g.box_h, 32) > 2 * line * LV_ROUND_UP(line, 32)) too_large++;
+    }
+    check("a font has its letters", letters > 100);
+    check_eq(("none of a font with lines of " + std::to_string(line) + " pixels is larger than a line lets expect").c_str(), too_large, 0);
   }
 }
 
@@ -547,6 +567,7 @@ int main() {
   a_huge_widget_is_drawn_in_what_is_left();
   layers_inside_one_another_are_left_out();
   a_shape_is_drawn_whole_or_not_at_all();
+  a_line_of_text_says_how_large_its_letters_are();
   too_deep_throws();
   a_failure_restarts_the_board();
   const int status = report("test_lvgl_memory");

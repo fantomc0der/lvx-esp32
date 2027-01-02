@@ -338,9 +338,9 @@ Besides its widgets LVGL's heap has to hold what one frame needs, and some of th
 
 **The filled part of a bar or a slider** is drawn in a layer where it is less round than the whole, as it is while it is short. LVGL makes that layer as large as the filled part, at 4 bytes a pixel: 288 KB for a bar of 600 x 600 at 20 of 100. `cut_bar_layer()` makes it as large as what is drawn of it instead, when LVGL has just created it and not yet asked for its memory. LVGL draws the screen in strips of 40 lines, so that is 27.5 KB at most on this board. Nothing looks different, and `a_bar_looks_the_same_with_less_of_its_layer()` in `test_degenerate` compares each pixel with the whole layer's. `place_cut_layer()` then puts it where it belongs, since the bar places it by the size it had.
 
-**Everything else is looked at right before it is drawn.** `sw_dispatch_cb()` works out what the next task takes (`bytes_to_draw()`: the table for its round corners, a shadow, the ends of an arc, the layer it is in if that has none yet) and asks LVGL's heap for a block of that size. If there is none, the task counts as done and nothing of it is drawn. This is what happens to lists with round corners that fill one another: each has a layer of about 9 KB for its corners, and they are all there at the same time, so no limit for one of them would do. What is missing then is the content of the innermost ones in the strips at their top and bottom that the corners take up. The layer is there again as soon as there is memory for it.
+**Everything else is looked at right before it is drawn.** `sw_dispatch_cb()` works out what the next task takes (`bytes_to_draw()`: the table for its round corners, a shadow, the ends of an arc, the letters of a text, the layer it is in if that has none yet) and asks LVGL's heap for a block of that size. If there is none, the task counts as done and nothing of it is drawn. This is what happens to lists with round corners that fill one another: each has a layer of about 9 KB for its corners, and they are all there at the same time, so no limit for one of them would do. What is missing then is the content of the innermost ones in the strips at their top and bottom that the corners take up. The layer is there again as soon as there is memory for it.
 
-What is left out, here and for a radius, is said on serial once for each script, `[js] LVGL cannot draw a layer of 320 x 7 pixels, so it is left out`, and once more for a shadow or a round shape. On the board 31 such lists were drawn whole with nothing else there and 32 not, and with half of the heap taken 16. (With their border they get smaller at each level, and 48 were drawn.) The round ends of an arc take a square of memory as wide as its line, and losing them would show, so `arcWidth` is held to 100 as well.
+What is left out, here and for a radius, is said on serial once for each script, `[js] LVGL cannot draw a layer of 320 x 7 pixels, so it is left out`, and once more for a text, a shadow or a round shape. On the board 31 such lists were drawn whole with nothing else there and 32 not, and with half of the heap taken 16. (With their border they get smaller at each level, and 48 were drawn.) The round ends of an arc take a square of memory as wide as its line, and losing them would show, so `arcWidth` is held to 100 as well.
 
 ### Layouts that never settle
 
@@ -518,7 +518,32 @@ A brownout is a supply that is too weak, a battery near its end for instance. It
 
 **What runs then** is `runInsteadOf()` again. After the pinned app that is the launcher, and after the launcher the built-in screen, on a board with a pin as well, since a pinned app and a launcher that both fail would otherwise take turns for ever. So two restarts are the most before a screen that stays. After any other app the board starts as usual, because that does not lead back to it. The pin is never cleared. Serial has `[app] the board crashed (panic) while /apps/x.js ran, opening the launcher`, or `LVGL failed while ...`, and the 10 second notice on the screen is shown here as well. `sys.info()` has nothing about it.
 
-**What this does not end** is a launcher or a pinned app that launches another app by itself, with no tap, when that other one crashes: the board starts as usual and comes back to it. Nor does it see a native call that hangs on the core that scripts run on, because the task watchdog of this firmware watches the other core only. Then the board stands still until it is reset.
+**What this does not end** is a launcher or a pinned app that launches another app by itself, with no tap, when that other one crashes: the board starts as usual and comes back to it.
+
+### A native function that hangs
+
+Script that does not return [is ended](#script-that-does-not-return), but a native function that has begun cannot be, be it the engine's, LVGL's or the layer's. It holds the one task that does everything, so the board stands still. The chip's task watchdog ends that with a restart, whose reason is `ESP_RST_TASK_WDT`, and the record leaves the script out as after a panic. With a build that has an endless loop in C the board restarted 30 seconds after it began, and serial had `[app] the board crashed (task watchdog) while /app.js ran, using the built-in screen`.
+
+The Arduino core starts that watchdog with 5 seconds, but it looks only at the idle task of core 0, and scripts run on core 1. So `watch_for_a_hang()` in `jsvm_core.cpp` adds the script to what it watches, from the moment `jsvm_start()` has written the record to the moment `jsvm_stop()` or a failed start clears it. What is added is a user of the watchdog and not the task, so a sketch can still call `enableLoopWDT()`, and the panic names the script.
+
+**30 seconds without a feed is a hang** (`kJsvmHangMs`). It has to be longer than any piece of work that would have come to an end. These are the longest found on the board, in apps that do nothing but fill LVGL's memory:
+
+| One stretch without a feed | Longest |
+|---|---|
+| layout of 760 labels on one spot, before the first of them is drawn | 9.2 s |
+| layout of 914 round buttons | 7.9 s |
+| layout of 250 flex rows with two labels each | 5.8 s |
+| a label with 180,000 characters in a column 30 pixels wide | 5.5 s |
+| a call into script, which ends after 5 s | 5.4 s |
+| a block of 64 KB written to flash | 0.7 s |
+
+A call can begin one more native function just before its 5 seconds are over, and a `.bounds()` then does a layout that is due, so 15 seconds are possible, half of the limit. In the selftests no stretch was longer than the 5 seconds of a script that hangs on purpose.
+
+**It is fed between two pieces of work**, by `jsvm_feed_watchdog()`: once a pass in `jsvm_pump()`, before and after each outermost call into script and the exit handlers, and before the text of an error. What is long only by being much feeds it for each part: a block of 64 KB in `jsvm_write_file()` (a megabyte takes 9 s in flash), an entry in `fs.list()` and `ls`, a word of `console.log()` and a widget in `tree` (a write to a USB port that is open and that nobody reads waits up to 2 s), and a draw task in `sw_dispatch_cb()`. Nothing feeds it inside a layout, because [a layout that never settles](#layouts-that-never-settle) is one of the hangs it is there for. A feed belongs after a part that is done and never into a loop that waits.
+
+**What it takes for a hang and is none** is a native function of the engine's that would need more than 30 seconds, since nothing can look at the time inside one. `3n ** 600000n` is one. The script would have been ended for it anyway, as the call has only 5 seconds.
+
+The chip has one timeout for everything that its watchdog looks at, so from the first script on the idle task of core 0 gets 30 seconds too. If the timeout cannot be set or nothing can be added, serial says `[js] no task watchdog: a native function that hangs will stop the board for good`, and the script runs without.
 
 ## Asynchronous work
 
