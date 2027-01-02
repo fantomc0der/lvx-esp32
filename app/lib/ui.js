@@ -35,7 +35,7 @@ const HOST_TAGS = ["obj", "button", "label", "slider", "switch", "arc", "list",
 //   <row> in a <list>     -> list.add(text), or list.add() for one with child widgets
 //   <tab> in a <tabview>  -> tabview.addTab(name), and children go into the
 //                            content container that returns
-const PARENT_MADE = { row: "list", tab: "tabview" };
+const PARENT_MADE = { __proto__: null, row: "list", tab: "tabview" };
 
 // Widgets whose own children LVGL places. A tabview's tabs can be deleted, and a new
 // one goes after the rest: moving a page with .index() leaves its button where it was.
@@ -55,13 +55,13 @@ const PLACEHOLDER = { label: true, checkbox: true };
 
 // on<Event> prop -> the .on() event name.
 const EVENTS = {
-  onClick: "click", onChange: "change", onPress: "press", onPressing: "pressing",
+  __proto__: null, onClick: "click", onChange: "change", onPress: "press", onPressing: "pressing",
   onLongPress: "longpress", onRelease: "release", onReady: "ready", onCancel: "cancel",
 };
 
 // Props only read when the widget is created. Changing one later does nothing,
 // so the diff must not spend a .set() discovering that.
-const CREATE_ONLY = { seriesColor: true, name: true };
+const CREATE_ONLY = { __proto__: null, seriesColor: true, name: true };
 
 // What a prop reverts to when it goes between renders, be it left out, null or
 // undefined. Without this, hidden={busy ? true : null} would hide a widget and never
@@ -106,15 +106,15 @@ const MADE_ALIGN = { keyboard: "bottom-mid" };
 const INPUT = { slider: true, switch: true, arc: true, checkbox: true, roller: true,
                 dropdown: true, textarea: true, tabview: true };
 
-const NOT_A_PROP = { key: true, ref: true, children: true, defaultValue: true };
+const NOT_A_PROP = { __proto__: null, key: true, ref: true, children: true, defaultValue: true };
 
 // Props that are one piece of text. They are sent as String() writes them, and
 // cleared by a value that is noText().
-const AS_TEXT = { text: true, placeholder: true };
+const AS_TEXT = { __proto__: null, text: true, placeholder: true };
 
 // What createProps() leaves out, in one table because it asks for every prop of a widget. An
 // event has its name here, and everything else has true.
-const NOT_IN_CREATE = { ...NOT_A_PROP, ...EVENTS, ...AS_TEXT };
+const NOT_IN_CREATE = { __proto__: null, ...NOT_A_PROP, ...EVENTS, ...AS_TEXT };
 
 // The names in EVENTS, in its order. Going over a list costs a fraction of a for...in.
 const EVENT_PROPS = [];
@@ -122,6 +122,9 @@ for (const prop in EVENTS) EVENT_PROPS.push(prop);
 
 // What an object literal inherits from.
 const PLAIN = {}.__proto__;
+
+// Taken here, before the app runs, because that can put one of its own in its place.
+const ownNames = Object.keys;
 
 // An object literal, which is what JSX makes, is copied in one go, for a third of what the loop
 // takes. Any other can inherit props, or have one called __proto__, and only the loop has those.
@@ -568,7 +571,9 @@ function mount(vnode, box, owner) {
 // Converting `options` is left to mountHost(), where it runs one call less deep.
 function createProps(inst, props, text) {
   const create = { __proto__: null }, tag = inst.tag;
+  let given = 0;
   for (const k in props) {
+    if (props[k] !== PLAIN[k]) given++;
     const out = NOT_IN_CREATE[k];
     if (out) {
       if (out !== true) inst.unbound = true;
@@ -576,6 +581,7 @@ function createProps(inst, props, text) {
     }
     if (has(props, k)) create[k] = props[k];
   }
+  inst.given = given;
   if (INPUT[tag]) {
     inst.unbound = true;   // it may be controlled
     if (create.value == null) create.value = props.defaultValue;
@@ -948,6 +954,16 @@ function madeWith(k, tag, props) {
   return MADE_WITHOUT[k] && MADE_WITHOUT[k][tag] ? false : RESET[k];
 }
 
+// The names of an element's props, those it inherits included, but not what an app has put on
+// Object.prototype, which is the same for every element. On the board Object.keys() and a loop
+// over the list take less time than a for...in, which only an element that inherits is left to.
+function namesOf(props) {
+  if (props.__proto__ === PLAIN) return ownNames(props);
+  const names = [];
+  for (const k in props) names.push(k);
+  return names;
+}
+
 // Only props that actually changed reach .set(). This is the difference between
 // a re-render and a rebuild: a label whose colour and size are written on every
 // render still costs one lv_label_set_text and nothing else.
@@ -959,19 +975,23 @@ function madeWith(k, tag, props) {
 // The second loop is for what the last render gave and this one does not. inst.given is how
 // many props that one gave, and the first loop finds how many of those there still are, so
 // the second only runs if some are missing. A prop counts unless its value is what any object
-// has under that name, because that is what reading one that was not given comes to.
+// has under that name, because that is what reading one that was not given comes to. A prop that
+// the app has put into that element since is not in the count, and so can hide one that went. To
+// count them again each time would make a render that changes nothing take a fifth longer.
+//
+// patchProps is null for as long as there is nothing to write.
 //
 // `text` is that of the new vnode. Once the widget has the props, the new vnode is the one
 // that the instance shows. A .set() that throws is sent again by the next render that way,
 // instead of being taken for done.
 function diffProps(inst, newVnode, text) {
   const oldVnode = inst.vnode, oldProps = oldVnode.props, newProps = newVnode.props;
-  const patchProps = { __proto__: null };
-  let any = false, given = 0, added = 0, lost = false;
+  let patchProps = null, given = 0, added = 0, lost = false;
 
   if (oldProps === newProps) inst.unbound = true;   // the app may have put another handler in it
-  for (const k in newProps) {
-    const v = newProps[k], was = oldProps[k];
+  const names = namesOf(newProps);
+  for (let i = 0; i < names.length; i++) {
+    const k = names[i], v = newProps[k], was = oldProps[k];
     if (v !== PLAIN[k]) given++;
     if (v === was && typeof v !== "function") continue;
     if (was === PLAIN[k] && v !== was) added++;
@@ -987,46 +1007,47 @@ function diffProps(inst, newVnode, text) {
       if (!inst.bound.onChange) inst.unbound = true;   // it may not have been controlled
       if (shows(inst.w, v)) continue;   // the usual case: a person put it there
     }
-    patchProps[k] = v;
-    any = true;
+    (patchProps ||= { __proto__: null })[k] = v;
   }
   if (lost || given - added !== inst.given) {
     for (const k in oldProps) {
       if (EVENTS[k]) inst.unbound = true;
       if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k]) continue;
       if (has(newProps, k) || !has(oldProps, k) || !(k in RESET)) continue;
-      patchProps[k] = madeWith(k, inst.tag, newProps);
-      any = true;
+      (patchProps ||= { __proto__: null })[k] = madeWith(k, inst.tag, newProps);
     }
   }
   if (working.over) return;   // the widget may be gone
-  // It does not turn flex on for a widget that was told "none", as the loop above may have,
-  // and does for any other, which one that goes back to "start" is not to leave on.
-  if (patchProps.flexAlign != null && !has(newProps, "flex")) patchProps.flex = madeWith("flex", inst.tag, newProps);
+  if (patchProps) {
+    // It does not turn flex on for a widget that was told "none", as the loop above may have,
+    // and does for any other, which one that goes back to "start" is not to leave on.
+    if (patchProps.flexAlign != null && !has(newProps, "flex")) patchProps.flex = madeWith("flex", inst.tag, newProps);
 
-  if (patchProps.options) patchProps.options = rowsOf(patchProps.options);
+    if (patchProps.options) patchProps.options = rowsOf(patchProps.options);
 
-  // A picker given only new options looks for the option it has selected, which may
-  // have moved to another row. The prop names a row, so it goes along and decides.
-  // A new range goes with the value for a like reason: the last one may have cut it.
-  if ((patchProps.options != null || patchProps.range != null) && newProps.value != null)
-    patchProps.value = newProps.value;
-  // So may the last maxLength, which with oneLine takes the line breaks out too, but writing
-  // a text the field has would move its cursor.
-  if ((patchProps.maxLength != null || patchProps.oneLine != null) && newProps.value != null && !shows(inst.w, newProps.value))
-    patchProps.value = newProps.value;
+    // A picker given only new options looks for the option it has selected, which may
+    // have moved to another row. The prop names a row, so it goes along and decides.
+    // A new range goes with the value for a like reason: the last one may have cut it.
+    if ((patchProps.options != null || patchProps.range != null) && newProps.value != null)
+      patchProps.value = newProps.value;
+    // So may the last maxLength, which with oneLine takes the line breaks out too, but writing
+    // a text the field has would move its cursor.
+    if ((patchProps.maxLength != null || patchProps.oneLine != null) && newProps.value != null &&
+        !shows(inst.w, newProps.value))
+      patchProps.value = newProps.value;
+  }
 
-  const fromApp = any;   // what is added from here on are strings that the runtime has made
+  // What is added from here on are strings that the runtime has made.
+  const fromApp = patchProps !== null;
   const oldText = textOf(oldVnode);
   // The label of a row that had a text would take the room its children are to have.
   const bare = inst.tag === "row" && text === null && oldText !== null;
-  if (text !== oldText) { patchProps.text = text || ""; any = true; }
+  if (text !== oldText) (patchProps ||= { __proto__: null }).text = text || "";
   if (newProps.placeholder !== oldProps.placeholder && hintOf(newProps) !== hintOf(oldProps)) {
-    patchProps.placeholder = hintOf(newProps) || "";
-    any = true;
+    (patchProps ||= { __proto__: null }).placeholder = hintOf(newProps) || "";
   }
 
-  if (any) untilOver(() => inst.w.set(fromApp ? guard(patchProps) : patchProps));
+  if (patchProps) untilOver(() => inst.w.set(fromApp ? guard(patchProps) : patchProps));
   if (bare) untilOver(() => inst.w.clean());
   if (working.over) return;   // by the conversion of a prop
   inst.vnode = newVnode;

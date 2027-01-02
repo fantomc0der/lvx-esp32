@@ -49,9 +49,9 @@ node tools/build-app.mjs counter     # app/src/counter.jsx -> app/apps/counter.j
 
 ## What it costs
 
-About 27 KB of source bundled into every app that uses it, and a build step. Renders happen one frame later than an imperative `.set()` would, which is invisible at UI rates and is the price of the batching above. And there is now a generated file in the tree: `app/apps/*.js` built from `app/src/*.jsx`, committed because it is what the card holds.
+About 28 KB of source bundled into every app that uses it, and a build step. Renders happen one frame later than an imperative `.set()` would, which is invisible at UI rates and is the price of the batching above. And there is now a generated file in the tree: `app/apps/*.js` built from `app/src/*.jsx`, committed because it is what the card holds.
 
-A render also takes time where nothing comes of it: the component whose state was written runs again with everything below it, and each element it gives is compared with the last one. On the board, a component with 40 labels of four props each takes about 47 ms if none of them changes, 49 if one text does, 98 if all 40 do, and 185 to mount them the first time. One task does everything, so nothing is drawn and no touch is read meanwhile. State that changes often therefore belongs in a small component of its own, where a write renders only that one.
+A render also takes time where nothing comes of it: the component whose state was written runs again with everything below it, and each element it gives is compared with the last one. On the board, a component with 40 labels of four props each takes about 40 ms if none of them changes, 42 if one text does, 89 if all 40 do, and 164 to mount them the first time. One task does everything, so nothing is drawn and no touch is read meanwhile. State that changes often therefore belongs in a small component of its own, where a write renders only that one.
 
 It is not free of the panel, either. Fonts do not scale, the corner button still occupies the bottom-right 40 pixels, and `lv.size()` is still how you find out how tall the display is. Everything in [binding-api.md's layout guidance](binding-api.md#writing-for-more-than-one-screen) applies unchanged; components change how a layout is expressed, not what a layout has to reckon with.
 
@@ -141,6 +141,8 @@ Adding a tag is a firmware change, not a runtime one: a tag is only a name for a
 `onRelease` comes once for each `onPress`, when the finger lifts, even if a render has hidden or disabled the widget meanwhile. It does not come if a render took the widget away, so state that a press set and that outlives the widget needs clearing in an effect's cleanup too.
 
 Passing a fresh arrow function on every render is free and expected. The runtime registers one trampoline per widget per event and swaps the function it reads, so there is never a second `.on()` and never a stale closure.
+
+Do not change an element once it has been rendered: make a new one. A handler written into its `props` is the one that is called if the next render gives it too, but any other prop written there is not seen as new, and a prop that the next render leaves out can then keep its value.
 
 #### Tapping or holding
 
@@ -548,7 +550,7 @@ This does not replace [`app/selftest.js`](../app/selftest.js), which is still th
 
 ## When not to use it
 
-A screen built once and never updated gains nothing from a reconciler, and pays 27 KB and a build step for it. [`app/selftest.js`](../app/selftest.js) is that shape, and stays imperative for a second reason: it is the test of the binding surface, so putting a layer between it and the bindings would weaken exactly what it checks.
+A screen built once and never updated gains nothing from a reconciler, and pays 28 KB and a build step for it. [`app/selftest.js`](../app/selftest.js) is that shape, and stays imperative for a second reason: it is the test of the binding surface, so putting a layer between it and the bindings would weaken exactly what it checks.
 
 Parts of an app can opt out too, and two do. The touch dot in the dashboard follows a finger, which through the reconciler would mean a render per pointer move to move one widget; it uses a `ref` and two `.set()` calls instead. The chart is fed with `chart.push(n)`, because appending a sample is not a change to the tree. Both sit inside components that are otherwise declarative, which is the intended way to use the escape hatch rather than an admission against it.
 
