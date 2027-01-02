@@ -5104,7 +5104,7 @@ it("a handler that stays the same is read once by an update, and no other is ask
   }
 });
 
-it("children that stay as they are cost no Map and no report", () => {
+it("children that stay as they are cost no Map", () => {
   const { lv } = makeLv();
   let maps = 0;
   const counting = class extends Map { constructor() { super(); maps++; } };
@@ -5137,14 +5137,34 @@ it("a name that every object has does not hide a prop that goes", () => {
     for (const [what, more] of Object.entries({
       "toString": { toString: 1 }, "the same value": { inherited: 7 }, "another value": { inherited: 8 },
       "both": { toString: Object.prototype.toString, inherited: 7 },
-    })) for (const [from, to] of [[{}, more], [more, {}]]) {
+    })) for (const [from, to] of [[{}, more], [more, {}]]) for (const first of [false, true]) {
       const { update, patches } = mountTag("obj", { hidden: true, ...from });
-      update({ hidden: true, ...from });
+      if (!first) update({ hidden: true, ...from });
       update(to);
-      eq(patches.map(p => p.keys.includes("hidden")), [true], `${what}, ${to === more ? "new" : "old"}`);
+      eq(patches.map(p => p.keys.includes("hidden")), [true], `${what}, ${to === more ? "new" : "old"}${first ? ", in the first update" : ""}`);
     }
   } finally {
     delete Object.prototype.inherited;
+  }
+});
+
+// A function that an app gives every object is a prop of every element, with the value that
+// every object has. The first update after a mount has no count of the last props to go by.
+it("a function that every object has hides neither a prop nor a handler that goes, in any update", () => {
+  Object.prototype.helper = function () {};
+  try {
+    for (const first of [true, false]) {
+      const { ui, screen, fire, patches } = fresh(), { h, render } = ui;
+      const seen = [], at = first ? "the first update" : "a later update";
+      const tree = render([h("button", { onClick: () => seen.push("click") }), h("obj", { hidden: true })]);
+      if (!first) tree.update([h("button", { onClick: () => seen.push("click") }), h("obj", { hidden: true })]);
+      patches.length = 0;
+      tree.update([h("button", {}), h("obj", {})]);
+      fire(screen.kids[0], "click");
+      eq([seen, patches.map(p => p.keys)], [[], [["hidden"]]], at);
+    }
+  } finally {
+    delete Object.prototype.helper;
   }
 });
 

@@ -974,7 +974,7 @@ function diffProps(inst, newVnode, text) {
     const v = newProps[k], was = oldProps[k];
     if (v !== PLAIN[k]) given++;
     if (v === was && typeof v !== "function") continue;
-    if (was === PLAIN[k]) added++;
+    if (was === PLAIN[k] && v !== was) added++;
     if (EVENTS[k]) {
       if (inst.handlers[k] !== v) inst.unbound = true;
       continue;

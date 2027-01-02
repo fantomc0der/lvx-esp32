@@ -1161,7 +1161,7 @@ if (k === "flex") return MADE_FLEX[tag] || (has(props, "flexAlign") ? "row" : RE
 return MADE_WITHOUT[k] && MADE_WITHOUT[k][tag] ? false : RESET[k]; } function diffProps(inst, newVnode, text) {
 const oldVnode = inst.vnode, oldProps = oldVnode.props, newProps = newVnode.props; const patchProps = { __proto__: null }; let any = false, given = 0, added = 0, lost = false;
 if (oldProps === newProps) inst.unbound = true; for (const k in newProps) { const v = newProps[k], was = oldProps[k]; if (v !== PLAIN[k]) given++;
-if (v === was && typeof v !== "function") continue; if (was === PLAIN[k]) added++; if (EVENTS[k]) { if (inst.handlers[k] !== v) inst.unbound = true; continue; }
+if (v === was && typeof v !== "function") continue; if (was === PLAIN[k] && v !== was) added++; if (EVENTS[k]) { if (inst.handlers[k] !== v) inst.unbound = true; continue; }
 if (NOT_A_PROP[k] || CREATE_ONLY[k] || AS_TEXT[k]) continue; if (!has(newProps, k)) { lost = true; continue; } if (eq(v, was)) continue; if (k === "value" && INPUT[inst.tag]) {
 inst.touched = false; if (!inst.bound.onChange) inst.unbound = true; if (shows(inst.w, v)) continue; } patchProps[k] = v; any = true; } if (lost || given - added !== inst.given) {
 for (const k in oldProps) { if (EVENTS[k]) inst.unbound = true; if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k]) continue;
