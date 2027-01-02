@@ -34,6 +34,10 @@ void host_settle();
 // asked. A suite that ends with any fails. See stubs/script_call_watch.cpp.
 int host_calls_outside();
 
+// How often the layer has given the engine a name as text, for which the engine has to look for
+// the name's atom or make it. Only goes up. Also in stubs/script_call_watch.cpp.
+size_t host_names_looked_for();
+
 // Frames LVGL has handed to the display so far.
 int host_frames();
 

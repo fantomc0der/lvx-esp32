@@ -200,21 +200,28 @@ constexpr double kBoardCallBytes = 384, kBoardPlainCalls = (kBoardCallBytes + 12
 
 // What a tree takes on the board for each call it takes here. It was measured there, with more
 // and more plain calls under a mount and under the runtime's flush() until the tree of 30
-// levels no longer fitted, which is accurate to about 0.1. tools/depth-slack.mjs writes a script
-// that does so. In plain calls, with the layer that had its Props on the stack, and without
-// this factor here:
+// levels no longer fitted, which is accurate to about 0.1. In plain calls, as the script that
+// tools/depth-slack.mjs writes prints them, and without this factor here:
 //
 //                                 board    GCC 15   GCC 13
-//   components, label, update     89.36    89.44    89.71
-//   components, label, fill       88.17    88.18    88.51
-//   components, roller, mount     88.05    88.57    88.71
-//   components, label, mount      87.45    87.94    87.51
-//   mixed, label, mount           86.82    87.70    87.21
-//   widgets, label, mount         86.20    87.38    86.81
-//   mixed, label, update          85.92    86.35    85.81
-//   widgets, label, update        82.41    83.33    82.00
+//   components, label, mount      85.96    87.94    87.51
+//   components, label, update     87.05    87.06    87.41
+//   components, label, fill       88.17    88.17    88.51
+//   mixed, label, mount           85.41    87.70    87.21
+//   mixed, label, update          83.55    83.97    83.50
+//   mixed, label, fill            84.69    85.16    84.61
+//   widgets, label, mount         84.82    87.38    86.81
+//   widgets, label, update        79.96    80.95    79.70
+//   widgets, label, fill          81.20    82.06    80.80
 //
-// So it is between 1.4 % less than here and 0.5 % more, which is the factor.
+// So it is between 2.9 % less than here and 0.5 % more, which is the factor. An update of
+// "keyed" takes what its fill does. Otherwise the other things at the bottom are within 0.35 of
+// the label, and fragments are as components.
+//
+// A mount here has JS_Eval() and the code it evaluates under it, which neither the board's
+// column nor kBoardCalls counts: 2.3 plain calls with GCC 15 and 2.7 with GCC 13, by how many
+// calls a function gets that is evaluated in the same way. Without those a mount would take up
+// to 1.3 % more on the board than with GCC 13, which they more than make up for.
 constexpr double kBoardFactor = 1.005;
 
 // What has to be left for the tightest tree, in plain calls on the board, so that it is this

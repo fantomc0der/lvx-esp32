@@ -7,6 +7,9 @@
 // These are the functions of the engine that the layer uses and that can run script. A
 // conversion runs it for an object only. Setting a property does through a setter on
 // Object.prototype, which takes a script that has run.
+//
+// The functions that read a name given as text are counted beside that, since what such a read
+// costs shows in nothing that a script or the allocator sees.
 
 #include <stdio.h>
 
@@ -15,12 +18,15 @@
 
 static int g_outside = 0;
 static bool g_script_ran = false;  // in the context there is now
+static size_t g_names = 0;
 
 int host_calls_outside() {
   const int n = g_outside;
   g_outside = 0;
   return n;
 }
+
+size_t host_names_looked_for() { return g_names; }
 
 static void starts_script(const char *what) {
   if (jsvm_in_script_call()) return;
@@ -79,7 +85,20 @@ JSValue __wrap_JS_GetProperty(JSContext *ctx, JSValueConst obj, JSAtom key) {
 JSValue __real_JS_GetPropertyStr(JSContext *, JSValueConst, const char *);
 JSValue __wrap_JS_GetPropertyStr(JSContext *ctx, JSValueConst obj, const char *key) {
   starts_script("JS_GetPropertyStr()");
+  g_names++;
   return __real_JS_GetPropertyStr(ctx, obj, key);
+}
+
+JSAtom __real_JS_NewAtom(JSContext *, const char *);
+JSAtom __wrap_JS_NewAtom(JSContext *ctx, const char *name) {
+  g_names++;
+  return __real_JS_NewAtom(ctx, name);
+}
+
+JSAtom __real_JS_NewAtomLen(JSContext *, const char *, size_t);
+JSAtom __wrap_JS_NewAtomLen(JSContext *ctx, const char *name, size_t len) {
+  g_names++;
+  return __real_JS_NewAtomLen(ctx, name, len);
 }
 
 JSValue __real_JS_GetPropertyUint32(JSContext *, JSValueConst, uint32_t);
