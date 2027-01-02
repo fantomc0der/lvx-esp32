@@ -57,7 +57,7 @@ It is not free of the panel, either. Fonts do not scale, the corner button still
 
 ## Elements
 
-Tag names are the `lv` maker names, so there is no second vocabulary and nothing to keep in sync: `<slider>` is `lv.slider()`, and every prop in [binding-api.md's props table](binding-api.md#props) works exactly as it does there. An attribute that is neither one of those, an event prop, `key`, `ref`, `children` nor, on an input, [`defaultValue`](#controlled-inputs) fails `tools/check-js-api.mjs`, and so does a prop that does nothing on that tag (`<label points={8} />`). It reads the `.jsx` itself, skips what a `{...spread}` carries and the props of your own components. A `<tab>` takes there what an `<obj>` does.
+Tag names are the `lv` maker names, so there is no second vocabulary and nothing to keep in sync: `<slider>` is `lv.slider()`, and every prop in [binding-api.md's props table](binding-api.md#props) works exactly as it does there. An attribute that is neither one of those, an event prop, `key`, `ref`, `children` nor, on an input, [`defaultValue`](#controlled-inputs) fails `tools/check-js-api.mjs`, and so does a prop that does nothing on that tag (`<label points={8} />`). It reads the `.jsx` itself, skips what a `{...spread}` carries and the props of your own components. A `<tab>` takes there what an `<obj>` does. A `<box scroll>` without `clickable`, and a box that is as large as what is in it with nothing in it but sizes in percent, get [a warning](binding-api.md#a-box-and-a-card).
 
 | Tag | |
 |---|---|
