@@ -2740,7 +2740,7 @@ void a_disabled_widget_is_not_scrolled() {
   static const struct { const char *tag, *make; } kinds[] = {
       {"textarea", "lv.textarea(page, { w: 200, h: 80, value: '1\\n2\\n3\\n4\\n5\\n6\\n7\\n8\\n9\\n10', PROPS })"},
       {"button", "far(lv.button(page, { w: 200, h: 80, PROPS }))"},
-      {"row", "far(lv.list(page, { w: 220, h: 120, scroll: false }).add('row').set({ h: 80, flex: 'none', PROPS }))"},
+      {"list row", "far(lv.list(page, { w: 220, h: 120, scroll: false }).add('row').set({ h: 80, flex: 'none', PROPS }))"},
       {"switch", "far(lv.switch(page, { w: 200, h: 80, PROPS }))"},
       {"checkbox", "far(lv.checkbox(page, { w: 200, h: 80, PROPS }))"},
       {"dropdown", "far(lv.dropdown(page, { w: 200, h: 80, PROPS }))"},
@@ -2761,6 +2761,11 @@ void a_disabled_widget_is_not_scrolled() {
       {"scroll: true, disabled: true", ".set({ disabled: true }).set({ disabled: false })", true},
       {"scroll: true", ".set({ disabled: false })", true},
   };
+  for (auto &h : kHandled) {
+    bool tried = !can_be_disabled(h);
+    for (auto &k : kinds) tried = tried || strcmp(k.tag, h.tag) == 0;
+    check((std::string("disabled, scrolled: there is a row for ") + h.tag).c_str(), tried);
+  }
   for (auto &k : kinds)
     for (auto &o : kOrders) {
       const std::string name = std::string("disabled, scrolled: ") + k.tag + " { " + o.props + " }" + o.then;
@@ -2776,7 +2781,7 @@ void a_disabled_widget_is_not_scrolled() {
       Finger finger;
       draw_a_frame();
       lv_obj_t *w = nth_child({0, 0});
-      if (strcmp(k.tag, "row") == 0) w = lv_obj_get_child(w, 0);
+      if (strcmp(k.tag, "list row") == 0) w = lv_obj_get_child(w, 0);
       // A field scrolls to its cursor by itself, here to the end, and by part of a line to
       // where a finger puts that.
       host_tick(800);
@@ -2806,6 +2811,19 @@ void a_disabled_widget_is_not_scrolled() {
     jsvm_stop();
     host_settle();
   }
+
+  // LVGL keeps the directions in memory that a widget has only once it needs it, which being
+  // enabled is no reason for.
+  check("disabled, scrolled: two switches, script evaluates", run_script(R"JS(
+    lv.switch(lv.screen(), {});
+    lv.switch(lv.screen(), {}).set({ disabled: false });
+    lv.switch(lv.screen(), { disabled: true }).set({ disabled: false });
+  )JS"));
+  check("disabled, scrolled: a switch has no memory of its own to begin with", nth_child({0})->spec_attr == nullptr);
+  check("disabled, scrolled: and takes none to be enabled", nth_child({1})->spec_attr == nullptr);
+  check("disabled, scrolled: one that was disabled has all its directions again", lv_obj_get_scroll_dir(nth_child({2})) == LV_DIR_ALL);
+  jsvm_stop();
+  host_settle();
 
   // What it is in still scrolls.
   check("disabled, scrolled: the page, script evaluates", run_script(R"JS(

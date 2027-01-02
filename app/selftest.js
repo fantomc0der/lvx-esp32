@@ -405,9 +405,10 @@ check("a script goes on setting a disabled widget", () => inBox({ hidden: true }
   return got.length === 0 || got.join();
 }));
 
-// That no drag scrolls a disabled widget is for tools/drive-check.ps1 to see: how far one is
-// scrolled cannot be read back. What can be is that neither prop gets in the other's way.
-check("scroll and disabled can be given in any order", () => inBox({ hidden: true }, box => {
+// That no drag scrolls a disabled widget is for tools/drive-check.ps1 to see, and that the
+// order of the two props does not matter for the host build: how far a widget is scrolled, or
+// whether it can be, cannot be read back. What can be is what the two leave alone.
+check("disabled leaves a field its size and its text, whatever scroll is given before or after", () => inBox({ hidden: true }, box => {
   const got = [], size = JSON.stringify(lv.textarea(box, { w: 90, h: 40, value: "1\n2\n3\n4" }).bounds());
   for (const steps of [[{ disabled: true }, { scroll: true }], [{ scroll: true }, { disabled: true }], [{ disabled: true, scroll: false }],
                        [{ scroll: false }, { disabled: true }, { scroll: true }]]) {

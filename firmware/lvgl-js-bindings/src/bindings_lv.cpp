@@ -1585,7 +1585,9 @@ static LV_STYLE_CONST_INIT(kDisabled, kDisabledProps);
 // dropdown is a widget of its own, which would still take a finger, so it closes. No "cancel"
 // comes of that: it is a script that closed it.
 static void set_disabled(lv_obj_t *obj, bool disabled) {
-  lv_obj_set_scroll_dir(obj, disabled ? LV_DIR_NONE : LV_DIR_ALL);
+  // LVGL takes memory for the widget before it looks whether the direction is another.
+  const lv_dir_t ways = disabled ? LV_DIR_NONE : LV_DIR_ALL;
+  if (lv_obj_get_scroll_dir(obj) != ways) lv_obj_set_scroll_dir(obj, ways);
   if (!disabled) {
     lv_obj_remove_state(obj, LV_STATE_DISABLED);
     return;

@@ -240,7 +240,7 @@ It is for what a person operates: a button, a row of a list, a slider, a switch,
 - **A finger that is on it when it is disabled** [is let go of](#touch-and-scrolling).
 - **An open dropdown closes**, without a `"cancel"`, since a script did it.
 - **A disabled textarea takes nothing from a keyboard** that has it as its [target](#widget-methods). The keyboard still raises its own events, and its tick key and the one to leave still raise `"ready"` and `"cancel"` on the field too. A tap on the field may still show its cursor.
-- **A drag does not scroll it**: not the text of a textarea that does not fit, and not what is in a button that was given `scroll: true`. It scrolls what the widget is in, if that can be scrolled. A `scroll` that was there, or is set in the meantime, counts again with `disabled: false`. On firmware older than this rule a drag scrolls a disabled widget, without an event.
+- **A drag does not scroll it**: not the text of a textarea that does not fit, and not what is in a button that was given `scroll: true`. It scrolls what the widget is in, if that can be scrolled. A `scroll` that was there, or is set in the meantime, counts again with `disabled: false`. It shows no scrollbar either, so a disabled field with more text than fits gives no sign of the rest. On firmware older than this rule a drag scrolls a disabled widget, without an event.
 
 ### How wide a range can be
 
