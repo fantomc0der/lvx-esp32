@@ -423,9 +423,10 @@ check('bg "none" takes less of LVGL\'s memory than a color, having none', () => 
   const takes = bg => {
     box.clean();
     const before = sys.info().lvglFree;
-    for (let i = 0; i < 8; i++) lv.label(box, { opacity: 0.5, textAlign: "right", bg });
+    for (let i = 0; i < 8; i++) lv.label(box, { opacity: 0.5, bg });
     return before - sys.info().lvglFree;
   };
+  takes("none");   // the box gets a list of its children with the first, and keeps it
   const none = takes("none"), color = takes("#102030");
   return none < color || [none, color].join(" ");
 }));
