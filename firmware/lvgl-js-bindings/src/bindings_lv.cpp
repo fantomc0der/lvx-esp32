@@ -1116,10 +1116,7 @@ static size_t bytes_to_draw(lv_draw_task_t *t) {
     return kSmall + corner * corner * 2 + corner * kPerRadius;
   }
   if (const lv_draw_label_dsc_t *label = lv_draw_task_get_label_dsc(t)) {
-    // One buffer for all its letters, at a byte a pixel and as high as a multiple of 32. No
-    // letter of LVGL's fonts is more than twice as wide as a line is high.
-    const int32_t line = lv_font_get_line_height(label->font);
-    return kSmall + 2 * line * LV_ROUND_UP(line, 32);
+    return kSmall + jsvm_letter_bytes(label->font);
   }
   return 0;
 }

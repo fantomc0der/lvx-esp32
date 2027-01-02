@@ -116,14 +116,20 @@ static void note_free() {
   }
 }
 
-// Whether one failed since the outermost call into script began, with nobody told yet.
+// Whether one failed since the outermost call into script began, or jsvm_start(), with nobody
+// told yet.
 static bool g_alloc_failed = false;
+
+// Whether a collection may be asked for. Not while the VM is set up, which leaves no garbage:
+// the engine makes the error for an allocation that fails while the shape of an object that it
+// is adding a property to is off its lists, and a collection then goes through a null pointer.
+static bool g_may_collect = false;
 
 // After it. One that failed asks as well, for whoever tries again: the error that the
 // engine makes of it is an object.
 static void *ask_if_low(void *p) {
   if (!p) g_alloc_failed = true;
-  if (g_rt && (!p || heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < g_most_free / 2)) JS_SetGCThreshold(g_rt, 0);
+  if (g_may_collect && (!p || heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < g_most_free / 2)) JS_SetGCThreshold(g_rt, 0);
   return p;
 }
 
@@ -1231,11 +1237,23 @@ void jsvm_print_build() {
                 JS_GetVersion());
 }
 
+// The last of a script, or of a start that gets no further, with as much as there is of them.
+static void free_vm() {
+  if (jsvm_ctx) JS_FreeContext(jsvm_ctx);
+  if (g_rt) JS_FreeRuntime(g_rt);
+  jsvm_ctx = nullptr;
+  g_rt = nullptr;
+  g_may_collect = false;
+  // Class IDs come from a per-runtime counter; zero them so the next runtime
+  // allocates fresh ones instead of reusing another runtime's numbering.
+  jsvm_widget_class = 0;
+  g_timer_class = 0;
+  script_is_gone();
+}
+
 // For a start that gets no further than this. Returns false.
 static bool no_vm() {
-  if (g_rt) JS_FreeRuntime(g_rt);
-  g_rt = nullptr;
-  script_is_gone();
+  free_vm();
   return false;
 }
 
@@ -1251,6 +1269,8 @@ bool jsvm_start(const char *src, size_t len, const char *filename) {
   // Report the pool the VM draws from, since that is what decides whether
   // startup can succeed at all. A bare "failed" here is very hard to act on.
   const uint32_t heap_before = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+  g_alloc_failed = false;
+  g_may_collect = false;
 
   g_rt = JS_NewRuntime2(&kMallocFns, nullptr);
   if (!g_rt) {
@@ -1271,22 +1291,35 @@ bool jsvm_start(const char *src, size_t len, const char *filename) {
   }
 
   JS_NewClassID(g_rt, &jsvm_widget_class);
-  JS_NewClass(g_rt, jsvm_widget_class, &kWidgetClassDef);
   JS_NewClassID(g_rt, &g_timer_class);
-  JS_NewClass(g_rt, g_timer_class, &kTimerClassDef);
-
-  // Composition root: the one place that names the modules.
-  install_core_globals(jsvm_ctx);
-  js_install_lv(jsvm_ctx);
+  // The modules set the prototypes of both, which writes past the engine's table if that has
+  // no room for them. It is the first class that the engine makes room for, by half of what it
+  // had, and it refuses either only for want of memory.
+  if (JS_NewClass(g_rt, jsvm_widget_class, &kWidgetClassDef) == 0) {
+    JS_NewClass(g_rt, g_timer_class, &kTimerClassDef);
+    // Composition root: the one place that names the modules.
+    install_core_globals(jsvm_ctx);
+    js_install_lv(jsvm_ctx);
 #if JSVM_WITH_SYS
-  js_install_sys(jsvm_ctx);
+    js_install_sys(jsvm_ctx);
 #endif
 #if JSVM_WITH_FS
-  js_install_fs(jsvm_ctx);
+    js_install_fs(jsvm_ctx);
 #endif
 #if JSVM_WITH_WIFI
-  js_install_wifi(jsvm_ctx);
+    js_install_wifi(jsvm_ctx);
 #endif
+  }
+  // None of them looks whether it got its memory, and the engine has allocations that fail
+  // with no error, those of the context among them. The hooks see each, and a script that
+  // finds something missing would fail in ways that nobody could explain.
+  if (g_alloc_failed) {
+    Serial.printf("[js] setting up the VM failed (%u bytes free at start, %u now, largest block %u)\n",
+                  heap_before, heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+                  heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
+    return no_vm();
+  }
+  g_may_collect = true;
 
   // What the VM cost to stand up, and what a script has left to work with. The
   // second number is the one that decides whether a given script can evaluate,
@@ -1411,14 +1444,6 @@ void jsvm_stop() {
     if (lv_obj_t *thrown = lv_indev_get_scroll_obj(in)) lv_indev_reset(in, thrown);
   }
 
-  JS_FreeContext(jsvm_ctx);
-  JS_FreeRuntime(g_rt);
-  jsvm_ctx = nullptr;
-  g_rt = nullptr;
-  // Class IDs come from a per-runtime counter; zero them so the next runtime
-  // allocates fresh ones instead of reusing another runtime's numbering.
-  jsvm_widget_class = 0;
-  g_timer_class = 0;
   g_script_ended = false;
-  script_is_gone();
+  free_vm();
 }

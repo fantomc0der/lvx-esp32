@@ -124,6 +124,14 @@ enum class JsvmLvglUse { kMake, kChange };
 // fails.
 bool jsvm_lvgl_room(JSContext *ctx, JsvmLvglUse use, size_t bytes = 0);
 
+// What LVGL takes of its heap for the letters of a text in this font, whatever they are. It has
+// one buffer for all of them, at a byte a pixel and as high as a multiple of 32. No letter of
+// LVGL's fonts is more than twice as wide as a line is high.
+inline size_t jsvm_letter_bytes(const lv_font_t *font) {
+  const int32_t line = lv_font_get_line_height(font);
+  return 2 * line * LV_ROUND_UP(line, 32);
+}
+
 // Collects the script's garbage now. In place of JS_RunGC(), which the allocator hooks
 // would not know of.
 void jsvm_collect();
