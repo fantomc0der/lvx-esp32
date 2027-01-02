@@ -6,13 +6,17 @@
 #include "host_test.h"
 
 #include <lvgl.h>
+#include <lvgl_private.h>  // the renderer
 
 #include <algorithm>
 #include <vector>
 
 #include "esp_system.h"
+#include "esp_task_wdt.h"
 #include "jsvm_internal.h"
 #include "stubs/Preferences.h"
+#include "stubs/freertos/task.h"
+#include "write_file.h"
 
 using namespace host_test;
 
@@ -486,6 +490,151 @@ void how_long_the_record_holds() {
   restart(ESP_RST_SW);
   check_text("holds: nor when LVGL fails there", current(), "/apps/it.js");
   check_text("holds: and nothing is said of it", noticed(), "");
+}
+
+// A script that got no VM never ran, so a crash that comes before the next one is not its doing.
+void a_start_that_gets_no_vm() {
+  static const struct { const char *name, *says; } kFails[] = {
+      {"no runtime", "[js] runtime creation failed"},
+      {"no stack", "[js] the task has "},
+      {"no context", "[js] context creation failed"},
+  };
+  for (const auto &f : kFails) {
+    boot(kLauncher, kUp, true);
+    jsvm_stop();
+    bool failed = false, started = true;
+    size_t mark = host_serial_mark();
+    if (f.name == std::string("no stack")) {
+      host_set_task_stack(4096);
+      started = jsvm_start("1;", "/apps/it.js");
+      host_set_task_stack(kHostTaskStackBytes);
+      failed = host_serial_contains_since(mark, f.says);
+    } else {
+      // With more and more memory, up to the first time that it fails at this step.
+      for (size_t left = 0; left < 256 * 1024 && !failed; left += 1024) {
+        void *rest = heap_caps_malloc(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) - left, MALLOC_CAP_SPIRAM);
+        mark = host_serial_mark();
+        started = jsvm_start("1;", "/apps/it.js");
+        failed = host_serial_contains_since(mark, f.says);
+        heap_caps_free(rest);
+      }
+    }
+    const std::string name = f.name;
+    check((name + ": the start fails there").c_str(), failed && !started && !jsvm_running());
+    check((name + ": and nothing is watched").c_str(), host_watchdog.watched == nullptr);
+    restart(ESP_RST_PANIC);
+    check_text(name + ": a crash after it is not held against the script", current(), "/apps/it.js");
+    check_text(name + ": and nothing is said of it", noticed(), "");
+  }
+}
+
+// Where the timeout cannot be set, the one that is there is shorter than what a script may
+// take. Before any other script, since it is set only once.
+void a_watchdog_that_cannot_be_set() {
+  host_watchdog.refuses_config = true;
+  const size_t mark = host_serial_mark();
+  jsvm_start("1;", "/apps/it.js");
+  check("watchdog: with a timeout that is not ours nobody is watched", host_watchdog.watched == nullptr);
+  check_eq("watchdog: which is said", times(mark, "[js] no task watchdog: "), 1);
+  host_watchdog.refuses_config = false;
+  jsvm_start("1;", "/apps/it.js");
+  check("watchdog: and the next script tries again", host_watchdog.watched != nullptr);
+  jsvm_stop();
+}
+
+// How often the watchdog is fed while fn runs.
+template <typename Fn>
+uint32_t fed_by(Fn fn) {
+  const uint32_t before = host_watchdog.fed;
+  fn();
+  return host_watchdog.fed - before;
+}
+
+const char kSpins[] = "while (true) {}\n";
+
+// What the watchdog does to the board is for the board to show. Here is whom it watches, and
+// that it is fed after every piece of work, so that what takes long by being much is no hang.
+void the_watchdog() {
+  boot(kLauncher, kUp);
+  check_text("watchdog: it watches the script that runs", host_watchdog.watched ? host_watchdog.watched : "nobody", "/app.js");
+  jsvm_app_request("/apps/it.js");
+  turn();
+  check_text("watchdog: and the next one", host_watchdog.watched ? host_watchdog.watched : "nobody", "/apps/it.js");
+  check_eq("watchdog: it has the layer's timeout", host_watchdog.config.timeout_ms, kJsvmHangMs);
+  check("watchdog: and restarts the board", host_watchdog.config.trigger_panic);
+  check_eq("watchdog: the idle task of the first core stays watched", host_watchdog.config.idle_core_mask, 1);
+  check_eq("watchdog: it is set once for all scripts", host_watchdog.configured, 1);
+  jsvm_stop();
+  check("watchdog: with no script it watches nobody", host_watchdog.watched == nullptr);
+  check_eq("watchdog: nor is it fed then", fed_by([] { jsvm_pump(); jsvm_feed_watchdog(); }), 0);
+
+  boot(kLauncher, kUp);
+  lv_refr_now(nullptr);
+  check_eq("watchdog: a pass with nothing to do feeds it", fed_by([] { jsvm_pump(); }), 1);
+  check_eq("watchdog: so does a call into script, as it begins and ends", fed_by([] { JsvmScriptCall call; }), 2);
+  check_eq("watchdog: and one inside another does not", fed_by([] { JsvmScriptCall call; JsvmScriptCall inside; }), 2);
+
+  // Each of these has 5 seconds.
+  host_watchdog_longest();
+  for (int i = 0; i < 10; i++) type(kSpins);
+  hang(1);
+  const uint32_t lines = host_watchdog_longest();
+  check("watchdog: ten lines that hang, in one pass, are ten stretches", lines >= 5000 && lines < 7000);
+
+  // What the host does before and after a call is a stretch of its own.
+  host_clock_advance(20000);
+  host_clock_run(100);
+  jsvm_repl_line(kSpins);
+  host_clock_run(0);
+  host_clock_advance(20000);
+  const uint32_t around = host_watchdog_longest();
+  check("watchdog: nor does a call count with what is before and after it", around >= 20000 && around < 22000);
+
+  jsvm_start("sys.onExit(() => { while (true) {} });", "/apps/it.js");
+  host_watchdog_longest();
+  host_clock_advance(20000);
+  host_clock_run(100);
+  jsvm_stop();
+  host_clock_run(0);
+  const uint32_t leaving = host_watchdog_longest();
+  check("watchdog: nor do the exit handlers", leaving >= 20000 && leaving < 21000);
+
+  boot(kLauncher, kUp);
+  for (int i = 0; i < 20; i++) put("/many/" + std::to_string(i) + ".txt", "x");
+  check("watchdog: a long folder feeds it for each file", fed_by([] { jsvm_repl_line("fs.list('/many').length"); }) >= 20);
+  type("ls /many\n");
+  check("watchdog: and so does ls", fed_by([] { jsvm_app_service(); }) >= 20);
+  const std::string text(300 * 1024, 'x');
+  g_sd.host_most_at_once = 0;
+  check("watchdog: a long file does for each piece",
+        fed_by([&] { jsvm_write_file(g_sd, "/long.txt", text.data(), text.size(), false, kJsvmCardSector); }) >= 5);
+  check_eq("watchdog: of 64 KB", g_sd.host_most_at_once, 64 * 1024);
+  check("watchdog: and is written whole", read("/long.txt") == text);
+  const auto words = [](const char *line) { return fed_by([&] { jsvm_repl_line(line); }); };
+  check_eq("watchdog: a long line does for each word",
+           words("console.log(1, 2, 3, 4, 5, 6, 7, 8, 9, 10)") - words("console.log(1)"), 9);
+  check_eq("watchdog: and an error for its text", words("throw 1") - words("1"), 1);
+  jsvm_repl_line("for (let i = 0; i < 20; i++) lv.label(lv.screen(), { text: 'x', y: i * 8 });");
+  type("tree\n");
+  check("watchdog: tree does for each widget", fed_by([] { jsvm_app_service(); }) >= 21);
+  lv_obj_invalidate(lv_screen_active());
+  check("watchdog: and a frame for each thing that is drawn", fed_by([] { lv_refr_now(nullptr); }) >= 20);
+  check_eq("watchdog: nobody is fed who is not watched", host_watchdog.mistakes, 0);
+
+  lv_layer_t empty = {};
+  lv_draw_unit_t *const renderer = LV_GLOBAL_DEFAULT()->draw_info.unit_head;
+  check_eq("watchdog: but not LVGL looking for something to draw where there is nothing",
+           fed_by([&] { renderer->dispatch_cb(renderer, &empty); }), 0);
+
+  jsvm_stop();
+  host_watchdog.refuses_users = true;
+  const size_t mark = boot(kLauncher, kUp);
+  turn(3);
+  jsvm_stop();
+  host_watchdog.refuses_users = false;
+  check_eq("watchdog: a board that has none says so", times(mark, "[js] no task watchdog: "), 1);
+  check_eq("watchdog: and runs the script", times(mark, "up=launcher\n"), 1);
+  check_eq("watchdog: which feeds nobody", host_watchdog.mistakes, 0);
 }
 
 void an_upload_that_does_not_fit() {
@@ -1193,6 +1342,7 @@ void the_card_and_the_flash() {
 int main() {
   host_lvgl_begin();
 
+  a_watchdog_that_cannot_be_set();
   an_upload_that_does_not_fit();
   an_upload_that_is_cut_off();
   an_upload_that_gets_no_folder();
@@ -1218,6 +1368,8 @@ int main() {
   when_the_board_is_restarted();
   a_record_that_is_not_whole();
   how_long_the_record_holds();
+  a_start_that_gets_no_vm();
+  the_watchdog();
 
   jsvm_stop();
   host_lvgl_end();

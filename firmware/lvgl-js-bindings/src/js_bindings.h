@@ -110,6 +110,20 @@ void jsvm_repl_line(const char *src);
 // between two calls of this at most. Call once per loop(), after lv_timer_handler().
 void jsvm_pump();
 
+// ---- when a native function hangs -------------------------------------------
+
+// From jsvm_start() to jsvm_stop() the chip's task watchdog restarts the board when it is not
+// fed for this long, and jsvm_failed_script() then says which script ran. The layer feeds it
+// in jsvm_pump() and wherever it is done with a piece of work, so a loop() that comes round
+// need not. That watchdog has one timeout for all it looks at, so from the first script on this
+// is also what the idle task of core 0 gets, for which the Arduino core sets 5 seconds.
+constexpr uint32_t kJsvmHangMs = 30000;
+
+// For a sketch that does something of its own for longer than that while a script runs, such
+// as a firmware update: call it every so often, on the task that runs scripts. Does
+// nothing when none runs.
+void jsvm_feed_watchdog();
+
 // ---- when LVGL fails --------------------------------------------------------
 
 // What a board's lv_conf.h gives LV_ASSERT_HANDLER, in place of LVGL's endless loop. Says

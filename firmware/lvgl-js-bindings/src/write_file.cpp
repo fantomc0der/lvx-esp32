@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "fat_path.h"
+#include "js_bindings.h"
 
 const char kJsvmControlCharInPath[] = "path has a control character in it, and the filesystem would end it there";
 
@@ -103,11 +104,14 @@ bool jsvm_write_file(fs::FS &fs, const char *path, const char *data, size_t len,
   free(full);
   if (fd < 0) return false;
 
+  // In pieces, because a megabyte takes 9 s in flash, and the watchdog is not to take a long text
+  // for a hang. FatFs holds back a sector that is not full, so none is written twice.
   size_t done = 0;
   while (done < len) {
-    const ssize_t n = write(fd, data + done, len - done);
+    const ssize_t n = write(fd, data + done, std::min<size_t>(len - done, 64 * 1024));
     if (n <= 0) break;
     done += n;
+    jsvm_feed_watchdog();
   }
   const bool closed = close(fd) == 0;
   return closed && done == len;

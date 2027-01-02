@@ -239,6 +239,7 @@ static JSValue js_fs_list(JSContext *ctx, JSValueConst, int argc, JSValueConst *
   JSValue arr = JS_NewArray(ctx);
   uint32_t i = 0;
   for (File e = dir.openNextFile(); e; e = dir.openNextFile()) {
+    jsvm_feed_watchdog();  // each is looked up by its name, which takes longer the more there are
     const char *full = e.name();
     // Some FS implementations return a full path, others a bare name; the
     // script wants the leaf either way.

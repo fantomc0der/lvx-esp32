@@ -205,6 +205,7 @@ static void print_value(JsonLine *line, lv_obj_t *obj) {
 
 // Apart from walk(), so that the buffer is on the stack once and not for every level.
 static __attribute__((noinline)) void print_widget(lv_obj_t *obj, uint32_t depth) {
+  jsvm_feed_watchdog();  // a line takes 2 s on a USB port that is open and that nobody reads
   JsonLine line;
   line.number("depth", depth);
   line.word("kind", kind_of(obj));

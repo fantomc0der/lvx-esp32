@@ -392,7 +392,7 @@ The other kinds take from 130 bytes (led, list, a button without a text) to 470 
 
 **How deep widgets can go inside one another** has a limit too, because LVGL needs stack for each level. A widget at the 50th throws `RangeError: too many widgets inside one another: 49 is the most`, where the screen is the first and a page of a tabview is two below it.
 
-**What there is no memory to draw is left out**, and the app goes on. That happens to lists that fill one another, without a border or padding, since each takes memory for its round corners while the ones inside it are drawn: 31 of them are drawn whole with nothing else there, and 16 with half of the memory taken. Of any more, what is at their very top and bottom is missing, and `radius: 0` avoids it. Serial has `[js] LVGL cannot draw a layer of 320 x 7 pixels, so it is left out`, once for each script. Firmware older than this rule restarts the board instead, and does so for a bar or a slider far larger than the screen as well, one of 600 x 600 at 20 of 100 for instance.
+**What there is no memory to draw is left out**, and the app goes on. That happens to lists that fill one another, without a border or padding, since each takes memory for its round corners while the ones inside it are drawn: 31 of them are drawn whole with nothing else there, and 16 with half of the memory taken. Of any more, what is at their very top and bottom is missing, and `radius: 0` avoids it. Serial has `[js] LVGL cannot draw a layer of 320 x 7 pixels, so it is left out`, once for each script. A text, a shadow and a round shape are left out in the same way. Firmware older than this rule restarts the board instead, and does so for a bar or a slider far larger than the screen as well, one of 600 x 600 at 20 of 100 for instance.
 
 #### Round parts of something huge
 
@@ -1358,6 +1358,8 @@ What happens then:
 A line typed over serial has 5 seconds too, but only the line is stopped and the app goes on. The error is then `the line did not return for 5000 ms and was stopped`.
 
 **The time is looked at after every 10,000 calls or turns of a loop**, and after as many steps of a regular expression, which is some 25 ms of a plain loop. It is also looked at before a native function that can take long begins: `console.log()`, every `fs` call with a path, whatever is done to a widget, `lv.timer()`, everything in `wifi`, `fetch()`, and every `sys` call but those that only read or work out a number, such as `sys.uptime()`. For the engine's own, such as `JSON.parse()`, it is looked at whenever one needs a larger piece of memory. A native function that has begun is finished, so a call can take 5 seconds and one of those, and a quarter of a second more if it throws an error at the end of them, for the text of that. What is left are loops over a native function that is slow and is none of these, such as `indexOf()` in a very long text, which can go on until their 10,000 are full.
+
+**A native function that takes longer than 30 seconds restarts the board**, since nothing can end it alone. In practice that is arithmetic with enormous numbers, such as `3n ** 600000n`. The board then treats the script as [one that crashed it](runtime-architecture.md#a-native-function-that-hangs): a pinned app and the launcher are left out for that one boot.
 
 A call that comes back by itself after more than 5 seconds is not held against the app, unless the time was looked at before it did.
 

@@ -37,6 +37,7 @@
 #include <esp_attr.h>
 #include <esp_heap_caps.h>
 #include <esp_system.h>
+#include <esp_task_wdt.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
@@ -154,6 +155,55 @@ static void *qjs_realloc(void *, void *p, size_t sz) {
 static size_t qjs_usable_size(const void *) { return 0; }
 static const JSMallocFunctions kMallocFns = {qjs_calloc, qjs_malloc, qjs_free, qjs_realloc, qjs_usable_size};
 
+// ---------------------------------------------------------------- the watchdog
+
+// Script that hangs is ended below. A native function that never comes back cannot be, be it
+// the engine's, LVGL's or one of this layer, and it takes the whole board with it. So while
+// there is a script, the chip's task watchdog restarts the board once nothing here has fed it
+// for kJsvmHangMs, and the record says which script that was.
+//
+// It is fed between two pieces of work, each of which comes to an end by itself: once a pass,
+// before and after each call into script, and after each piece of a call that is made of many,
+// such as a block of a long file or a line on a serial port that nobody reads. Never in a
+// loop that waits for something, which could be the hang.
+static esp_task_wdt_user_handle_t g_watchdog = nullptr;  // null while there is no script
+
+// A call into script has kJsvmCallBudgetMs, and a native function that it begins at the very
+// end comes on top. The longest stretch that was seen of LVGL's is 9 s (docs/runtime-architecture.md).
+static_assert(kJsvmHangMs >= 4 * kJsvmCallBudgetMs, "kJsvmHangMs");
+
+void jsvm_feed_watchdog() {
+  if (g_watchdog) esp_task_wdt_reset_user(g_watchdog);
+}
+
+// Not the task itself, so that a sketch can have that watched as well with enableLoopWDT().
+// The name is what a panic prints for the one that did not answer.
+static void watch_for_a_hang(const char *script) {
+  // There is one timeout for everything that is watched, so the idle tasks get this one too.
+  static bool set = false;
+  if (!set) {
+    esp_task_wdt_config_t cfg = {};
+    cfg.timeout_ms = kJsvmHangMs;
+    cfg.trigger_panic = true;
+#if CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0
+    cfg.idle_core_mask |= 1 << 0;
+#endif
+#if CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1
+    cfg.idle_core_mask |= 1 << 1;
+#endif
+    set = esp_task_wdt_reconfigure(&cfg) == ESP_OK;
+  }
+  if (!set || esp_task_wdt_add_user(script, &g_watchdog) != ESP_OK) {
+    g_watchdog = nullptr;
+    Serial.println("[js] no task watchdog: a native function that hangs will stop the board for good");
+  }
+}
+
+static void stop_watching() {
+  if (g_watchdog) esp_task_wdt_delete_user(g_watchdog);
+  g_watchdog = nullptr;
+}
+
 // ---------------------------------------------------------------- how long script may run
 
 // The one task that runs script also draws, reads the touch panel and the serial port,
@@ -177,6 +227,7 @@ bool jsvm_in_script_call() { return g_call_depth > 0; }
 
 // `native_ms` is the time after which no native function is begun any more.
 static void begin_time(int64_t ms, uint32_t native_ms) {
+  jsvm_feed_watchdog();
   g_overdue = false;
   g_alloc_failed = false;
   g_deadline = jsvm_uptime_ms() + ms;
@@ -237,6 +288,7 @@ JsvmScriptCall::JsvmScriptCall(bool ends_script) : ends_script_(ends_script) {
 
 JsvmScriptCall::~JsvmScriptCall() {
   if (--g_call_depth > 0) return;
+  jsvm_feed_watchdog();
   // A promise keeps the error to itself, and what waited for it never goes on.
   if (g_alloc_failed) {
     Serial.println("[js] the script ran out of memory, and a promise or a catch has the error");
@@ -288,6 +340,7 @@ static const int64_t kErrorTextMs = 250;
 // Frees `error`. `rejected` is for one that a promise has, and not a call that threw. Its text
 // has the time of the call that says it, together with the others, and no more.
 static void report_error(JSValue error, bool rejected) {
+  jsvm_feed_watchdog();
   // The functions of the script's that this can call need their stack.
   JS_SetMaxStackSize(g_rt, g_script_stack);
   const int64_t deadline = g_deadline;
@@ -518,6 +571,12 @@ static void record(uint32_t state) {
   g_record.sum = sum_of(g_record);
 }
 
+static void script_is_gone() {
+  g_script_name[0] = '\0';
+  record(kNothingRuns);
+  stop_watching();
+}
+
 extern "C" void jsvm_lvgl_failed(void) {
   // Nothing in LVGL can be used from here on: it may be in the middle of anything.
   record(kLvglFailed);
@@ -628,6 +687,7 @@ static JSValue js_console_log(JSContext *ctx, JSValueConst, int argc, JSValueCon
     if (!ended) drop_exception(ctx);
   }
   for (int i = 0; i < argc; i++) {
+    jsvm_feed_watchdog();
     if (!ended) {
       if (i) Serial.print(' ');
       Serial.print(words[i] ? words[i] : kNoWords);
@@ -1171,6 +1231,14 @@ void jsvm_print_build() {
                 JS_GetVersion());
 }
 
+// For a start that gets no further than this. Returns false.
+static bool no_vm() {
+  if (g_rt) JS_FreeRuntime(g_rt);
+  g_rt = nullptr;
+  script_is_gone();
+  return false;
+}
+
 bool jsvm_start(const char *src, size_t len, const char *filename) {
   if (g_rt) jsvm_stop();
 
@@ -1178,6 +1246,7 @@ bool jsvm_start(const char *src, size_t len, const char *filename) {
   watch_draw_buffers();
   strncpy(g_script_name, filename, sizeof(g_script_name) - 1);
   record(kRuns);
+  watch_for_a_hang(g_script_name);
 
   // Report the pool the VM draws from, since that is what decides whether
   // startup can succeed at all. A bare "failed" here is very hard to act on.
@@ -1187,14 +1256,10 @@ bool jsvm_start(const char *src, size_t len, const char *filename) {
   if (!g_rt) {
     Serial.printf("[js] runtime creation failed (%u bytes free, largest block %u)\n",
                   heap_before, heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
-    return false;
+    return no_vm();
   }
   const size_t stack = set_stack_limit();
-  if (stack == 0) {
-    JS_FreeRuntime(g_rt);
-    g_rt = nullptr;
-    return false;
-  }
+  if (stack == 0) return no_vm();
   JS_SetInterruptHandler(g_rt, is_overdue, nullptr);
   JS_SetHostPromiseRejectionTracker(g_rt, note_rejection, nullptr);
   jsvm_ctx = JS_NewContext(g_rt);
@@ -1202,9 +1267,7 @@ bool jsvm_start(const char *src, size_t len, const char *filename) {
     Serial.printf("[js] context creation failed (%u bytes free at start, %u now, largest block %u)\n",
                   heap_before, heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
                   heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
-    JS_FreeRuntime(g_rt);
-    g_rt = nullptr;
-    return false;
+    return no_vm();
   }
 
   JS_NewClassID(g_rt, &jsvm_widget_class);
@@ -1291,6 +1354,7 @@ static void run_jobs() {
 
 void jsvm_pump() {
   if (!g_rt) return;
+  jsvm_feed_watchdog();
   follow_heard_press();
   run_jobs();
   report_rejections();
@@ -1356,6 +1420,5 @@ void jsvm_stop() {
   jsvm_widget_class = 0;
   g_timer_class = 0;
   g_script_ended = false;
-  g_script_name[0] = '\0';
-  record(kNothingRuns);
+  script_is_gone();
 }
