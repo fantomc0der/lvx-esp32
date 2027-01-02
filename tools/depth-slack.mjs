@@ -8,9 +8,9 @@
 // Writes one script: app/depth-probe.js as it is, for its trees, and the measurement after it.
 // Without a bottom it takes "label" and "roller", and about a minute for those. The numbers go
 // into the table over kBoardFactor in firmware/host-test/tests/test_depth.cpp, and the first
-// line has the plain calls after a promise. docs/host-test.md says when to run it. Updates and
-// fills come out as in that table, and mounts 1.4 lower, because two calls of the measurement
-// are in the table's.
+// line has the plain calls after a promise. docs/host-test.md says when to run it. What is under
+// a mount is left out, as it is from kBoardCalls. In the suite's own numbers it is not: to
+// compare a mount with those, add the 2.3 to 2.7 calls that are given there.
 //
 // It puts plain calls on the stack first, as many as still let the tree fit, and then one
 // function with more and more variables, which is a part of a call each. What is left when
