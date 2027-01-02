@@ -1243,6 +1243,7 @@ static void free_vm() {
   if (g_rt) JS_FreeRuntime(g_rt);
   jsvm_ctx = nullptr;
   g_rt = nullptr;
+  g_may_collect = false;
   // Class IDs come from a per-runtime counter; zero them so the next runtime
   // allocates fresh ones instead of reusing another runtime's numbering.
   jsvm_widget_class = 0;
