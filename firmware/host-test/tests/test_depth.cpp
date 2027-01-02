@@ -200,8 +200,9 @@ constexpr double kBoardCallBytes = 384, kBoardPlainCalls = (kBoardCallBytes + 12
 
 // What a tree takes on the board for each call it takes here. It was measured there, with more
 // and more plain calls under a mount and under the runtime's flush() until the tree of 30
-// levels no longer fitted, which is accurate to about 0.1. In plain calls, with the layer that
-// had its Props on the stack, and without this factor here:
+// levels no longer fitted, which is accurate to about 0.1. tools/depth-slack.mjs writes a script
+// that does so. In plain calls, with the layer that had its Props on the stack, and without
+// this factor here:
 //
 //                                 board    GCC 15   GCC 13
 //   components, label, update     89.36    89.44    89.71
@@ -222,7 +223,7 @@ constexpr double kBoardFactor = 1.005;
 constexpr double kMargin = 2;
 
 // The most that the layer's own functions may have on the stack while script runs for a prop
-// that they convert, in the same calls: see what_the_layer_has_under_a_conversion(). It is 1.0
+// that they convert, in the same calls: see what_the_layer_has_under_a_conversion(). It is 1.1
 // with GCC 15 and 1.15 with GCC 13, and 1.65 and 1.85 with a Props on the stack.
 constexpr double kMostOfTheLayer = 1.4;
 

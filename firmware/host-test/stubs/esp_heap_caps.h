@@ -71,6 +71,9 @@ size_t host_heap_live_bytes();
 // Outstanding allocation count, which localizes a leak better than bytes alone.
 size_t host_heap_live_blocks();
 
+// How many were ever asked for, the ones that are gone again and those that failed included.
+size_t host_heap_allocations();
+
 #ifdef __cplusplus
 }
 #endif

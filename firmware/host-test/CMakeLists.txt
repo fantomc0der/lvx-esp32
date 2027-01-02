@@ -17,7 +17,7 @@
 cmake_minimum_required(VERSION 3.22)
 project(lvgl_js_bindings_host_test CXX C)
 
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -194,7 +194,7 @@ foreach(lib host_bindings host_bindings_wifi host_bindings_heap host_bindings_ar
   # As in the Arduino core. PRIVATE, so that a suite sees what write_file.h does without it.
   target_compile_definitions(${lib} PRIVATE CONFIG_WL_SECTOR_SIZE=4096)
   # What the layer uses of the engine that can run script: see stubs/script_call_watch.cpp.
-  foreach(fn NewContext Eval Call ExecutePendingJob GetPropertyStr GetPropertyUint32
+  foreach(fn NewContext Eval Call ExecutePendingJob GetProperty GetPropertyStr GetPropertyUint32
           SetPropertyStr SetPropertyUint32 ToCStringLen2 ToInt32 ToInt64 ToFloat64)
     target_link_options(${lib} INTERFACE -Wl,--wrap=JS_${fn})
   endforeach()

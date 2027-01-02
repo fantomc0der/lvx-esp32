@@ -1276,6 +1276,7 @@ void jsvm_stop() {
 #if JSVM_WITH_WIFI
   js_teardown_wifi();
 #endif
+  js_teardown_lv();
   while (g_timers) timer_end(g_timers);
   end_timer_pass();
 
