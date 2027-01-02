@@ -72,7 +72,7 @@ Accepted at creation and via `.set(props)`. Unknown keys are ignored (scripts sh
 | `pad` | pixels between the edge of a widget, its border included, and what is in it, on all four sides, from -1000 to 1000 (one outside that is the nearest). Less than 0 gives the content more room than the widget has |
 | `radius` | how round the corners are, in pixels: 0 or less is square, and half of the shorter side is as round as it gets. A corner is never rounder than [a radius of 921](#round-parts-of-something-huge) |
 | `border`, `borderColor` | border width in pixels, from 0 to 1000 (one outside that is the nearest), and color |
-| `scroll` | boolean: whether a drag scrolls what does not fit. [What it starts as](#touch-and-scrolling) depends on the widget |
+| `scroll` | boolean: whether a drag scrolls what does not fit, which it never does while the widget is [disabled](#disabled). [What it starts as](#touch-and-scrolling) depends on the widget |
 | `clickable` | boolean: whether the widget takes touches. Most do [until told otherwise](#touch-and-scrolling), a plain `lv.obj` included. An arc also needs [its knob](#an-arcs-knob) |
 | `disabled` | boolean, `false` until set: grays out a button, list row, slider, switch, arc, checkbox, roller, dropdown or textarea and [lets nobody use it](#disabled). Does nothing on the other kinds |
 | `hidden` | boolean, `false` until set. What is hidden is not drawn, nor is anything in it, and takes [no touches](#touch-and-scrolling). Ignored on [the screen](#the-screen) |
@@ -109,7 +109,7 @@ lv.box(card, { w: "100%", h: 1, bg: "#808080" });   // a line as wide as the tex
 
 - **With `flex`, a `gap` still counts for such a child**, and so does what it needs in the other direction. In a row that wraps, how many lines the parent makes room for is worked out without it.
 - **It can stick out.** In a row of a 40 pixel box and one with `w: "50%"`, the row is 40 wide and the second one 20, which starts where the row ends. Give the row a `w` if both are to be in it.
-- **If all children are in percent there is nothing to be a part of**, and they are 0 wide, or a part of the gaps between them. That is a box that shows nothing: `lv.box(scr, { flex: "row" })` with two labels of `w: "50%"` needs a `w` of its own.
+- **If all children are in percent there is nothing to be a part of**, and they are 0 wide, or a part of the gaps between them. That is a box that shows nothing: `lv.box(scr, { flex: "row" })` with two labels of `w: "50%"` needs a `w` of its own. [`tools/check-js-api.mjs`](../tools/check-js-api.mjs) warns about one, an `lv.box` or an `lv.obj` with `"content"`, where the file shows the box, all that is in it, and nothing that could give either another size: no spread, no size in a variable, no `{…}` child, component, `ref` or event handler, and no widget that is handed to another function. A line that means it opts out with a `// check-js-api: percentage of nothing on purpose` comment.
 
 Firmware older than this rule hangs on many of these, for good and with the screen as it was, until the board is reset.
 
@@ -121,6 +121,8 @@ Firmware older than this rule hangs on many of these, for good and with the scre
 const lines = lv.box(lv.screen(), { w: "100%", h: 100, flex: "column", gap: 4, scroll: true, clickable: true });
 for (let i = 1; i <= 20; i++) lv.label(lines, { text: "Line " + i });
 ```
+
+[`tools/check-js-api.mjs`](../tools/check-js-api.mjs) warns about a `<box>` and an `lv.box()` that are made with `scroll: true` and without `clickable: true`. It is a warning and no error, because a box of buttons may do without, and because a script can make the box clickable later: the check sees that in a chain and in a `.set()` on [a widget it can follow](#widget-methods), and says nothing if there is a spread or a `clickable` that it cannot work out. A line that means it opts out with a `// check-js-api: scroll without clickable on purpose` comment.
 
 On firmware older than these, `lv.box` is not there, so calling it throws a `TypeError`, and `bg: "none"` and `bg: "theme"` are black.
 
@@ -237,7 +239,8 @@ It is for what a person operates: a button, a row of a list, a slider, a switch,
 - **A touch stops there.** What is behind a disabled widget does not get it, unlike one with `clickable: false`.
 - **A finger that is on it when it is disabled** [is let go of](#touch-and-scrolling).
 - **An open dropdown closes**, without a `"cancel"`, since a script did it.
-- **A disabled textarea takes nothing from a keyboard** that has it as its [target](#widget-methods). The keyboard still raises its own events, and its tick key and the one to leave still raise `"ready"` and `"cancel"` on the field too. A tap on the field may still show its cursor, and a drag still scrolls a text that does not fit, which the field raises no event for.
+- **A disabled textarea takes nothing from a keyboard** that has it as its [target](#widget-methods). The keyboard still raises its own events, and its tick key and the one to leave still raise `"ready"` and `"cancel"` on the field too. A tap on the field may still show its cursor.
+- **A drag does not scroll it**: not the text of a textarea that does not fit, and not what is in a button that was given `scroll: true`. It scrolls what the widget is in, if that can be scrolled. A `scroll` that was there, or is set in the meantime, counts again with `disabled: false`. It shows no scrollbar either, so a disabled field with more text than fits gives no sign of the rest. On firmware older than this rule a drag scrolls a disabled widget, without an event.
 
 ### How wide a range can be
 
@@ -604,7 +607,7 @@ A widget that is not clickable raises no `"press"`, `"pressing"`, `"longpress"`,
 
 **Taking touch away ends the press in progress.** When a widget under a finger gets `clickable: false`, `hidden: true` or `disabled: true`, when something it is in is hidden, or when an arc loses its knob, the press is over there and then. The widget raises nothing more for it but [the `"release"`](#one-release-for-each-press) when the finger lifts, neither a `"pressing"` nor a `"click"` nor a `"change"`, its value stays what it was, and the finger is ignored by everything until it is lifted and put down again. It makes no difference whether the prop comes from a handler of the widget, from another widget's, from a timer or from a render, or whether it is put back at once: `w.set({ clickable: false }).set({ clickable: true })` is how to let go of a finger. Other handlers of the event that is being handled still run. A row that is picked in a dropdown is the one case with something left to hear: its `"cancel"` comes first, after the finger has lifted, and the `"change"` that belongs to the pick follows even if the `"cancel"` handler took touch away.
 
-A finger on a dropdown's open list counts as one on the dropdown, and one on a tab button, or swiping the pages, as one on the tabview. A swipe that ends this way goes back to the page it started from. `scroll: false` does the same to a finger that is scrolling that very widget: it stops where it is, or at the edge if it was pulled past it, and what the finger was put down on raises nothing more but its `"release"`.
+A finger on a dropdown's open list counts as one on the dropdown, and one on a tab button, or swiping the pages, as one on the tabview. A swipe that ends this way goes back to the page it started from. `scroll: false` does the same to a finger that is scrolling that very widget, and so does `disabled: true` if the finger came down on something in it: it stops where it is, or at the edge if it was pulled past it, and what the finger was put down on raises nothing more but its `"release"`.
 
 A `disabled` widget takes no touches either, but [keeps them from what is behind it](#disabled).
 

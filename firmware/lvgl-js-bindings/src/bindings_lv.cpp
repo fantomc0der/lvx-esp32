@@ -1443,11 +1443,13 @@ static void part_set_color(lv_obj_t *obj, lv_style_selector_t part, lv_style_pro
   part_set_style(obj, part, prop, color.theme, v);
 }
 
+// "none" is nothing but the opacity. The color is the theme's again, so that no other one is
+// there for a background that shows.
 static void set_background(lv_obj_t *obj, const Themed<Fill> &bg) {
   lv_style_value_t v = {};
   v.num = bg.v.none ? LV_OPA_TRANSP : LV_OPA_COVER;
   part_set_style(obj, LV_PART_MAIN, LV_STYLE_BG_OPA, bg.theme, v);
-  part_set_color(obj, LV_PART_MAIN, LV_STYLE_BG_COLOR, {bg.theme, bg.v.color});
+  part_set_color(obj, LV_PART_MAIN, LV_STYLE_BG_COLOR, {bg.theme || bg.v.none, bg.v.color});
 }
 
 // More than a panel is wide, and far from where the sum over many children would not fit in
@@ -1577,10 +1579,15 @@ static const lv_style_const_prop_t kDisabledProps[] = {
 };
 static LV_STYLE_CONST_INIT(kDisabled, kDisabledProps);
 
-// LVGL sends a widget in this state nothing that a finger does. The list of a dropdown is a
-// widget of its own, which would still take one, so it closes. No "cancel" comes of that: it
-// is a script that closed it.
+// LVGL sends a widget in this state nothing that a finger does, and scrolls it all the same.
+// So it is left no direction to scroll in, which the layer uses for nothing else: the flag is
+// the script's own `scroll`, and holds again once the widget is enabled. The list of a
+// dropdown is a widget of its own, which would still take a finger, so it closes. No "cancel"
+// comes of that: it is a script that closed it.
 static void set_disabled(lv_obj_t *obj, bool disabled) {
+  // LVGL takes memory for the widget before it looks whether the direction is another.
+  const lv_dir_t ways = disabled ? LV_DIR_NONE : LV_DIR_ALL;
+  if (lv_obj_get_scroll_dir(obj) != ways) lv_obj_set_scroll_dir(obj, ways);
   if (!disabled) {
     lv_obj_remove_state(obj, LV_STATE_DISABLED);
     return;
@@ -1688,8 +1695,9 @@ void jsvm_end_press(lv_indev_t *in) {
 // Ends the presses that these props of obj, already applied, are to stop.
 static void end_presses(lv_obj_t *obj, const Prop<bool> &hide, const Prop<bool> &clickable, const Prop<bool> &knob,
                         const Prop<bool> &scroll, const Prop<bool> &disabled) {
-  const bool hidden = hide.given && hide.v, held = scroll.given && !scroll.v;
-  const bool untouchable = (clickable.given && !clickable.v) || (knob.given && !knob.v) || (disabled.given && disabled.v);
+  const bool hidden = hide.given && hide.v, off = disabled.given && disabled.v;
+  const bool untouchable = (clickable.given && !clickable.v) || (knob.given && !knob.v) || off;
+  const bool held = (scroll.given && !scroll.v) || off;
   for (lv_indev_t *in = lv_indev_get_next(nullptr); in; in = lv_indev_get_next(in)) {
     lv_obj_t *on = in->pointer.act_obj, *scrolled = in->pointer.scroll_obj;
     if (!on) continue;

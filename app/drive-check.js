@@ -68,3 +68,8 @@ for (let i = 1; i <= 12; i++) {
   lv.label(row, { w: "45%", text: i % 2 ? "Focus" : "Long break" });
   lv.label(row, { w: "30%", textAlign: "right", fixedDigits: true, text: i % 2 ? "11:11" : "0:00" });
 }
+
+// A text that does not fit, which stands at its end, where the cursor is.
+const sixth = tabs.addTab("Field").set({ pad: 0, scroll: false });
+const field = lv.textarea(sixth, { x: 8, y: 6, w: 200, h: 90, disabled: true, value: "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12" });
+listen(field, "field", ...TOUCH, "change");

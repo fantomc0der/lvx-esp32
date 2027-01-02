@@ -7,7 +7,7 @@
 # does for a person. Then it goes through the launcher to the Vitals app, which has to be
 # in /apps, and back by the firmware's corner button. It ends with
 #
-#   DRIVECHECK 80 passed, 0 failed
+#   DRIVECHECK 86 passed, 0 failed
 #
 # The exit code is 0 if none failed and 1 otherwise, or push.ps1's when the push failed.
 #
@@ -303,6 +303,34 @@ try {
     Assert-Board 'a drag that starts on a column scrolls the list' ($list.beyond[1] -ge 60) "$($list.beyond)"
     $heard = Ask 'take()'
     Assert-Board 'and is no click' ($heard -cnotmatch 'click') $heard
+
+    # ---- a field that is disabled, and then not
+    $tab = Find-Widget { $_.kind -eq 'button' -and $_.part -and $_.text -eq 'Field' }
+    Touch "tap $(Center $tab)"
+    Start-Sleep -Milliseconds 700
+    $null = Ask 'take()'
+    $field = Find-Widget { $_.kind -eq 'textarea' }
+    Assert-Board 'a disabled field has more text above' ($field.disabled -and $field.beyond[1] -gt 80) "$($field.disabled) $($field.beyond)"
+    $at = "$($field.beyond)"
+    # What is seen with the finger still down, since a field goes back to its cursor after.
+    function Drag-Field {
+        Touch "down $($field.x + 60) $($field.y + 15)"
+        foreach ($y in 30, 45, 60, 75) { Touch "move $($field.x + 60) $($field.y + $y)" }
+        $seen = Find-Widget { $_.kind -eq 'textarea' }
+        Touch 'up'
+        Start-Sleep -Milliseconds 1200
+        return $seen
+    }
+    foreach ($order in 'field', 'field.set({ scroll: false }).set({ scroll: true })') {
+        $null = Ask $order
+        Assert-Equal "a drag leaves it where it is, after $order" "$((Drag-Field).beyond)" $at
+    }
+    Assert-Equal 'and is not heard' (Ask 'take()') ''
+    $null = Ask 'field.set({ disabled: false })'
+    Start-Sleep -Milliseconds 700
+    $seen = Drag-Field
+    Assert-Board 'once it is enabled a drag scrolls it' (-not $seen.disabled -and $seen.beyond[1] -lt $field.beyond[1] - 30) "$($seen.beyond), from $at"
+    Assert-Equal 'which it hears' (Ask 'take()') 'field:press field:release'
 
     # ---- a dial at -32768, LVGL's mark for one that was given no value
     $tab = Find-Widget { $_.kind -eq 'button' -and $_.part -and $_.text -eq 'Turn' }

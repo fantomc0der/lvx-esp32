@@ -1533,6 +1533,35 @@ void a_part_given_back_to_the_theme_has_no_style_left() {
   host_settle();
 }
 
+// "none" is the opacity and nothing else, so that whatever shows a background again shows the
+// theme's. No prop does that to a background alone, so it is set here.
+void a_background_of_none_has_no_color() {
+  lv_display_set_flush_cb(lv_display_get_default(), flush_to_panel);
+  for (const char *make : {"lv.obj(s, { w: 100, h: 60 })", "lv.button(s, { w: 100, h: 60 })", "lv.textarea(s, { w: 100, h: 60 })"}) {
+    Panel plain;
+    for (const char *then : {"", ".set({ bg: 'none' })", ".set({ bg: '#ff8800' }).set({ bg: 'none' })", ".set({ bg: 'none' }).set({ bg: 'none' })"}) {
+      const std::string name = std::string("bg none: ") + make + then;
+      run_script((std::string("const s = lv.screen(); ") + make + then).c_str());
+      lv_obj_t *w = on_screen(0);
+      lv_style_value_t v;
+      if (*then) {
+        check((name + ", no color of its own").c_str(),
+              lv_obj_get_local_style_prop(w, LV_STYLE_BG_COLOR, &v, LV_PART_MAIN) != LV_STYLE_RES_FOUND);
+        check((name + ", is transparent").c_str(),
+              lv_obj_get_local_style_prop(w, LV_STYLE_BG_OPA, &v, LV_PART_MAIN) == LV_STYLE_RES_FOUND && v.num == LV_OPA_TRANSP);
+        lv_refr_now(nullptr);
+        check((name + ", looks different").c_str(), g_panel != plain);
+      }
+      lv_obj_set_style_bg_opa(w, LV_OPA_COVER, LV_PART_MAIN);
+      lv_refr_now(nullptr);
+      if (!*then) plain = g_panel;
+      check((name + ", and with an opacity it looks as the theme has it").c_str(), g_panel == plain);
+      jsvm_stop();
+      host_settle();
+    }
+  }
+}
+
 // How wide the line of an arc or a spinner is for what a script gives. tools/test-lv-mock.mjs
 // tries the same rows on the mock.
 void an_arcs_width_is_held_to_what_can_be_drawn() {
@@ -2630,7 +2659,7 @@ std::string state_of(lv_obj_t *w) {
     for (int32_t n : all) text += " " + std::to_string(n);
     return text;
   };
-  std::string out = "flags " + std::to_string(w->flags) + ", flex " + flex_of(w) + " " + placed_by(w);
+  std::string out = "flags " + std::to_string(w->flags) + ", scroll directions " + std::to_string(lv_obj_get_scroll_dir(w)) + ", flex " + flex_of(w) + " " + placed_by(w);
   // LVGL puts a widget with no align where it puts one at the top left, and a script has no
   // name for having none. Where it stands is there too, to show that the two come to the same.
   const lv_align_t align = lv_obj_get_style_align(w, LV_PART_MAIN);
@@ -4340,6 +4369,7 @@ int main() {
   a_part_is_drawn_in_its_color();
   a_switch_that_is_turning_on_takes_a_color();
   a_part_given_back_to_the_theme_has_no_style_left();
+  a_background_of_none_has_no_color();
   an_arcs_width_is_held_to_what_can_be_drawn();
   gap_and_opacity_are_held_to_what_can_be_drawn();
   edges_and_corners_are_held_to_what_can_be_drawn();
