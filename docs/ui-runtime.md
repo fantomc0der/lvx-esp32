@@ -35,7 +35,7 @@ node tools/build-app.mjs counter     # app/src/counter.jsx -> app/apps/counter.j
 .\push.ps1 app\apps\counter.js
 ```
 
-[`app/src/tasks.jsx`](../app/src/tasks.jsx) is the worked example, and deliberately covers what a counter does not: a keyed list that reorders on every toggle, storage as an effect, and a panel that replaces the screen from inside a click handler.
+[`app/src/tasks.jsx`](../app/src/tasks.jsx) is the worked example, and deliberately covers what a counter does not: a keyed list that reorders on every toggle, storage as an effect, and a panel that replaces the screen from inside a click handler. For several screens sharing one piece of state, read [Focus](../examples/focus/README.md), one of the [examples](../examples/README.md) that are built with this layer but do not ship on the card.
 
 ## What it buys
 
@@ -391,7 +391,7 @@ What is to be written is kept in a ref, because a cleanup sees the state of the 
 The board parses plain ES2023, so JSX has to be gone before a script is pushed. [`tools/build-app.mjs`](../tools/build-app.mjs) does the transform and the bundling, with no dependencies — CI here runs `node --check` and a couple of scripts, and adding an npm tree to keep that working was not worth it.
 
 ```powershell
-node tools/build-app.mjs             # every app/src/*.jsx
+node tools/build-app.mjs             # every app/src/*.jsx and examples/<name>/<name>.jsx
 node tools/build-app.mjs tasks       # just one
 node tools/build-app.mjs --check     # fail if a committed output is stale (CI runs this)
 ```

@@ -33,7 +33,7 @@ jobs:
 
       - name: Syntax-check every script
         run: |
-          for f in $(find app -name '*.js'); do
+          for f in $(find app examples -name '*.js'); do
             node --check "$f" || exit 1
             echo "ok  $f"
           done
@@ -70,13 +70,20 @@ jobs:
         run: node tools/test-parity.mjs
 
       # app/apps/*.js is generated from app/src/*.jsx and committed, because it
-      # is what the card holds. A source edit without a rebuild would otherwise
+      # is what the card holds, and each example's .js likewise from the .jsx
+      # beside it. A source edit without a rebuild would otherwise
       # ship the old app.
       - name: Check the built apps match their sources
         run: node tools/build-app.mjs --check
 
       - name: Test the build's line-length limit and what it does to the runtime
         run: node tools/test-build-app.mjs
+
+      # An example carries its own tests, since it has no pre-port original to
+      # compare against. Matching by name means a new example's test runs here
+      # as soon as it exists.
+      - name: Test the examples
+        run: node --test "examples/*/*.test.mjs"
 
       # Against a fake board that prints the firmware's own lines, read out of its
       # source, so it also fails when one of them changes into something push.ps1

@@ -276,6 +276,7 @@ try {
 
     Test-Push 'what the board says during the upload is read as it comes' @{ upload = { "chat`n" }; write = { param($b) if ($b.Out) { "unread`n" }; Say wrote 1 $b.Dest } } 0 'chat', 'verified: ' $Whole @{} 'unread'
     Test-Push 'a path with regex characters in it' @{} 0 'verified: ' $Whole @{ Dest = '/apps/x+(1).js' }
+    Test-Push 'an example''s built .js goes to /apps under its own name' @{} 0 '[js] /apps/focus.js: eval ok', 'verified: ' $Whole @{ Path = (Join-Path $Repo 'examples/focus/focus.js'); Dest = '' }
 
     # ---- -Until
     $after = @{ after = { param($b) $b.Quiet = 50; "PASS one`r`n", "TEST 2 passed`r`n" } }
