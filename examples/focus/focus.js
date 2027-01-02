@@ -850,10 +850,10 @@ console.log("focus: up, " + brief(store.get(), sys.uptime()));
 }
 const {h, Fragment, render, useState, useReducer, useEffect, useRef, useMemo, useCallback, useInterval} = (function () {
 const HOST_TAGS = ["obj", "button", "label", "slider", "switch", "arc", "list", "chart", "tabview", "textarea", "keyboard", "bar", "checkbox",
-"roller", "dropdown", "spinner", "led", "box"]; const PARENT_MADE = { row: "list", tab: "tabview" }; const FIXED_ORDER = { tabview: true };
+"roller", "dropdown", "spinner", "led", "box"]; const PARENT_MADE = { __proto__: null, row: "list", tab: "tabview" }; const FIXED_ORDER = { tabview: true };
 const ASKED = { tabview: true, tab: true }; const TEXT_PROP = { label: true, button: true, row: true, checkbox: true }; const PLACEHOLDER = { label: true, checkbox: true };
-const EVENTS = { onClick: "click", onChange: "change", onPress: "press", onPressing: "pressing",
-onLongPress: "longpress", onRelease: "release", onReady: "ready", onCancel: "cancel", }; const CREATE_ONLY = { seriesColor: true, name: true };
+const EVENTS = { __proto__: null, onClick: "click", onChange: "change", onPress: "press", onPressing: "pressing",
+onLongPress: "longpress", onRelease: "release", onReady: "ready", onCancel: "cancel", }; const CREATE_ONLY = { __proto__: null, seriesColor: true, name: true };
 const RESET = { __proto__: null, hidden: false, scroll: true, clickable: true, knob: true, flex: "none", flexAlign: "start", password: false, oneLine: false, infinite: false,
 maxLength: 0, brightness: 255, range: [0, 100], rotation: 0, angles: [135, 45], points: 10, divs: [3, 5], duration: 1000, sweep: 200, x: 0, y: 0, align: "top-left",
 indicatorColor: "theme", knobColor: "theme", arcWidth: "theme", trackColor: "theme", bg: "theme", opacity: "theme", gap: "theme", textAlign: "theme",
@@ -862,11 +862,12 @@ divs: true, indicatorColor: true, knobColor: true, arcWidth: true, trackColor: t
 scroll: { button: true, row: true, slider: true, bar: true, switch: true, arc: true, spinner: true, checkbox: true, roller: true, box: true },
 clickable: { label: true, spinner: true, box: true }, }; const MADE_FLEX = { list: "column", tabview: "column", row: "row" }; const MADE_ALIGN = { keyboard: "bottom-mid" };
 const INPUT = { slider: true, switch: true, arc: true, checkbox: true, roller: true, dropdown: true, textarea: true, tabview: true };
-const NOT_A_PROP = { key: true, ref: true, children: true, defaultValue: true }; const AS_TEXT = { text: true, placeholder: true };
-const NOT_IN_CREATE = { ...NOT_A_PROP, ...EVENTS, ...AS_TEXT }; const EVENT_PROPS = []; for (const prop in EVENTS) EVENT_PROPS.push(prop); const PLAIN = {}.__proto__;
-function h(type, props, ...kids) { let p; if (props && props.__proto__ === PLAIN) p = { ...props }; else { p = {}; for (const k in props) p[k] = props[k]; }
-if (kids.length) p.children = kids.length === 1 ? kids[0] : kids; return { type, key: p.key === undefined || p.key === null ? null : String(p.key), props: p,
-kids: p.children === undefined ? [] : flatten(p.children), }; } function Fragment(props) { return props.children; } function flatten(kids, out) { out = out || [];
+const NOT_A_PROP = { __proto__: null, key: true, ref: true, children: true, defaultValue: true }; const AS_TEXT = { __proto__: null, text: true, placeholder: true };
+const NOT_IN_CREATE = { __proto__: null, ...NOT_A_PROP, ...EVENTS, ...AS_TEXT }; const EVENT_PROPS = []; for (const prop in EVENTS) EVENT_PROPS.push(prop);
+const PLAIN = {}.__proto__; const ownNames = Object.keys; function h(type, props, ...kids) { let p; if (props && props.__proto__ === PLAIN) p = { ...props }; else { p = {};
+for (const k in props) p[k] = props[k]; } if (kids.length) p.children = kids.length === 1 ? kids[0] : kids; return { type,
+key: p.key === undefined || p.key === null ? null : String(p.key), props: p, kids: p.children === undefined ? [] : flatten(p.children), }; }
+function Fragment(props) { return props.children; } function flatten(kids, out) { out = out || [];
 if (kids === undefined || kids === null || kids === false || kids === true) return out; if (!Array.isArray(kids)) { out.push(kids); return out; }
 for (let i = 0; i < kids.length; i++) { const k = kids[i]; if (k === undefined || k === null || k === false || k === true) continue; if (Array.isArray(k)) flatten(k, out);
 else out.push(k); } return out; } const isText = v => typeof v === "string" || typeof v === "number";
@@ -910,13 +911,14 @@ function mount(vnode, box, owner) { room(); if (isText(vnode)) { const inst = mo
 if (typeof vnode.type === "function") { const inst = { kind: "comp", vnode, fn: vnode.type, key: vnode.key, hooks: [],
 pending: [], asked: 0, kids: [], repeats: false, box, owner, dirty: false, mounted: false, gone: false, round: -1 }; making[making.length] = inst; try { renderComponent(inst);
 } catch (e) { making.length--; unmount(inst); throw e; } making.length--; return inst; } return mountHost(vnode, box, owner); } function createProps(inst, props, text) {
-const create = { __proto__: null }, tag = inst.tag; for (const k in props) { const out = NOT_IN_CREATE[k]; if (out) { if (out !== true) inst.unbound = true; continue; }
-if (has(props, k)) create[k] = props[k]; } if (INPUT[tag]) { inst.unbound = true; if (create.value == null) create.value = props.defaultValue; }
-if (text !== null) create.text = text; else if (PLACEHOLDER[tag]) create.text = ""; if (!noText(props.placeholder)) create.placeholder = String(props.placeholder); return create; }
-function mountHost(vnode, box, owner) { const props = vnode.props; const inst = { kind: "host", vnode, key: vnode.key, tag: vnode.type, box, owner,
-kids: [], repeats: false, handlers: {}, bound: {}, unbound: false, given: -1, ref: null, autoLabel: false, touched: false, gone: true }; making[making.length] = inst; try {
-const text = textOf(vnode); const create = createProps(inst, props, text); if (create.options) create.options = rowsOf(create.options); make(inst, create); if (!working.over) {
-if (inst.unbound) bindEvents(inst, props); if (props.ref) moveRef(inst, props.ref); } if (text === null) { inst.repeats = checkKeys(vnode.kids, inst);
+const create = { __proto__: null }, tag = inst.tag; let given = 0; for (const k in props) { if (props[k] !== PLAIN[k]) given++; const out = NOT_IN_CREATE[k]; if (out) {
+if (out !== true) inst.unbound = true; continue; } if (has(props, k)) create[k] = props[k]; } inst.given = given; if (INPUT[tag]) { inst.unbound = true;
+if (create.value == null) create.value = props.defaultValue; } if (text !== null) create.text = text; else if (PLACEHOLDER[tag]) create.text = "";
+if (!noText(props.placeholder)) create.placeholder = String(props.placeholder); return create; } function mountHost(vnode, box, owner) { const props = vnode.props;
+const inst = { kind: "host", vnode, key: vnode.key, tag: vnode.type, box, owner, kids: [], repeats: false, handlers: {}, bound: {}, unbound: false, given: -1,
+ref: null, autoLabel: false, touched: false, gone: true }; making[making.length] = inst; try { const text = textOf(vnode); const create = createProps(inst, props, text);
+if (create.options) create.options = rowsOf(create.options); make(inst, create); if (!working.over) { if (inst.unbound) bindEvents(inst, props);
+if (props.ref) moveRef(inst, props.ref); } if (text === null) { inst.repeats = checkKeys(vnode.kids, inst);
 for (const k of vnode.kids) if (!working.over) inst.kids.push(mount(k, inst.w, inst)); } } catch (e) { making.length--; unmount(inst); throw e; } making.length--; return inst; }
 function make(inst, create) { const { tag, owner } = inst, holder = PARENT_MADE[tag]; if (holder && owner.tag !== holder)
 throw new Error("<" + tag + "> must be a direct child of <" + holder + ">"); if (!holder && HOST_TAGS.indexOf(tag) < 0) throw new Error("unknown element <" + tag + ">");
@@ -960,20 +962,21 @@ if (bound) inst.unbound = false; else bindEvents(inst, props); } function textOf
 if (typeof given === "string") return given; if (!noText(given)) return String(given); if (!vnode.kids.length) return vnode.type === "row" ? "" : null;
 if (!vnode.kids.every(isText)) return null; return vnode.kids.join(""); } function madeWith(k, tag, props) {
 if (k === "flex") return MADE_FLEX[tag] || (has(props, "flexAlign") ? "row" : RESET.flex); if (k === "align") return MADE_ALIGN[tag] || RESET.align;
-return MADE_WITHOUT[k] && MADE_WITHOUT[k][tag] ? false : RESET[k]; } function diffProps(inst, newVnode, text) {
-const oldVnode = inst.vnode, oldProps = oldVnode.props, newProps = newVnode.props; const patchProps = { __proto__: null }; let any = false, given = 0, added = 0, lost = false;
-if (oldProps === newProps) inst.unbound = true; for (const k in newProps) { const v = newProps[k], was = oldProps[k]; if (v !== PLAIN[k]) given++;
-if (v === was && typeof v !== "function") continue; if (was === PLAIN[k] && v !== was) added++; if (EVENTS[k]) { if (inst.handlers[k] !== v) inst.unbound = true; continue; }
-if (NOT_A_PROP[k] || CREATE_ONLY[k] || AS_TEXT[k]) continue; if (!has(newProps, k)) { lost = true; continue; } if (eq(v, was)) continue; if (k === "value" && INPUT[inst.tag]) {
-inst.touched = false; if (!inst.bound.onChange) inst.unbound = true; if (shows(inst.w, v)) continue; } patchProps[k] = v; any = true; } if (lost || given - added !== inst.given) {
+return MADE_WITHOUT[k] && MADE_WITHOUT[k][tag] ? false : RESET[k]; } function namesOf(props) { if (props.__proto__ === PLAIN) return ownNames(props); const names = [];
+for (const k in props) names.push(k); return names; } function diffProps(inst, newVnode, text) { const oldVnode = inst.vnode, oldProps = oldVnode.props, newProps = newVnode.props;
+let patchProps = null, given = 0, added = 0, lost = false; if (oldProps === newProps) inst.unbound = true; const names = namesOf(newProps); for (let i = 0; i < names.length; i++) {
+const k = names[i], v = newProps[k], was = oldProps[k]; if (v !== PLAIN[k]) given++; if (v === was && typeof v !== "function") continue; if (was === PLAIN[k] && v !== was) added++;
+if (EVENTS[k]) { if (inst.handlers[k] !== v) inst.unbound = true; continue; } if (NOT_A_PROP[k] || CREATE_ONLY[k] || AS_TEXT[k]) continue;
+if (!has(newProps, k)) { lost = true; continue; } if (eq(v, was)) continue; if (k === "value" && INPUT[inst.tag]) { inst.touched = false;
+if (!inst.bound.onChange) inst.unbound = true; if (shows(inst.w, v)) continue; } (patchProps ||= { __proto__: null })[k] = v; } if (lost || given - added !== inst.given) {
 for (const k in oldProps) { if (EVENTS[k]) inst.unbound = true; if (NOT_A_PROP[k] || EVENTS[k] || CREATE_ONLY[k]) continue;
-if (has(newProps, k) || !has(oldProps, k) || !(k in RESET)) continue; patchProps[k] = madeWith(k, inst.tag, newProps); any = true; } } if (working.over) return;
-if (patchProps.flexAlign != null && !has(newProps, "flex")) patchProps.flex = madeWith("flex", inst.tag, newProps);
+if (has(newProps, k) || !has(oldProps, k) || !(k in RESET)) continue; (patchProps ||= { __proto__: null })[k] = madeWith(k, inst.tag, newProps); } } if (working.over) return;
+if (patchProps) { if (patchProps.flexAlign != null && !has(newProps, "flex")) patchProps.flex = madeWith("flex", inst.tag, newProps);
 if (patchProps.options) patchProps.options = rowsOf(patchProps.options); if ((patchProps.options != null || patchProps.range != null) && newProps.value != null)
 patchProps.value = newProps.value; if ((patchProps.maxLength != null || patchProps.oneLine != null) && newProps.value != null && !shows(inst.w, newProps.value))
-patchProps.value = newProps.value; const fromApp = any; const oldText = textOf(oldVnode); const bare = inst.tag === "row" && text === null && oldText !== null;
-if (text !== oldText) { patchProps.text = text || ""; any = true; } if (newProps.placeholder !== oldProps.placeholder && hintOf(newProps) !== hintOf(oldProps)) {
-patchProps.placeholder = hintOf(newProps) || ""; any = true; } if (any) untilOver(() => inst.w.set(fromApp ? guard(patchProps) : patchProps));
+patchProps.value = newProps.value; } const fromApp = patchProps !== null; const oldText = textOf(oldVnode); const bare = inst.tag === "row" && text === null && oldText !== null;
+if (text !== oldText) (patchProps ||= { __proto__: null }).text = text || ""; if (newProps.placeholder !== oldProps.placeholder && hintOf(newProps) !== hintOf(oldProps)) {
+(patchProps ||= { __proto__: null }).placeholder = hintOf(newProps) || ""; } if (patchProps) untilOver(() => inst.w.set(fromApp ? guard(patchProps) : patchProps));
 if (bare) untilOver(() => inst.w.clean()); if (working.over) return; inst.vnode = newVnode; inst.given = given; } function eq(a, b) { if (Object.is(a, b)) return true;
 if (Array.isArray(a) && Array.isArray(b)) { if (a.length !== b.length) return false; for (let i = 0; i < a.length; i++) if (!Object.is(a[i], b[i])) return false; return true; }
 return false; } function compatible(inst, vnode) { if (isText(vnode)) return inst.kind === "host" && inst.autoLabel;
