@@ -268,9 +268,10 @@ void a_call_inside_another_without_memory_for_its_props() {
     // The outer call writes a w of its own over the inner one's, and no y.
     const full = [inSet, inMaker, at()];
     label.set(sets);
+    const both = [inSet, at()];
     label.set(props);
-    console.log("got=" + [full, inSet, at(), lv.label(screen).index()].join(" "));
-  )JS", "got=threw,threw,3,0,50 set 3,9,40 2");
+    console.log("got=" + [full, both, at(), lv.label(screen).index()].join(" "));
+  )JS", "got=threw,threw,3,0,50 set,3,9,50 3,9,40 2");
 }
 
 // The first read of a prop makes its name into an atom. Without memory for it the prop cannot be
@@ -294,6 +295,9 @@ void a_prop_whose_name_has_no_memory() {
 // What reading the props asks the allocator for, which under ASan hears of every block that the
 // engine takes. A name that is made into an atom for each read is a block or two for each, and
 // so is any other waste of that sort. The script names no prop, so that it holds no atom of one.
+//
+// And how often it has the engine look for a name, which takes no memory while the atom of that
+// name is held, but far longer than the property itself.
 void reading_props_takes_no_memory() {
   const bool there = run_script(R"JS(
     const screen = lv.screen(), empty = {}, kinds = {};
@@ -309,20 +313,29 @@ void reading_props_takes_no_memory() {
     sys.gc();
   )JS");
   check("props: a script with one widget of every kind", there);
+  struct Asked { long blocks, names; };
   const auto asked_for = [](const std::string &what, const std::string &kind, int times) {
-    const size_t before = host_heap_allocations();
-    jsvm_repl_line(("go('" + what + "', '" + kind + "', " + std::to_string(times) + ")").c_str());
-    return static_cast<long>(host_heap_allocations() - before);
+    const std::string line = "go('" + what + "', '" + kind + "', " + std::to_string(times) + ")";
+    const size_t mark = host_serial_mark(), blocks = host_heap_allocations(), names = host_names_looked_for();
+    jsvm_repl_line(line.c_str());
+    const Asked asked = {static_cast<long>(host_heap_allocations() - blocks), static_cast<long>(host_names_looked_for() - names)};
+    // One that throws does so the first time, and then asks for as much whatever `times` is.
+    const std::string said = host_serial_since(mark);
+    if (said != "[repl] undefined\n") bad(("props: " + line + " runs to its end").c_str(), said);
+    return asked;
+  };
+  const auto no_more = [](const std::string &name, Asked more, Asked less) {
+    check_eq((name + " no memory").c_str(), more.blocks - less.blocks, 0);
+    check_eq((name + " no look for a name").c_str(), more.names - less.names, 0);
   };
   const size_t mark = host_serial_mark();
   jsvm_repl_line("Object.keys(kinds).join(' ') + ' .'");
   std::istringstream kinds(host_serial_since(mark).substr(strlen("[repl] ")));
   int seen = 0;
   for (std::string kind; kinds >> kind && kind != "."; seen++) {
-    check_eq(("props: a .set() of nothing takes no memory, " + kind).c_str(),
-             asked_for("set", kind, 9) - asked_for("set", kind, 1), 0);
+    no_more("props: " + kind + ", a .set() of nothing takes", asked_for("set", kind, 9), asked_for("set", kind, 1));
     if (kind != "row")
-      check_eq(("props: nor do a maker's, " + kind).c_str(), asked_for("made", kind, 2) - asked_for("bare", kind, 2), 0);
+      no_more("props: " + kind + ", a maker's take", asked_for("made", kind, 2), asked_for("bare", kind, 2));
   }
   check_eq("props: that was every kind, and a list's row", seen, 19);
   jsvm_stop();

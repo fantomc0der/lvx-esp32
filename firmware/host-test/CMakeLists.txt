@@ -193,9 +193,10 @@ foreach(lib host_bindings host_bindings_wifi host_bindings_heap host_bindings_ar
   target_compile_options(${lib} PRIVATE -U_FORTIFY_SOURCE)
   # As in the Arduino core. PRIVATE, so that a suite sees what write_file.h does without it.
   target_compile_definitions(${lib} PRIVATE CONFIG_WL_SECTOR_SIZE=4096)
-  # What the layer uses of the engine that can run script: see stubs/script_call_watch.cpp.
+  # What the layer uses of the engine that can run script, and what turns a name into an atom:
+  # see stubs/script_call_watch.cpp.
   foreach(fn NewContext Eval Call ExecutePendingJob GetProperty GetPropertyStr GetPropertyUint32
-          SetPropertyStr SetPropertyUint32 ToCStringLen2 ToInt32 ToInt64 ToFloat64)
+          SetPropertyStr SetPropertyUint32 ToCStringLen2 ToInt32 ToInt64 ToFloat64 NewAtom NewAtomLen)
     target_link_options(${lib} INTERFACE -Wl,--wrap=JS_${fn})
   endforeach()
 endforeach()
