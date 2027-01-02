@@ -249,14 +249,14 @@ void a_full_memory_can_be_said() {
 // or its getter would not be reached, also after calls that threw.
 void a_call_inside_another_without_memory_for_its_props() {
   expect_output("full: a call inside another changes nothing", R"JS(
-    const screen = lv.screen(), label = lv.label(screen, { text: "a", x: 3 }), props = { w: 40 };
-    const tried = [];
-    const attempt = (what, f) => { try { f(); tried.push(what); } catch (e) { tried.push("threw"); } };
-    const sets = { get w() { attempt("set", () => label.set(props)); return 50; } };
-    const makes = { get w() { attempt("made", () => lv.label(screen, props)); return 60; } };
+    const screen = lv.screen(), label = lv.label(screen, { text: "a", x: 3 }), props = { w: 40, y: 9 };
+    // None of this takes memory by itself, so that it runs while there is none.
+    let inSet = "not reached", inMaker = inSet;
+    const sets = { get w() { try { label.set(props); inSet = "set"; } catch (e) { inSet = "threw"; } return 50; } };
+    const makes = { get w() { try { lv.label(screen, props); inMaker = "made"; } catch (e) { inMaker = "threw"; } return 60; } };
     const throws = { get w() { throw 1; } };
-    attempt("a throw", () => label.set(throws));
-    attempt("a throw", () => lv.label(screen, throws));
+    for (const call of [() => label.set(throws), () => lv.label(screen, throws)]) try { call(); } catch (e) {}
+    const at = () => { const { x, y, w } = label.bounds(); return [x, y, w]; };
     let kept = null;
     for (let size = 1 << 20; size >= 1; size >>= 1) {
       try { while (true) { const o = { kept, size: new ArrayBuffer(size) }; kept = o; } } catch (e) {}
@@ -265,11 +265,68 @@ void a_call_inside_another_without_memory_for_its_props() {
     try { lv.label(screen, makes); } catch (e) {}
     kept = null;
     sys.gc();
-    const before = label.bounds().w;
+    // The outer call writes a w of its own over the inner one's, and no y.
+    const full = [inSet, inMaker, at()];
     label.set(sets);
     label.set(props);
-    console.log("got=" + tried.join(", ") + ", " + [before, label.bounds().w, lv.label(screen).index()]);
-  )JS", "got=threw, threw, threw, threw, set, 50,40,2");
+    console.log("got=" + [full, inSet, at(), lv.label(screen).index()].join(" "));
+  )JS", "got=threw,threw,3,0,50 set 3,9,40 2");
+}
+
+// The first read of a prop makes its name into an atom. Without memory for it the prop cannot be
+// looked up, so the call is an error and not one that finds nothing, and the next finds it.
+void a_prop_whose_name_has_no_memory() {
+  expect_output("full: a prop that cannot be looked up is an error", R"JS(
+    const label = lv.label(lv.screen()), props = { w: 40, longMode: "clip" };
+    let said = "nothing", kept = null;
+    for (let size = 1 << 20; size >= 1; size >>= 1) {
+      try { while (true) { const o = { kept, size: new ArrayBuffer(size) }; kept = o; } } catch (e) {}
+    }
+    try { label.set(props); said = "set"; } catch (e) { said = "threw"; }
+    kept = null;
+    sys.gc();
+    const before = label.bounds().w === 40;
+    label.set(props);
+    console.log("got=" + [said, before, label.bounds().w]);
+  )JS", "got=threw,false,40");
+}
+
+// What reading the props asks the allocator for, which under ASan hears of every block that the
+// engine takes. A name that is made into an atom for each read is a block or two for each, and
+// so is any other waste of that sort. The script names no prop, so that it holds no atom of one.
+void reading_props_takes_no_memory() {
+  const bool there = run_script(R"JS(
+    const screen = lv.screen(), empty = {}, kinds = {};
+    for (const kind in lv) if (!["screen", "size", "textWidth", "timer", "symbol"].includes(kind)) kinds[kind] = lv[kind](screen);
+    kinds.row = kinds.list.add("a");
+    const calls = {
+      set: kind => kinds[kind].set(empty),
+      bare: kind => lv[kind](screen),
+      made: kind => lv[kind](screen, empty),
+    };
+    const go = (what, kind, times) => { for (let i = 0; i < times; i++) calls[what](kind); };
+    for (const kind in kinds) { go("set", kind, 2); if (lv[kind]) { go("bare", kind, 2); go("made", kind, 2); } }
+    sys.gc();
+  )JS");
+  check("props: a script with one widget of every kind", there);
+  const auto asked_for = [](const std::string &what, const std::string &kind, int times) {
+    const size_t before = host_heap_allocations();
+    jsvm_repl_line(("go('" + what + "', '" + kind + "', " + std::to_string(times) + ")").c_str());
+    return static_cast<long>(host_heap_allocations() - before);
+  };
+  const size_t mark = host_serial_mark();
+  jsvm_repl_line("Object.keys(kinds).join(' ') + ' .'");
+  std::istringstream kinds(host_serial_since(mark).substr(strlen("[repl] ")));
+  int seen = 0;
+  for (std::string kind; kinds >> kind && kind != "."; seen++) {
+    check_eq(("props: a .set() of nothing takes no memory, " + kind).c_str(),
+             asked_for("set", kind, 9) - asked_for("set", kind, 1), 0);
+    if (kind != "row")
+      check_eq(("props: nor do a maker's, " + kind).c_str(), asked_for("made", kind, 2) - asked_for("bare", kind, 2), 0);
+  }
+  check_eq("props: that was every kind, and a list's row", seen, 19);
+  jsvm_stop();
+  host_settle();
 }
 
 // The example under "Looking for a leak", on the engine and the timers it is written for.
@@ -320,6 +377,8 @@ int main() {
   running_out_is_said();
   a_full_memory_can_be_said();
   a_call_inside_another_without_memory_for_its_props();
+  a_prop_whose_name_has_no_memory();
+  reading_props_takes_no_memory();
   the_recipe_in_the_docs();
 
   const int rc = report("test_memory");

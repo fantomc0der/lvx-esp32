@@ -44,6 +44,10 @@ extern "C" {
 JSContext *__real_JS_NewContext(JSRuntime *);
 JSContext *__wrap_JS_NewContext(JSRuntime *rt) {
   g_script_ran = false;
+  // An atom that the layer does not let go is no leak to ASan, because the engine frees
+  // those that are left with the runtime. This has it name them, and anything else that is
+  // still held then, and abort.
+  JS_SetDumpFlags(rt, JS_ABORT_ON_LEAKS);
   return __real_JS_NewContext(rt);
 }
 
@@ -64,6 +68,12 @@ int __real_JS_ExecutePendingJob(JSRuntime *, JSContext **);
 int __wrap_JS_ExecutePendingJob(JSRuntime *rt, JSContext **ctx) {
   starts_script("JS_ExecutePendingJob()");
   return __real_JS_ExecutePendingJob(rt, ctx);
+}
+
+JSValue __real_JS_GetProperty(JSContext *, JSValueConst, JSAtom);
+JSValue __wrap_JS_GetProperty(JSContext *ctx, JSValueConst obj, JSAtom key) {
+  starts_script("JS_GetProperty()");
+  return __real_JS_GetProperty(ctx, obj, key);
 }
 
 JSValue __real_JS_GetPropertyStr(JSContext *, JSValueConst, const char *);

@@ -232,7 +232,7 @@ jobs:
 
       # --output-on-failure so a sanitizer report reaches the log: the stack
       # trace is the whole value of the job when something breaks.
-      - name: Run the suites under ASan
+      - name: Run the suites
         run: ctest --test-dir firmware/host-test/.build --output-on-failure
 
       # ctest says nothing of a suite that passes, and this is to be seen shrinking.
