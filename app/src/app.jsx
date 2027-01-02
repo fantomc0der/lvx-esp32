@@ -76,8 +76,7 @@ function Launcher() {
   const hold = path => {
     handled.current = true;
     if (pinned === path) {
-      sys.unpin();
-      setPinned(null);
+      if (sys.unpin()) setPinned(null);
     } else if (sys.pin(path)) {
       setPinned(path);
     }

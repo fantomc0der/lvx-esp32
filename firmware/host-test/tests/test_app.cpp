@@ -1260,13 +1260,21 @@ void what_pin_takes() {
     check_eq((name + ", with the reason if it is refused").c_str(), times(mark, row.why ? row.why : "[app] pinned /x"), 1);
     check_eq((name + ", which is not NVS").c_str(), times(mark, "NVS"), 0);
   }
-  const size_t mark = boot(kLauncher, "1;");
-  send("pin /apps/it.js\n");
-  Preferences::host_refuse_open(true);
-  send("pin /apps/other.js\n");
-  Preferences::host_refuse_open(false);
-  check_text("pin: without NVS the one there is stays", jsvm_pinned_app() ? jsvm_pinned_app() : "", "/apps/it.js");
-  check_eq("pin: and that is the reason", times(mark, "[app] pin FAILED (NVS unavailable)\n"), 1);
+  for (void (*refuse)(bool) : {Preferences::host_refuse_open, Preferences::host_refuse}) {
+    const std::string name = refuse == Preferences::host_refuse ? "pin, NVS that is full: " : "pin, NVS that cannot be opened: ";
+    const size_t mark = boot(kLauncher, "1;");
+    send("pin /apps/it.js\n");
+    refuse(true);
+    send("pin /apps/other.js\nunpin\n");
+    jsvm_repl_line("console.log('is=' + [sys.pin('/apps/other.js'), sys.unpin(), sys.pinned()])");
+    refuse(false);
+    check_eq((name + "the reason is given").c_str(), times(mark, "[app] pin FAILED: NVS could not store it\n"), 1);
+    check_eq((name + "and for unpin").c_str(), times(mark, "[app] unpin FAILED: NVS could not clear the pin\n"), 1);
+    check_eq((name + "a script is told, and the pin there is stays").c_str(), times(mark, "is=false,false,/apps/it.js\n"), 1);
+    check_eq((name + "nothing is said to be pinned").c_str(), times(mark, "[app] pinned /apps/other.js\n") + times(mark, "[app] unpinned\n"), 0);
+    send("unpin\nunpin\n");
+    check_eq((name + "then it can be cleared, and there being none is no failure").c_str(), times(mark, "[app] unpinned\n"), 2);
+  }
   jsvm_set_pinned_app(nullptr);
 }
 

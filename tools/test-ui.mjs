@@ -16,7 +16,7 @@ import { readFileSync } from "node:fs";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { transformJsx } from "./jsx.mjs";
-import { makeLv, makeFs, makeSys, MADE_WITHOUT, MADE_FLEX, MADE_ALIGN } from "./lv-mock.mjs";
+import { makeLv, makeFs, makeSys, makeWifi, MADE_WITHOUT, MADE_FLEX, MADE_ALIGN } from "./lv-mock.mjs";
 import { docBlocks } from "./doc-blocks.mjs";
 import { deriveModel } from "./widget-methods.mjs";
 import { derivePropModel } from "./widget-props.mjs";
@@ -6410,6 +6410,48 @@ it("the built weather app says why it shows the default place", async () => {
     eq(await use({ [CONFIG]: config }, fail), { place: "Philadelphia, PA", said: [UNREAD, DEFAULT], left: config }, fail + " fails");
   eq(await use({ [CONFIG]: config }), { place: "Testville", said: ["weather: Testville (1.5, -2.5)"], left: config }, "one that is read");
   eq(await use({}), { place: "Philadelphia, PA", said: [DEFAULT], left: undefined }, "no file is no error");
+});
+
+// A finger on the widget that shows a text: of a row or a button, and not the label in it.
+function press(env, text, event) {
+  const found = [];
+  const look = node => { for (const kid of node.kids) { if (kid.props.text === text) found.push(kid); look(kid); } };
+  look(env.screen);
+  if (!found.length) throw new Error(`nothing says "${text}" in\n${env.dump()}`);
+  env.fire(found[0], event);
+  env.tick();
+}
+
+it("the built wifi app says when a network could not be stored, and does not wait for it", async () => {
+  for (const stored of [true, false]) {
+    const env = makeLv(), { deliver, ...wifi } = makeWifi();
+    if (!stored) wifi.save = () => false;
+    new Function("lv", "sys", "wifi", "console", readFileSync("app/apps/wifi.js", "utf8"))(env.lv, makeSys(), wifi, { log() {}, error: console.error });
+    const turn = async () => { for (let i = 0; i < 3; i++) await settle(); };
+    press(env, "Scan", "click");
+    await turn();
+    deliver();
+    await turn();
+    press(env, "guest   ||", "click");
+    await turn();
+    eq([env.dump().includes("Could not be stored"), env.dump().includes("guest\\n0s")], [!stored, stored], stored ? "stored" : "not stored");
+    if (stored) continue;
+    press(env, "Try again", "click");
+    await turn();
+    eq(env.dump().includes("Choose a network"), true, "and it can be picked again");
+  }
+});
+
+it("the built launcher shows the pin there is when it could not be cleared", async () => {
+  for (const cleared of [true, false]) {
+    const env = makeLv(), sys = makeSys(), fs = makeFs({ "/apps/clock.js": "" });
+    sys.pin("/apps/clock.js");
+    if (!cleared) sys.unpin = () => false;
+    new Function("lv", "sys", "fs", "console", readFileSync("app/app.js", "utf8"))(env.lv, sys, fs, { log() {}, error: console.error });
+    press(env, "Clock", "longpress");
+    for (let i = 0; i < 3; i++) await settle();
+    eq(env.dump().includes("pinned: Clock"), !cleared, cleared ? "cleared" : "not cleared");
+  }
 });
 
 // ---------------------------------------------------------------- run

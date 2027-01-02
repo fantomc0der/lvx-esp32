@@ -626,10 +626,10 @@ static void pollSerialRepl() {
         Serial.printf("[app] pin refused: a path can have at most %u bytes, and this one has %u\n",
                       (unsigned)kJsvmMaxAppPath, (unsigned)target.length());
       } else if (!jsvm_set_pinned_app(target.c_str())) {
-        Serial.println("[app] pin FAILED (NVS unavailable)");
+        Serial.println("[app] pin FAILED: NVS could not store it");
       }
     } else if (line == "unpin") {
-      jsvm_set_pinned_app(nullptr);
+      if (!jsvm_set_pinned_app(nullptr)) Serial.println("[app] unpin FAILED: NVS could not clear the pin");
 #endif
     } else if (line == "ls" || line.startsWith("ls ")) {
       const String dir = (line.length() > 3) ? line.substring(3) : String("/");

@@ -203,7 +203,10 @@ bool jsvm_set_pinned_app(const char *path) {
   Preferences p;
   if (!p.begin(kPrefsNamespace, false)) return false;
   if (path) p.putString("pinned", next); else p.remove("pinned");
+  // What the next boot will read. remove() is false too where there was none.
+  const bool stored = p.getString("pinned", "") == next;
   p.end();
+  if (!stored) return false;
   memcpy(g_pinned, next, sizeof(g_pinned));
   if (path) Serial.printf("[app] pinned %s\n", next);
   else Serial.println("[app] unpinned");

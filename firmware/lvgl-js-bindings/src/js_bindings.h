@@ -247,8 +247,8 @@ const char *jsvm_pinned_app();
 
 // Pins a script, or clears the pin when path is null. Same store sys.pin()
 // writes to, so a host command line and a script agree on one setting.
-// Returns false, with the pin as it was, if NVS could not be opened or the path is
-// longer than kJsvmMaxAppPath.
+// Returns false, with the pin as it was, if NVS did not store that or the path is longer
+// than kJsvmMaxAppPath.
 bool jsvm_set_pinned_app(const char *path);
 #endif
 
