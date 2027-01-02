@@ -8,7 +8,9 @@
 // Writes one script: app/depth-probe.js as it is, for its trees, and the measurement after it.
 // Without a bottom it takes "label" and "roller", and about a minute for those. The numbers go
 // into the table over kBoardFactor in firmware/host-test/tests/test_depth.cpp, and the first
-// line has kBoardCalls. docs/host-test.md says when to run it.
+// line has the plain calls after a promise. docs/host-test.md says when to run it. Updates and
+// fills come out as in that table, and mounts 1.4 lower, because two calls of the measurement
+// are in the table's.
 //
 // It puts plain calls on the stack first, as many as still let the tree fit, and then one
 // function with more and more variables, which is a part of a call each. What is left when
@@ -34,6 +36,7 @@ const measure = String.raw`
 const { shapes, mount, promised } = depthProbe;
 const frame = () => new Promise(done => lv.timer(10, done, { once: true }));
 const down = (n, fn) => n ? down(n - 1, fn) + 1 : fn();
+const under = (n, k, fn) => { try { down(n, pads[k](fn)); return true; } catch { return false; } };
 const plain = () => { let n = 0; const f = () => { n++; return f() + 1; }; try { f(); } catch {} return n; };
 // The largest n up to hi that passes, or -1. A frame before each try, for the 5 seconds.
 const most = async (hi, passes) => {
@@ -68,10 +71,12 @@ console.log("SLACK a script has " + all + " plain calls");
 
 let measured = 0;
 for (const op of depthProbe.ops) {
-  // How much is left where the tree begins, with none of them under it but what is always there.
+  // How much is left where the tree begins, with none of them under it but what is always
+  // there. For a mount that is asked for from as deep as the mounts below are.
   let base = 0;
   const look = () => { base = plain(); };
-  if (op === "mount") down(0, pads[0](look));
+  const from = async (n, k) => under(n, k, look);
+  if (op === "mount") await most(0, n => from(n, 0));
   else {
     through = go => { down(0, pads[0](look)); return go(); };
     Promise.resolve().then(() => 0);
@@ -81,8 +86,7 @@ for (const op of depthProbe.ops) {
     const fits = async (n, k) => {
       if (op === "mount") {
         let good = false;
-        try { down(n, pads[k](() => { good = mount(shape, bottom, op, promised); })); } catch { return false; }
-        return good;
+        return under(n, k, () => { good = mount(shape, bottom, op, promised); }) && good;
       }
       if (!mount(shape, bottom, op, promised)) return false;
       await frame();
