@@ -392,7 +392,7 @@ The other kinds take from 130 bytes (led, list, a button without a text) to 470 
 
 **How deep widgets can go inside one another** has a limit too, because LVGL needs stack for each level. A widget at the 50th throws `RangeError: too many widgets inside one another: 49 is the most`, where the screen is the first and a page of a tabview is two below it.
 
-**Two things are not covered.** Lists that fill one another, without a border or padding, take memory to draw their round corners: 13 of them were drawn with the memory nearly full and 33 with nothing else there, and more take the board down. `radius: 0` avoids it. The other is a bar or a slider far larger than the screen. Where the filled part is less round than the whole, as it is while it is short, LVGL draws it in memory of its own, 4 bytes for each pixel of it: 400 KB for a bar of 1,844 x 1,844 pixels at 3 of 100, and too much for one of 600 x 600 at 20 as well. Either takes the board down: it says `LVGL failed while /apps/big.js ran` on serial and restarts, and does not start the script that did it on that one boot. [Only a failure that LVGL notices](runtime-architecture.md#when-lvgl-fails-all-the-same) ends that way.
+**What there is no memory to draw is left out**, and the app goes on. That happens to lists that fill one another, without a border or padding, since each takes memory for its round corners while the ones inside it are drawn: 31 of them are drawn whole with nothing else there, and 16 with half of the memory taken. Of any more, what is at their very top and bottom is missing, and `radius: 0` avoids it. Serial has `[js] LVGL cannot draw a layer of 320 x 7 pixels, so it is left out`, once for each script. Firmware older than this rule restarts the board instead, and does so for a bar or a slider far larger than the screen as well, one of 600 x 600 at 20 of 100 for instance.
 
 #### Round parts of something huge
 
@@ -401,6 +401,8 @@ LVGL can cut a round corner with a radius of up to 921 pixels, and draws a shado
 - **A corner is drawn with a radius of at most 921**, whatever `radius` or the size of the widget asks for. That goes for the round parts of a slider, a switch, a knob and an LED as well.
 - **An arc or a spinner whose ring is over 1,843 pixels across is not drawn**, since a ring cannot be drawn smaller. Its knob is, and it works as before.
 - **The shadow is left out** where it and the radius of the corner come to more than 128 pixels. That is the glow around an LED from somewhere over 200 pixels on, and the thin shadow under a button that is rounded to a circle of that size.
+
+Serial says so once for each script when an arc or a shadow is left out.
 
 Firmware older than this rule can write past its memory for a radius from 922 on, which hangs or restarts the board.
 
@@ -1421,7 +1423,7 @@ Two consequences of that middle row are easy to meet by accident. Repinning is a
 
 Over serial, `pin [path]` and `unpin` do the same thing, with one difference worth knowing: both want a path from the root, but `pin` refuses to pin the launcher itself, while `sys.pin()` from a script does not check. Pinning `/app.js` would leave every app showing a back arrow to the launcher rather than a home icon, which works but reads oddly.
 
-A pin that names a missing or broken script costs you the appliance behaviour, not the board: the load fails, and the firmware falls back to the launcher exactly as it does for any other app. So does one that [hangs](#a-call-has-5-seconds), at the start or later, and the pin is kept in either case. A pin that no `/apps` row accounts for still gets a row of its own there, marked `(missing)` when the file is genuinely gone, because a pin you cannot see is a pin you cannot release without a serial cable.
+A pin that names a missing or broken script costs you the appliance behaviour, not the board: the load fails, and the firmware falls back to the launcher exactly as it does for any other app. So does one that [hangs](#a-call-has-5-seconds), at the start or later, and one that [crashes the board](runtime-architecture.md#a-script-that-crashes-the-board), on the boot that follows. The pin is kept in every case, and the next restart tries the app again. A pin that no `/apps` row accounts for still gets a row of its own there, marked `(missing)` when the file is genuinely gone, because a pin you cannot see is a pin you cannot release without a serial cable.
 
 A multi-screen app can rebuild the screen from inside a click handler. That deletes the button whose handler is running, which is safe:
 

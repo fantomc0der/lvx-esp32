@@ -6,7 +6,7 @@ Answering "would this run on anything other than this board?" The short answer i
 
 | Component | Lines | Board-specific? |
 |---|---|---|
-| `lvgl-js-bindings/src/` | 7827 | **0%** — knows LVGL, QuickJS and the Arduino ESP32 core. No pins, no panel, no resolution. The `sys` and `wifi` modules compile out via `-DJSVM_WITH_SYS=0` / `-DJSVM_WITH_WIFI=0`, and the supervisor (`jsvm_app.cpp`, 760 lines) is optional. |
+| `lvgl-js-bindings/src/` | 7983 | **0%** — knows LVGL, QuickJS and the Arduino ESP32 core. No pins, no panel, no resolution. The `sys` and `wifi` modules compile out via `-DJSVM_WITH_SYS=0` / `-DJSVM_WITH_WIFI=0`, and the supervisor (`jsvm_app.cpp`, 767 lines) is optional. |
 | `quickjs-ng/src/` | vendored | **0%** — plain C, unmodified upstream, copied in by `tools/vendor-quickjs.ps1`. |
 | `boards/<name>/<name>.ino` | 193 | **~95%** — display construction, pin use, SD_MMC wiring, the three host hooks, and a config struct. Almost nothing here is reusable, which is the point: everything that was got moved. |
 | `boards/<name>/` hardware headers | — | **Mostly 100%** — this is the board, by definition. Broken down file by file [below](#inside-the-hardware-headers). |
@@ -50,7 +50,9 @@ The one thing that genuinely does not scale is text: fonts are fixed-size bitmap
 **Two more decide what an app can do before it stops.** Nothing fails without them, and a port should copy both from this board's `lv_conf.h`:
 
 - `LV_MEM_POOL_EXPAND_SIZE` is how much PSRAM the binding layer adds to LVGL's own heap, 256 KB here. LVGL's default is 0, which leaves the heap at `LV_MEM_SIZE`. The layer [keeps half of the heap free](runtime-architecture.md#a-script-that-uses-up-lvgls-memory) whatever its size, so with 48 KB in all a script gets its `RangeError` after 24. A larger one lets an app make more widgets than LVGL can keep up with: [adding each one takes longer than the last](binding-api.md#how-many-widgets-fit).
-- `LV_ASSERT_HANDLER` is `jsvm_lvgl_failed();` here, with its declaration beside it, which restarts the board when LVGL has no way on, and [leaves out the script on the boot that follows](runtime-architecture.md#when-lvgl-fails-all-the-same). LVGL's default is an endless loop.
+- `LV_ASSERT_HANDLER` is `jsvm_lvgl_failed();` here, with its declaration beside it, which restarts the board when LVGL has no way on, and [leaves out the script on the boot that follows](runtime-architecture.md#a-script-that-crashes-the-board). LVGL's default is an endless loop.
+
+Leaving out a script that crashed the board needs nothing from a port: `esp_reset_reason()` and `RTC_NOINIT_ATTR` memory are ESP-IDF's, on the classic ESP32 as on the S3.
 
 A board that sets `LV_USE_STDLIB_MALLOC` to another allocator than LVGL's own compiles, and has no limit on how much a script makes: the layer cannot tell what is left there.
 

@@ -277,6 +277,18 @@ for (const tag of ["obj", "button", "slider", "switch", "arc", "spinner", "led"]
 await drawn();
 huge.delete();
 
+// Layers: one for the filled part of a bar, as large as that if it were not cut to what is
+// drawn of it, and one for each list, all at the same time, until there is no memory for more.
+for (const tag of ["bar", "slider"]) {
+  const w = lv[tag](scr, { w: 1844, h: 1844, x: -40, value: 3 });
+  await drawn();
+  w.delete();
+}
+const fillers = lv.list(scr, { w: "100%", h: "100%", border: 0, pad: 0 });
+for (let i = 1, at = fillers; i < 45; i++) at = lv.list(at, { w: "100%", h: "100%", border: 0, pad: 0 });
+await drawn();
+fillers.delete();
+
 // ---------------------------------------------------------------- a plain box, and a label's text
 
 // What `make` gives, read off a box that is gone again afterwards.

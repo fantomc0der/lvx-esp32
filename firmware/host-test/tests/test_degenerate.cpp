@@ -1250,6 +1250,57 @@ void a_large_led_has_no_shadow() {
   }
 }
 
+// The layer for the filled part of a bar holds only what can be seen of it. This suite has the
+// memory for all of it, so each is drawn both ways and has to look the same.
+void a_bar_looks_the_same_with_less_of_its_layer() {
+  lv_draw_unit_t *unit = LV_GLOBAL_DEFAULT()->draw_info.unit_head;
+  static void (*cuts)(lv_event_t *);
+  cuts = unit->event_cb;
+  static int32_t largest;
+  const auto cuts_and_measures = [](lv_event_t *e) {
+    cuts(e);
+    if (lv_event_get_code(e) != LV_EVENT_CHILD_CREATED) return;
+    largest = std::max(largest, lv_area_get_height(&static_cast<lv_layer_t *>(lv_event_get_param(e))->buf_area));
+  };
+  static const char *const kAround[] = {
+      "const at = s;",
+      "const at = lv.list(s, { x: 10, y: 10, w: 250, h: 140, radius: 40 });",  // draws its children in layers too
+      "const at = lv.obj(s, { x: 30, y: 30, w: 200, h: 100, pad: 0, scroll: true });",
+  };
+  // Each has a filled part that is less round than the whole, somewhere on the panel or off it.
+  static const char *const kBars[] = {
+      "{ w: 600, h: 600, value: 20 }", "{ w: 600, h: 600, x: -60, y: -250, value: 30 }", "{ w: 1844, h: 1844, value: 3 }",
+      "{ w: 3000, h: 3000, x: -100, y: -400, value: 20 }", "{ w: 172, h: 320, value: 30 }", "{ w: 172, h: 320, y: -170, value: 20 }",
+      "{ w: 300, h: 160, value: 5 }", "{ w: 300, h: 160, x: -20, value: 15, radius: 60 }", "{ w: 200, h: 20, x: 30, y: 60, value: 3 }",
+      "{ w: 600, h: 100, x: 340, value: 5 }", "{ w: 600, h: 100, x: -400, value: 5 }", "{ w: 100, h: 900, y: -100, value: 2 }",
+      "{ w: 300, h: 160, pad: 10, value: 5 }", "{ w: 300, h: 160, opacity: 0.5, value: 5 }",
+  };
+  int layers = 0;
+  for (const char *around : kAround) {
+    for (const char *kind : {"bar", "slider"}) {
+      for (const char *props : kBars) {
+        run_script((std::string("const s = lv.screen(); s.set({ pad: 0, scroll: false, bg: '#000000' }); ") + around + " lv." + kind + "(at, " + props +
+                    ").set({ indicatorColor: '#ff8000' }); lv.box(s, { x: 300, y: 2, w: 8, h: 8, bg: '#ff0000' });").c_str());
+        unit->event_cb = nullptr;
+        draw_a_frame();
+        const Panel whole = g_panel;
+        unit->event_cb = cuts_and_measures;
+        std::fill(g_panel.begin(), g_panel.end(), 0);
+        largest = 0;
+        draw_a_frame();
+        if (largest) layers++;
+        const std::string name = std::string(kind) + " " + props + ", " + around;
+        check(("cut: looks the same, " + name).c_str(), g_panel == whole);
+        check(("cut: with no layer higher than what is drawn at a time, " + name).c_str(), largest <= kPanelH / 10 + 1);
+        jsvm_stop();
+        host_settle();
+      }
+    }
+  }
+  check("cut: most of them have one", layers > 40);
+  unit->event_cb = cuts;
+}
+
 // ---- a part of a box that is as large as what is in it --------------------------------
 
 // `make` leaves the widgets in an array, whose sizes are compared. LVGL alone never comes
@@ -1375,6 +1426,7 @@ int main() {
   a_border_below_zero_is_none();
   a_radius_below_zero_is_a_square_corner();
   a_large_led_has_no_shadow();
+  a_bar_looks_the_same_with_less_of_its_layer();
   a_share_adds_nothing_to_a_box_as_large_as_its_content();
   the_component_runtime_can_change_either_side();
   lv_indev_delete(g_finger);
