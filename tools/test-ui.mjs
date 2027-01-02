@@ -5085,6 +5085,22 @@ it("an update goes over the props of a widget once, and over the last ones only 
     tree.update(watchedEl(h("label", next), now));
     eq([now, old].map(log => log.filter(k => k === "keys").length), [newKeys, oldKeys], what);
     eq(now.filter(k => /^on[A-Z]/.test(k)), [], what + ": handlers asked for on a widget that has none");
+    if (what === "nothing changes") eq(now.filter(k => k === "x" || k === "hidden"), ["x", "hidden"], "each is read once");
+  }
+});
+
+it("a handler that stays the same is read once by an update, and no other is asked for", () => {
+  const { h, render } = fresh().ui;
+  const onClick = () => {}, onChange = () => {}, log = [];
+  for (const [tag, props] of [["button", { onClick }], ["slider", { value: 3, onChange }], ["slider", { value: 3 }]]) {
+    const tree = render(h(tag, props));
+    for (const fn of [onClick, () => {}]) {   // one that differs is bound already, and then it is the one that stays
+      const next = "onClick" in props ? { onClick: fn } : props;
+      tree.update(h(tag, next));
+      log.length = 0;
+      tree.update(watchedEl(h(tag, next), log));
+      eq(log.filter(k => /^on[A-Z]/.test(k)), Object.keys(props).filter(k => k !== "value"), tag);
+    }
   }
 });
 
