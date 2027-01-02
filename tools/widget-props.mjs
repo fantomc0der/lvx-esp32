@@ -248,7 +248,7 @@ export function deriveJsxModel(uiSource, props, model) {
   const table = name => {
     const m = uiSource.match(new RegExp(`const ${name}\\s*=\\s*\\{([\\s\\S]*?)\\};`));
     if (!m) throw new Error(`${name} is gone — the prop check can no longer see the runtime's own names`);
-    return [...m[1].matchAll(/(\w+)\s*:\s*(?:"(\w+)")?/g)].map(e => [e[1], e[2]]);
+    return [...m[1].matchAll(/(\w+)\s*:\s*(?:"(\w+)")?/g)].map(e => [e[1], e[2]]).filter(([name]) => name !== "__proto__");
   };
   const anywhere = [...table("NOT_A_PROP"), ...table("EVENTS")].map(([name]) => name)
     .filter(name => name !== "defaultValue");
