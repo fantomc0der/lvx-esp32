@@ -1114,6 +1114,8 @@ void storage_that_fails() {
     check((name + ": and nothing of another").c_str(), !host_serial_contains_since(mark, "connecting to"));
     is_home(name);
     if (kind.clears_too) {
+      jsvm_repl_line("console.log('empty=' + wifi.save('', ''))");
+      check_printed((name + ": nor are two empty texts stored, which is what an absent one reads as").c_str(), mark, "empty", "false");
       jsvm_repl_line("console.log('forget=' + [wifi.forget(), now()])");
       check_printed((name + ": forget() is false, and the board stays there too").c_str(), mark, "forget", "false,true,home,true");
       check((name + ": which is said as well").c_str(), host_serial_contains_since(mark, "[wifi] forget FAILED: NVS could not clear the network\n"));
