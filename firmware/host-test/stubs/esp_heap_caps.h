@@ -74,6 +74,10 @@ size_t host_heap_live_blocks();
 // How many were ever asked for, the ones that are gone again and those that failed included.
 size_t host_heap_allocations();
 
+// After `skip` more, fails the next `count` of them, however much there is left. 0 and 0 to
+// stop that.
+void host_heap_refuse(size_t skip, size_t count);
+
 #ifdef __cplusplus
 }
 #endif

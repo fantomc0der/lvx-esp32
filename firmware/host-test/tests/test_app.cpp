@@ -528,6 +528,63 @@ void a_start_that_gets_no_vm() {
   }
 }
 
+// One allocation of a start after the other fails, alone and then with all that come after it,
+// from the first of the runtime to the last of the modules. The engine does not tell of every
+// one, and with one missing a script would run without something it can count on.
+void a_start_that_runs_out_of_memory() {
+  constexpr size_t kNone = size_t(1) << 30, kTooMany = 10000;
+  boot(kLauncher, kUp, true);
+  jsvm_stop();
+  const size_t live = host_heap_live_bytes();
+  size_t all = 0;  // how many a start makes before the script
+  for (const size_t count : {size_t(1), kNone}) {
+    const std::string name = count == 1 ? "memory: one allocation fails" : "memory: none is left from one on";
+    int going = 0, told = 0, kept = 0, tried = 0;
+    bool context = false;  // one has failed there
+    for (all = 0; all < kTooMany; all++) {
+      const size_t mark = host_serial_mark();
+      host_heap_refuse(all, count);
+      const bool started = jsvm_start("1;", "/apps/it.js");
+      host_heap_refuse(0, 0);
+      if (host_serial_contains_since(mark, "[js] vm ready")) break;
+      tried++;
+      if (started || jsvm_running() || host_watchdog.watched) going++;
+      if (host_heap_live_bytes() != live) kept++;
+      const int no_context = times(mark, "[js] context creation failed (");
+      if (no_context + times(mark, "[js] runtime creation failed (") + times(mark, "[js] setting up the VM failed (") == 1) told++;
+      // The first of the context is the context, and the next is its table of prototypes.
+      // JS_NewContextRaw() frees the context when that fails, but leaves it on a list that
+      // JS_FreeRuntime() goes through. So that one is left out here.
+      if (no_context && !context) all++;
+      context = context || no_context;
+    }
+    jsvm_stop();
+    check((name + ": a start with all of them gets through").c_str(), all < kTooMany && tried > 1000);
+    check_eq((name + ": any other ends with no VM and nobody watched").c_str(), going, 0);
+    check_eq((name + ": and says so, once").c_str(), told, tried);
+    check_eq((name + ": and keeps no memory").c_str(), kept, 0);
+  }
+
+  // One of the last, which is in the modules.
+  host_heap_refuse(all - 100, 1);
+  jsvm_start("1;", "/apps/it.js");
+  restart(ESP_RST_PANIC);
+  check_text("memory: a crash after such a start is not held against the script", current(), "/apps/it.js");
+  check_text("memory: and nothing is said of it", noticed(), "");
+
+  boot(kLauncher, kUp);
+  const size_t mark = host_serial_mark();
+  jsvm_app_request("/apps/it.js");
+  host_heap_refuse(all - 100, 1);
+  turn();
+  host_heap_refuse(0, 0);
+  check_eq("memory: an app that gets no VM", times(mark, "[js] setting up the VM failed ("), 1);
+  check_eq("memory: is not run", times(mark, "up=it\n"), 0);
+  check_eq("memory: and gives way to the launcher", times(mark, "[app] falling back to the launcher\n"), 1);
+  check_eq("memory: which is", times(mark, "up=launcher\n"), 1);
+  check_text("memory: what runs then", current(), "/app.js");
+}
+
 // Where the timeout cannot be set, the one that is there is shorter than what a script may
 // take. Before any other script, since it is set only once.
 void a_watchdog_that_cannot_be_set() {
@@ -1369,6 +1426,7 @@ int main() {
   a_record_that_is_not_whole();
   how_long_the_record_holds();
   a_start_that_gets_no_vm();
+  a_start_that_runs_out_of_memory();
   the_watchdog();
 
   jsvm_stop();

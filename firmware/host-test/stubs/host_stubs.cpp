@@ -214,6 +214,9 @@ size_t g_live_bytes = 0;
 size_t g_live_blocks = 0;
 size_t g_allocations = 0;
 
+// What host_heap_refuse() was given, as numbers of allocations: from the first to the last.
+size_t g_refuse_from = 0, g_refuse_to = 0;
+
 // How much there is, which is what the board's PSRAM has. An allocation past it fails, and
 // that is all it is like: no fragments, and the engine's pointers are twice as long here.
 constexpr size_t kNotionalPool = 8u * 1024u * 1024u;
@@ -239,6 +242,7 @@ uint32_t notional_free(size_t outstanding) {
 
 void *alloc_tracked(size_t size) {
   g_allocations++;
+  if (g_allocations > g_refuse_from && g_allocations <= g_refuse_to) return nullptr;
   // malloc(0) is allowed to return either NULL or a unique pointer; force the
   // latter so callers that only check for NULL as failure behave consistently.
   if (size == 0) size = 1;
@@ -330,6 +334,11 @@ size_t heap_caps_get_allocated_size(void *ptr) {
 size_t host_heap_live_bytes() { return g_live_bytes; }
 size_t host_heap_live_blocks() { return g_live_blocks; }
 size_t host_heap_allocations() { return g_allocations; }
+
+void host_heap_refuse(size_t skip, size_t count) {
+  g_refuse_from = g_allocations + skip;
+  g_refuse_to = g_refuse_from + count;
+}
 
 }  // extern "C"
 

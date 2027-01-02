@@ -11,6 +11,7 @@
 #include <lvgl.h>
 
 #include "host_test.h"
+#include "jsvm_internal.h"
 #include "stubs/esp_system.h"
 #include "stubs/freertos/task.h"
 
@@ -410,6 +411,7 @@ static void a_shape_is_drawn_whole_or_not_at_all() {
       "lv.box(scr, { w: 1842, h: 1842, radius: 921, border: 3 })",
       "lv.bar(scr, { w: 320, h: 172, value: 30 })",  // a layer, and the mask that rounds it
       "lv.label(scr, { font: 40, text: 'W' })",      // a buffer for the letter
+      "lv.label(scr, { font: 40, text: lv.symbol.eye_close })",  // and for the largest there is
   };
   constexpr size_t kStep = 512, kMost = 80 * 1024;
   for (const char *shape : kShapes) {
@@ -441,19 +443,24 @@ static void a_shape_is_drawn_whole_or_not_at_all() {
 }
 
 // What is asked for before a text is drawn goes by the height of a line, and what LVGL then
-// takes by the size of the letter.
+// takes by the size of the letter. The largest of font 40 is the one that kShapes[] has.
 static void a_line_of_text_says_how_large_its_letters_are() {
   static const lv_font_t *const kFonts[] = {&lv_font_montserrat_14, &lv_font_montserrat_16, &lv_font_montserrat_20,
                                             &lv_font_montserrat_28, &lv_font_montserrat_40};
   for (const lv_font_t *font : kFonts) {
     const int32_t line = lv_font_get_line_height(font);
     int letters = 0, too_large = 0;
+    size_t most = 0;
+    uint32_t largest = 0;
     for (uint32_t c = 1; c < 0x10000; c++) {
       lv_font_glyph_dsc_t g;
       if (!lv_font_get_glyph_dsc(font, &g, c, 0) || g.is_placeholder) continue;
       letters++;
-      if (g.box_w * LV_ROUND_UP(g.box_h, 32) > 2 * line * LV_ROUND_UP(line, 32)) too_large++;
+      const size_t bytes = g.box_w * LV_ROUND_UP(g.box_h, 32);
+      if (bytes > jsvm_letter_bytes(font)) too_large++;
+      if (bytes > most) most = bytes, largest = c;
     }
+    if (font == &lv_font_montserrat_40) check_eq("the largest letter is the one that is drawn in one block", largest, 0xF070);
     check("a font has its letters", letters > 100);
     check_eq(("none of a font with lines of " + std::to_string(line) + " pixels is larger than a line lets expect").c_str(), too_large, 0);
   }
