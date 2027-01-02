@@ -1,7 +1,8 @@
 // host_stubs.cpp — implementations for the Arduino/IDF surface the layer needs.
 //
-// Six groups, each small on purpose: Serial (recorded so tests can assert on
-// what a script printed), the pins, restarting, the heap_caps_* shim over malloc, the clock,
+// Seven groups, each small on purpose: Serial (recorded so tests can assert on
+// what a script printed), the pins, restarting, the task
+// watchdog, the heap_caps_* shim over malloc, the clock,
 // and where the stack ends.
 
 #include "Arduino.h"
@@ -14,6 +15,7 @@
 
 #include "esp_heap_caps.h"
 #include "esp_system.h"
+#include "esp_task_wdt.h"
 #include "esp_timer.h"
 #include "freertos/task.h"
 #include "host_serial.h"
@@ -132,6 +134,60 @@ extern "C" void esp_restart(void) {
   host_restart.armed = false;
   g_reset_reason = ESP_RST_SW;
   longjmp(host_restart.back, 1);
+}
+
+// ---------------------------------------------------------------- the task watchdog
+
+HostWatchdog host_watchdog;
+static uint32_t g_fed_at = 0;
+struct esp_task_wdt_user_handle_s { int unused; };
+static esp_task_wdt_user_handle_s g_watched;
+
+static esp_err_t watchdog_mistake() {
+  host_watchdog.mistakes++;
+  return -1;
+}
+
+static void watchdog_look() {
+  if (host_watchdog.watched && millis() - g_fed_at > host_watchdog.longest) host_watchdog.longest = millis() - g_fed_at;
+  g_fed_at = millis();
+}
+
+uint32_t host_watchdog_longest() {
+  watchdog_look();
+  const uint32_t longest = host_watchdog.longest;
+  host_watchdog.longest = 0;
+  return longest;
+}
+
+esp_err_t esp_task_wdt_reconfigure(const esp_task_wdt_config_t *config) {
+  if (host_watchdog.refuses_config) return -1;
+  host_watchdog.config = *config;
+  host_watchdog.configured++;
+  return ESP_OK;
+}
+
+esp_err_t esp_task_wdt_add_user(const char *user_name, esp_task_wdt_user_handle_t *user_handle_ret) {
+  if (host_watchdog.refuses_users) return -1;
+  if (host_watchdog.watched) return watchdog_mistake();
+  watchdog_look();
+  host_watchdog.watched = user_name;
+  *user_handle_ret = &g_watched;
+  return ESP_OK;
+}
+
+esp_err_t esp_task_wdt_reset_user(esp_task_wdt_user_handle_t user_handle) {
+  if (user_handle != &g_watched || !host_watchdog.watched) return watchdog_mistake();
+  watchdog_look();
+  host_watchdog.fed++;
+  return ESP_OK;
+}
+
+esp_err_t esp_task_wdt_delete_user(esp_task_wdt_user_handle_t user_handle) {
+  if (user_handle != &g_watched || !host_watchdog.watched) return watchdog_mistake();
+  watchdog_look();
+  host_watchdog.watched = nullptr;
+  return ESP_OK;
 }
 
 // ---------------------------------------------------------------- heap shim

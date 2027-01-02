@@ -151,6 +151,7 @@ class FS {
   long host_size(int fd) { return std::exchange(fail_stat_, false) ? -1 : static_cast<long>(files_[handles_[fd].path].size()); }
   int host_truncate(int fd, size_t len);
   long host_write(int fd, const void *data, size_t len);
+  size_t host_most_at_once = 0;  // the longest `len` that was given to it
   int host_close(int fd);
 
  private:

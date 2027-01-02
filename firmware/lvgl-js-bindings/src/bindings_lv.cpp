@@ -1047,7 +1047,7 @@ static void say_left_out(LeftOut what, const lv_area_t &a) {
   if (g_said_left_out & what) return;
   g_said_left_out |= what;
   Serial.printf("[js] LVGL cannot draw a %s of %d x %d pixels, so it is left out\n",
-                what == kLeftOutLayer ? "layer" : "shadow or round shape",
+                what == kLeftOutLayer ? "layer" : "text, shadow or round shape",
                 (int)lv_area_get_width(&a), (int)lv_area_get_height(&a));
 }
 
@@ -1115,6 +1115,12 @@ static size_t bytes_to_draw(lv_draw_task_t *t) {
     const size_t corner = LV_MAX(0, shadow_corner(t, shadow));
     return kSmall + corner * corner * 2 + corner * kPerRadius;
   }
+  if (const lv_draw_label_dsc_t *label = lv_draw_task_get_label_dsc(t)) {
+    // One buffer for all its letters, at a byte a pixel and as high as a multiple of 32. No
+    // letter of LVGL's fonts is more than twice as wide as a line is high.
+    const int32_t line = lv_font_get_line_height(label->font);
+    return kSmall + 2 * line * LV_ROUND_UP(line, 32);
+  }
   return 0;
 }
 
@@ -1135,6 +1141,7 @@ static int32_t sw_dispatch_cb(lv_draw_unit_t *unit, lv_layer_t *layer) {
   constexpr uint8_t kSwUnit = 1;      // DRAW_UNIT_ID_SW in lv_draw_sw.c
   constexpr size_t kInLayer = 10240;  // for what is drawn in it
   lv_draw_task_t *t = lv_draw_get_available_task(layer, nullptr, kSwUnit);
+  if (t) jsvm_feed_watchdog();  // a frame can take long, and each of its tasks is drawn once
   size_t bytes = t ? bytes_to_draw(t) : 0;
   const bool needs_layer = t && layer->parent && !layer->draw_buf;
   if (needs_layer) {

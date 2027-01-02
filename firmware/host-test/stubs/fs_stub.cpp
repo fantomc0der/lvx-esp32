@@ -432,6 +432,7 @@ int FS::host_truncate(int fd, size_t len) {
 // Takes at most 4 KB at a time and says so, which write() may do.
 long FS::host_write(int fd, const void *data, size_t len) {
   if (!handles_[fd].open) return -1;
+  host_most_at_once = std::max(host_most_at_once, len);
   size_t used = 0;
   for (const auto &kv : files_) used += kv.second.size();
   Handle &h = handles_[fd];

@@ -6,7 +6,7 @@ Answering "would this run on anything other than this board?" The short answer i
 
 | Component | Lines | Board-specific? |
 |---|---|---|
-| `lvgl-js-bindings/src/` | 7983 | **0%** — knows LVGL, QuickJS and the Arduino ESP32 core. No pins, no panel, no resolution. The `sys` and `wifi` modules compile out via `-DJSVM_WITH_SYS=0` / `-DJSVM_WITH_WIFI=0`, and the supervisor (`jsvm_app.cpp`, 767 lines) is optional. |
+| `lvgl-js-bindings/src/` | 8074 | **0%** — knows LVGL, QuickJS and the Arduino ESP32 core. No pins, no panel, no resolution. The `sys` and `wifi` modules compile out via `-DJSVM_WITH_SYS=0` / `-DJSVM_WITH_WIFI=0`, and the supervisor (`jsvm_app.cpp`, 768 lines) is optional. |
 | `quickjs-ng/src/` | vendored | **0%** — plain C, unmodified upstream, copied in by `tools/vendor-quickjs.ps1`. |
 | `boards/<name>/<name>.ino` | 193 | **~95%** — display construction, pin use, SD_MMC wiring, the three host hooks, and a config struct. Almost nothing here is reusable, which is the point: everything that was got moved. |
 | `boards/<name>/` hardware headers | — | **Mostly 100%** — this is the board, by definition. Broken down file by file [below](#inside-the-hardware-headers). |
@@ -31,7 +31,7 @@ This excludes the **ESP32-C3 and C6** (no PSRAM at all) as written. It includes 
 
 **Flash: 4 MB realistically, 8–16 MB comfortably.** The engine alone is ~429 KB, plus LVGL, plus the Arduino core and WiFi stack. This project's firmware is about 2 MB, two thirds of its 3 MB app partition. The default 4 MB partition scheme gives roughly 1.2 MB of app space, which is not enough, so a custom partition scheme is part of any port.
 
-**LVGL 9.x and the Arduino ESP32 core.** The bindings call LVGL 9 APIs directly (`lv_obj_remove_flag`, `lv_chart_set_axis_range`, and other names that changed from v8), `WiFi.*` for `wifi.scan()`, `ESP.get*` and `getCpuFrequencyMhz()` for `sys.info()`, `esp_heap_caps.h` for the allocator, `esp_timer.h` for the clock behind `sys.uptime()`, `esp_sntp.h`, `gettimeofday()`, `setenv("TZ")` and newlib's `sys/_tz_structs.h` for the time of day, and `esp_system.h` and `esp_attr.h` for the restart when LVGL fails. That set is the entire platform surface.
+**LVGL 9.x and the Arduino ESP32 core.** The bindings call LVGL 9 APIs directly (`lv_obj_remove_flag`, `lv_chart_set_axis_range`, and other names that changed from v8), `WiFi.*` for `wifi.scan()`, `ESP.get*` and `getCpuFrequencyMhz()` for `sys.info()`, `esp_heap_caps.h` for the allocator, `esp_timer.h` for the clock behind `sys.uptime()`, `esp_sntp.h`, `gettimeofday()`, `setenv("TZ")` and newlib's `sys/_tz_structs.h` for the time of day, `esp_system.h` and `esp_attr.h` for the restart when LVGL fails, and `esp_task_wdt.h` for the one when a native function hangs. That set is the entire platform surface.
 
 ## What is *not* a requirement
 
@@ -53,6 +53,8 @@ The one thing that genuinely does not scale is text: fonts are fixed-size bitmap
 - `LV_ASSERT_HANDLER` is `jsvm_lvgl_failed();` here, with its declaration beside it, which restarts the board when LVGL has no way on, and [leaves out the script on the boot that follows](runtime-architecture.md#a-script-that-crashes-the-board). LVGL's default is an endless loop.
 
 Leaving out a script that crashed the board needs nothing from a port: `esp_reset_reason()` and `RTC_NOINIT_ATTR` memory are ESP-IDF's, on the classic ESP32 as on the S3.
+
+[The watchdog](runtime-architecture.md#a-native-function-that-hangs) needs nothing either, as long as `loop()` comes round to `jsvm_pump()` within 30 seconds (`kJsvmHangMs`) while a script runs. A sketch that does something longer there, such as a firmware update, calls `jsvm_feed_watchdog()` meanwhile, or `jsvm_stop()` first. The timeout also becomes that of whatever else the sketch has the task watchdog look at. A slower chip or a much larger heap for LVGL makes layouts longer, so measure the longest again there.
 
 A board that sets `LV_USE_STDLIB_MALLOC` to another allocator than LVGL's own compiles, and has no limit on how much a script makes: the layer cannot tell what is left there.
 

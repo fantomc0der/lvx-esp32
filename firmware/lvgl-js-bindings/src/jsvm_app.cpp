@@ -636,6 +636,7 @@ static void pollSerialRepl() {
         Serial.printf("[fs] %s is not a directory\n", dir.c_str());
       } else {
         for (File e = d.openNextFile(); e; e = d.openNextFile()) {
+          jsvm_feed_watchdog();
           Serial.printf("  %-28s %8u%s\n", e.name(), (unsigned)e.size(),
                         e.isDirectory() ? "  <dir>" : "");
           e.close();
