@@ -566,8 +566,11 @@ void a_start_that_runs_out_of_memory() {
   }
 
   // One of the last, which is in the modules.
+  const size_t last = host_serial_mark();
   host_heap_refuse(all - 100, 1);
   jsvm_start("1;", "/apps/it.js");
+  host_heap_refuse(0, 0);
+  check_eq("memory: a start that fails once there is a context", times(last, "[js] setting up the VM failed ("), 1);
   restart(ESP_RST_PANIC);
   check_text("memory: a crash after such a start is not held against the script", current(), "/apps/it.js");
   check_text("memory: and nothing is said of it", noticed(), "");
