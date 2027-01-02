@@ -7,6 +7,9 @@
 
 #include <lvgl.h>
 
+#include <algorithm>
+#include <vector>
+
 #include "esp_system.h"
 #include "jsvm_internal.h"
 #include "stubs/Preferences.h"
@@ -314,50 +317,175 @@ void lvgl_fails() {
   jsvm_lvgl_failed();
 }
 
-// What failed is known until the next restart, which only this is in here. So a board that
-// starts with nothing to remember is one where something else failed that it does not run.
-size_t boot_afresh(const char *launcher, const char *app, bool pinned = false) {
-  jsvm_start("", "none of these");
-  lvgl_fails();
-  return boot(launcher, app, pinned);
+using RtcMemory = std::vector<unsigned char>;
+
+RtcMemory rtc_memory() {
+  const HostRtcMemory rtc = host_rtc_memory();
+  return RtcMemory(rtc.at, rtc.at + rtc.size);
 }
+
+// The board starts again for this reason, with what was in the memory that a restart leaves
+// alone. The host has to take the script down first, which a board that goes down does not.
+size_t restart(esp_reset_reason_t reason, const RtcMemory &kept = rtc_memory()) {
+  jsvm_stop();
+  std::copy(kept.begin(), kept.end(), host_rtc_memory().at);
+  host_set_reset_reason(reason);
+  return start();
+}
+
+bool still_pinned() { return jsvm_pinned_app() && strcmp(jsvm_pinned_app(), "/apps/it.js") == 0; }
+
+const char kUp[] = "console.log('up=it');";
 
 // The board finds out only after a restart, and the same rule holds as for a script that
 // hangs: nothing that failed is started again by itself.
-void when_lvgl_fails() {
-  const char kUp[] = "console.log('up=it');";
-  boot_afresh(kLauncher, kUp, true);
-  lvgl_fails();
-  size_t mark = boot(kLauncher, kUp, true);
-  check_text("lvgl, pinned: the launcher comes up", current(), "/app.js");
-  check("lvgl, pinned: which is said over serial",
-        host_serial_contains_since(mark, "[app] LVGL failed while /apps/it.js ran, opening the launcher\n"));
-  check_text("lvgl, pinned: and on the screen", noticed(), "/apps/it.js took the display down, and the board restarted");
-  check_eq("lvgl, pinned: it is not started", times(mark, "[app] running /apps/it.js\n"), 0);
-  check("lvgl, pinned: the pin stays", jsvm_pinned_app() && strcmp(jsvm_pinned_app(), "/apps/it.js") == 0);
+void when_the_board_goes_down() {
+  static const struct { const char *name, *how; esp_reset_reason_t reason; bool lvgl; } kDown[] = {
+      {"lvgl", "LVGL failed", ESP_RST_SW, true},
+      {"a crash while lvgl's failure is dealt with", "the board crashed (panic)", ESP_RST_PANIC, true},
+      {"a panic", "the board crashed (panic)", ESP_RST_PANIC, false},
+      {"the interrupt watchdog", "the board crashed (interrupt watchdog)", ESP_RST_INT_WDT, false},
+      {"the task watchdog", "the board crashed (task watchdog)", ESP_RST_TASK_WDT, false},
+      {"another watchdog", "the board crashed (watchdog)", ESP_RST_WDT, false},
+      {"a lockup", "the board crashed (CPU lockup)", ESP_RST_CPU_LOCKUP, false},
+  };
+  for (const auto &d : kDown) {
+    const auto goes_down = [&] {
+      if (d.lvgl) lvgl_fails();
+      return restart(d.reason);
+    };
+    const auto name = [&](const char *what) { return std::string(d.name) + what; };
+    const auto said = [&](size_t mark, const char *path, const char *next) {
+      return times(mark, std::string("[app] ") + d.how + " while " + path + " ran, " + next + "\n");
+    };
 
-  boot_afresh(kLauncher, kUp, true);
-  lvgl_fails();
-  mark = boot(kHangs, kUp, true);
-  check_text("lvgl, pinned, and the launcher hangs: the built-in screen", current(), "built-in");
-  check_eq("lvgl, pinned, and the launcher hangs: the pinned app is not started", times(mark, "[app] running /apps/it.js\n"), 0);
+    boot(kLauncher, kUp, true);
+    size_t mark = goes_down();
+    check_text(name(", pinned: the launcher comes up"), current(), "/app.js");
+    check_eq(name(", pinned: which is said over serial").c_str(), said(mark, "/apps/it.js", "opening the launcher"), 1);
+    check_text(name(", pinned: and on the screen"), noticed(), "/apps/it.js took the board down, which restarted");
+    check_eq(name(", pinned: it is not started").c_str(), times(mark, "[app] running /apps/it.js\n"), 0);
+    check(name(", pinned: the pin stays").c_str(), still_pinned());
+    check_text(name(", pinned: and the corner leads back to it"), corner(), LV_SYMBOL_LEFT);
 
-  // The launcher is only running because the pinned app hung.
-  boot_afresh(kLauncher, kHangs, true);
-  lvgl_fails();
-  mark = boot(kLauncher, kHangs, true);
-  check_text("hang, then lvgl under the launcher: the built-in screen", current(), "built-in");
-  check("hang, then lvgl under the launcher: is said",
-        host_serial_contains_since(mark, "[app] LVGL failed while /app.js ran, using the built-in screen\n"));
-  check_eq("hang, then lvgl under the launcher: nothing else is started", times(mark, "[app] running "), 0);
+    mark = goes_down();
+    check_text(name(", then under the launcher: the built-in screen"), current(), "built-in");
+    check_eq(name(", then under the launcher: is said").c_str(), said(mark, "/app.js", "using the built-in screen"), 1);
+    check_eq(name(", then under the launcher: nothing else is started").c_str(), times(mark, "[app] running "), 0);
+    check(name(", then under the launcher: the pin stays").c_str(), still_pinned());
+    restart(ESP_RST_POWERON);
+    check_text(name(", then started by a person: the pinned app is tried again"), current(), "/apps/it.js");
+    check_text(name(", then started by a person: with nothing to say"), noticed(), "");
 
-  boot_afresh(kLauncher, kUp);
-  jsvm_app_request("/apps/it.js");
-  turn();
+    put("/app.js", kHangs);
+    mark = goes_down();
+    check_text(name(", pinned, and the launcher hangs: the built-in screen"), current(), "built-in");
+    check_eq(name(", pinned, and the launcher hangs: the pinned app is not started").c_str(), times(mark, "[app] running /apps/it.js\n"), 0);
+
+    // The launcher is only running because the pinned app hung.
+    boot(kLauncher, kHangs, true);
+    mark = goes_down();
+    check_text(name(" under the launcher, after a hang: the built-in screen"), current(), "built-in");
+    check_eq(name(" under the launcher, after a hang: nothing else is started").c_str(), times(mark, "[app] running "), 0);
+
+    boot(kLauncher, kUp);
+    mark = goes_down();
+    check_text(name(", no pin, under the launcher: the built-in screen"), current(), "built-in");
+    check_eq(name(", no pin, under the launcher: is said").c_str(), said(mark, "/app.js", "using the built-in screen"), 1);
+
+    mark = goes_down();
+    check_text(name(" under the built-in screen: the board starts as usual"), current(), "/app.js");
+    check_eq(name(" under the built-in screen: is said").c_str(), said(mark, "built-in fallback", "starting as usual"), 1);
+
+    jsvm_app_request("/apps/it.js");
+    turn();
+    mark = goes_down();
+    check_text(name(", no pin, under an app: the board starts as usual"), current(), "/app.js");
+    check_eq(name(", no pin, under an app: is said").c_str(), said(mark, "/apps/it.js", "starting as usual"), 1);
+    check_text(name(", no pin, under an app: and on the screen"), noticed(), "/apps/it.js took the board down, which restarted");
+
+    boot(kLauncher, kUp, true);
+    put("/apps/other.js", "1;");
+    jsvm_app_request("/apps/other.js");
+    turn();
+    mark = goes_down();
+    check_text(name(", pinned, under another app: the pinned one starts"), current(), "/apps/it.js");
+    check_eq(name(", pinned, under another app: is said").c_str(), said(mark, "/apps/other.js", "starting as usual"), 1);
+  }
+}
+
+// Somebody restarted the board, or it lost its power, and the script has nothing to do with it.
+void when_the_board_is_restarted() {
+  static const struct { const char *name; esp_reset_reason_t reason; } kOthers[] = {
+      {"no reason", ESP_RST_UNKNOWN}, {"the power", ESP_RST_POWERON}, {"a pin", ESP_RST_EXT}, {"ESP.restart()", ESP_RST_SW},
+      {"deep sleep", ESP_RST_DEEPSLEEP}, {"a brownout", ESP_RST_BROWNOUT}, {"SDIO", ESP_RST_SDIO}, {"the USB port", ESP_RST_USB},
+      {"JTAG", ESP_RST_JTAG}, {"the fuses", ESP_RST_EFUSE}, {"a glitch", ESP_RST_PWR_GLITCH},
+  };
+  for (const auto &o : kOthers) {
+    for (const bool pinned : {true, false}) {
+      const std::string name = std::string("restarted by ") + o.name + (pinned ? ", pinned" : "");
+      boot(kLauncher, kUp, pinned);
+      const size_t mark = restart(o.reason);
+      check_text(name + ": the board starts as usual", current(), pinned ? "/apps/it.js" : "/app.js");
+      check_text(name + ": with no message", noticed(), "");
+      check_eq((name + ": nor one over serial").c_str(), times(mark, " while "), 0);
+    }
+  }
+  boot(kLauncher, kUp, true);
   lvgl_fails();
-  mark = boot(kLauncher, kUp);
-  check_text("lvgl, an app: the board starts as usual", current(), "/app.js");
-  check_text("lvgl, an app: and says why", noticed(), "/apps/it.js took the display down, and the board restarted");
+  restart(ESP_RST_USB);
+  check_text("restarted by the USB port as LVGL fails: the board starts as usual", current(), "/apps/it.js");
+}
+
+// What is there after the power was off, or from another build, counts for nothing.
+void a_record_that_is_not_whole() {
+  boot(kLauncher, kUp, true);
+  const RtcMemory whole = rtc_memory();
+  const auto as_usual = [](const RtcMemory &kept) {
+    restart(ESP_RST_PANIC, kept);
+    return current() == "/apps/it.js" && noticed().empty();
+  };
+  check("record: whole, it counts", !as_usual(whole));
+  int wrong = 0;
+  for (size_t i = 0; i < whole.size(); i++) {
+    RtcMemory one = whole;
+    one[i] ^= 0x40;
+    if (!as_usual(one)) wrong++;
+  }
+  check_eq("record: with any one byte changed it does not", wrong, 0);
+  for (const int fill : {0x00, 0xff, 0x55}) {
+    check(("record: nor is memory full of " + std::to_string(fill) + " one").c_str(), as_usual(RtcMemory(whole.size(), fill)));
+  }
+}
+
+// It is there while the script is, its first line and its last included, and no longer.
+void how_long_the_record_holds() {
+  boot(kLauncher, kUp, true);
+  static RtcMemory during;
+  jsvm_set_watch([] { during = rtc_memory(); });
+  host_clock_run(1);
+  jsvm_start("for (let i = 0; i < 200000; i++);", "/apps/it.js");
+  host_clock_run(0);
+  const RtcMemory evaluating = during;
+  jsvm_start("sys.onExit(() => { for (let i = 0; i < 200000; i++); });", "/apps/it.js");
+  during.clear();
+  host_clock_run(1);
+  jsvm_stop();
+  host_clock_run(0);
+  const RtcMemory leaving = during, left = rtc_memory();
+  check("holds: the script was looked at", !evaluating.empty() && !leaving.empty());
+  restart(ESP_RST_PANIC, evaluating);
+  check_text("holds: a script that crashes as it is evaluated is left out", current(), "/app.js");
+  restart(ESP_RST_PANIC, leaving);
+  check_text("holds: and one that crashes in an exit handler", current(), "/app.js");
+  restart(ESP_RST_PANIC, left);
+  check_text("holds: between two scripts nobody has", current(), "/apps/it.js");
+
+  jsvm_stop();
+  lvgl_fails();
+  restart(ESP_RST_SW);
+  check_text("holds: nor when LVGL fails there", current(), "/apps/it.js");
+  check_text("holds: and nothing is said of it", noticed(), "");
 }
 
 void an_upload_that_does_not_fit() {
@@ -1086,7 +1214,10 @@ int main() {
   a_board_that_boots_into_it();
   the_button();
   what_somebody_asked_for_meanwhile();
-  when_lvgl_fails();  // last: what failed is known until the next restart
+  when_the_board_goes_down();
+  when_the_board_is_restarted();
+  a_record_that_is_not_whole();
+  how_long_the_record_holds();
 
   jsvm_stop();
   host_lvgl_end();

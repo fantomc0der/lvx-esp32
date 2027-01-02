@@ -12,7 +12,7 @@ $ErrorActionPreference = 'Stop'
 $Repo = Split-Path $PSScriptRoot
 $Drive = Join-Path $Repo 'drive.ps1'
 $Src = Join-Path $Repo 'firmware/lvgl-js-bindings/src'
-$Firmware = -join ('virtual_touch.cpp', 'tree_dump.cpp', 'jsvm_core.cpp' | ForEach-Object { [IO.File]::ReadAllText((Join-Path $Src $_)) })
+$Firmware = -join ('virtual_touch.cpp', 'tree_dump.cpp', 'jsvm_core.cpp', 'jsvm_app.cpp' | ForEach-Object { [IO.File]::ReadAllText((Join-Path $Src $_)) })
 if ($Firmware -notmatch 'char g_command\[(\d+)\]') { throw 'g_command not found' }
 $MaxQuoted = [int]$Matches[1] - 1
 
@@ -26,6 +26,7 @@ $Says = @{
     repl    = '[repl] %s'
     noVm    = '[repl] no VM running'
     error   = '[js] ERROR: %s'
+    instead = '[app] %s while %s ran, '
 }
 foreach ($name in @($Says.Keys)) {
     # One literal that is a whole line: it ends in \n, or println() ends it.
@@ -160,6 +161,7 @@ Test-Drive 'each part has the time to itself' @('tree') @{ late = 700; tree = { 
 Test-Drive 'no answer' @('touch tap 5 6', 'tree') @{ 'touch tap 5 6' = { } } 6 'NO ANSWER', "'touch tap 5 6'" @('touch tap 5 6') 1
 Test-Drive 'a restart' @('touch tap 5 6') @{ 'touch tap 5 6' = { "ESP-ROM:esp32s3-20210327`n" } } 8 'RESTARTED'
 Test-Drive 'a board that restarted when the port opened' @('tree') @{ 'sys.uptime()' = { Say repl 1500 } } 0 'only just started'
+Test-Drive 'a board that has just left a script out that crashed it' @('touch tap 5 6', 'n++') @{ 'touch tap 5 6' = { (Say instead 'the board crashed (panic)' /apps/x.js 'starting as usual'), (Say done 'tap 5 6') } } 0 'the board crashed (panic) while /apps/x.js ran', 'done tap 5 6', '<n++>'
 Test-Drive 'no such port' @('tree') @{ noPort = $true } 1 'there is no such port' @()
 Test-Drive 'an upload is not for this' @('app-begin /x.js') @{} 1 'push.ps1' @()
 Test-Drive 'two lines in one' @("tree`ntree") @{} 1 'one line' @()

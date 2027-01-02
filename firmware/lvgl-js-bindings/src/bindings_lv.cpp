@@ -1016,6 +1016,11 @@ static constexpr int32_t kMaxMaskRadius = 921;
 // jsvm_lvgl_room() always leaves in one piece, and enough for an LED as high as the panel.
 static constexpr int32_t kMaxShadowCorner = 128;
 
+static int32_t shadow_corner(const lv_draw_task_t *t, const lv_draw_box_shadow_dsc_t *shadow) {
+  const int32_t half = LV_MIN(lv_area_get_width(&t->area), lv_area_get_height(&t->area)) / 2 + shadow->spread;
+  return LV_MIN(shadow->radius, half) + shadow->width;
+}
+
 // The corners of a shape that is larger than this are drawn less round. A ring cannot be, so
 // it is not drawn, and neither is a shadow. False for what is not to be drawn.
 static bool hold_radius(lv_draw_task_t *t) {
@@ -1025,8 +1030,7 @@ static bool hold_radius(lv_draw_task_t *t) {
   } else if (lv_draw_border_dsc_t *border = lv_draw_task_get_border_dsc(t)) {
     hold(&border->radius);
   } else if (const lv_draw_box_shadow_dsc_t *shadow = lv_draw_task_get_box_shadow_dsc(t)) {
-    const int32_t half = LV_MIN(lv_area_get_width(&t->area), lv_area_get_height(&t->area)) / 2 + shadow->spread;
-    return LV_MIN(shadow->radius, half) + shadow->width <= kMaxShadowCorner;
+    return shadow_corner(t, shadow) <= kMaxShadowCorner;
   } else if (const lv_draw_arc_dsc_t *arc = lv_draw_task_get_arc_dsc(t)) {
     return arc->radius <= kMaxMaskRadius;
   } else if (lv_draw_mask_rect_dsc_t *mask = lv_draw_task_get_mask_rect_dsc(t)) {
@@ -1035,13 +1039,113 @@ static bool hold_radius(lv_draw_task_t *t) {
   return true;
 }
 
+// Each kind once for a script, since it would be said with every frame.
+enum LeftOut : uint8_t { kLeftOutShape = 1, kLeftOutLayer = 2 };
+static uint8_t g_said_left_out = 0;
+
+static void say_left_out(LeftOut what, const lv_area_t &a) {
+  if (g_said_left_out & what) return;
+  g_said_left_out |= what;
+  Serial.printf("[js] LVGL cannot draw a %s of %d x %d pixels, so it is left out\n",
+                what == kLeftOutLayer ? "layer" : "shadow or round shape",
+                (int)lv_area_get_width(&a), (int)lv_area_get_height(&a));
+}
+
+// A bar whose filled part is less round than the whole draws that part in a layer, which
+// LVGL makes as large as the part, at 4 bytes a pixel. No more of it is seen than the
+// piece of the screen that is being drawn, so the layer is made to hold only that.
+static void cut_bar_layer(lv_layer_t *layer) {
+  const lv_event_t *drawing = LV_GLOBAL_DEFAULT()->event_header;
+  if (!layer->parent || !drawing || drawing->code != LV_EVENT_DRAW_MAIN ||
+      !lv_obj_has_class(static_cast<lv_obj_t *>(drawing->current_target), &lv_bar_class)) return;
+  lv_area_t seen;
+  if (!lv_area_intersect(&seen, &layer->buf_area, &layer->parent->_clip_area)) {
+    seen = {layer->buf_area.x1, layer->buf_area.y1, layer->buf_area.x1, layer->buf_area.y1};
+  }
+  layer->buf_area = layer->phy_clip_area = layer->_clip_area = seen;
+  layer->user_data = layer;  // for place_cut_layer()
+}
+
+// The bar puts the layer where the whole part goes.
+static void place_cut_layer(lv_draw_task_t *t) {
+  if (t->type != LV_DRAW_TASK_TYPE_LAYER) return;
+  lv_draw_image_dsc_t *dsc = static_cast<lv_draw_image_dsc_t *>(t->draw_dsc);
+  const lv_layer_t *layer = static_cast<const lv_layer_t *>(dsc->src);
+  if (layer->user_data == layer) t->area = t->_real_area = dsc->image_area = layer->buf_area;
+}
+
+static void (*g_sw_event)(lv_event_t *) = nullptr;
+
+static void sw_event_cb(lv_event_t *e) {
+  if (lv_event_get_code(e) == LV_EVENT_CHILD_CREATED) cut_bar_layer(static_cast<lv_layer_t *>(lv_event_get_param(e)));
+  if (g_sw_event) g_sw_event(e);
+}
+
 static int32_t (*g_sw_evaluate)(lv_draw_unit_t *, lv_draw_task_t *) = nullptr;
 
 static int32_t sw_evaluate_cb(lv_draw_unit_t *unit, lv_draw_task_t *t) {
+  place_cut_layer(t);
   const bool drawn = hold_radius(t);
   const int32_t score = g_sw_evaluate(unit, t);
-  if (!drawn) t->state = LV_DRAW_TASK_STATE_FINISHED;
+  if (!drawn) {
+    say_left_out(kLeftOutShape, t->area);
+    t->state = LV_DRAW_TASK_STATE_FINISHED;
+  }
   return score;
+}
+
+// What the renderer takes of LVGL's heap for one task, at most. It does not ask whether it
+// got it.
+static size_t bytes_to_draw(lv_draw_task_t *t) {
+  // For each radius a table, and another while it makes that. A ring has two.
+  constexpr size_t kPerRadius = 28;
+  constexpr size_t kSmall = 1024;  // a line of the screen, and what else there is
+  // An area can have less than no size.
+  const auto round = [](int32_t radius, const lv_area_t &a) {
+    const int32_t half = LV_MIN(lv_area_get_width(&a), lv_area_get_height(&a)) / 2;
+    return kSmall + LV_MAX(0, LV_MIN(radius, half)) * kPerRadius;
+  };
+  if (const lv_draw_fill_dsc_t *fill = lv_draw_task_get_fill_dsc(t)) return round(fill->radius, t->area);
+  if (const lv_draw_border_dsc_t *border = lv_draw_task_get_border_dsc(t)) return round(border->radius, t->area);
+  if (const lv_draw_mask_rect_dsc_t *mask = lv_draw_task_get_mask_rect_dsc(t)) return round(mask->radius, mask->area);
+  if (const lv_draw_arc_dsc_t *arc = lv_draw_task_get_arc_dsc(t)) {
+    return round(arc->radius, t->area) + (arc->rounded ? arc->width * arc->width : 0);
+  }
+  if (const lv_draw_box_shadow_dsc_t *shadow = lv_draw_task_get_box_shadow_dsc(t)) {
+    const size_t corner = LV_MAX(0, shadow_corner(t, shadow));
+    return kSmall + corner * corner * 2 + corner * kPerRadius;
+  }
+  return 0;
+}
+
+static bool lvgl_has(size_t bytes) {
+  void *block = lv_malloc(bytes);
+  if (block) lv_free(block);
+  return block;
+}
+
+// For a layer that there is no memory for, LVGL tries again for ever, and for anything else
+// it goes on without the memory. Layers inside one another are all there at the same time,
+// so no limit on one of them would do. This is asked each time before a task is drawn, and
+// one that cannot be is ticked off instead. What is in a layer that was never made is not
+// drawn, and LVGL takes that for an empty one.
+static int32_t (*g_sw_dispatch)(lv_draw_unit_t *, lv_layer_t *) = nullptr;
+
+static int32_t sw_dispatch_cb(lv_draw_unit_t *unit, lv_layer_t *layer) {
+  constexpr uint8_t kSwUnit = 1;      // DRAW_UNIT_ID_SW in lv_draw_sw.c
+  constexpr size_t kInLayer = 10240;  // for what is drawn in it
+  lv_draw_task_t *t = lv_draw_get_available_task(layer, nullptr, kSwUnit);
+  size_t bytes = t ? bytes_to_draw(t) : 0;
+  const bool needs_layer = t && layer->parent && !layer->draw_buf;
+  if (needs_layer) {
+    const int32_t w = lv_area_get_width(&layer->buf_area), h = lv_area_get_height(&layer->buf_area);
+    bytes = h * lv_draw_buf_width_to_stride(w, layer->color_format) + LV_MAX(bytes, kInLayer);
+  }
+  if (!bytes || lvgl_has(bytes)) return g_sw_dispatch(unit, layer);
+  say_left_out(needs_layer ? kLeftOutLayer : kLeftOutShape, needs_layer ? layer->buf_area : t->area);
+  t->state = LV_DRAW_TASK_STATE_FINISHED;
+  lv_draw_dispatch_request();
+  return 1;
 }
 
 // A size in percent and a parent as large as its content each wait for the other. LVGL lets
@@ -1153,6 +1257,10 @@ static void guard_lvgl() {
     if (unit->evaluate_cb == sw_evaluate_cb) continue;
     g_sw_evaluate = unit->evaluate_cb;
     unit->evaluate_cb = sw_evaluate_cb;
+    g_sw_dispatch = unit->dispatch_cb;
+    unit->dispatch_cb = sw_dispatch_cb;
+    g_sw_event = unit->event_cb;
+    unit->event_cb = sw_event_cb;
   }
   static bool said = false;
   if (!held && !said) {
@@ -2568,6 +2676,7 @@ static JSValue js_lv_timer(JSContext *ctx, JSValueConst, int argc, JSValueConst 
 
 void js_install_lv(JSContext *ctx) {
   guard_lvgl();
+  g_said_left_out = 0;
   JSValue global = JS_GetGlobalObject(ctx);
 
   // Widget prototype. The class itself is core's, since core hands out and

@@ -319,23 +319,84 @@ static void an_opacity_is_drawn_in_what_is_left() {
   stop();
 }
 
+static size_t free_bytes() {
+  lv_mem_monitor_t mon;
+  lv_mem_monitor(&mon);
+  return mon.free_size;
+}
+
+// How often the board has said that it left something out.
+static int left_out(size_t mark) {
+  const std::string said = host_serial_since(mark), line = ", so it is left out\n";
+  int n = 0;
+  for (size_t at = said.find(line); at != std::string::npos; at = said.find(line, at + 1)) n++;
+  return n;
+}
+
 // The shadow of an LED or a round button, and the round corners of what is larger than LVGL
-// can cut, take memory by the radius. The first of these used to restart the board.
+// can cut, take memory by the radius, and the filled part of a bar by its size. Several of
+// these used to restart the board. What takes more than there is, is left out and said once.
 static void a_huge_widget_is_drawn_in_what_is_left() {
-  static const char *const kHuge[] = {
-      "lv.led(scr, { w: 3000, h: 3000 })", "lv.led(scr, { w: 224, h: 224 })", "lv.led(scr, { w: 200, h: 200 })",
-      "lv.button(scr, { w: 3000, h: 3000, radius: 32767 })", "lv.button(scr, { w: 240, h: 240, radius: 32767 })",
-      "lv.obj(scr, { w: 1842, h: 1842, radius: 32767, bg: '#204060' })", "lv.arc(scr, { w: 1842, h: 1842, value: 50 })",
-      "lv.slider(scr, { w: 3000, h: 3000 })", "lv.switch(scr, { w: 3000, h: 3000 })", "lv.spinner(scr, { w: 1842, h: 1842 })",
+  static const struct { const char *make; int left_out; } kHuge[] = {
+      {"lv.led(scr, { w: 3000, h: 3000 })", 1}, {"lv.led(scr, { w: 224, h: 224 })", 0}, {"lv.led(scr, { w: 200, h: 200 })", 0},
+      {"lv.button(scr, { w: 3000, h: 3000 })", 0},
+      {"lv.button(scr, { w: 3000, h: 3000, radius: 32767 })", 0}, {"lv.button(scr, { w: 240, h: 240, radius: 32767 })", 0},
+      {"lv.obj(scr, { w: 1842, h: 1842, radius: 32767, bg: '#204060' })", 0}, {"lv.arc(scr, { w: 1842, h: 1842, value: 50 })", 0},
+      {"lv.slider(scr, { w: 3000, h: 3000 })", 0}, {"lv.switch(scr, { w: 3000, h: 3000 })", 0}, {"lv.spinner(scr, { w: 1842, h: 1842 })", 0},
+      {"lv.bar(scr, { w: 600, h: 600, value: 20 })", 0}, {"lv.slider(scr, { w: 600, h: 600, value: 20 })", 0},
+      {"lv.bar(scr, { w: 1844, h: 1844, value: 3 })", 0}, {"lv.slider(scr, { w: 3000, h: 3000, value: 20 })", 0},
+      {"lv.bar(scr, { w: 320, h: 172, value: 30 })", 0},
   };
-  for (const char *huge : kHuge) {
-    start(huge, std::string(kPrelude) + "const at = lv.obj(scr, { w: 1, h: 1 }), all = [];\n" + huge + ";\n" + R"js(
+  for (const auto &huge : kHuge) {
+    const std::string name = std::string("with the memory nearly full, ") + huge.make;
+    size_t mark = host_serial_mark();
+    start(huge.make, std::string(kPrelude) + "const at = lv.obj(scr, { w: 1, h: 1 }), all = [];\n" + huge.make + ";\n" + R"js(
       until(() => all.push(lv.label(at, { text: "l" })));
       until(i => all[i % all.length].set({ text: text(500 + i) }));
     )js");
     draw();
-    check((std::string("drawn with the memory nearly full: ") + huge).c_str(), true);
+    draw();
+    check_eq((name + " is drawn, but for what is too large").c_str(), left_out(mark), huge.left_out);
     stop();
+  }
+}
+
+// Full-size lists with round corners each draw their children in a layer, and all of those are
+// there at the same time. At some depth the next one does not fit, and nor does what is in the
+// last one that did. None of it may be left behind.
+static void layers_inside_one_another_are_left_out() {
+  static const char *const kInside[] = {
+      "lv.button(at, { text: 'b' })", "lv.led(at, { w: 150, h: 150 })", "lv.box(at, { w: 1842, h: 1842, radius: 921, bg: '#204060' })",
+      "lv.box(at, { w: 1842, h: 1842, radius: 921, border: 3 })", "lv.arc(at, { w: 900, h: 900, x: -300, arcWidth: 100, value: 50 })",
+      "lv.bar(at, { w: 1842, h: 1842, value: 20 })",
+  };
+  for (const char *inside : kInside) {
+    for (const bool full : {false, true}) {
+      const std::string name = std::string(inside) + (full ? " in lists, with the memory nearly full" : " in lists");
+      int first = 0, more_than_two = 0, kept = 0;
+      for (int lists = 1; lists <= 46; lists++) {
+        size_t mark = host_serial_mark();
+        start(name.c_str(), std::string(kPrelude) + "let at = scr;\nfor (let i = 0; i < " + std::to_string(lists) +
+                                "; i++) at = lv.list(at, { w: '100%', h: '100%', border: 0, pad: 0 });\n" + inside + ";\n" + (full ? R"js(
+          const small = lv.obj(scr, { w: 1, h: 1 }), all = [];
+          until(() => all.push(lv.label(small, { text: "l" })));
+          until(i => all[i % all.length].set({ text: text(500 + i) }));
+        )js" : ""));
+        draw();
+        const size_t before = free_bytes();
+        draw();
+        draw();
+        if (free_bytes() != before) kept++;
+        const int said = left_out(mark);
+        if (said && !first) first = lists;
+        if (said > 2) more_than_two++;
+        stop();
+      }
+      printf("LAYERS %s: %d lists before something is left out\n", name.c_str(), first ? first - 1 : 46);
+      check((name + ": something is left out at some depth").c_str(), first > 0);
+      check_eq((name + ": which is said once for a layer and once for a shape").c_str(), more_than_two, 0);
+      check_eq((name + ": and no frame keeps any memory").c_str(), kept, 0);
+    }
   }
 }
 
@@ -400,8 +461,7 @@ static void too_deep_throws() {
 // What a board does when LVGL fails all the same. Nothing of LVGL's can be used after the
 // second one, so this is the last test.
 static void a_failure_restarts_the_board() {
-  check("nothing has failed yet", jsvm_failed_script() == nullptr);
-
+  const char *how = nullptr;
   start("a layer", "");
   size_t mark = host_serial_mark();
   if (setjmp(host_restart.back) == 0) {
@@ -413,24 +473,23 @@ static void a_failure_restarts_the_board() {
     check("a layer LVGL has no memory for restarts the board",
           host_serial_contains_since(mark, "LVGL failed while /apps/memory.js ran"));
   }
-  host_set_reset_reason(ESP_RST_PANIC);
-  check("a board that restarted for another reason has no failed script", jsvm_failed_script() == nullptr);
-  host_set_reset_reason(ESP_RST_SW);
-  check("nor does one that restarts itself later on", jsvm_failed_script() == nullptr);
+  const char *failed = jsvm_failed_script(&how);
+  check("and the board knows afterwards which script it was", failed && strcmp(failed, "/apps/memory.js") == 0);
+  check("and that it was LVGL", how && strcmp(how, "LVGL failed") == 0);
+  check("which it says once", jsvm_failed_script(&how) == nullptr);
 
-  // More widgets than there is room for, made without asking the layer.
+  // A timer that there is no room for, made without asking the layer.
   mark = host_serial_mark();
   if (setjmp(host_restart.back) == 0) {
     host_restart.armed = true;
-    for (int i = 0; i < 100000; i++) lv_label_create(lv_screen_active());
+    while (lv_malloc(16)) {}
+    lv_timer_create([](lv_timer_t *) {}, 1000, nullptr);
     host_restart.armed = false;
-    bad("a widget LVGL has no memory for restarts the board", "it did not");
+    bad("a timer LVGL has no memory for restarts the board", "it did not");
   } else {
-    check("a widget LVGL has no memory for restarts the board",
+    check("a timer LVGL has no memory for restarts the board",
           host_serial_contains_since(mark, "LVGL failed while /apps/memory.js ran"));
   }
-  const char *failed = jsvm_failed_script();
-  check("and the board knows afterwards which script it was", failed && strcmp(failed, "/apps/memory.js") == 0);
 }
 
 int main() {
@@ -447,6 +506,7 @@ int main() {
   a_wide_arc_is_drawn_in_what_is_left();
   an_opacity_is_drawn_in_what_is_left();
   a_huge_widget_is_drawn_in_what_is_left();
+  layers_inside_one_another_are_left_out();
   too_deep_throws();
   a_failure_restarts_the_board();
   const int status = report("test_lvgl_memory");
