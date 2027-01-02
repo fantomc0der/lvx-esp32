@@ -807,6 +807,8 @@ Clickable is [a prop](#touch-and-scrolling), and which kinds start with it diffe
 
 An event is raised on one widget, and what that is inside of does not hear it.
 
+**A label, a spinner and a box hear nothing without `clickable: true`**, since they are made without it, so `lv.label(scr, { text: "Next" }).on("click", next)` never calls `next`. [`tools/check-js-api.mjs`](../tools/check-js-api.mjs) warns about such a handler, in a call of `.on()` and in an attribute like `onClick={…}`, for the five events of a touch and for a spinner's `"change"`. It does so only where the file shows that nothing makes the widget clickable: every props object it is given is written out, with no `clickable` but a literal `false`, and the widget is not handed to a function, kept under another name or, in JSX, given a `ref`. A line that means it opts out with a `// check-js-api: handler without clickable on purpose` comment.
+
 A widget may have several handlers for one event, which run in the order they were added, and there is no way to take one off. One that is added while the event is being handled waits for the next. Any handler may delete its own widget or anything that contains it: [`.delete()`](#widget-methods) says what happens then. A name the widget never raises is accepted, and its handler never runs.
 
 ### One release for each press

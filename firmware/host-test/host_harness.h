@@ -34,8 +34,13 @@ void host_settle();
 // asked. A suite that ends with any fails. See stubs/script_call_watch.cpp.
 int host_calls_outside();
 
-// How often the layer has given the engine a name as text, for which the engine has to look for
-// the name's atom or make it. Only goes up. Also in stubs/script_call_watch.cpp.
+// How often JS_GetPropertyStr(), JS_NewAtom() and JS_NewAtomLen() were called from outside of
+// the engine, each of which has it look for the atom of a name given as text, or make it. Only
+// goes up. No other function that takes a name so is counted: not JS_SetPropertyStr(),
+// JS_ValueToAtom(), JS_NewAtomString() or JS_GetPropertyValue() with a string for its key. And
+// a call is seen only if it is made, so a test that gives no value for a prop learns of the
+// names every call asks for, and not of one that is asked for while a value is converted.
+// Also in stubs/script_call_watch.cpp.
 size_t host_names_looked_for();
 
 // Frames LVGL has handed to the display so far.

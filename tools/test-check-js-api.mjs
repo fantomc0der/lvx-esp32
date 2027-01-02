@@ -1168,7 +1168,7 @@ controlled('fs.read("/a\\t");  // check-js-api: undrawable character on purpose'
 eq(controls('fs.read("/a\\t");', 'fs.read("/a\\t");  // check-js-api: control character on purpose'), [], "a path: the mark is looked for in the file as it was written");
 eq(describeControlChar({ call: "fs.read()", code: 9 }), "fs.read() is given a path with a control character in it, U+0009, which the board refuses", "a path: the wording");
 
-// ---------------------------------------------------------------- boxes that do nothing
+// ---------------------------------------------------------------- boxes that do nothing, and handlers
 
 const boxes = (src, expected, what) =>
   eq(findBoxProps(src, model).map(p => `${p.line} ${p.form} ${p.key ?? ""}`.trim()), expected, `box: ${what ?? src}`);
@@ -1216,7 +1216,7 @@ boxes("lv.box(p, { ...rest, scroll: true }); lv.box(p, { scroll: true, [k]: 1 })
 boxes("lv.obj(p, { scroll: true }); ui.box(p, { scroll: true }); lv.box(p); lv.box(p, props);", [], "what is no such box");
 boxes("lv.box(p, { scroll: true }).set({ clickable: true });", [], "made clickable in a chain");
 boxes("lv.box(p, { scroll: true }).on('press', f).set({ clickable: true });", [], "further along it");
-boxes("lv.box(p, { scroll: true }).set({ w: 3 }).set().on('press', f);", ["1 scroll"], "a chain that says nothing of it");
+boxes("lv.box(p, { scroll: true }).set({ w: 3 }).set().on('press', f);", ["1 scroll", "1 handler press"], "a chain that says nothing of it");
 boxes("lv.box(p, { scroll: true }).set(props);", [], "a chain that could");
 boxes("const b = lv.box(p, { scroll: true });\nf(() => b.set({ clickable: true }));", [], "made clickable later");
 boxes("const b = lv.box(p, { scroll: true });\nb.set({ gap: 1 });", ["1 scroll"], "given something else later");
@@ -1253,8 +1253,9 @@ boxesJsx('x = <box w={9}><box><label w="50%" /></box></box>;', ["1 size w"], "on
 for (const inside of ["<Row />", "<ui.row />", "{rows}", "{wide && <label w={9} />}", "text", "{\"text\"}"])
   boxesJsx(`x = <box><label w="50%" />${inside}</box>;`, [], `beside ${inside}, which can have a size`);
 for (const attr of ["{...rest}", "ref={r}", "children={rows}", "onClick={f}"]) {
-  boxesJsx(`x = <box ${attr}><label w="50%" /></box>;`, [], `in a box with ${attr}`);
-  boxesJsx(`x = <box><label w="50%" ${attr} /></box>;`, [], `a child with ${attr}`);
+  const said = attr.startsWith("on") ? ["1 handler onClick"] : [];
+  boxesJsx(`x = <box ${attr}><label w="50%" /></box>;`, said, `in a box with ${attr}`);
+  boxesJsx(`x = <box><label w="50%" ${attr} /></box>;`, said, `a child with ${attr}`);
 }
 for (const [prop, said] of [["oneLine", false], ["oneLine={false}", true], ["oneLine={one}", false], ["visibleRows={3}", false], ["password", true]])
   boxesJsx(`x = <box><textarea h="50%" ${prop} /></box>;`, said ? ["1 size h"] : [], `a height with ${prop}`);
@@ -1291,24 +1292,128 @@ for (const [then, said, what] of [
   ['lv.label(b, { w: "50%" }).on("click", f);', false, "a child with a handler"],
   ['const l = lv.label(b, { w: "50%" }); l.on("click", f);', false, "given later"],
   ['lv.label(c, { w: "50%" });', false, "in another box"],
-]) boxes(`const b = lv.box(p); ${then}`, said ? ["1 size w"] : [], `a part: ${what}`);
+  ['lv.label(b, { w: "50%" }); b.clean().set({ w: 90 });', false, "a box given its size after a call that is not followed"],
+  ['lv.label(b, { w: "50%" }).index(0).set({ w: 40 });', false, "a child given its size after one"],
+  ['lv.label(b, { w: "50%" }); b.clean();', true, "such a call and no more"],
+  ['lv.label(b, { w: "50%", __proto__: base });', false, "a child whose props have a prototype"],
+]) boxes(`const b = lv.box(p); ${then}`, said ? ["1 size w"] : then.includes(".on(") ? ["1 handler click"] : [], `a part: ${what}`);
 boxes('function f() { const b = lv.box(p); lv.label(b, { w: "50%" }); }\nfunction g() { const b = lv.box(p, { w: 9 }); lv.label(b, { w: "50%" }); }',
       [], "two boxes of one name");
 boxes('let b = lv.box(p); b = lv.box(p, { w: 9 }); lv.label(b, { w: "50%" });', [], "a name that gets another box");
 boxes('const b = lv.box(p); function f() { const l = lv.label(b, { w: "50%" }); }\nfunction g() { const l = lv.label(s); l.set({ w: 9 }); }', [], "two children of one name");
 
 boxes('lv.box(p); lv.label(q, { w: "50%" });', [], "a box without a name has nothing that is known to be in it");
+boxes('const b = lv.box(p, { w: "50%" });\nlv.box(b);', [], "nor is what has no known parent in one that has");
 boxes('const b = lv.box(p);\nlv.box(p, { scroll: true });\nlv.label(b, { w: "50%" });\nlv.box(p, { scroll: true });', ["2 scroll", "3 size w", "4 scroll"], "in the order of the lines");
 
-// The two comments, each on the line that is reported and for its own form only.
-const FORMS = { scroll: "scroll without clickable on purpose", size: "percentage of nothing on purpose" };
+// A handler that is never called, on every kind and for every event, in both spellings. What
+// is raised on a kind once it can be touched is RAISES, and that nothing is before is held by
+// a_kind_made_without_clickable_hears_nothing() in test_ownership.cpp.
+for (const tag of model.classOfTag.keys()) for (const event in RAISES) {
+  const [prop] = uiSource.match(/\bconst EVENTS = \{([\s\S]*?)\};/)[1].match(new RegExp(`on\\w+(?=: "${event}")`));
+  const said = ["label", "spinner", "box"].includes(tag) &&
+    (["click", "press", "pressing", "longpress", "release"].includes(event) || (tag === "spinner" && event === "change"));
+  boxes(`lv.${tag}(p).on("${event}", f);`, said ? [`1 handler ${event}`] : []);
+  boxesJsx(`x = <${tag} ${prop}={f} />;`, said ? [`1 handler ${prop}`] : []);
+}
+for (const [props, said] of [
+  [{ text: '"a"' }, true], [{ clickable: "false" }, true],
+  [{ clickable: "true" }, false], [{ clickable: "editing" }, false], [{ clickable: "!busy" }, false],
+  [{ clickable: "null" }, false], [{ clickable: "undefined" }, false], [{ clickable: '"yes"' }, false],
+]) {
+  const pairs = Object.entries(props);
+  boxes(`lv.label(p, { ${pairs.map(([k, v]) => `${k}: ${v}`).join(", ")} }).on("click", f);`, said ? ["1 handler click"] : []);
+  boxesJsx(`x = <label ${pairs.map(([k, v]) => `${k}={${v}}`).join(" ")} onClick={f} />;`, said ? ["1 handler onClick"] : []);
+}
+for (const [src, expected, what] of [
+  ["<label\n  w={9}\n  onClick={() => f()}>text</label>", ["3 handler onClick"], "on the line of the attribute"],
+  ["<label onPress={f} onRelease={f} />", ["1 handler onPress", "1 handler onRelease"], "one for each handler"],
+  ["<label onClick={busy ? null : f} />", ["1 handler onClick"], "a handler that is not always there"],
+  ["<label onClick={f}>{text}</label>", ["1 handler onClick"], "whatever is in it"],
+  ["<label clickable onClick={f} />", [], "clickable without a value"],
+  ["<label {...rest} onClick={f} />", [], "a spread can have clickable in it"],
+  ["<label onClick={f} {...rest} />", [], "after it too"],
+  ["<label ref={r} onClick={f} />", [], "a ref can be used to set it"],
+  ["<label onClick={null} />", [], "no handler"],
+  ["<label onClick={undefined} onPress={false} />", [], "none either"],
+  ["<label onTeleport={f} onclick={f} ontoString={f} onToString={f} />", [], "what is no event"],
+  ["<Label onClick={f} />", [], "a component"],
+  ["<list><row onClick={f} /></list>", [], "a row"],
+  ["<tabview><tab name=\"a\" onClick={f} /></tabview>", [], "a page"],
+  ["<button onClick={f}><label /></button>", [], "a label in what hears it"],
+  ["<button clickable={false} onClick={f} />", [], "a kind that is made clickable"],
+]) boxesJsx(`x = ${src};`, expected, `a handler: ${what}`);
+
+// The same in a script, after `const l = lv.label(p);`.
+for (const [then, said, what] of [
+  ['l.on("click", f);', true, "on a name"],
+  ["l.on('click', () => l.bounds().x);", true, "in single quotes"],
+  ['if (c) l.on("click", f);', true, "in a branch"],
+  ['l.set({ text: "x" }).on("click", f);', true, "further along a chain"],
+  ['l.set({ clickable: false }); l.on("click", f);', true, "after it was made certain"],
+  ['l.on("click", f); l.clean();', true, "beside another call"],
+  ['l.on("click", f); l.clean(); l.index(0);', true, "beside two"],
+  ['l.on("click", w => w.set({ clickable: true }));', true, "a handler that would set it, and never runs"],
+  ['l.on("click", f); lv.button(l);', true, "on the parent of another"],
+  ['l.on("click", f); const m = lv.button(p); m.set({ clickable: true });', true, "another is made clickable"],
+  ['l.set({ clickable: true }); l.on("click", f);', false, "made clickable before"],
+  ['l.on("click", f).set({ clickable: true });', false, "in the chain"],
+  ['l.on("click", f); g(() => { l.set({ clickable: true }); });', false, "made clickable later"],
+  ['l.on("click", f); l.set({ clickable: on });', false, "by a variable"],
+  ['l.on("click", f); l.set(props);', false, "by props nobody knows"],
+  ['l.on("click", f); l.set({ ...rest });', false, "by a spread"],
+  ['l.on("click", f); l.set({ __proto__: base });', false, "by a prototype"],
+  ['l.on("click", f); l.set({ "__proto__": base });', false, "by a quoted one"],
+  ['l.on("click", f); l.clean().set({ clickable: true });', false, "after a call that is not followed"],
+  ['l.on("click", f); l.clean().index(0).set({ clickable: true });', false, "after two"],
+  ['l.on("click", f).set.call(other, props);', false, "a method that is taken off it"],
+  ['l.on("click", f)["set"](props);', false, "by an index in the chain"],
+  ['l.set()?.on("click", f);', true, "through ?."],
+  ['l.on("click", f); g(l);', false, "handed on"],
+  ['l.on("click", f); all = [l];', false, "in an array"],
+  ['l.on("click", f); all = { l };', false, "in an object"],
+  ['const m = l.on("click", f);', false, "with another name"],
+  ['g(l.on("click", f));', false, "handed on with the handler"],
+  ['l.on("click", f); l["set"](props);', false, "by an index"],
+  ['l.on(event, f);', false, "an event in a variable"],
+  ['l.on("cli" + "ck", f);', false, "or put together"],
+  ['l.on("toString", f);', false, "a name that is no event"],
+  ['l.on();', false, "no name at all"],
+  ['l.on("change", f);', false, "an event that a label never raises"],
+  ['{ const l = lv.label(p); l.on("click", f); }', false, "two of one name"],
+  ['{ const l = lv.button(p); l.on("click", f); }', false, "two kinds of one name"],
+  ['l.on("click", f); l = other;', false, "a name that gets another widget"],
+  ['(l => l.on("click", f))(other);', false, "a parameter"],
+  ['x.l.on("click", f);', false, "a property of the same name"],
+]) boxes(`const l = lv.label(p);\n${then}`, said ? ["2 handler click"] : [], `a handler: ${what}`);
+for (const [src, said, what] of [
+  ['lv.label(p, { text: "x" }).on("click", f);', true, "on a maker that starts the file"],
+  ['g();\nlv.label(p)\n  .on("click", f);', true, "on the line of the call"],
+  ['const l = lv.label(p).on("click", f);', true, "before it has a name"],
+  ['const l = lv.label(p).on("click", f); l.set({ clickable: true });', false, "made clickable by that name"],
+  ['lv.label(p).on("click", f).index(0).set({ clickable: true });', false, "after a call that is not followed"],
+  ['g(lv.label(p).on("click", f));', false, "handed on"],
+  ['o.l = lv.label(p).on("click", f);', false, "kept in a property"],
+  ['const make = () => lv.label(p).on("click", f);', false, "returned"],
+  ['lv.label(p, props).on("click", f);', false, "props in a variable"],
+  ['lv.label(...args).on("click", f);', false, "arguments in one"],
+  ['lv.list(p).add("x").on("click", f);', false, "a row"],
+  ['ui.label(p).on("click", f);', false, "what is no maker"],
+]) boxes(src, said ? [`${src.split("\n").length} handler click`] : [], `a handler: ${what}`);
+
+// The three comments, each on the line that is reported and for its own form only.
+const FORMS = { scroll: "scroll without clickable on purpose", size: "percentage of nothing on purpose",
+                handler: "handler without clickable on purpose" };
+const SAID = {
+  scroll: ["1 scroll", "1 scroll", "lv.box(p, { scroll: true });", "x = <box scroll />;"],
+  size: ["1 size w", "1 size w", 'const b = lv.box(p); lv.label(b, { w: "50%" });', 'x = <box><label w="50%" /></box>;'],
+  handler: ["1 handler click", "1 handler onClick", 'lv.label(p).on("click", f);', "x = <label onClick={f} />;"],
+};
 for (const form in FORMS) for (const marker in FORMS) {
-  const line = form === "scroll" ? "1 scroll" : "1 size w";
-  const js = form === "scroll" ? "lv.box(p, { scroll: true });" : 'const b = lv.box(p); lv.label(b, { w: "50%" });';
-  const jsx = form === "scroll" ? "x = <box scroll />;" : 'x = <box><label w="50%" /></box>;';
+  const [line, jsxLine, js, jsx] = SAID[form];
   for (const comment of [`// check-js-api: ${FORMS[marker]}`, `/* check-js-api: ${FORMS[marker]} */`]) {
     boxes(`${js}  ${comment}`, form === marker ? [] : [line]);
-    boxesJsx(`${jsx}  ${comment}`, form === marker ? [] : [line]);
+    boxesJsx(`${jsx}  ${comment}`, form === marker ? [] : [jsxLine]);
   }
   boxes(`${js}\n// check-js-api: ${FORMS[marker]}`, [line], "a comment on another line");
 }
@@ -1319,6 +1424,10 @@ eq(findBoxProps('const b = lv.box(p, { scroll: true }); lv.label(b, { w: "50%" }
 eq(findJsxBoxProps('x = <obj h="content"><label h="50%" /></obj>;', model, "test.jsx").map(describeBoxProp), [
   'warning: "h" in percent on <label> comes to nothing: the <obj> it is in is as high as what is in it, which is all in percent',
 ], "and of an element");
+eq([...findBoxProps('lv.label(p).on("press", f);', model), ...findJsxBoxProps("x = <box onLongPress={f} />;", model, "test.jsx")].map(describeBoxProp), [
+  'warning: .on("press") on lv.label() without "clickable" is never called, because no finger reaches the widget',
+  'warning: onLongPress on <box> without "clickable" is never called, because no finger reaches the widget',
+], "and of a handler");
 
 // The examples in the docs are right, so nothing is said of them.
 for (const file of ["docs/binding-api.md", "docs/ui-runtime.md"])
@@ -1384,6 +1493,8 @@ try {
     ["box.js", "let a;\nlv.box(lv.screen(), { scroll: true });\n", /box\.js:2  warning: lv\.box\(\) has "scroll"/],
     ["box.jsx", "let a;\nrender(<box scroll />);\n", /box\.jsx:2  warning: <box> has "scroll"/],
     ["call.jsx", "render(<label />);\nlv.box(lv.screen(), { scroll: true });\n", /call\.jsx:2  warning: lv\.box\(\) has "scroll"/],
+    ["tap.js", 'let a;\nlv.label(lv.screen()).on("click", a);\n', /tap\.js:2  warning: \.on\("click"\) on lv\.label\(\)/],
+    ["tap.jsx", "let a;\nrender(<label onClick={a} />);\n", /tap\.jsx:2  warning: onClick on <label>/],
   ]) {
     const r = runOn(name, text);
     eq(r.status, 0, `a box in ${name} does not fail`);

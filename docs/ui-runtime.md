@@ -57,7 +57,7 @@ It is not free of the panel, either. Fonts do not scale, the corner button still
 
 ## Elements
 
-Tag names are the `lv` maker names, so there is no second vocabulary and nothing to keep in sync: `<slider>` is `lv.slider()`, and every prop in [binding-api.md's props table](binding-api.md#props) works exactly as it does there. An attribute that is neither one of those, an event prop, `key`, `ref`, `children` nor, on an input, [`defaultValue`](#controlled-inputs) fails `tools/check-js-api.mjs`, and so does a prop that does nothing on that tag (`<label points={8} />`). It reads the `.jsx` itself, skips what a `{...spread}` carries and the props of your own components. A `<tab>` takes there what an `<obj>` does. A `<box scroll>` without `clickable`, and a box that is as large as what is in it with nothing in it but sizes in percent, get [a warning](binding-api.md#a-box-and-a-card).
+Tag names are the `lv` maker names, so there is no second vocabulary and nothing to keep in sync: `<slider>` is `lv.slider()`, and every prop in [binding-api.md's props table](binding-api.md#props) works exactly as it does there. An attribute that is neither one of those, an event prop, `key`, `ref`, `children` nor, on an input, [`defaultValue`](#controlled-inputs) fails `tools/check-js-api.mjs`, and so does a prop that does nothing on that tag (`<label points={8} />`). It reads the `.jsx` itself, skips what a `{...spread}` carries and the props of your own components. A `<tab>` takes there what an `<obj>` does. A `<box scroll>` without `clickable`, and a box that is as large as what is in it with nothing in it but sizes in percent, get [a warning](binding-api.md#a-box-and-a-card), and so does [a handler on a widget that no finger reaches](#event-props).
 
 | Tag | |
 |---|---|
@@ -141,6 +141,8 @@ Adding a tag is a firmware change, not a runtime one: a tag is only a name for a
 `onRelease` comes once for each `onPress`, when the finger lifts, even if a render has hidden or disabled the widget meanwhile. It does not come if a render took the widget away, so state that a press set and that outlives the widget needs clearing in an effect's cleanup too.
 
 Passing a fresh arrow function on every render is free and expected. The runtime registers one trampoline per widget per event and swaps the function it reads, so there is never a second `.on()` and never a stale closure.
+
+A `<label>`, a `<spinner>` and a `<box>` need `clickable` beside the handler, because they are made without it and [nothing is raised on them](binding-api.md#events) until they have it. `<label onClick={pick}>` gets a warning from `tools/check-js-api.mjs`, unless the element has a `{...spread}`, a `ref` or a `clickable` other than `false`.
 
 Do not change an element once it has been rendered: make a new one. A handler written into its `props` is the one that is called if the next render gives it too, but any other prop written there is not seen as new, and a prop that the next render leaves out can then keep its value.
 

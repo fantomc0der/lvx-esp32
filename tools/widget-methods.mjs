@@ -222,13 +222,13 @@ export function deriveModel(cSource) {
 // them. Everything else ends the chain: `.add()` and `.addTab()` return a
 // different widget, `.bounds()` a plain object, `.value()` either the widget or
 // its value depending on the arguments.
-const CHAINS = new Set(["set", "on"]);
+export const CHAINS = new Set(["set", "on"]);
 
 const CONTROL = new Set(["if", "while", "for", "switch"]);
 
 export const isPunc = (t, v) => !!t && t.kind === "punc" && t.v === v;
 export const isName = t => !!t && t.kind === "name";
-const isAccess = t => isPunc(t, ".") || isPunc(t, "?.");
+export const isAccess = t => isPunc(t, ".") || isPunc(t, "?.");
 
 // Index of the token closing the group that opens at `open`.
 export function matchGroup(tokens, open) {

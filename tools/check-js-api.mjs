@@ -40,7 +40,9 @@
 // Two ways to write a box get a warning: one that scrolls and is not clickable, and one that
 // is as large as what is in it with nothing in it but sizes in percent. Opt out with
 // `check-js-api: scroll without clickable on purpose` and `check-js-api: percentage of
-// nothing on purpose`. See tools/box-props.mjs.
+// nothing on purpose`. So does a handler on a widget that is made without `clickable` and is
+// not given it, which is never called. Opt out with `check-js-api: handler without clickable
+// on purpose`. See tools/box-props.mjs.
 //
 // A line break that the board reads another way than Node (a lone CR, U+2028 or U+2029)
 // fails in any script, since not every one of them comes out of the build.
