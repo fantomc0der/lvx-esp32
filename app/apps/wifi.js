@@ -165,7 +165,10 @@ function Connecting({ ssid, password, go }) {
   const [waited, setWaited] = useState(0);
   const [failure, setFailure] = useState(null);   // null while still trying
 
-  useEffect(() => { wifi.save(ssid, password); }, []);
+  // What could not be stored is not joined either, so there is nothing to wait for.
+  useEffect(() => {
+    if (!wifi.save(ssid, password)) setFailure({ text: "Could not be stored", retry: "scan" });
+  }, []);
 
   // Passing null for the interval is what stops the poll on a terminal result,
   // so there is no timer handle to stop and nothing to null out afterwards.

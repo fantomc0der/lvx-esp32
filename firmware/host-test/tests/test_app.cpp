@@ -1246,6 +1246,35 @@ void what_pin_takes() {
     check((name + " is not pinned").c_str(), !jsvm_pinned_app());
     check_eq((name + ", with the reason").c_str(), times(mark, "[app] pin refused: the path has a control character in it, and the filesystem would end it there\n"), 1);
   }
+  const struct { std::string path; const char *why; } long_ones[] = {
+    {"/" + std::string(126, 'x'), nullptr},
+    {"/" + std::string(127, 'x'), "[app] pin refused: a path can have at most 127 bytes, and this one has 128\n"},
+    {"flash:/" + std::string(126, 'x'), "[app] pin refused: a path can have at most 127 bytes, and this one has 133\n"},
+  };
+  for (const auto &row : long_ones) {
+    const std::string name = "pin: one of " + std::to_string(row.path.size()) + " bytes";
+    const size_t mark = boot(kLauncher, "1;");
+    send("pin /apps/it.js\n");
+    send("pin " + row.path + "\n");
+    check_text(name, jsvm_pinned_app() ? jsvm_pinned_app() : "", row.why ? "/apps/it.js" : row.path);
+    check_eq((name + ", with the reason if it is refused").c_str(), times(mark, row.why ? row.why : "[app] pinned /x"), 1);
+    check_eq((name + ", which is not NVS").c_str(), times(mark, "NVS"), 0);
+  }
+  for (void (*refuse)(bool) : {Preferences::host_refuse_open, Preferences::host_refuse}) {
+    const std::string name = refuse == Preferences::host_refuse ? "pin, NVS that is full: " : "pin, NVS that cannot be opened: ";
+    const size_t mark = boot(kLauncher, "1;");
+    send("pin /apps/it.js\n");
+    refuse(true);
+    send("pin /apps/other.js\nunpin\n");
+    jsvm_repl_line("console.log('is=' + [sys.pin('/apps/other.js'), sys.unpin(), sys.pinned()])");
+    refuse(false);
+    check_eq((name + "the reason is given").c_str(), times(mark, "[app] pin FAILED: NVS could not store it\n"), 1);
+    check_eq((name + "and for unpin").c_str(), times(mark, "[app] unpin FAILED: NVS could not clear the pin\n"), 1);
+    check_eq((name + "a script is told, and the pin there is stays").c_str(), times(mark, "is=false,false,/apps/it.js\n"), 1);
+    check_eq((name + "nothing is said to be pinned").c_str(), times(mark, "[app] pinned /apps/other.js\n") + times(mark, "[app] unpinned\n"), 0);
+    send("unpin\nunpin\n");
+    check_eq((name + "then it can be cleared, and there being none is no failure").c_str(), times(mark, "[app] unpinned\n"), 2);
+  }
   jsvm_set_pinned_app(nullptr);
 }
 

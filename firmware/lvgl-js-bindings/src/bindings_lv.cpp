@@ -2483,12 +2483,12 @@ static JSValue js_widget_bounds(JSContext *ctx, JSValueConst this_val, int, JSVa
   lv_obj_update_layout(obj);
   lv_area_t a;
   lv_obj_get_content_coords(obj, &a);
-  JSValue o = JS_NewObject(ctx);
-  JS_SetPropertyStr(ctx, o, "x", JS_NewInt32(ctx, a.x1));
-  JS_SetPropertyStr(ctx, o, "y", JS_NewInt32(ctx, a.y1));
-  JS_SetPropertyStr(ctx, o, "w", JS_NewInt32(ctx, lv_area_get_width(&a)));
-  JS_SetPropertyStr(ctx, o, "h", JS_NewInt32(ctx, lv_area_get_height(&a)));
-  return jsvm_filled(ctx, o);
+  JsvmFill o(ctx, JS_NewObject(ctx));
+  o.set("x", JS_NewInt32(ctx, a.x1));
+  o.set("y", JS_NewInt32(ctx, a.y1));
+  o.set("w", JS_NewInt32(ctx, lv_area_get_width(&a)));
+  o.set("h", JS_NewInt32(ctx, lv_area_get_height(&a)));
+  return o.done();
 }
 
 // ---------------------------------------------------------------- constructors
@@ -2619,10 +2619,10 @@ static JSValue js_lv_screen(JSContext *ctx, JSValueConst, int, JSValueConst *) {
 // and this is where it gets one. Read once at startup; a panel does not resize.
 static JSValue js_lv_size(JSContext *ctx, JSValueConst, int, JSValueConst *) {
   lv_display_t *d = lv_display_get_default();
-  JSValue o = JS_NewObject(ctx);
-  JS_SetPropertyStr(ctx, o, "w", JS_NewInt32(ctx, d ? lv_display_get_horizontal_resolution(d) : 0));
-  JS_SetPropertyStr(ctx, o, "h", JS_NewInt32(ctx, d ? lv_display_get_vertical_resolution(d) : 0));
-  return jsvm_filled(ctx, o);
+  JsvmFill o(ctx, JS_NewObject(ctx));
+  o.set("w", JS_NewInt32(ctx, d ? lv_display_get_horizontal_resolution(d) : 0));
+  o.set("h", JS_NewInt32(ctx, d ? lv_display_get_vertical_resolution(d) : 0));
+  return o.done();
 }
 
 // lv.textWidth(text, props?) -> how many pixels wide a label is that has this text and these

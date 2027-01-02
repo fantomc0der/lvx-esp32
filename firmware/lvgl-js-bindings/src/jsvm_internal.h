@@ -168,14 +168,46 @@ class JsvmText {
   size_t len_ = 0;
 };
 
-// What a native function returns after it has filled `v` with JS_SetPropertyStr() and the
-// like: those can run a setter that a script put on Object.prototype, and need memory, so the
-// exception of any of them is what comes out instead.
-inline JSValue jsvm_filled(JSContext *ctx, JSValue v) {
-  if (!JS_HasException(ctx)) return v;
-  JS_FreeValue(ctx, v);
-  return JS_EXCEPTION;
-}
+// What a native function gives script, while its properties are put in. Each can run a setter
+// that a script has put on Object.prototype, and needs memory, so each can fail. The first that
+// does ends the filling, with its exception pending: the object is let go and no other setter
+// runs, because one that calls a function of the layer in a try would catch that exception as
+// if it were the call's own.
+class JsvmFill {
+ public:
+  // Takes `object`, which may be an exception.
+  JsvmFill(JSContext *ctx, JSValue object) : ctx_(ctx), object_(object) {}
+
+  // Takes `v` whatever comes of it. It may be an exception too.
+  void set(const char *key, JSValue v) {
+    if (takes(v)) heed(JS_SetPropertyStr(ctx_, object_, key, v));
+  }
+  void set(uint32_t index, JSValue v) {
+    if (takes(v)) heed(JS_SetPropertyUint32(ctx_, object_, index, v));
+  }
+
+  bool failed() const { return JS_IsException(object_); }
+
+  // To be called once, for the caller to own: the object, or JS_EXCEPTION if anything failed.
+  JSValue done() const { return object_; }
+
+ private:
+  bool takes(JSValue v) {
+    if (JS_IsException(v)) fail();
+    if (failed()) JS_FreeValue(ctx_, v);
+    return !failed();
+  }
+  void heed(int result) {
+    if (result < 0) fail();
+  }
+  void fail() {
+    JS_FreeValue(ctx_, object_);
+    object_ = JS_EXCEPTION;
+  }
+
+  JSContext *const ctx_;
+  JSValue object_;
+};
 
 // ---------------------------------------------------------------- owned bindings
 // Each of these hands a JS callback to the core, which dups it, calls it, and frees

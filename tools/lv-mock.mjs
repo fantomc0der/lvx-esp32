@@ -505,11 +505,15 @@ export function makeSys(over = {}) {
     if (!args.length) throw new TypeError("launch(name) needs a script path");
     const path = `${args[0]}`;
     if (hasControlChar(path)) throw new TypeError(CONTROL_CHAR_IN_PATH);
-    if (Buffer.byteLength(path) > MAX_APP_PATH) throw new RangeError("script path is too long");
+    const bytes = Buffer.byteLength(path);
+    if (bytes > MAX_APP_PATH) throw new RangeError(`launch(name) takes a path of at most ${MAX_APP_PATH} bytes, and this one has ${bytes}`);
     if (!leaving) launch(path);
   };
   return sys;
 }
+
+// The longest ssid and password that wifi.save() takes, in bytes.
+const MAX_SSID = 32, MAX_PASSWORD = 64;
 
 // A radio that is on the network "home" and joins at once what it is given. `nets` is what a
 // scan finds, or null for a scan that fails.
@@ -525,9 +529,11 @@ export function makeWifi(nets = [{ ssid: "home", rssi: -52, open: false },
                      saved: wanted, error: "", attempts: 0 }),
     save: (...args) => {
       if (!args.length) throw new TypeError("save(ssid, password) needs an ssid");
-      const name = cString(args[0]);
-      cString(args[1]);
-      ssid = name;
+      const [name, password] = [`${args[0]}`, args[1] === undefined ? "" : `${args[1]}`];
+      for (const [what, text, most] of [["an ssid", name, MAX_SSID], ["a password", password, MAX_PASSWORD]])
+        if (Buffer.byteLength(text) > most)
+          throw new TypeError(`save(ssid, password) takes ${what} of at most ${most} bytes, and this one has ${Buffer.byteLength(text)}`);
+      ssid = cString(name);
       wanted = true;
       return true;
     },
@@ -535,6 +541,7 @@ export function makeWifi(nets = [{ ssid: "home", rssi: -52, open: false },
     forget: () => {
       ssid = "";
       wanted = false;
+      return true;
     },
     scan: (...args) => {
       if (typeof args[0] !== "function") throw new TypeError("scan(fn) needs a function");
